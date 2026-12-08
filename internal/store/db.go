@@ -150,6 +150,33 @@ var schema = []string{
 		last_seen INTEGER NOT NULL
 	)`,
 	`CREATE INDEX file_identities_seen ON file_identities(last_seen)`,
+	// Per-project user-wide BigQuery job usage synced via jobs.list; see usage.go.
+	`CREATE TABLE user_daily_usage (
+		project TEXT NOT NULL,
+		day TEXT NOT NULL,
+		slot_ms INTEGER NOT NULL DEFAULT 0,
+		jobs INTEGER NOT NULL DEFAULT 0,
+		bytes_billed INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY (project, day)
+	)`,
+	`CREATE TABLE user_usage_jobs (
+		project TEXT NOT NULL,
+		job_id TEXT NOT NULL,
+		day TEXT NOT NULL,
+		slot_ms INTEGER NOT NULL DEFAULT 0,
+		bytes_billed INTEGER NOT NULL DEFAULT 0,
+		done INTEGER NOT NULL DEFAULT 0,
+		created INTEGER NOT NULL,
+		PRIMARY KEY (project, job_id)
+	)`,
+	`CREATE INDEX user_usage_jobs_proj_day ON user_usage_jobs(project, day)`,
+	`CREATE INDEX user_usage_jobs_proj_done ON user_usage_jobs(project, done, created)`,
+	`CREATE TABLE user_usage_sync (
+		project TEXT PRIMARY KEY,
+		watermark_ms INTEGER NOT NULL DEFAULT 0,
+		cold_loaded_at INTEGER NOT NULL DEFAULT 0,
+		truncated INTEGER NOT NULL DEFAULT 0
+	)`,
 }
 
 // DB is bqui's local database: editor tabs (sessions) and run history.

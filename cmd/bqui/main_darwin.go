@@ -242,6 +242,7 @@ func main() {
 				pathGate.markTerminating()
 				bqui.StopCompose()
 				bqui.StopProjectList()
+				bqui.StopUserUsage()
 				_ = bqui.Flush()
 				workspace.FinishSnapshots(time.Second)
 				workspace.ChartPicks().Wait(time.Second)

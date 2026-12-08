@@ -941,7 +941,7 @@ func (f *FakeBackend) ListJobs(ctx context.Context, filter bq.JobFilter) (*bq.Jo
 	var matched []*bigquery.Job
 
 	for _, j := range slices.Backward(f.jobs) {
-		if (filter.AllUsers || j.UserEmail == fakeUser) && childOf(j, filter) {
+		if matchesFakeJobFilter(j, filter) {
 			matched = append(matched, j)
 		}
 	}
@@ -981,6 +981,23 @@ func (f *FakeBackend) ListJobs(ctx context.Context, filter bq.JobFilter) (*bq.Jo
 
 // listedStatistics is a job's statistics without the query plan and
 // timeline (ListWithoutPlans).
+func matchesFakeJobFilter(j *bigquery.Job, filter bq.JobFilter) bool {
+	if (!filter.AllUsers && j.UserEmail != fakeUser) || !childOf(j, filter) {
+		return false
+	}
+
+	if (filter.MinCreation.IsZero() && filter.MaxCreation.IsZero()) || j.Statistics == nil {
+		return true
+	}
+
+	created := time.UnixMilli(j.Statistics.CreationTime)
+	if !filter.MinCreation.IsZero() && created.Before(filter.MinCreation) {
+		return false
+	}
+
+	return filter.MaxCreation.IsZero() || !created.After(filter.MaxCreation)
+}
+
 func listedStatistics(st *bigquery.JobStatistics) *bigquery.JobStatistics {
 	if st == nil || st.Query == nil {
 		return st

@@ -90,6 +90,7 @@ func (a *App) removeWindow(s *Shell) {
 
 	if len(a.windows) == 0 {
 		a.StopProjectList() // nothing is left to show it
+		a.StopUserUsage()
 	}
 
 	if a.last == s {

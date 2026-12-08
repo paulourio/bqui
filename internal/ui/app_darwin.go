@@ -65,7 +65,9 @@ type App struct {
 	all             []string               // the user's projects (picker)
 
 	columnStyles *app.ColumnStyles // every window's saved result column styles
-	usage        *app.UsageTracker // daily & session slot-time usage across windows
+	usage        *app.UsageTracker // local bqui daily & session slot-time usage across windows
+	userUsage    *app.UserUsage    // all-my-jobs BigQuery usage synced per billing project
+	usageScope   app.UsageScope    // active usage view (UsageScopeAll default, or UsageScopeBqui)
 	queryStatus  *app.QueryStatus  // each library query's run status (Workbooks icons)
 	numberLocale numfmt.Locale     // the Mac's number locale, for column formats
 	dateStyle    datefmt.Style     // the Mac's medium date style (Mac Style)
@@ -130,6 +132,8 @@ func NewApp(opts Options) (*App, error) {
 	if a.usage == nil {
 		a.usage = app.NewUsageTracker(nil, slog.Default())
 	}
+
+	a.initUserUsage(opts.Usage != nil)
 
 	a.billing.Store(&opts.Settings.BillingProject)
 	setIconOutsideBundle(a.NSApp)
@@ -299,6 +303,11 @@ func (a *App) SetBillingProject(project string) {
 		s.billingChanged(pinned)
 	}
 
+	if a.userUsage != nil {
+		a.userUsage.SetProject(project)
+	}
+
+	a.refreshUsageBars()
 	a.refreshAllHealth()
 	a.saveSettings()
 }

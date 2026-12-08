@@ -428,7 +428,12 @@ func (s *Shell) recordFinished(snap app.RunSnapshot) {
 		return
 	}
 
-	if s.usage != nil && s.usage.Record(snap) {
+	recorded := s.usage != nil && s.usage.Record(snap)
+	if s.userUsage != nil && s.userUsage.RecordLocal(snap) {
+		recorded = true
+	}
+
+	if recorded {
 		s.refreshAllUsage()
 	}
 

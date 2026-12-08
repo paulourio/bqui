@@ -3,14 +3,26 @@
 package ui
 
 import (
+	"context"
 	"fmt"
+	"log/slog"
 	"math"
+	"time"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/chart"
 	"github.com/paulourio/bqui/internal/objc"
 )
+
+const usageScopeMetaKey = "usage_scope"
+
+// usageScopeLabels are the usage popover's scope switcher labels, indexed by
+// app.UsageScope (UsageScopeAll = 0, UsageScopeBqui = 1).
+var usageScopeLabels = []string{
+	app.UsageScopeAll:  "All my jobs",
+	app.UsageScopeBqui: "bqui only",
+}
 
 // Usage popover geometry (points). The popover's height follows its content
 // (syncPopover).
@@ -39,11 +51,14 @@ type usageSegment struct {
 	button objc.ID
 	pop    *appkit.Popover
 
-	title    objc.ID
-	todayLbl objc.ID
-	totalLbl objc.ID
-	canvas   objc.ID
-	chart    *usageCanvas
+	title      objc.ID
+	scope      *appkit.Segmented
+	refreshBtn objc.ID
+	metaLbl    objc.ID
+	todayLbl   objc.ID
+	totalLbl   objc.ID
+	canvas     objc.ID
+	chart      *usageCanvas
 	// root is the popover's content, rootW its width constraint and
 	// chartH the chart's height constraint. The closed popover is outside
 	// every window, so a size change reaches it when it next shows
@@ -54,6 +69,109 @@ type usageSegment struct {
 // usageTitleSize is the popover title's size at the default interface
 // size; fitPopover reads the title to learn the size the popover is at.
 const usageTitleSize = 12.0
+
+// initUserUsage loads the persisted usage scope (defaulting to UsageScopeAll)
+// and sets up the per-project BigQuery user job syncer. Background syncing
+// starts only when startSync is true (the app and usage tests).
+func (a *App) initUserUsage(startSync bool) {
+	a.usageScope = app.UsageScopeAll
+
+	db := a.usage.DB()
+	if db != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if v, err := db.Meta(ctx, usageScopeMetaKey); err == nil {
+			a.usageScope = app.ParseUsageScope(v)
+		}
+		cancel()
+	}
+
+	a.userUsage = app.NewUserUsage(app.UserUsageOptions{
+		DB:      db,
+		Jobs:    a.opts.Jobs,
+		Project: a.settings.BillingProject,
+		Pricing: a.usage.Pricing(),
+		Log:     slog.Default(),
+		OnChange: func() {
+			objc.Main(func() { // app-wide
+				a.refreshUsageBars()
+			})
+		},
+	})
+
+	if startSync && a.opts.Jobs != nil {
+		a.userUsage.Start()
+	}
+}
+
+// StopUserUsage stops the background user-wide usage sync loop and waits for
+// queued SQLite writes to finish.
+func (a *App) StopUserUsage() {
+	if a.userUsage != nil {
+		a.userUsage.Close()
+	}
+}
+
+// UsageScope returns the active usage display scope (All my jobs or bqui only).
+func (a *App) UsageScope() app.UsageScope { return a.usageScope }
+
+// SetUsageScope switches between all user BigQuery jobs and bqui-only usage
+// across every open window and persists the choice.
+func (a *App) SetUsageScope(scope app.UsageScope) {
+	if scope != app.UsageScopeAll && scope != app.UsageScopeBqui {
+		return
+	}
+
+	if scope == a.usageScope {
+		return
+	}
+
+	a.usageScope = scope
+
+	if a.usage != nil && a.usage.DB() != nil {
+		db := a.usage.DB()
+		val := scope.String()
+
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			_ = db.SetMeta(ctx, usageScopeMetaKey, val)
+		}()
+	}
+
+	a.refreshUsageBars()
+}
+
+// RefreshUsage triggers an immediate refresh of the user's BigQuery jobs for
+// the active billing project.
+func (a *App) RefreshUsage() {
+	if a.userUsage != nil {
+		a.userUsage.RefreshNow()
+	}
+}
+
+// UsageSummary returns the current 30-day usage summary for the active scope.
+func (a *App) UsageSummary() app.UsageSummary {
+	if a.usageScope == app.UsageScopeAll && a.userUsage != nil {
+		return a.userUsage.Summary()
+	}
+
+	if a.usage == nil {
+		return app.UsageSummary{}
+	}
+
+	return a.usage.Summary()
+}
+
+// refreshUsageBars updates only the status bar usage button and open popover
+// across every open window (called on background sync ticks and scope toggles).
+func (a *App) refreshUsageBars() {
+	for _, s := range a.windows {
+		if s.usageBar != nil {
+			s.usageBar.refresh()
+		}
+	}
+}
 
 // newUsageSegment builds the status bar usage button and inserts it right
 // after the cost estimate segment.
@@ -73,6 +191,29 @@ func (u *usageSegment) ensurePopover() {
 	}
 
 	u.title = appkit.BoldLabel("Usage — Last 30 Days (UTC)", usageTitleSize)
+	u.scope = appkit.NewSegmented(usageScopeLabels, func(i int) {
+		u.s.SetUsageScope(app.UsageScope(i))
+	})
+	u.scope.SetRounded()
+	u.scope.Select(int(u.s.UsageScope()))
+
+	u.refreshBtn = newStatusButton("Refresh", "Refresh BigQuery jobs", "Refresh usage", func() {
+		u.s.RefreshUsage()
+	})
+	objc.Msg(u.refreshBtn, "setImage:", appkit.SymbolImage("arrow.clockwise", "Refresh"))
+	objc.Msg(u.refreshBtn, "setImagePosition:", statusButtonImageLeading)
+
+	scopeSpacer := appkit.NewView()
+	appkit.SetHuggingPriority(scopeSpacer, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
+	appkit.SetCompressionResistance(scopeSpacer, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
+	scopeRow := appkit.HStack(8, u.scope.View, scopeSpacer, u.refreshBtn)
+
+	u.metaLbl = appkit.Label("", statusFontSize)
+	objc.Msg(u.metaLbl, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
+	objc.Msg(u.metaLbl, "setUsesSingleLineMode:", true)
+	objc.Msg(u.metaLbl, "setMaximumNumberOfLines:", int64(1))
+	objc.Msg(u.metaLbl, "setLineBreakMode:", lineBreakTruncatingTail)
+
 	u.todayLbl = appkit.Label("", statusFontSize)
 	objc.Msg(u.todayLbl, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
 	u.totalLbl = appkit.Label("", statusFontSize)
@@ -89,7 +230,7 @@ func (u *usageSegment) ensurePopover() {
 	objc.Msg(sep, "setBoxType:", boxTypeSeparator)
 	appkit.UseAutoLayout(sep)
 
-	header := appkit.VStack(usageHeaderLines, 0, u.title, u.todayLbl, u.totalLbl)
+	header := appkit.VStack(usageHeaderLines, 0, u.title, scopeRow, u.metaLbl, u.todayLbl, u.totalLbl)
 	body := appkit.VStack(usageSectionGap, 0, header, sep, u.canvas)
 
 	u.root = appkit.NewView()
@@ -102,7 +243,7 @@ func (u *usageSegment) ensurePopover() {
 		u.pop.SetAnimates(false)
 	}
 
-	u.syncPopover(u.s.usage.Summary())
+	u.syncPopover(u.s.UsageSummary())
 }
 
 func (u *usageSegment) toggle() {
@@ -118,7 +259,7 @@ func (u *usageSegment) toggle() {
 
 	u.ensurePopover()
 	u.fitPopover()
-	u.syncPopover(u.s.usage.Summary())
+	u.syncPopover(u.s.UsageSummary())
 	u.pop.Show(u.button, appkit.EdgeMaxY)
 }
 
@@ -135,6 +276,7 @@ func (u *usageSegment) fitPopover() {
 	if got := objc.Send[float64](objc.Msg(u.title, "font"), "pointSize"); got > 0 {
 		if ratio := appkit.UISize(usageTitleSize) / got; math.Abs(ratio-1) > 1e-9 {
 			appkit.RescaleView(u.root, ratio)
+			u.scope.ResetWidths()
 		}
 	}
 
@@ -161,7 +303,7 @@ func (u *usageSegment) refresh() {
 		return
 	}
 
-	sum := u.s.usage.Summary()
+	sum := u.s.UsageSummary()
 	objc.Msg(u.button, "setTitle:", objc.String(sum.StatusLabel()))
 	objc.Msg(u.button, "setToolTip:", objc.String(sum.ToolTip()))
 
@@ -170,28 +312,74 @@ func (u *usageSegment) refresh() {
 	}
 }
 
+func usageMetaText(sum app.UsageSummary) string {
+	if sum.Scope != app.UsageScopeAll {
+		return ""
+	}
+
+	if sum.Project == "" {
+		return "Choose a billing project in the status bar."
+	}
+
+	if st := sum.SyncStatus(); st != "" {
+		return sum.Project + " · " + st
+	}
+
+	if !sum.SyncedAt.IsZero() {
+		return sum.Project + " · Synced " + sum.SyncedAt.Local().Format("15:04")
+	}
+
+	return sum.Project
+}
+
 func (u *usageSegment) syncPopover(sum app.UsageSummary) {
 	if u.pop == nil {
 		return
 	}
 
-	if sum.Pricing.Shown() {
+	u.scope.Select(int(sum.Scope))
+
+	showRefresh := sum.Scope == app.UsageScopeAll && sum.Project != ""
+	appkit.SetHidden(u.refreshBtn, !showRefresh)
+	objc.Msg(u.refreshBtn, "setEnabled:", showRefresh && !sum.Loading)
+
+	meta := usageMetaText(sum)
+	appkit.SetHidden(u.metaLbl, meta == "")
+	appkit.SetString(u.metaLbl, meta)
+	appkit.SetToolTip(u.metaLbl, sum.SyncError)
+
+	switch {
+	case sum.Scope == app.UsageScopeAll && sum.Pricing.Shown():
+		appkit.SetString(u.todayLbl, fmt.Sprintf(
+			"Today: %s (%s · %d jobs)",
+			sum.Pricing.Format(sum.TodayCost), app.FormatSlotTime(sum.TodaySlotMs), sum.TodayJobs,
+		))
+	case sum.Scope == app.UsageScopeAll:
+		appkit.SetString(u.todayLbl, fmt.Sprintf(
+			"Today: %s (%d jobs)",
+			app.FormatSlotTime(sum.TodaySlotMs), sum.TodayJobs,
+		))
+	case sum.Pricing.Shown():
 		appkit.SetString(u.todayLbl, fmt.Sprintf(
 			"Today: %s (%s · %d jobs) · Session: %s (%d jobs)",
 			sum.Pricing.Format(sum.TodayCost), app.FormatSlotTime(sum.TodaySlotMs), sum.TodayJobs,
 			sum.Pricing.Format(sum.SessionCost), sum.SessionJobs,
 		))
+	default:
+		appkit.SetString(u.todayLbl, fmt.Sprintf(
+			"Today: %s (%d jobs) · Session: %s (%d jobs)",
+			app.FormatSlotTime(sum.TodaySlotMs), sum.TodayJobs,
+			app.FormatSlotTime(sum.SessionSlotMs), sum.SessionJobs,
+		))
+	}
+
+	if sum.Pricing.Shown() {
 		appkit.SetString(u.totalLbl, fmt.Sprintf(
 			"30-day total: %s (%s · %d jobs) · %s",
 			sum.Pricing.Format(sum.Total30Cost), app.FormatSlotTime(sum.Total30SlotMs), sum.Total30Jobs,
 			sum.Pricing.Rate(),
 		))
 	} else {
-		appkit.SetString(u.todayLbl, fmt.Sprintf(
-			"Today: %s (%d jobs) · Session: %s (%d jobs)",
-			app.FormatSlotTime(sum.TodaySlotMs), sum.TodayJobs,
-			app.FormatSlotTime(sum.SessionSlotMs), sum.SessionJobs,
-		))
 		appkit.SetString(u.totalLbl, fmt.Sprintf(
 			"30-day total: %s (%d jobs)",
 			app.FormatSlotTime(sum.Total30SlotMs), sum.Total30Jobs,
@@ -517,15 +705,6 @@ func (s *Shell) UsageButton() objc.ID {
 	}
 
 	return s.usageBar.button
-}
-
-// UsageSummary returns the current session, today and 30-day usage summary.
-func (s *Shell) UsageSummary() app.UsageSummary {
-	if s.usage == nil {
-		return app.UsageSummary{}
-	}
-
-	return s.usage.Summary()
 }
 
 // ToggleUsagePopover opens or closes the 30-day usage bar chart popover.

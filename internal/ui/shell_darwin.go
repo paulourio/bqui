@@ -754,6 +754,13 @@ func (s *Shell) applyUserSettings() {
 	pricing, usageWarnings := app.ReadPricing(cfg.UI)
 	if s.usage != nil {
 		s.usage.SetPricing(pricing)
+	}
+
+	if s.userUsage != nil {
+		s.userUsage.SetPricing(pricing)
+	}
+
+	if s.usage != nil || s.userUsage != nil {
 		s.refreshAllUsage()
 	}
 

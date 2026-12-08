@@ -6,6 +6,7 @@ import (
 	"time"
 
 	bigquery "google.golang.org/api/bigquery/v2"
+	"google.golang.org/api/googleapi"
 )
 
 // JobRef identifies a job.
@@ -23,6 +24,11 @@ func jobRefFrom(r *bigquery.JobReference) *JobRef {
 	return &JobRef{Project: r.ProjectId, JobID: r.JobId, Location: r.Location}
 }
 
+// UsageJobFields is the partial-response selector for usage syncs: only job
+// identity, state, dry-run flag, timestamps, parent ID, slot time and bytes
+// billed, omitting SQL text and query plans.
+const UsageJobFields = "nextPageToken,jobs(id,jobReference(projectId,jobId,location),state,configuration(dryRun),statistics(creationTime,totalSlotMs,parentJobId,query(totalBytesBilled)))"
+
 // JobFilter selects jobs for ListJobs.
 type JobFilter struct {
 	Project     string
@@ -33,6 +39,7 @@ type JobFilter struct {
 	ParentJobID string
 	Limit       int // 0 means one page of 100
 	PageToken   string
+	Fields      string // optional Google API partial-response fields selector
 }
 
 // JobPage is one page of jobs.list (projection=full).
@@ -74,6 +81,10 @@ func (c *Client) ListJobs(ctx context.Context, f JobFilter) (*JobPage, error) {
 
 	if f.PageToken != "" {
 		call = call.PageToken(f.PageToken)
+	}
+
+	if f.Fields != "" {
+		call = call.Fields(googleapi.Field(f.Fields))
 	}
 
 	resp, err := call.Do()

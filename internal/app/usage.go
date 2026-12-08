@@ -226,6 +226,36 @@ func (p Pricing) JobUsage(slotMs int64) []string {
 	return parts
 }
 
+// UsageScope selects which jobs the usage indicator and popover show.
+type UsageScope int
+
+const (
+	// UsageScopeAll shows all of the signed-in user's BigQuery jobs in the
+	// active billing project (the default).
+	UsageScopeAll UsageScope = iota
+	// UsageScopeBqui shows only jobs started by bqui (local tracker).
+	UsageScopeBqui
+)
+
+// String returns the persisted key for s ("all" or "bqui").
+func (s UsageScope) String() string {
+	if s == UsageScopeBqui {
+		return "bqui"
+	}
+
+	return "all"
+}
+
+// ParseUsageScope converts a persisted scope key back to a UsageScope,
+// defaulting to UsageScopeAll for empty or unknown values.
+func ParseUsageScope(s string) UsageScope {
+	if s == "bqui" {
+		return UsageScopeBqui
+	}
+
+	return UsageScopeAll
+}
+
 // UsageDayPoint is one UTC day in the 30-day usage summary.
 type UsageDayPoint struct {
 	Day         string // YYYY-MM-DD (UTC)
@@ -239,6 +269,13 @@ type UsageDayPoint struct {
 // UsageSummary is a consistent snapshot of session, today (UTC) and 30-day
 // usage. Costs are in Pricing's currency.
 type UsageSummary struct {
+	Scope     UsageScope
+	Project   string    // billing project when Scope == UsageScopeAll
+	Loading   bool      // true while a cold load or refresh is in flight
+	SyncedAt  time.Time // last completed sync time (UTC; zero if never synced)
+	Truncated bool      // true when sync hit the job cap; older days may be incomplete
+	SyncError string    // last sync error summary (empty when healthy)
+
 	Pricing          Pricing
 	TodayDay         string
 	TodaySlotMs      int64
@@ -270,6 +307,10 @@ func (s UsageSummary) StatusLabel() string {
 
 // ToolTip explains the status bar usage segment across today, session and 30 days.
 func (s UsageSummary) ToolTip() string {
+	if s.Scope == UsageScopeAll {
+		return s.allJobsToolTip()
+	}
+
 	if !s.Pricing.Shown() {
 		return fmt.Sprintf(
 			"Today (UTC, slot time): %s · %d jobs\nSession: %s · %d jobs\nLast %d days: %s · %d jobs\nClick for 30-day usage chart.",
@@ -286,6 +327,61 @@ func (s UsageSummary) ToolTip() string {
 		len(s.Days), s.Pricing.Format(s.Total30Cost), FormatSlotTime(s.Total30SlotMs), s.Total30Jobs,
 		s.Pricing.Rate(),
 	)
+}
+
+func (s UsageSummary) allJobsToolTip() string {
+	if s.Project == "" {
+		return "All my jobs: choose a billing project in the status bar.\nClick for 30-day usage chart."
+	}
+
+	head := "All my jobs in " + s.Project + " (UTC, slot time)"
+
+	var body string
+	if !s.Pricing.Shown() {
+		body = fmt.Sprintf(
+			"%s\nToday: %s · %d jobs\nLast %d days: %s · %d jobs",
+			head,
+			FormatSlotTime(s.TodaySlotMs), s.TodayJobs,
+			len(s.Days), FormatSlotTime(s.Total30SlotMs), s.Total30Jobs,
+		)
+	} else {
+		body = fmt.Sprintf(
+			"%s\nToday: %s (%s · %d jobs)\nLast %d days: %s (%s · %d jobs)\nRate: %s",
+			head,
+			s.Pricing.Format(s.TodayCost), FormatSlotTime(s.TodaySlotMs), s.TodayJobs,
+			len(s.Days), s.Pricing.Format(s.Total30Cost), FormatSlotTime(s.Total30SlotMs), s.Total30Jobs,
+			s.Pricing.Rate(),
+		)
+	}
+
+	if status := s.SyncStatus(); status != "" {
+		body += "\n" + status
+	}
+
+	return body + "\nClick for 30-day chart."
+}
+
+// SyncStatus returns a short human-readable status line for UsageScopeAll
+// ("Syncing…", "Capped at newest jobs", "Sync failed: …", or "").
+func (s UsageSummary) SyncStatus() string {
+	if s.Scope != UsageScopeAll {
+		return ""
+	}
+
+	switch {
+	case s.Project == "":
+		return "Choose a billing project"
+	case s.Loading && s.SyncedAt.IsZero():
+		return "Loading past 30 days…"
+	case s.Loading:
+		return "Refreshing…"
+	case s.SyncError != "":
+		return "Sync failed: " + s.SyncError
+	case s.Truncated:
+		return fmt.Sprintf("Capped at %s newest jobs", CountInt(MaxUserUsageColdJobs()))
+	default:
+		return ""
+	}
 }
 
 type usageWrite struct {
@@ -340,6 +436,9 @@ func NewUsageTracker(db *store.DB, log *slog.Logger) *UsageTracker {
 
 	return t
 }
+
+// DB returns the underlying store.DB (nil if in-memory only).
+func (t *UsageTracker) DB() *store.DB { return t.db }
 
 // SetPricing updates the price per slot-hour and currency symbol; an
 // invalid price or symbol falls back to its default.
@@ -608,6 +707,7 @@ func (t *UsageTracker) Summary() UsageSummary {
 	tod := t.byDay[todayKey]
 
 	return UsageSummary{
+		Scope:              UsageScopeBqui,
 		Pricing:            price,
 		TodayDay:           todayKey,
 		TodaySlotMs:        tod.SlotMs,

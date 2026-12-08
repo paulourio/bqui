@@ -115,8 +115,9 @@ func (f *fakeBQ) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 	case r.Method == http.MethodGet && path == "/projects/p/jobs":
 		q := r.URL.Query()
-		if q.Get("projection") != "full" || q.Get("allUsers") != "true" || q.Get("stateFilter") != "running" {
-			f.t.Errorf("jobs.list query = %s", r.URL.RawQuery)
+		f.pageQuery.Store(&q)
+		if q.Get("projection") != "full" {
+			f.t.Errorf("jobs.list projection = %s", r.URL.RawQuery)
 		}
 
 		writeJSON(w, bigquery.JobList{Jobs: []*bigquery.JobListJobs{{Id: "p:US.job_1", State: "RUNNING"}}, NextPageToken: "tok"})
@@ -257,15 +258,40 @@ func TestListDatasetsFollowsPages(t *testing.T) {
 }
 
 func TestListJobsFilter(t *testing.T) {
-	c := newTestClient(t, &fakeBQ{})
+	f := &fakeBQ{}
+	c := newTestClient(t, f)
 
 	page, err := c.ListJobs(context.Background(), JobFilter{AllUsers: true, States: []string{"running"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	if q := *f.pageQuery.Load(); q.Get("allUsers") != "true" || q.Get("stateFilter") != "running" {
+		t.Errorf("jobs.list query = %v", q)
+	}
+
 	if len(page.Jobs) != 1 || page.NextPageToken != "tok" {
 		t.Fatalf("page = %+v", page)
+	}
+
+	minT := time.Date(2026, 11, 10, 0, 0, 0, 0, time.UTC)
+	maxT := time.Date(2026, 12, 8, 0, 0, 0, 0, time.UTC)
+
+	if _, err := c.ListJobs(context.Background(), JobFilter{
+		MinCreation: minT,
+		MaxCreation: maxT,
+		Fields:      UsageJobFields,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	q := *f.pageQuery.Load()
+	if q.Get("fields") != UsageJobFields {
+		t.Errorf("fields = %q, want %q", q.Get("fields"), UsageJobFields)
+	}
+
+	if q.Get("minCreationTime") == "" || q.Get("maxCreationTime") == "" {
+		t.Errorf("creation time bounds missing: %v", q)
 	}
 }
 
