@@ -98,13 +98,13 @@ func fakeScriptFailure(stmts []fakeStmt) (int, error) {
 
 // fakeScriptJob is a fake script's parent job: SCRIPT, with children
 // child jobs so far and no plan of its own.
-func fakeScriptJob(ref bq.JobRef, done bool, children int) *bigquery.Job {
+func fakeScriptJob(ref bq.JobRef, sql string, done bool, children int) *bigquery.Job {
 	state := "RUNNING"
 	if done {
 		state = "DONE"
 	}
 
-	return &bigquery.Job{
+	j := &bigquery.Job{
 		JobReference: &bigquery.JobReference{ProjectId: ref.Project, JobId: ref.JobID, Location: ref.Location},
 		Status:       &bigquery.JobStatus{State: state},
 		Statistics: &bigquery.JobStatistics{
@@ -112,6 +112,14 @@ func fakeScriptJob(ref bq.JobRef, done bool, children int) *bigquery.Job {
 			Query:        &bigquery.JobStatistics2{StatementType: "SCRIPT"},
 		},
 	}
+	if sql != "" {
+		j.Configuration = &bigquery.JobConfiguration{
+			JobType: "QUERY",
+			Query:   &bigquery.JobConfigurationQuery{Query: sql},
+		}
+	}
+
+	return j
 }
 
 // fakeChildID is the job ID of statement i of a fake script.

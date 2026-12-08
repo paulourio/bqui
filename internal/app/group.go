@@ -163,12 +163,16 @@ func GroupFailures(s Script, g StatementGroup) int {
 // GroupLabel names a group in the job tree: "×3  SELECT i AS odd", "×150+"
 // when the cut may hide runs.
 func GroupLabel(s Script, g StatementGroup) string {
+	return groupLabel(s, g, "")
+}
+
+func groupLabel(s Script, g StatementGroup, scriptSQL string) string {
 	plus := ""
 	if g.Partial {
 		plus = "+"
 	}
 
-	return fmt.Sprintf("×%d%s  %s", len(g.Runs), plus, s.Statements[g.Runs[0]].FirstLine(statementLabelBytes))
+	return fmt.Sprintf("×%d%s  %s", len(g.Runs), plus, treeDesc(s.Statements[g.Runs[0]], scriptSQL))
 }
 
 // RunLabel names run k (0-based) of a group of n: "#2 of 6".

@@ -999,7 +999,7 @@ func scriptJobsChecks(rep *Report, r scriptJobsResult) {
 		len(r.PlainRows) == 1 && strings.HasPrefix(r.PlainRows[0], "Query"),
 		"folded %v (%v pt), after SELECT 1 folded %v, unfolded rows %q %s", r.StartFolded, r.StartWidth, r.PlainFolded, r.PlainRows, r.Err)
 	rep.check("script-list", r.Unfolded && len(r.Labels) == 5 && strings.HasPrefix(r.Labels[0], "Script · ") &&
-		r.Labels[1] == "1  CREATE TEMP TABLE smoke_a AS" && strings.HasPrefix(r.Labels[4], "4  WITH w AS") &&
+		r.Labels[1] == "1  CREATE TEMP smoke_a" && strings.HasPrefix(r.Labels[4], "4  WITH w AS") &&
 		slices.Equal(r.Symbols, []string{"checkmark.circle", "checkmark.circle", "checkmark.circle", "checkmark.circle", "checkmark.circle"}),
 		"unfolded %v, labels %q, symbols %q", r.Unfolded, r.Labels, r.Symbols)
 	rep.check("script-pick-last", r.EndPicked == 3 && r.EndKind == app.RunKindJob && r.EndRows == 7 &&

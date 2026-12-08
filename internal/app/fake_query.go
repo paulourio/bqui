@@ -173,7 +173,7 @@ func (f *FakeBackend) runJob(ctx context.Context, req bq.QueryRequest) (res *bq.
 	}
 
 	if script != nil {
-		return f.scriptAnswer(res, script), nil
+		return f.scriptAnswer(res, script, req.SQL), nil
 	}
 
 	if st, ok := f.statement(sql); ok {
@@ -223,7 +223,7 @@ func scriptError(err error, script *fakeScriptRun) error {
 // type SCRIPT, the rows of its last statement when that is a query (none
 // otherwise), and its parent job, with every statement a child job and
 // no plan of its own. Each DDL statement applies to the fake's tables.
-func (f *FakeBackend) scriptAnswer(res *bq.QueryResult, script *fakeScriptRun) *bq.QueryResult {
+func (f *FakeBackend) scriptAnswer(res *bq.QueryResult, script *fakeScriptRun, sql string) *bq.QueryResult {
 	for _, st := range script.stmts {
 		f.statement(st.sql)
 	}
@@ -237,7 +237,7 @@ func (f *FakeBackend) scriptAnswer(res *bq.QueryResult, script *fakeScriptRun) *
 	}
 
 	res.Statement = "SCRIPT"
-	res.JobDetails = fakeScriptJob(*res.Job, true, len(script.stmts))
+	res.JobDetails = fakeScriptJob(*res.Job, sql, true, len(script.stmts))
 
 	return res
 }
@@ -262,7 +262,7 @@ func (f *FakeBackend) runStages(ctx context.Context, job bq.JobRef, req bq.Query
 
 		progress := fakeJob(job, stage)
 		if script != nil {
-			progress = fakeScriptJob(job, false, f.progress(script, stage))
+			progress = fakeScriptJob(job, req.SQL, false, f.progress(script, stage))
 		}
 
 		if req.OnProgress != nil {

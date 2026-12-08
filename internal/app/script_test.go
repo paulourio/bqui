@@ -201,8 +201,12 @@ func TestJobListRows(t *testing.T) {
 		t.Fatalf("root %+v", rows[0])
 	}
 
-	if rows[1].Label != "1  CREATE TEMP TABLE abc AS" || rows[1].Stmt != 0 {
+	if rows[1].Label != "1  CREATE TEMP abc" || rows[1].Stmt != 0 {
 		t.Errorf("statement 1 %+v", rows[1])
+	}
+
+	if rows[1].ToolTip != "CREATE TEMP TABLE abc AS SELECT 1" {
+		t.Errorf("statement 1 tooltip %q", rows[1].ToolTip)
 	}
 
 	if !rows[2].Expression || !strings.HasPrefix(rows[2].ToolTip, "Expression: ") {

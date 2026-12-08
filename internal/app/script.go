@@ -50,6 +50,11 @@ type Statement struct {
 	SlotMs int64  // totalSlotMs, for the cost column
 	Error  string
 	Kind   string // statementType
+	// Target is the bare target object name reported by jobs.list (DDL or
+	// DCL target, or rename destination), and TargetTemp says it lives in
+	// a hidden script/session dataset.
+	Target     string
+	TargetTemp bool
 	// Expression is a child job that evaluates an IF or WHILE condition
 	// or a SET with a query (scriptStatistics.evaluationKind EXPRESSION).
 	Expression bool
@@ -136,6 +141,7 @@ func StatementFromList(c *bigquery.JobListJobs) Statement {
 
 	if q := s.Query; q != nil {
 		st.Kind, st.Processed, st.CacheHit = q.StatementType, q.TotalBytesProcessed, q.CacheHit
+		st.Target, st.TargetTemp = statementTarget(q)
 		st.Stages = planStages(q.QueryPlan, false)
 	}
 
@@ -298,30 +304,21 @@ func (s Script) ResultStatement() int {
 	return -1
 }
 
-// FirstLine is the statement's first non-blank line, collapsed and cut
-// to n bytes ("…" marks a cut).
+// FirstLine is a single-line SQL preview of the statement, collapsed
+// across lines with leading and inline comments stripped, cut to n bytes
+// ("…" marks a cut).
 func (st Statement) FirstLine(n int) string {
-	line := ""
-
-	for l := range strings.Lines(st.Text) {
-		if l = strings.TrimSpace(l); l != "" {
-			line = l
-
-			break
-		}
-	}
-
-	line = strings.Join(strings.Fields(line), " ")
-	if len(line) > n {
-		return line[:runeCut(line, n)] + "…"
-	}
-
-	return line
+	return collapseSQL(st.Text, n)
 }
 
-// Label names the statement in the job tree: "1  CREATE TEMP TABLE abc".
+// Label names the statement in the job tree: "1  CREATE foo",
+// "2  CREATE TEMP abc", or collapsed SQL for queries.
 func (st Statement) Label() string {
-	return fmt.Sprintf("%d  %s", st.Number, st.FirstLine(statementLabelBytes))
+	return statementLabel(st, "")
+}
+
+func statementLabel(st Statement, scriptSQL string) string {
+	return fmt.Sprintf("%d  %s", st.Number, treeDesc(st, scriptSQL))
 }
 
 // Duration is how long the statement ran (until now while it runs).
@@ -392,13 +389,15 @@ func JobListRows(parent *bigquery.Job, s Script, now time.Time) []JobListRow {
 
 	rows = append(rows, root)
 
+	scriptSQL := parentSQL(parent)
+
 	for g, grp := range GroupStatements(s) {
 		if len(grp.Runs) == 1 {
 			i := grp.Runs[0]
-			row := statementRow(s, i, -1, s.Statements[i].Label(), now)
+			row := statementRow(s, i, -1, statementLabel(s.Statements[i], scriptSQL), scriptSQL, now)
 
 			if grp.Partial { // listed once, but older runs may be past the cut
-				row.Label = GroupLabel(s, grp)
+				row.Label = groupLabel(s, grp, scriptSQL)
 				row.ToolTip += "\nOlder runs may be past the newest " + CountInt(MaxChildJobs) + " jobs the listing keeps"
 			}
 
@@ -409,8 +408,8 @@ func JobListRows(parent *bigquery.Job, s Script, now time.Time) []JobListRow {
 
 		first := s.Statements[grp.Runs[0]]
 		row := JobListRow{
-			Stmt: -1, Group: g, InGroup: -1, Label: GroupLabel(s, grp), State: GroupState(s, grp),
-			Expression: first.Expression, ToolTip: first.FirstLine(statementLabelBytes),
+			Stmt: -1, Group: g, InGroup: -1, Label: groupLabel(s, grp, scriptSQL), State: GroupState(s, grp),
+			Expression: first.Expression, ToolTip: rowToolTip(first, scriptSQL),
 		}
 
 		if grp.Partial {
@@ -424,7 +423,7 @@ func JobListRows(parent *bigquery.Job, s Script, now time.Time) []JobListRow {
 		rows = append(rows, row)
 
 		for k, i := range grp.Runs {
-			rows = append(rows, statementRow(s, i, g, RunLabel(k, len(grp.Runs)), now))
+			rows = append(rows, statementRow(s, i, g, RunLabel(k, len(grp.Runs)), scriptSQL, now))
 		}
 	}
 
@@ -433,10 +432,10 @@ func JobListRows(parent *bigquery.Job, s Script, now time.Time) []JobListRow {
 
 // statementRow is statement i's node: a top-level row, or a run of group
 // g labelled label.
-func statementRow(s Script, i, g int, label string, now time.Time) JobListRow {
+func statementRow(s Script, i, g int, label, scriptSQL string, now time.Time) JobListRow {
 	st := s.Statements[i]
 
-	tip := st.FirstLine(statementLabelBytes)
+	tip := rowToolTip(st, scriptSQL)
 	if st.Expression {
 		tip = "Expression: " + tip
 	}
