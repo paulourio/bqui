@@ -44,10 +44,24 @@
       return state.alignOnType !== false && !state.quiet && !!state.doc && !!ed.getModel();
     }
 
-    function leading(text) {
-      var i = 0;
-      while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i++;
-      return i;
+    // leading returns both UTF-16 character count (chars, for Monaco ranges
+    // and cursor columns) and visual column width (cols, expanding tabs to
+    // tabSize stops, for comparing with bqlang's Layout.Column / Stops).
+    function leading(text, model) {
+      var tabSize = (model && model.getOptions().tabSize) || 2;
+      var chars = 0, cols = 0;
+      while (chars < text.length) {
+        var ch = text[chars];
+        if (ch === ' ') {
+          cols++;
+        } else if (ch === '\t') {
+          cols += tabSize - (cols % tabSize);
+        } else {
+          break;
+        }
+        chars++;
+      }
+      return { chars: chars, cols: cols };
     }
 
     // ask sends a request about lineNumber (1-based) after the change
@@ -58,18 +72,20 @@
       var synced = state.syncedAt();
       if (!synced.held || synced.version !== model.getVersionId()) return; // Go holds another text
       var text = model.getLineContent(lineNumber);
-      var indent = leading(text);
+      var lead = leading(text, model);
       var id = nextId++;
       if (pending.size >= PENDING_MAX) pending.delete(pending.keys().next().value);
       pending.set(id, {
-        doc: state.doc, line: lineNumber, indent: indent, rest: text.slice(indent, indent + REST_CHARS),
+        doc: state.doc, line: lineNumber, indentChars: lead.chars, indentCols: lead.cols,
+        rest: text.slice(lead.chars, lead.chars + REST_CHARS),
         mode: mode, at: performance.now(),
       });
       latest.set(lineNumber, id);
       stats.asked++;
+      var tabSize = (model && model.getOptions().tabSize) || 2;
       app('lineLayout', {
         id: id, doc: state.doc, epoch: synced.epoch, version: synced.version, line: lineNumber - 1,
-        offset: model.getOffsetAt({ lineNumber: lineNumber, column: 1 }), mode: mode,
+        offset: model.getOffsetAt({ lineNumber: lineNumber, column: 1 }), mode: mode, tabSize: tabSize,
       });
     }
 
@@ -115,10 +131,11 @@
       var model = ed.getModel();
       if (req.doc !== state.doc || !model || req.line > model.getLineCount()) { stats.stale++; return; }
       var text = model.getLineContent(req.line);
-      var indent = leading(text);
-      if (indent !== req.indent || text.slice(indent, indent + req.rest.length) !== req.rest) { stats.stale++; return; }
-      if (p.move && p.column !== indent && state.alignOnType !== false) {
-        setIndent(req.line, indent, p.column);
+      var lead = leading(text, model);
+      if (lead.chars !== req.indentChars || lead.cols !== req.indentCols ||
+        text.slice(lead.chars, lead.chars + req.rest.length) !== req.rest) { stats.stale++; return; }
+      if (p.move && p.column !== lead.cols && state.alignOnType !== false) {
+        setIndent(req.line, lead.chars, p.column);
         stats.moved++;
       } else {
         stats.kept++;
@@ -135,7 +152,7 @@
       if (stops.doc !== state.doc || stops.version !== model.getVersionId()) return null;
       if (sels.length !== 1 || !sels[0].isEmpty() || sels[0].positionLineNumber !== stops.line) return null;
       var text = model.getLineContent(stops.line);
-      return sels[0].positionColumn === leading(text) + 1 ? stops : null;
+      return sels[0].positionColumn === leading(text, model).chars + 1 ? stops : null;
     }
 
     function updateKey() { canStops.set(!!currentStops()); }
@@ -146,16 +163,16 @@
       var st = currentStops();
       if (!st) return false;
       var model = ed.getModel(), line = st.line;
-      var indent = leading(model.getLineContent(line));
+      var lead = leading(model.getLineContent(line), model);
       var list = st.stops, target = -1, i;
       if (dir < 0) {
-        for (i = list.length - 1; i >= 0; i--) if (list[i] < indent) { target = list[i]; break; }
+        for (i = list.length - 1; i >= 0; i--) if (list[i] < lead.cols) { target = list[i]; break; }
       } else {
-        for (i = 0; i < list.length; i++) if (list[i] > indent) { target = list[i]; break; }
-        if (target < 0 && list.length && list[0] !== indent) target = list[0];
+        for (i = 0; i < list.length; i++) if (list[i] > lead.cols) { target = list[i]; break; }
+        if (target < 0 && list.length && list[0] !== lead.cols) target = list[0];
       }
       if (target < 0) return false;
-      setIndent(line, indent, target);
+      setIndent(line, lead.chars, target);
       stops.version = model.getVersionId(); // the stops do not depend on the line's own indentation
       stats.stopMoves++;
       updateKey();
@@ -205,8 +222,8 @@
           lines.forEach(function (l) { if (l <= count) ask(l, 'enter'); });
           return;
         }
-        var pos = ed.getPosition(), text = ed.getModel().getLineContent(pos.lineNumber);
-        if (wordTrigger(text.slice(leading(text), pos.column - 1))) ask(pos.lineNumber, 'word');
+        var pos = ed.getPosition(), model = ed.getModel(), text = model.getLineContent(pos.lineNumber);
+        if (wordTrigger(text.slice(leading(text, model).chars, pos.column - 1))) ask(pos.lineNumber, 'word');
       });
     });
 
@@ -220,8 +237,8 @@
         if (!enabled() || currentStops() || applying) return;
         var sels = ed.getSelections();
         if (sels.length !== 1 || !sels[0].isEmpty()) return;
-        var pos = sels[0].getPosition(), text = ed.getModel().getLineContent(pos.lineNumber);
-        if (pos.lineNumber > 1 && pos.column === leading(text) + 1 && !latest.has(pos.lineNumber)) ask(pos.lineNumber, 'stops');
+        var pos = sels[0].getPosition(), model = ed.getModel(), text = model.getLineContent(pos.lineNumber);
+        if (pos.lineNumber > 1 && pos.column === leading(text, model).chars + 1 && !latest.has(pos.lineNumber)) ask(pos.lineNumber, 'stops');
       }, PREFETCH_MS);
     });
     ed.onDidChangeModel(function () { stops = null; pending.clear(); latest.clear(); updateKey(); });

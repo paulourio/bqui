@@ -1,11 +1,15 @@
 package editor
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"unicode/utf16"
 	"unicode/utf8"
+	"unsafe"
+
+	"github.com/paulourio/bqlang/bqconfig"
 )
 
 // MaxReportEdits bounds the edits one delta change report may carry. The
@@ -58,6 +62,12 @@ type TextMirror struct {
 	// work counts the bytes one delta report has scanned and moved, up to
 	// budget; workFloor replaces deltaWorkFloor when set (tests).
 	work, budget, workFloor int
+
+	// snap caches string(buf) at version when already materialized, and
+	// hasDir/dirKnown cache whether buf contains a "bqlang:" marker so
+	// LayoutWindow neither rescans nor copies multi-MiB buffers per key.
+	snap             string
+	hasDir, dirKnown bool
 }
 
 // ChangeReport is a change report as the mirror resolved it.
@@ -185,6 +195,7 @@ func (m *TextMirror) Receive(params json.RawMessage) (ChangeReport, error) {
 	}
 
 	text := string(m.buf)
+	m.snap = text
 	r.Text = &text
 
 	return r, nil
@@ -192,7 +203,11 @@ func (m *TextMirror) Receive(params json.RawMessage) (ChangeReport, error) {
 
 // Forget drops the mirror's text, so the next delta resyncs (smoke checks
 // drive the resync path with it).
-func (m *TextMirror) Forget() { m.ok = false }
+func (m *TextMirror) Forget() {
+	m.ok = false
+	m.snap = ""
+	m.dirKnown = false
+}
 
 func (m *TextMirror) full(doc string, epoch, version int64, text string) {
 	m.doc, m.epoch, m.version = doc, epoch, version
@@ -204,6 +219,8 @@ func (m *TextMirror) full(doc string, epoch, version int64, text string) {
 	m.buf = append(m.buf[:0], text...)
 	m.len16, m.ascii = utf16Len(text)
 	m.at16, m.atByte = 0, 0
+	m.snap = text
+	m.dirKnown = false
 	m.ok = true
 }
 
@@ -220,6 +237,7 @@ func (m *TextMirror) delta(doc string, s *syncParams) error {
 		return fmt.Errorf("%w: %d, the limit is %d", errTooMany, len(s.Edits), MaxReportEdits)
 	}
 
+	m.snap = ""
 	m.work, m.budget = 0, max(4*len(m.buf), m.workFloor)
 	if m.workFloor == 0 {
 		m.budget = max(m.budget, deltaWorkFloor)
@@ -263,8 +281,20 @@ func (m *TextMirror) apply(e textEdit) error {
 		return err
 	}
 
+	if m.dirKnown && m.hasDir && bytes.IndexByte(m.buf[start:min(len(m.buf), end+6)], ':') >= 0 {
+		m.dirKnown = false
+	}
+
 	n16, ascii := utf16Len(e.text)
 	m.buf = replaceBytes(m.buf, start, end, e.text)
+	if m.dirKnown && !m.hasDir {
+		lo := max(0, start-6)
+		hi := min(len(m.buf), start+len(e.text)+6)
+		if containsDirectiveBytes(m.buf[lo:hi]) {
+			m.hasDir = true
+		}
+	}
+
 	m.len16 += n16 - e.length
 	m.ascii = m.ascii && ascii
 	// The text before the edit is unchanged, so its start stays a valid
@@ -414,4 +444,12 @@ func runeLen16(r rune) int {
 	}
 
 	return 1
+}
+
+func containsDirectiveBytes(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+
+	return bqconfig.ContainsDirectiveMarker(unsafe.String(unsafe.SliceData(b), len(b)))
 }

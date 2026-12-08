@@ -51,6 +51,8 @@ func (p *EditorPane) onLineLayout(params json.RawMessage) {
 		return
 	}
 
+	w.TabSize = q.TabSize
+
 	select {
 	case p.layoutSlots <- struct{}{}:
 	default:
@@ -67,6 +69,8 @@ func (p *EditorPane) onLineLayout(params json.RawMessage) {
 			opts = p.opts.LayoutOptions()
 		}
 
+		// editor.Layout overlays any in-file `-- bqlang: format.*` directives
+		// from w.Source on top of opts on this worker goroutine.
 		r := editor.Layout(w, q.Mode, opts)
 		r.ID, r.Doc, r.Version, r.Line = q.ID, q.Doc, q.Version, q.Line
 
