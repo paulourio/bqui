@@ -616,10 +616,6 @@ func (p *EditorPane) ConfigureLSP(o *bqconfig.LSPOptions) {
 		settings["cost_warning_threshold_usd"] = o.CostWarningThresholdUSD
 	}
 
-	if o.CostCurrencySymbol != "" {
-		settings["cost_currency_symbol"] = o.CostCurrencySymbol
-	}
-
 	if o.GcloudPath != "" {
 		settings["gcloud_path"] = o.GcloudPath
 	}

@@ -269,13 +269,6 @@ func (a *App) lspOptions() *bqconfig.LSPOptions {
 	o.BigQueryAPIEnabled = a.opts.Live && o.DefaultProject != ""
 	o.DefaultDataset = a.settings.Prefs.DefaultDataset
 
-	if a.settings.Prefs.CostWarningUSD > 0 {
-		o.CostWarningThresholdUSD = a.settings.Prefs.CostWarningUSD
-	}
-
-	// [ui.usage] currency_symbol labels bqls' estimates too.
-	o.CostCurrencySymbol = a.usage.Pricing().Symbol
-
 	if o.GcloudPath == "" && a.opts.ChildPath != nil {
 		if p, ok := lookPathIn(a.opts.ChildPath(), "gcloud"); ok {
 			o.GcloudPath = p
@@ -458,6 +451,19 @@ func (a *App) ApplyUserSettings() {
 	a.applyLineage()
 	a.applyResultsSettings()
 	a.applyCatalogIndex()
+}
+
+// userSpillLimit is [ui.results] spill_limit of the user file, for a run
+// that no query's configuration governs; 0 is the default.
+func (a *App) userSpillLimit() int64 {
+	cfg, err := a.opts.Config.ConfigFor("", true)
+	if err != nil {
+		return 0 // each editor window reports it
+	}
+
+	limit, _, _ := app.SpillLimit(cfg.UI)
+
+	return limit
 }
 
 // applyResultsSettings gives results and inspector windows the user file's

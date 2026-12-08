@@ -15,7 +15,6 @@ import (
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/results"
-	"github.com/paulourio/bqui/internal/store"
 	"github.com/paulourio/bqui/internal/ui"
 )
 
@@ -131,26 +130,27 @@ type viewLimitResult struct {
 	Title, Err     string
 }
 
-// viewLimitFlow sets Settings' maximum bytes billed to 1 MB (the fake
-// bills 10 MiB), opens the view's prompt again (reselect is the
-// inspect flow's selection helper) and runs its preview, then clears the
-// limit.
-func viewLimitFlow(s *ui.Shell, reselect func() bool, done func() (app.RunState, int64)) viewLimitResult {
+// viewLimitFlow sets [cost] max_bytes_billed to 1 MB in the user file at
+// user (the fake bills 10 MiB), opens the view's prompt again (reselect is
+// the inspect flow's selection helper) and runs its preview, then removes
+// the file again.
+func viewLimitFlow(s *ui.Shell, user string, reselect func() bool, done func() (app.RunState, int64)) viewLimitResult {
 	const limit = 1_000_000
 
 	r := viewLimitResult{Want: app.EstimateText(app.PreviewPlan{Bytes: app.FakeDryRunBytes}, limit, nil)}
 
-	onMain(func() {
-		if err := s.ApplyPreferences(store.PreferenceText{MaxBytesBilled: "1 MB"}); err != nil {
-			r.Err = err.Error()
-		}
-	})
+	if err := os.WriteFile(user, []byte("[cost]\nmax_bytes_billed = \"1 MB\"\n"), filePerm); err != nil {
+		r.Err = err.Error()
 
-	defer onMain(func() { _ = s.ApplyPreferences(store.PreferenceText{}) })
-
-	if r.Err != "" {
 		return r
 	}
+
+	onMain(s.ApplyUserSettings)
+
+	defer func() {
+		_ = os.Remove(user)
+		onMain(s.ApplyUserSettings)
+	}()
 
 	if !reselect() {
 		r.Err = "the view did not come back"

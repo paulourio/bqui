@@ -36,6 +36,7 @@ func newPreviewShellQueries(t *testing.T, fake *app.FakeBackend, queries app.Que
 		s, err = NewShell(Options{
 			Deterministic: true, Backend: fake, Queries: queries, Jobs: fake,
 			SpillDir: t.TempDir(), Settings: &store.Settings{BillingProject: "bqui-test"},
+			Config: userFileLoader(t),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -413,9 +414,11 @@ func TestViewPreviewObeysTheByteLimit(t *testing.T) {
 	defer onMain(t, func() { objc.Msg(s.Window, "close") })
 
 	onMain(t, func() {
-		if err := s.ApplyPreferences(store.PreferenceText{MaxBytesBilled: "1 MB", DefaultDataset: "other.ds"}); err != nil {
+		if err := s.ApplyPreferences(store.PreferenceText{DefaultDataset: "other.ds"}); err != nil {
 			t.Fatal(err)
 		}
+
+		setUserByteLimit(t, s, "1 MB")
 	})
 
 	view := bq.TableRef{Project: app.FakeProject, Dataset: "analytics", Table: "v_active_users"}

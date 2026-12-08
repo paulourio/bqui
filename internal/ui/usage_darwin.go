@@ -657,10 +657,6 @@ func (a *App) refreshAllUsage() {
 			s.usageBar.refresh()
 		}
 
-		if s.Editor != nil && s.Editor.Configured().CostCurrencySymbol != pricing.Symbol {
-			s.Editor.ConfigureLSP(a.lspOptions())
-		}
-
 		if s.Results != nil {
 			s.Results.SetPricing(pricing)
 		}

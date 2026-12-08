@@ -71,7 +71,7 @@ func newSortShell(t *testing.T) (s *Shell, q, other store.Query) {
 
 		s, serr = NewShell(Options{
 			Deterministic: true, Backend: fake, Queries: fake, Jobs: fake, Workspace: w, Storage: fs.Opener(),
-			SpillDir: t.TempDir(), Settings: &store.Settings{BillingProject: app.FakeProject},
+			SpillDir: t.TempDir(), Settings: &store.Settings{BillingProject: app.FakeProject}, Config: userFileLoader(t),
 		})
 		if serr != nil {
 			t.Fatal(serr)
@@ -154,9 +154,7 @@ func TestShellSortServer(t *testing.T) {
 		}
 
 		// 60,000 rows of 100 bytes each: over a 1 MB limit.
-		if err := s.ApplyPreferences(store.PreferenceText{MaxBytesBilled: "1 MB"}); err != nil {
-			t.Fatal(err)
-		}
+		setUserByteLimit(t, s, "1 MB")
 
 		p.requestSort(results.SortBy(id, false))
 	})

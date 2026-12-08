@@ -37,9 +37,9 @@ size, so its Explorer and Queries switch always shows both titles.
 |---|---|---|---|
 | `font_family` | the name of an installed font family, such as `"Menlo"` | Default (Fira Code) | Font family of the query editor: the name of an installed family. The Settings list offers the monospaced ones. A family that is not installed falls back to Fira Code, with a warning. |
 | `minimap` | `true` or `false` | `true` | Show a narrow overview of the query beside the editor. |
-| `word_wrap` | `"off"`, `"on"`, `"bounded"` | `"off"` | How long lines wrap in the query editor: off, at the window edge (on), or at the editor's width limit (bounded). |
+| `word_wrap` | `"off"`, `"on"`, `"bounded"` | `"off"` | How long lines wrap in the query editor: off, at the window edge (on), or at the editor's own width limit (bounded), which is not [format] Line Width. |
 | `rulers` | list of whole numbers from 1 to 1000, such as `[80, 120]` | `[]` | Columns at which the editor draws vertical guide lines. |
-| `tab_size` | whole number from 1 to 16 | `2` | Spaces the Tab key inserts and a tab character spans. |
+| `tab_size` | whole number from 1 to 16 | `2` | Spaces the Tab key inserts and a tab character spans. The SQL's own indentation is [format] Indentation, which this does not change. |
 | `line_numbers` | `"on"`, `"off"`, `"relative"` | `"on"` | Line numbers in the gutter: absolute (on), none (off), or counted from the cursor (relative). |
 | `render_whitespace` | `"none"`, `"boundary"`, `"selection"`, `"trailing"`, `"all"` | `"selection"` | Which spaces and tabs the editor draws as dots and arrows. |
 | `sticky_scroll` | `true` or `false` | `false` | Keep the enclosing statement's first lines at the top while scrolling through it. |
@@ -142,11 +142,11 @@ Storage Read API or `tabledata.list`. It loads up to 1,000 rows, or
 32 MiB of rows, at first, then more as you scroll, and never more than
 `rows`. A view stores no rows, so its preview runs
 `SELECT * … LIMIT rows`. The query is billed to the billing project. It
-obeys the lower of two byte limits: the maximum bytes billed in Settings
-and the `max_bytes_billed` that bqui reads with no query open, from this
-file or from a `.bqlang/config.toml` found from the folder bqui started
-in. It carries the job labels from that same configuration, and it is
-cancelled after 10 seconds. LIMIT does not reduce what a view's query
+obeys the lower of two byte limits: the `max_bytes_billed` of the query's
+configuration, and the one bqui reads with no query open, from this file or
+from a `.bqlang/config.toml` found from the folder bqui started in. It
+carries the job labels from that same configuration, and it is cancelled
+after 10 seconds. LIMIT does not reduce what a view's query
 reads, so the Preview tab first shows a dry-run estimate of the scan,
 which costs nothing.
 
@@ -286,13 +286,14 @@ back.
 <!-- generated: ui.usage -->
 | Key | Values | Default | Description |
 |---|---|---|---|
-| `currency_symbol` | string | `"$"` | Symbol written with slot-time costs and by the Currency and Short Currency column formats, such as $, R$, € or EUR. Only the symbol changes: Price per Slot-Hour is read in this currency, and nothing is converted. |
-| `price_per_slot_hour` | number from 0 to 1000 | `0.06` | Price of one slot-hour, in the currency of Currency Symbol, used to price finished queries and daily usage totals (BigQuery Enterprise pay-as-you-go is 0.06 USD; 0 hides slot-time costs). |
+| `price_per_slot_hour` | number from 0 to 1000 | `0.06` | Price of one slot-hour, in the currency of [cost] Currency Symbol, used to price finished queries and daily usage totals (BigQuery Enterprise pay-as-you-go is 0.06 USD; 0 hides slot-time costs). |
 <!-- end generated -->
 
 ```toml
+[cost]
+currency_symbol = "R$"       # the symbol of every cost bqui shows (see below)
+
 [ui.usage]
-currency_symbol = "R$"
 price_per_slot_hour = 0.33   # in reais: the symbol does not convert prices
 ```
 
@@ -304,9 +305,15 @@ the status bar's 30-day usage chart price slot time as
 `totalSlotMs / 3,600,000 × price_per_slot_hour`. Setting `price_per_slot_hour = 0`
 shows slot time without a cost.
 
-The `currency_symbol` key is written before every cost (`3.2 slot-s · R$0.42`
-on a finished job, `Today R$3.10`;
-a letter code such as `EUR` gets a space) and by the results grid's
+The symbol is `[cost] currency_symbol`, the one setting for it. An older
+`[ui.usage] currency_symbol` still applies, with a warning, until `[cost]`
+sets its own. The usage
+figures and finished jobs take it from the user file, where bqui writes it
+before every cost (`3.2 slot-s · R$0.42` on a finished job, `Today R$3.10`;
+a letter code such as `EUR` gets a space). The editor's estimates take it
+from the query's own configuration, as bqlang does for every `[cost]` key: a
+`.bqlang/config.toml` in the query's folder decides them on its own, so it
+must set `currency_symbol` too if it should show `R$`. The results grid's
 Format › Currency and Short Currency column formats, whose menu items name it
 (`Currency (R$)`, `Short Currency (R$)`).
 Those formats take the separators and the symbol's place from the Mac's region

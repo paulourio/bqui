@@ -1,7 +1,8 @@
 package store
 
 import (
-	"math"
+	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -32,18 +33,18 @@ func TestParseBytes(t *testing.T) {
 }
 
 func TestPreferencesRoundTrip(t *testing.T) {
-	text := PreferenceText{Location: " EU ", DefaultDataset: "p.d", MaxBytesBilled: "10 GB", CostWarningUSD: "$1.50", MaxSpillBytes: "20GB"}
+	text := PreferenceText{Location: " EU ", DefaultDataset: "p.d"}
 
-	p, err := text.Parse()
+	p, err := text.Parse(Preferences{})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if p.Location != "EU" || p.MaxBytesBilled != 10e9 || p.CostWarningUSD != 1.5 || p.MaxSpillBytes != 20e9 {
+	if p.Location != "EU" || p.DefaultDataset != "p.d" {
 		t.Fatalf("prefs = %+v", p)
 	}
 
-	back, err := p.Text().Parse()
+	back, err := p.Text().Parse(p)
 	if err != nil || back != p {
 		t.Errorf("round trip = %+v %v", back, err)
 	}
@@ -56,32 +57,50 @@ func TestPreferencesRoundTrip(t *testing.T) {
 		{DefaultDataset: "p:d.t"},
 		{DefaultDataset: ".d"},
 		{DefaultDataset: "p."},
-		{MaxBytesBilled: "lots"},
-		{CostWarningUSD: "-3"},
-		{CostWarningUSD: "NaN"},
-		{CostWarningUSD: "Inf"},
-		{CostWarningUSD: "+Inf"},
-		{CostWarningUSD: "-Inf"},
-		{CostWarningUSD: "$NaN"},
-		{MaxSpillBytes: "8388608 TiB"},
-		{MaxBytesBilled: "9223372036854775808 B"},
-		{MaxSpillBytes: "x"},
 	} {
-		if _, perr := bad.Parse(); perr == nil {
+		if _, perr := bad.Parse(Preferences{}); perr == nil {
 			t.Errorf("%+v parsed", bad)
 		}
 	}
 
-	pZero, err := (PreferenceText{CostWarningUSD: "-0"}).Parse()
-	if err != nil || pZero.CostWarningUSD != 0 || math.Signbit(pZero.CostWarningUSD) {
-		t.Errorf("-0 CostWarningUSD = (%+v, %v)", pZero, err)
-	}
-
 	for _, ds := range []string{"example.com:proj.d", "example.com:proj:d", "p:d"} {
-		parsed, derr := (PreferenceText{DefaultDataset: ds}).Parse()
+		parsed, derr := (PreferenceText{DefaultDataset: ds}).Parse(Preferences{})
 		if derr != nil || parsed.DefaultDataset != ds {
 			t.Errorf("PreferenceText{DefaultDataset:%q}.Parse() = (%+v, %v)", ds, parsed, derr)
 		}
+	}
+}
+
+// A settings file from before the limits moved keeps them until the
+// migration clears them, and saving the preferences in between keeps them.
+func TestLegacyLimitsWaitForTheMigration(t *testing.T) {
+	var s Settings
+	if err := json.Unmarshal([]byte(`{"preferences":{"location":"EU","maxBytesBilled":10000000000,"costWarningUSD":1.5,"maxSpillBytes":20000000000}}`), &s); err != nil {
+		t.Fatal(err)
+	}
+
+	want := LegacyLimits{MaxBytesBilled: 10e9, CostWarningUSD: 1.5, MaxSpillBytes: 20e9}
+	if s.Prefs.Legacy() != want {
+		t.Fatalf("legacy = %+v, want %+v", s.Prefs.Legacy(), want)
+	}
+
+	saved, err := (PreferenceText{Location: "US"}).Parse(s.Prefs)
+	if err != nil || saved.Location != "US" || saved.Legacy() != want {
+		t.Fatalf("saving the text dropped the legacy limits: %+v %v", saved, err)
+	}
+
+	moved := saved.Moved()
+	if moved.Legacy() != (LegacyLimits{}) || moved.Location != "US" {
+		t.Fatalf("moved = %+v", moved)
+	}
+
+	out, err := json.Marshal(moved)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(string(out), "Bytes") || strings.Contains(string(out), "costWarning") || strings.Contains(string(out), "maxSpill") {
+		t.Errorf("cleared limits are still written: %s", out)
 	}
 }
 
