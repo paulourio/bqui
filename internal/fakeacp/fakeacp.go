@@ -58,19 +58,22 @@ type Script struct {
 
 // Turn is the scripted answer to one session/prompt.
 type Turn struct {
-	DelayMS      int      `json:"delayMs,omitempty"` // before the first update
-	Thought      bool     `json:"thought,omitempty"` // one thought chunk first
-	Permission   bool     `json:"permission,omitempty"`
-	FSRead       bool     `json:"fsRead,omitempty"`
-	ToolCall     bool     `json:"toolCall,omitempty"`
-	Extension    int      `json:"extension,omitempty"` // _fake/* notifications
-	Unknown      int      `json:"unknown,omitempty"`   // unknown notifications
-	Flood        int      `json:"flood,omitempty"`     // known no-op updates
-	BigLine      int      `json:"bigLine,omitempty"`   // one update of about this many bytes
-	Chunks       []string `json:"chunks,omitempty"`
-	ChunkDelayMS int      `json:"chunkDelayMs,omitempty"`
-	TextBytes    int      `json:"textBytes,omitempty"` // extra text of 'x' in 64 KiB chunks
-	CRLF         bool     `json:"crlf,omitempty"`      // send chunks with CRLF and a NUL
+	DelayMS       int                `json:"delayMs,omitempty"` // before the first update
+	Thought       bool               `json:"thought,omitempty"` // one thought chunk first
+	Permission    bool               `json:"permission,omitempty"`
+	PermissionReq *PermissionScript  `json:"permissionReq,omitempty"`
+	ToolUpdates   []ToolUpdateScript `json:"toolUpdates,omitempty"`
+	MCPCalls      []MCPCallScript    `json:"mcpCalls,omitempty"`
+	FSRead        bool               `json:"fsRead,omitempty"`
+	ToolCall      bool               `json:"toolCall,omitempty"`
+	Extension     int                `json:"extension,omitempty"` // _fake/* notifications
+	Unknown       int                `json:"unknown,omitempty"`   // unknown notifications
+	Flood         int                `json:"flood,omitempty"`     // known no-op updates
+	BigLine       int                `json:"bigLine,omitempty"`   // one update of about this many bytes
+	Chunks        []string           `json:"chunks,omitempty"`
+	ChunkDelayMS  int                `json:"chunkDelayMs,omitempty"`
+	TextBytes     int                `json:"textBytes,omitempty"` // extra text of 'x' in 64 KiB chunks
+	CRLF          bool               `json:"crlf,omitempty"`      // send chunks with CRLF and a NUL
 	// Error answers the prompt with this JSON-RPC error after the chunks.
 	Error *RPCError `json:"error,omitempty"`
 	// Exit, when nonzero, exits with this status after the chunks without
@@ -107,6 +110,7 @@ type agent struct {
 
 	mu          sync.Mutex
 	cancels     map[string]map[string]chan struct{} // sessionId → requestId → cancel chan
+	mcpServers  map[string][]MCPServer              // sessionId → mcpServers from session/new
 	replies     map[string]chan json.RawMessage
 	nextID      int
 	nextSession int
@@ -137,10 +141,11 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	a := &agent{
-		out:      stdout,
-		cancels:  map[string]map[string]chan struct{}{},
-		replies:  map[string]chan json.RawMessage{},
-		exitCode: make(chan int, 1),
+		out:        stdout,
+		cancels:    map[string]map[string]chan struct{}{},
+		mcpServers: map[string][]MCPServer{},
+		replies:    map[string]chan json.RawMessage{},
+		exitCode:   make(chan int, 1),
 	}
 
 	if *scriptPath != "" {
@@ -487,9 +492,18 @@ func (a *agent) newSession(m *msg) {
 		return
 	}
 
+	var np struct {
+		MCPServers []MCPServer `json:"mcpServers"`
+	}
+	_ = json.Unmarshal(m.Params, &np)
+
 	a.mu.Lock()
 	a.nextSession++
 	sid := fmt.Sprintf("fake-session-%d", a.nextSession)
+	if len(np.MCPServers) > 0 {
+		a.mcpServers[sid] = np.MCPServers
+	}
+
 	if s.CatalogDelayMS > 0 {
 		a.cold = true
 	}
@@ -621,9 +635,11 @@ func (a *agent) prompt(m *msg, sid, reqID string, t Turn, cancel chan struct{}) 
 		return
 	}
 
-	a.preamble(sid, t)
+	a.preamble(sid, t, cancel)
 
-	if !a.stream(sid, t, cancel) {
+	mcpText := a.runMCPCalls(sid, t.MCPCalls, cancel)
+
+	if !a.stream(sid, t, mcpText, cancel) {
 		a.reply(m.ID, map[string]any{"stopReason": "cancelled"})
 
 		return
@@ -651,7 +667,7 @@ func (a *agent) prompt(m *msg, sid, reqID string, t Turn, cancel chan struct{}) 
 }
 
 // preamble sends the turn's non-text messages.
-func (a *agent) preamble(sid string, t Turn) {
+func (a *agent) preamble(sid string, t Turn, cancel chan struct{}) {
 	for range t.Extension {
 		a.notify("_fake/status", map[string]any{"sessionId": sid})
 	}
@@ -679,17 +695,18 @@ func (a *agent) preamble(sid string, t Turn) {
 		a.update(sid, map[string]any{"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "run_command"})
 	}
 
+	for _, tu := range t.ToolUpdates {
+		if tu.AfterChunk == 0 {
+			a.emitToolUpdate(sid, tu, cancel)
+		}
+	}
+
 	if t.Permission {
-		r := a.request("session/request_permission", map[string]any{
-			"sessionId": sid,
-			"toolCall":  map[string]any{"toolCallId": "t1", "title": "run_command"},
-			"options": []map[string]any{
-				{"optionId": "yes", "name": "Allow", "kind": "allow_once"},
-				{"optionId": "never", "name": "Reject always", "kind": "reject_always"},
-				{"optionId": "no", "name": "Reject", "kind": "reject_once"},
-			},
-		})
-		a.record(map[string]json.RawMessage{"permissionOutcome": r})
+		a.askPermission(sid, PermissionScript{Title: "run_command"})
+	}
+
+	if t.PermissionReq != nil {
+		a.askPermission(sid, *t.PermissionReq)
 	}
 
 	if t.FSRead {
@@ -698,8 +715,50 @@ func (a *agent) preamble(sid string, t Turn) {
 	}
 }
 
-func (a *agent) stream(sid string, t Turn, cancel chan struct{}) bool {
-	chunks := t.Chunks
+func (a *agent) emitToolUpdate(sid string, tu ToolUpdateScript, cancel chan struct{}) {
+	if tu.DelayMS > 0 && !sleep(msDuration(tu.DelayMS), cancel) {
+		return
+	}
+
+	kind := tu.Kind
+	if kind == "" {
+		kind = "tool_call"
+	}
+
+	upd := map[string]any{
+		"sessionUpdate": kind,
+		"toolCallId":    cmp.Or(tu.ToolCallID, "t1"),
+		"title":         tu.Title,
+	}
+	if tu.Name != "" {
+		upd["name"] = tu.Name
+	}
+
+	if tu.Status != "" {
+		upd["status"] = tu.Status
+	}
+
+	if len(tu.RawInput) > 0 {
+		upd["rawInput"] = tu.RawInput
+	}
+
+	if tu.ServerName != "" {
+		upd["_meta"] = map[string]any{"kiro": map[string]any{"serverName": tu.ServerName, "toolName": tu.Name}}
+	}
+
+	a.update(sid, upd)
+}
+
+func (a *agent) stream(sid string, t Turn, mcpText string, cancel chan struct{}) bool {
+	chunks := make([]string, 0, len(t.Chunks)+1)
+	for _, c := range t.Chunks {
+		if mcpText != "" {
+			c = strings.ReplaceAll(c, "{{mcp_result}}", mcpText)
+		}
+
+		chunks = append(chunks, c)
+	}
+
 	for n := t.TextBytes; n > 0; n -= 64 << 10 {
 		chunks = append(chunks, strings.Repeat("x", min(n, 64<<10)))
 	}
@@ -714,10 +773,18 @@ func (a *agent) stream(sid string, t Turn, cancel chan struct{}) bool {
 		}
 
 		a.update(sid, map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": c}})
+
+		for _, tu := range t.ToolUpdates {
+			if tu.AfterChunk == i+1 {
+				a.emitToolUpdate(sid, tu, cancel)
+			}
+		}
 	}
 
 	return true
 }
+
+func msDuration(ms int) time.Duration { return time.Duration(ms) * time.Millisecond }
 
 // sleep waits d unless cancel closes first; it reports whether the full
 // wait elapsed.

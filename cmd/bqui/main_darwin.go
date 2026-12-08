@@ -25,6 +25,7 @@ import (
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/bqstorage"
+	"github.com/paulourio/bqui/internal/compose"
 	"github.com/paulourio/bqui/internal/fakeacp"
 	"github.com/paulourio/bqui/internal/logs"
 	"github.com/paulourio/bqui/internal/netbound"
@@ -79,10 +80,16 @@ func smokeExcelDir(smokeDir string) string {
 	return filepath.Join(smokeDir, "excel")
 }
 
-// init turns the process into the fake agent before anything else runs.
+// init turns the process into the fake ACP agent or the Compose stdio MCP
+// helper before anything else runs.
 func init() {
-	if len(os.Args) > 1 && os.Args[1] == fakeACPFlag {
-		os.Exit(fakeacp.Run(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case fakeACPFlag:
+			os.Exit(fakeacp.Run(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+		case compose.MCPFlag:
+			os.Exit(compose.RunMCP(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+		}
 	}
 }
 

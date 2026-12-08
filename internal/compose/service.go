@@ -33,14 +33,18 @@ const closeTimeout = 5 * time.Second
 // safe for concurrent use; every method that talks to a CLI may block and
 // never runs on the main thread.
 type Service struct {
-	dir    string
-	log    *slog.Logger
-	finder *Finder
+	dir     string
+	log     *slog.Logger
+	finder  *Finder
+	mcpExec string
+	mcpArgs []string
+	mcpEnv  []acp.EnvVar
 
 	mu       sync.Mutex
 	settings Settings
 	rules    string
 	running  map[string]*running // by profile key
+	tools    *toolServer         // authenticated Unix socket for MCP helper; nil when off
 	// models are the models each profile's last session offered, and
 	// lastKey the profile of the last box, for the status bar's menu.
 	failures map[string]string // why each profile's CLI did not start
@@ -63,6 +67,12 @@ type ServiceOptions struct {
 	Logger *slog.Logger
 	// Finder looks up binaries; nil uses a default one.
 	Finder *Finder
+	// MCPExecutable overrides the binary passed to agents for --compose-mcp;
+	// empty uses os.Executable(). MCPArgs and MCPEnv are prepended to the
+	// helper's args/env (used by tests to dispatch RunMCP from a test binary).
+	MCPExecutable string
+	MCPArgs       []string
+	MCPEnv        []acp.EnvVar
 }
 
 // NewService returns a Service with the default settings.
@@ -77,6 +87,7 @@ func NewService(o ServiceOptions) *Service {
 
 	return &Service{
 		dir: o.Dir, log: o.Logger, finder: o.Finder,
+		mcpExec: o.MCPExecutable, mcpArgs: slices.Clone(o.MCPArgs), mcpEnv: slices.Clone(o.MCPEnv),
 		settings: DefaultSettings(), running: map[string]*running{},
 	}
 }
@@ -99,10 +110,19 @@ func (s *Service) Configure(set Settings, rules string) {
 	restart := rules != s.rules || !reflect.DeepEqual(withoutModels(set), withoutModels(s.settings))
 	s.settings, s.rules = set, rules
 
-	var old map[string]*running
+	var (
+		old      map[string]*running
+		oldTools *toolServer
+	)
+
 	if restart {
 		old = s.running
 		s.running = map[string]*running{}
+
+		if !set.Tools || off {
+			oldTools = s.tools
+			s.tools = nil
+		}
 	}
 	s.mu.Unlock()
 
@@ -112,6 +132,10 @@ func (s *Service) Configure(set Settings, rules string) {
 
 	for _, r := range old {
 		r.sup.Stop()
+	}
+
+	if oldTools != nil {
+		oldTools.Close()
 	}
 
 	if off {
@@ -222,8 +246,78 @@ func (s *Service) Reset() {
 	}
 }
 
-// Stop stops every CLI, at quit.
-func (s *Service) Stop() { s.Reset() }
+// Stop stops every CLI and closes the MCP tool socket, at quit.
+func (s *Service) Stop() {
+	s.Reset()
+
+	s.mu.Lock()
+	ts := s.tools
+	s.tools = nil
+	s.mu.Unlock()
+
+	if ts != nil {
+		ts.Close()
+	}
+}
+
+// BindTurn connects the active Compose turn's host, URI and context to the
+// MCP tool server with a fresh per-turn call counter. The returned function
+// clears the binding when the turn finishes.
+func (s *Service) BindTurn(ctx context.Context, uri string, host Host) func() {
+	s.mu.Lock()
+	ts := s.tools
+	s.mu.Unlock()
+
+	if ts == nil || host == nil {
+		return func() {}
+	}
+
+	t := &toolTurn{ctx: ctx, uri: uri, host: host}
+	ts.setTurn(t)
+
+	return func() { ts.clearTurn(t) }
+}
+
+func (s *Service) mcpExecutable() string {
+	if s.mcpExec != "" {
+		return s.mcpExec
+	}
+
+	p, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+
+	return p
+}
+
+// ensureToolsLocked returns the MCPServer descriptor when tools are enabled,
+// starting the Unix socket listener lazily. Caller holds s.mu.
+func (s *Service) ensureToolsLocked() *acp.MCPServer {
+	if !s.settings.Tools {
+		return nil
+	}
+
+	execPath := s.mcpExecutable()
+	if execPath == "" {
+		return nil
+	}
+
+	if s.tools == nil {
+		ts, err := newToolServer(s.dir, s.log)
+		if err != nil {
+			s.log.Warn("compose: tool socket failed; running without agent tools", "error", err)
+
+			return nil
+		}
+
+		s.tools = ts
+	}
+
+	srv := s.tools.mcpServer(execPath, s.mcpArgs, s.mcpEnv)
+
+	return &srv
+}
 
 // Resolve picks the profile to use: key names one ("kiro", "agy", a
 // configured agent) for "Use agy", or "" follows the agent setting. It
@@ -423,7 +517,9 @@ func (s *Service) prepared(p Profile, path string) (*running, error) {
 		return r, nil
 	}
 
-	l, err := Prepare(p, path, s.dir, Brief(s.rules))
+	mcpSrv := s.ensureToolsLocked()
+
+	l, err := PrepareWithMCP(p, path, s.dir, BriefWithTools(s.rules, mcpSrv != nil), mcpSrv)
 	if err != nil {
 		s.mu.Unlock()
 
@@ -576,7 +672,8 @@ func (b *Box) SelectModel(ctx context.Context, p Pick) error {
 	return nil
 }
 
-// Progress reports a streaming answer, from the agent's reader goroutine.
+// Progress reports a streaming answer or active tool call, from the turn
+// goroutine.
 type Progress struct {
 	// Scope is set once the opening tag has arrived.
 	Scope Scope
@@ -585,6 +682,9 @@ type Progress struct {
 	// Tail is the last part of the body, at most PreviewBytes, for the grey
 	// preview inside the box.
 	Tail string
+	// ToolStatus describes an in-flight tool call, such as
+	// "Looking up shop.sales.orders…", or "" when idle.
+	ToolStatus string
 }
 
 // PreviewBytes bounds Progress.Tail.
@@ -636,6 +736,16 @@ func (b *Box) RetryParse(ctx context.Context, parseErr string, progress func(Pro
 	return b.turn(ctx, p, p.RetryParse(parseErr), progress)
 }
 
+// FixDryRun sends a user-triggered follow-up turn asking the agent to fix a
+// BigQuery dry-run rejection on the previous answer.
+func (b *Box) FixDryRun(ctx context.Context, dryRunErr string, progress func(Progress)) (Answer, error) {
+	b.mu.Lock()
+	p := b.prompt
+	b.mu.Unlock()
+
+	return b.turn(ctx, p, p.FixDryRun(dryRunErr), progress)
+}
+
 func (b *Box) turn(ctx context.Context, p Prompt, text string, progress func(Progress)) (Answer, error) {
 	b.modelMu.Lock()   // a model switch under way ends first
 	b.modelMu.Unlock() //nolint:staticcheck // waits only; nothing to guard
@@ -652,7 +762,7 @@ func (b *Box) turn(ctx context.Context, p Prompt, text string, progress func(Pro
 	b.prompt = p
 
 	if b.launch.BriefInPrompt && !b.briefSent {
-		text = Brief(b.svc.rules) + "\n" + text
+		text = BriefWithTools(b.svc.rules, len(b.launch.Session.MCPServers) > 0) + "\n" + text
 		b.briefSent = true
 	}
 
@@ -660,15 +770,26 @@ func (b *Box) turn(ctx context.Context, p Prompt, text string, progress func(Pro
 
 	set := b.svc.Settings()
 
-	var st Stream
+	var (
+		st         Stream
+		toolStatus string
+	)
 
 	opts := acp.PromptOptions{
 		FirstText: set.FirstText, Silence: set.Silence, Total: set.Total,
 		OnText: func(chunk string) {
 			st.Write(chunk)
+			toolStatus = ""
 
 			if progress != nil {
 				progress(Progress{Scope: st.Scope(), BodyBytes: st.BodyBytes(), Tail: st.tail(PreviewBytes)})
+			}
+		},
+		OnTool: func(ev acp.ToolEvent) {
+			toolStatus = toolSubject(ev)
+
+			if progress != nil {
+				progress(Progress{Scope: st.Scope(), BodyBytes: st.BodyBytes(), Tail: st.tail(PreviewBytes), ToolStatus: toolStatus})
 			}
 		},
 	}

@@ -47,7 +47,8 @@ type composeMore struct {
 	Table composeTable
 
 	// The Compose window.
-	Ask composeAsk
+	Ask   composeAsk
+	Tools composeTools
 }
 
 // waitStatus waits for a status bar message starting with prefix.
@@ -291,6 +292,7 @@ func composeMoreChecks(rep *Report, r composeResult) {
 	m := r.More
 	composeTableChecks(rep, m)
 	composeAskChecks(rep, m)
+	composeToolsChecks(rep, m)
 
 	multiPrompt := len(r.Prompts) > 2 && strings.Contains(r.Prompts[2], "<instruction>\n"+composeMultiline+"\n</instruction>")
 

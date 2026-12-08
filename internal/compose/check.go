@@ -21,6 +21,9 @@ type Checked struct {
 	// their size and Statements the statements the prompt knew, for the
 	// log.
 	Regions, Bytes, Statements int
+	// Pairs holds each checked statement region's before and after SQL for
+	// the optional BigQuery dry-run check.
+	Pairs []StatementPair
 }
 
 // Check parses the statements the edit touches, before and after, and
@@ -61,6 +64,7 @@ func Check(p Prompt, e Edit, scope Scope, opts *formatter.PrintOptions, format b
 	}
 
 	texts := make([]string, len(pairs))
+	out.Pairs = make([]StatementPair, 0, len(pairs))
 
 	for i, pr := range pairs {
 		before, after := p.doc[pr.before.Start:pr.before.End], doc[pr.after.Start:pr.after.End]
@@ -78,6 +82,8 @@ func Check(p Prompt, e Edit, scope Scope, opts *formatter.PrintOptions, format b
 		if ok {
 			texts[i] = text
 		}
+
+		out.Pairs = append(out.Pairs, StatementPair{Before: before, After: texts[i]})
 	}
 
 	if format && p.replacesAll(e) && len(doc) <= wholeFormatBytes {

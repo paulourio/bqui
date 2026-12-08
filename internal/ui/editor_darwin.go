@@ -234,7 +234,8 @@ type EditorPane struct {
 	objectLookups int
 	objectOpens   int
 	appliedTheme  string
-	configured    bqconfig.LSPOptions // the options ConfigureLSP sent last (main thread)
+	configured    bqconfig.LSPOptions // the options ConfigureLSP sent last (guarded by mu)
+	composeDryRun bool                // test/smoke override to run Compose dry-run checks in fake mode
 	consoleErrors []string
 	bootError     string
 	layoutStats   LayoutStats
@@ -594,7 +595,9 @@ func (p *EditorPane) ReplaceText(doc, text string) {
 // ConfigureLSP sends bqls the options bqui controls. bqls replaces its
 // client settings on every notification, so all of them are sent each time.
 func (p *EditorPane) ConfigureLSP(o *bqconfig.LSPOptions) {
+	p.mu.Lock()
 	p.configured = *o
+	p.mu.Unlock()
 
 	settings := map[string]any{
 		"default_project": o.DefaultProject, "bigquery_api_enabled": o.BigQueryAPIEnabled,
@@ -616,9 +619,29 @@ func (p *EditorPane) ConfigureLSP(o *bqconfig.LSPOptions) {
 	_ = p.Bridge.Notify("workspace/didChangeConfiguration", map[string]any{"settings": map[string]any{"bqpls": settings}})
 }
 
-// Configured returns the options ConfigureLSP sent bqls last (smoke
-// checks). Main thread.
-func (p *EditorPane) Configured() bqconfig.LSPOptions { return p.configured }
+// Configured returns the options ConfigureLSP sent bqls last. Safe from any
+// goroutine.
+func (p *EditorPane) Configured() bqconfig.LSPOptions {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.configured
+}
+
+// SetComposeDryRunForTest forces Compose's BigQuery dry-run check on or off
+// during fake-backend tests and smoke checks.
+func (p *EditorPane) SetComposeDryRunForTest(on bool) {
+	p.mu.Lock()
+	p.composeDryRun = on
+	p.mu.Unlock()
+}
+
+func (p *EditorPane) composeDryRunForTest() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.composeDryRun
+}
 
 // RequestRun asks the page for the current text/selection and triggers OnRun.
 func (p *EditorPane) RequestRun(atCursor bool) {

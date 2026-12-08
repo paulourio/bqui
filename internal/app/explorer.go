@@ -159,6 +159,12 @@ type Explorer struct {
 	seed   CatalogSeed // nil: listings are not shared with the catalog index
 	search explorerSearch
 
+	// loadedMu guards loadedByDS so background callers (Compose search_tables)
+	// can inspect already-loaded Explorer datasets without hopping to the UI
+	// thread.
+	loadedMu   sync.RWMutex
+	loadedByDS map[string][]ObjectInfo
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -186,6 +192,29 @@ func (e *Explorer) Close() {
 // catalog index (nil: stops). UI thread.
 func (e *Explorer) SetCatalogSeed(seed CatalogSeed) { e.seed = seed }
 
+// LoadedTables returns a snapshot of table-like objects from every dataset
+// already loaded in the Explorer. Safe to call from any goroutine.
+func (e *Explorer) LoadedTables() []ObjectInfo {
+	e.loadedMu.RLock()
+	defer e.loadedMu.RUnlock()
+
+	total := 0
+	for _, list := range e.loadedByDS {
+		total += len(list)
+	}
+
+	if total == 0 {
+		return nil
+	}
+
+	out := make([]ObjectInfo, 0, total)
+	for _, list := range e.loadedByDS {
+		out = append(out, list...)
+	}
+
+	return out
+}
+
 // Tree returns the underlying tree.
 func (e *Explorer) Tree() *Tree { return e.tree }
 
@@ -195,6 +224,10 @@ func (e *Explorer) SetProjects(projects []string) {
 	e.tree.Clear(RootID)
 	e.info = make(map[uint64]ObjectInfo)
 	e.state = make(map[uint64]loadState)
+
+	e.loadedMu.Lock()
+	clear(e.loadedByDS)
+	e.loadedMu.Unlock()
 
 	for _, p := range projects {
 		id := e.tree.Add(RootID, KindProject, p, "")
@@ -548,10 +581,16 @@ func (e *Explorer) loadDataset(ctx context.Context, id uint64, o ObjectInfo, see
 	return func() {
 		e.tree.Clear(id)
 
+		loadedTables := make([]ObjectInfo, 0, len(entries))
+
 		for _, en := range entries {
 			k := e.tree.Add(id, en.info.Kind, en.title, en.detail)
 			en.info.ID = k
 			e.info[k] = en.info
+
+			if en.info.HasTableSchema() {
+				loadedTables = append(loadedTables, en.info)
+			}
 
 			if en.info.Kind == KindShardGroup {
 				for _, shard := range en.info.Shards {
@@ -562,6 +601,13 @@ func (e *Explorer) loadDataset(ctx context.Context, id uint64, o ObjectInfo, see
 				e.state[k] = loaded
 			}
 		}
+
+		e.loadedMu.Lock()
+		if e.loadedByDS == nil {
+			e.loadedByDS = make(map[string][]ObjectInfo)
+		}
+		e.loadedByDS[o.Project+"."+o.Dataset] = loadedTables
+		e.loadedMu.Unlock()
 
 		if len(entries) == 0 {
 			e.tree.Add(id, KindPlaceholder, "No tables", "")

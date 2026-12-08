@@ -507,8 +507,18 @@ func (a *Agent) dispatch(m *message) {
 	}
 }
 
+// permissionAllowed checks the open session's AllowPermission policy.
+func (a *Agent) permissionAllowed(sessionID string, req PermissionRequest) bool {
+	a.mu.Lock()
+	s := a.open[sessionID]
+	a.mu.Unlock()
+
+	return s != nil && s.allowPerm != nil && s.allowPerm(req)
+}
+
 // handleRequest answers the agent's own requests. bqui advertises no fs or
-// terminal capability and refuses every permission.
+// terminal capability and refuses every permission unless the session's
+// AllowPermission policy explicitly permits it.
 func (a *Agent) handleRequest(m *message) {
 	var sid struct {
 		SessionID string `json:"sessionId"`
@@ -519,6 +529,18 @@ func (a *Agent) handleRequest(m *message) {
 	case m.Method == "session/request_permission":
 		var p permissionParams
 		_ = json.Unmarshal(m.Params, &p)
+
+		req := p.request()
+		if a.permissionAllowed(p.SessionID, req) {
+			if out, ok := approval(p); ok {
+				a.noteActivity(p.SessionID)
+				a.log.Info("acp tool request allowed", "agent", a.name, "session", p.SessionID,
+					"tool", req.ToolName, "server", req.ServerName)
+				a.respond(m.ID, out, nil)
+
+				return
+			}
+		}
 
 		a.noteTool(p.SessionID)
 		a.respond(m.ID, refusal(p), nil)
@@ -549,7 +571,11 @@ func (a *Agent) handleNotification(m *message) {
 		case kind == "agent_thought_chunk":
 			a.noteActivity(n.SessionID)
 		case kind == "tool_call":
-			a.noteTool(n.SessionID)
+			ev := n.toolEvent()
+			refused := !a.permissionAllowed(n.SessionID, ev.permissionRequest(n.SessionID))
+			a.noteToolEvent(n.SessionID, ev, refused)
+		case kind == "tool_call_update":
+			a.noteToolEvent(n.SessionID, n.toolEvent(), false)
 		case kind == "config_option_update":
 			a.noteMessage(n.SessionID)
 			a.noteConfigUpdate(n.SessionID, n.Update.ConfigOptions)

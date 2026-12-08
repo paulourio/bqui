@@ -43,8 +43,9 @@ func TestPageContract(t *testing.T) {
 
 	full := Message{
 		Op: "x", ID: 1, Phase: "x", Agent: "x", Name: "x", Model: "x", Notice: "x", Warning: "x",
-		Error: &BoxError{Text: "x"}, Label: "x", Bytes: 1, Tail: "x", ElapsedS: 1, Text: "x", Summary: "x",
+		Error: &BoxError{Text: "x"}, Label: "x", ToolStatus: "x", Bytes: 1, Tail: "x", ElapsedS: 1, Text: "x", Summary: "x",
 		Changes: []Change{{}}, Forced: []Change{{}}, Conflict: "x", Deleted: true, ParseError: "x", Formatted: true,
+		DryRunPending: true, DryRunError: "x",
 		ModelID: "x", Effort: "x", Models: []ModelChoice{{}},
 	}
 

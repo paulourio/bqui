@@ -148,7 +148,10 @@ func (c *Controller) Respond(id int, r Responses) {
 	go func() {
 		c.emit(st, gen, Message{Op: "state", ID: st.id, Phase: "waiting", Name: box.Profile().Name, Model: box.Model()})
 
+		unbind := c.svc.BindTurn(ctx, st.uri, c.host)
 		a, err := box.Respond(ctx, q, r, c.progress(st, gen))
+		unbind()
+
 		if err == nil {
 			c.mu.Lock()
 			if last < len(st.rounds) {
