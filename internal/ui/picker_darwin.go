@@ -5,6 +5,7 @@ package ui
 import (
 	"cmp"
 	"context"
+	"math"
 	"slices"
 	"strconv"
 	"sync"
@@ -31,9 +32,11 @@ type pickerWindow struct {
 	rows                               []picker.Hit
 	index                              int
 	selected                           picker.Hit
-	// sql colors the SQL body of a preview; shown is the preview's text,
-	// kept so a restyle can color it again.
+	// sql colors the SQL body of a preview; dark selects the kind pill
+	// palette; shown is the preview's text, kept so a restyle can color
+	// it again.
 	sql                  map[app.SQLKind]objc.ID
+	dark                 bool
 	shownHead, shownBody string
 	shownSQL             bool
 	opening              bool
@@ -65,17 +68,57 @@ var pickerScopes = [...]pickerScope{
 	{"Jobs", picker.Names, picker.Jobs, false},
 }
 
+const (
+	pickerPanelWidthRatio  = 0.84
+	pickerPanelHeightRatio = 0.80
+	pickerPanelMinWidth    = 960.0
+	pickerPanelMinHeight   = 580.0
+	pickerPanelMaxWidth    = 1560.0
+	pickerPanelMaxHeight   = 960.0
+	pickerPanelScreenPad   = 40.0
+	pickerPanelContentMinW = 630.0
+	pickerPanelContentMinH = 340.0
+)
+
+// pickerPanelRect sizes the Telescope panel proportionally to its parent
+// window, clamped to comfortable bounds and kept within screen (when non-empty).
+func pickerPanelRect(parent, screen appkit.Rect) appkit.Rect {
+	w := min(pickerPanelMaxWidth, max(pickerPanelMinWidth, math.Round(parent.Size.Width*pickerPanelWidthRatio)))
+	h := min(pickerPanelMaxHeight, max(pickerPanelMinHeight, math.Round(parent.Size.Height*pickerPanelHeightRatio)))
+	if screen.Size.Width > 0 && screen.Size.Height > 0 {
+		if maxW := screen.Size.Width - pickerPanelScreenPad; maxW > 0 {
+			w = min(w, max(pickerPanelContentMinW, maxW))
+		}
+		if maxH := screen.Size.Height - pickerPanelScreenPad; maxH > 0 {
+			h = min(h, max(pickerPanelContentMinH, maxH))
+		}
+	}
+	x := math.Round(parent.Origin.X + (parent.Size.Width-w)/2)
+	y := math.Round(parent.Origin.Y + (parent.Size.Height-h)/2)
+	if screen.Size.Width > 0 && screen.Size.Height > 0 {
+		x = max(screen.Origin.X, min(x, screen.Origin.X+screen.Size.Width-w))
+		y = max(screen.Origin.Y, min(y, screen.Origin.Y+screen.Size.Height-h))
+	}
+	return appkit.MakeRect(x, y, w, h)
+}
+
 func (s *Shell) openPicker() {
 	if w := s.searchWin; w != nil {
 		w.focus()
 		w.selectScope(0)
 		return
 	}
-	w := &pickerWindow{s: s, index: -1, request: picker.Request{Mode: picker.All, Sources: picker.AllSources}, previewQueue: make(chan pickerPreview, 1)}
+	w := &pickerWindow{s: s, index: -1, dark: s.Dark(), request: picker.Request{Mode: picker.All, Sources: picker.AllSources}, previewQueue: make(chan pickerPreview, 1)}
 	w.ctx, w.cancel = context.WithCancel(context.Background())
 	s.searchWin = w
-	w.window = appkit.NewSearchPanel("Telescope", appkit.MakeRect(0, 0, 860, 490))
-	appkit.SetContentMinSize(w.window, 630, 340)
+	parent := objc.Send[appkit.Rect](s.Window, "frame")
+	var screen appkit.Rect
+	if sc := objc.Msg(s.Window, "screen"); sc != objc.Nil {
+		screen = objc.Send[appkit.Rect](sc, "visibleFrame")
+	}
+	rect := pickerPanelRect(parent, screen)
+	w.window = appkit.NewSearchPanel("Telescope", appkit.MakeRect(0, 0, rect.Size.Width, rect.Size.Height))
+	appkit.SetContentMinSize(w.window, pickerPanelContentMinW, pickerPanelContentMinH)
 	w.field = appkit.NewSearchField("Search", func(text string) {
 		if w.request.Prompt != text {
 			w.request.Prompt = text
@@ -134,8 +177,7 @@ func (s *Shell) openPicker() {
 	w.layout(sources)
 	objc.Msg(w.window, "setInitialFirstResponder:", w.field)
 	appkit.SetWindowCloseHandlers(w.window, appkit.WindowCloseHandlers{WillClose: w.closed})
-	frame := objc.Send[appkit.Rect](s.Window, "frame")
-	objc.Msg(w.window, "setFrameTopLeftPoint:", objc.Point{X: frame.Origin.X + (frame.Size.Width-860)/2, Y: frame.Origin.Y + (frame.Size.Height+490)/2})
+	objc.Msg(w.window, "setFrame:display:", rect, false)
 	w.focus()
 	opts := picker.Options{Workspace: s.Workspace, Catalog: s.stores.Current(), Jobs: s.opts.Jobs, Filter: bq.JobFilter{Project: cmp.Or(s.History.Model.Project(), s.BillingProject()), AllUsers: s.History.Model.AllUsers()}, Loaded: s.History.Model.Rows()}
 	w.session = picker.New(opts, w.post)

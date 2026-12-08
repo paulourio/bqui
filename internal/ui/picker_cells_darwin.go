@@ -24,30 +24,37 @@ const (
 func pickerColumns() []appkit.TableColumn {
 	return []appkit.TableColumn{
 		{ID: pickerColName, Title: "Name", Width: 220, MinWidth: 120},
-		{ID: pickerColKind, Title: "Kind", Width: 120, MinWidth: 80, MaxWidth: 180},
+		{ID: pickerColKind, Title: "Kind", Width: 130, MinWidth: 80, MaxWidth: 180},
 		{ID: pickerColPlace, Title: "Where", Width: 200, MinWidth: 100},
 		{ID: pickerColMatch, Title: "Match", Width: 240, MinWidth: 100},
 	}
 }
 
-// cueColorNames name the system colors of the kind labels. System colors
-// follow the appearance without a restyle.
-var cueColorNames = [...]string{
-	picker.CueTable:      "systemBlueColor",
-	picker.CueView:       "systemTealColor",
-	picker.CueExternal:   "systemOrangeColor",
-	picker.CueDataset:    "systemIndigoColor",
-	picker.CueModel:      "systemPurpleColor",
-	picker.CueRoutine:    "systemPinkColor",
-	picker.CueShardGroup: "systemBrownColor",
-	picker.CueProject:    "systemGrayColor",
-	picker.CueQuery:      "systemGreenColor",
-	picker.CueJob:        "systemMintColor",
-	picker.CueSnapshot:   "systemCyanColor",
+type cueNSColors struct {
+	text, pill objc.ID
 }
 
-func cueColor(c picker.Cue) objc.ID {
-	return appkit.SystemColor(cueColorNames[c])
+// Cached NSColors for the seven semantic kind groups, one entry per appearance
+// (14 colour pairs total, retained for the process lifetime).
+var (
+	cueLightColors [picker.CueGroupCount]cueNSColors
+	cueDarkColors  [picker.CueGroupCount]cueNSColors
+)
+
+func cueColors(c picker.Cue, dark bool) (text, pill objc.ID) {
+	g := c.Group()
+	cache := &cueLightColors
+	if dark {
+		cache = &cueDarkColors
+	}
+	if cache[g].text == objc.Nil {
+		cs := c.Colors(dark)
+		cache[g] = cueNSColors{
+			text: objc.Retain(appkit.RGB(cs.Text.R, cs.Text.G, cs.Text.B, cs.Text.A)),
+			pill: objc.Retain(appkit.RGB(cs.Pill.R, cs.Pill.G, cs.Pill.B, cs.Pill.A)),
+		}
+	}
+	return cache[g].text, cache[g].pill
 }
 
 // CellText is the table's text for one column of a result row.
@@ -58,7 +65,8 @@ func (w *pickerWindow) CellText(row int, column string) appkit.CellText {
 	c := w.rows[row].Cells()
 	switch column {
 	case pickerColKind:
-		return appkit.CellText{Text: c.Kind, Color: cueColor(c.Cue), ToolTip: c.Kind}
+		text, pill := cueColors(c.Cue, w.dark)
+		return appkit.CellText{Text: c.Kind, Color: text, Pill: pill, ToolTip: c.Kind}
 	case pickerColPlace:
 		return appkit.CellText{Text: c.Place, Secondary: true, ToolTip: c.Place}
 	case pickerColMatch:
@@ -91,10 +99,16 @@ func (w *pickerWindow) previewSpans() []appkit.Span {
 	return spans
 }
 
-// restyle takes the theme's SQL colors, which replace the ones the window
-// held, and colors the shown preview again.
-func (w *pickerWindow) restyle(sql map[app.SQLKind]objc.ID) {
+// restyle updates the panel for a theme or appearance change, redrawing the
+// kind pills when dark mode changes and recolouring the shown preview.
+func (w *pickerWindow) restyle(dark bool, sql map[app.SQLKind]objc.ID) {
 	w.sql = sql
+	if w.dark != dark {
+		w.dark = dark
+		if w.table != nil {
+			w.table.Redraw()
+		}
+	}
 	if w.shownHead != "" {
 		w.preview.SetSpans(w.previewSpans())
 	}

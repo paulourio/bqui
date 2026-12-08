@@ -91,3 +91,37 @@ func TestPickerInspectsJobWithoutSQL(t *testing.T) {
 		t.Fatal("SQL-less job activation replaced the open document")
 	}
 }
+
+func TestPickerPanelRectProportionalAndClamped(t *testing.T) {
+	screen := appkit.MakeRect(0, 0, 1920, 1080)
+
+	// Standard 1280x800 parent window scales proportionally and centers.
+	r := pickerPanelRect(appkit.MakeRect(320, 140, 1280, 800), screen)
+	if r.Size.Width != 1075 || r.Size.Height != 640 {
+		t.Errorf("1280x800 size = %vx%v, want 1075x640", r.Size.Width, r.Size.Height)
+	}
+	if r.Origin.X != 423 || r.Origin.Y != 220 {
+		t.Errorf("1280x800 origin = (%v, %v), want (423, 220)", r.Origin.X, r.Origin.Y)
+	}
+
+	// Large desktop parent caps at the maximum comfortable dimensions.
+	big := pickerPanelRect(appkit.MakeRect(0, 0, 2560, 1440), appkit.MakeRect(0, 0, 2560, 1440))
+	if big.Size.Width != pickerPanelMaxWidth || big.Size.Height != pickerPanelMaxHeight {
+		t.Errorf("2560x1440 size = %vx%v, want %vx%v", big.Size.Width, big.Size.Height, pickerPanelMaxWidth, pickerPanelMaxHeight)
+	}
+
+	// Small parent uses the floor, clamped inside a small screen and shifted onscreen.
+	small := pickerPanelRect(appkit.MakeRect(-100, 20, 700, 480), appkit.MakeRect(0, 0, 1000, 620))
+	if small.Size.Width != 960 || small.Size.Height != 580 {
+		t.Errorf("small parent size = %vx%v, want 960x580", small.Size.Width, small.Size.Height)
+	}
+	if small.Origin.X < 0 || small.Origin.Y < 0 || small.Origin.X+small.Size.Width > 1000 || small.Origin.Y+small.Size.Height > 620 {
+		t.Errorf("small parent rect %+v extends outside screen", small)
+	}
+
+	// Missing screen falls back cleanly to proportional sizing.
+	noScreen := pickerPanelRect(appkit.MakeRect(100, 100, 1400, 900), appkit.Rect{})
+	if noScreen.Size.Width != 1176 || noScreen.Size.Height != 720 {
+		t.Errorf("no-screen size = %vx%v, want 1176x720", noScreen.Size.Width, noScreen.Size.Height)
+	}
+}

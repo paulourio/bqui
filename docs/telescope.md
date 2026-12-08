@@ -12,9 +12,9 @@ Hits merge into a bounded 100-entry min-heap keyed by object identity so stronge
 
 ## Results and preview
 
-The results table has four columns: **Name**, **Kind**, **Where** (the project and dataset, a job's project and location, or a query's workbook) and **Match** (the SQL line and excerpt, or the metadata excerpt). Each kind has its own colour: tables blue, views teal, external tables orange, datasets indigo, models purple, routines pink, shard groups brown, projects grey, queries green, jobs mint and snapshots cyan. The table is 1.4 times as wide as the preview. Its columns can be resized and reordered, and it scrolls sideways when they do not fit.
+The results table has four columns: **Name**, **Kind**, **Where** (the project and dataset, a job's project and location, or a query's workbook) and **Match** (the SQL line and excerpt, or the metadata excerpt). Each kind renders as a tinted pill badge in one of seven colour families: tables, clones and shard groups in blue; views and materialized views in purple; queries in green; jobs in orange; snapshots and table snapshots in rose; external tables, models and routines in teal; and datasets and projects in neutral slate. The table is 1.4 times as wide as the preview. Its columns can be resized and reordered, and it scrolls sideways when they do not fit.
 
-The preview colours the SQL body of a query, a snapshot or a job with the theme's SQL colours, as the editor does. Its title line and metadata excerpts stay plain. A theme change recolours the open preview.
+The preview colours the SQL body of a query, a snapshot or a job with the theme's SQL colours, as the editor does. Its title line and metadata excerpts stay plain. A theme or appearance change recolours both the kind pills and the open preview.
 
 ## Bounds
 

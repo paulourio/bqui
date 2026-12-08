@@ -72,7 +72,7 @@ func (s *Shell) restyle() {
 	sql := sqlColors(p, s.color)
 	s.applyPalette(p, s.color, sql)
 	if w := s.searchWin; w != nil {
-		w.restyle(sql)
+		w.restyle(s.Dark(), sql)
 	}
 
 	preview := s.Inspector.PreviewPane()

@@ -15,19 +15,35 @@ import (
 
 func TestPickerCellsFillEachColumn(t *testing.T) {
 	onMain(t, func() {
+		table := picker.Hit{
+			Key:   picker.Key{Source: picker.Catalog, Kind: catalog.SearchKindTable, Project: "p", Dataset: "d", Name: "t"},
+			Title: "t", Place: "p.d", Object: catalog.SearchHit{Kind: catalog.SearchKindTable, Project: "p", Dataset: "d", Name: "t"},
+		}
+		shard := picker.Hit{
+			Key:   picker.Key{Source: picker.Catalog, Kind: catalog.SearchKindShardGroup, Project: "p", Dataset: "d", Name: "e_"},
+			Title: "e_", Place: "p.d", Object: catalog.SearchHit{Kind: catalog.SearchKindShardGroup, Project: "p", Dataset: "d", Name: "e_"},
+		}
 		view := picker.Hit{
 			Key:   picker.Key{Source: picker.Catalog, Kind: catalog.SearchKindTable, Project: "p", Dataset: "d", Name: "v"},
 			Title: "v", Place: "p.d", Object: catalog.SearchHit{Kind: catalog.SearchKindTable, Project: "p", Dataset: "d", Name: "v", TableType: catalog.TableTypeView},
 		}
 		query := picker.Hit{Key: picker.Key{Source: picker.Queries}, Title: "daily", Place: "wb", Field: picker.SQLField, Line: 4, Excerpt: "SELECT 1"}
-		w := pickerWindow{rows: []picker.Hit{view, query}}
+		dataset := picker.Hit{
+			Key:   picker.Key{Source: picker.Catalog, Kind: catalog.SearchKindDataset, Project: "p", Dataset: "d"},
+			Title: "d", Place: "p.d", Object: catalog.SearchHit{Kind: catalog.SearchKindDataset, Project: "p", Dataset: "d"},
+		}
+		project := picker.Hit{
+			Key:   picker.Key{Source: picker.Catalog, Kind: catalog.SearchKindProject, Project: "p"},
+			Title: "p", Place: "p", Object: catalog.SearchHit{Kind: catalog.SearchKindProject, Project: "p"},
+		}
+		w := pickerWindow{rows: []picker.Hit{view, query, table, shard, dataset, project}}
 
 		if got := w.CellText(0, pickerColName).Text; got != "v" {
 			t.Errorf("name = %q", got)
 		}
 		kind := w.CellText(0, pickerColKind)
-		if kind.Text != "view" || kind.Color == objc.Nil {
-			t.Errorf("view kind = %q, colour %v", kind.Text, kind.Color)
+		if kind.Text != "view" || kind.Color == objc.Nil || kind.Pill == objc.Nil {
+			t.Errorf("view kind = %q, colour %v, pill %v", kind.Text, kind.Color, kind.Pill)
 		}
 		if got := w.CellText(0, pickerColPlace).Text; got != "p.d" {
 			t.Errorf("place = %q", got)
@@ -35,10 +51,19 @@ func TestPickerCellsFillEachColumn(t *testing.T) {
 		if got := w.CellText(1, pickerColMatch).Text; got != "L4  SELECT 1" {
 			t.Errorf("match = %q", got)
 		}
-		if got := w.CellText(1, pickerColKind).Text; got != "query" {
-			t.Errorf("query kind = %q", got)
+		qKind := w.CellText(1, pickerColKind)
+		if qKind.Text != "query" || qKind.Color == kind.Color || qKind.Pill == kind.Pill {
+			t.Errorf("query kind = %q shares colour with view", qKind.Text)
 		}
-		if got := w.CellText(5, pickerColName); got.Text != "" || got.Color != objc.Nil {
+		tKind, sKind := w.CellText(2, pickerColKind), w.CellText(3, pickerColKind)
+		if tKind.Color != sKind.Color || tKind.Pill != sKind.Pill {
+			t.Errorf("table and shard group should share blue group")
+		}
+		dKind, pKind := w.CellText(4, pickerColKind), w.CellText(5, pickerColKind)
+		if dKind.Color != pKind.Color || dKind.Pill != pKind.Pill {
+			t.Errorf("dataset and project should share slate container group")
+		}
+		if got := w.CellText(9, pickerColName); got.Text != "" || got.Color != objc.Nil {
 			t.Errorf("out-of-range row = %+v", got)
 		}
 	})
@@ -72,17 +97,27 @@ func TestPickerPreviewColorsOnlySQLBody(t *testing.T) {
 	})
 }
 
-func TestPickerRestyleRecolorsShownPreview(t *testing.T) {
+func TestPickerRestyleRecolorsShownPreviewAndPills(t *testing.T) {
 	onMain(t, func() {
 		before := appkit.SystemColor("systemRedColor")
 		after := appkit.SystemColor("systemBlueColor")
-		w := pickerWindow{sql: map[app.SQLKind]objc.ID{app.SQLKeyword: before}, preview: appkit.NewTextView()}
+		query := picker.Hit{Key: picker.Key{Source: picker.Queries}, Title: "daily", Place: "wb"}
+		w := pickerWindow{
+			rows:    []picker.Hit{query},
+			sql:     map[app.SQLKind]objc.ID{app.SQLKeyword: before},
+			preview: appkit.NewTextView(),
+		}
+		lightCell := w.CellText(0, pickerColKind)
 		w.setPreview("h\n", "SELECT 1", true)
-		w.restyle(map[app.SQLKind]objc.ID{app.SQLKeyword: after})
+		w.restyle(true, map[app.SQLKind]objc.ID{app.SQLKeyword: after})
 		for _, sp := range w.previewSpans()[1:] {
 			if sp.Text == "SELECT" && sp.Color != after {
 				t.Fatalf("SELECT kept the old colour after restyle: %+v", sp)
 			}
+		}
+		darkCell := w.CellText(0, pickerColKind)
+		if darkCell.Color == lightCell.Color || darkCell.Pill == lightCell.Pill {
+			t.Errorf("kind pill did not switch colours from light to dark")
 		}
 	})
 }
