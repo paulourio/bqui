@@ -69,6 +69,14 @@ func fakeOrdersBatchIDs(sc *arrow.Schema, order []int) (arrow.RecordBatch, error
 	bld := array.NewRecordBuilder(memory.DefaultAllocator, sc)
 	defer bld.Release()
 
+	if err := fillFakeOrdersBuilder(bld, order); err != nil {
+		return nil, err
+	}
+
+	return bld.NewRecordBatch(), nil
+}
+
+func fillFakeOrdersBuilder(bld *array.RecordBuilder, order []int) error {
 	ids, ok1 := bld.Field(0).(*array.Int64Builder)
 	ts, ok2 := bld.Field(1).(*array.TimestampBuilder)
 	cust, ok3 := bld.Field(2).(*array.StructBuilder)
@@ -76,7 +84,7 @@ func fakeOrdersBatchIDs(sc *arrow.Schema, order []int) (arrow.RecordBatch, error
 	total, ok5 := bld.Field(4).(*array.Float64Builder)
 
 	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 {
-		return nil, errBuilder
+		return errBuilder
 	}
 
 	name, ok1 := cust.FieldBuilder(0).(*array.StringBuilder)
@@ -84,7 +92,7 @@ func fakeOrdersBatchIDs(sc *arrow.Schema, order []int) (arrow.RecordBatch, error
 	it, ok3 := items.ValueBuilder().(*array.StructBuilder)
 
 	if !ok1 || !ok2 || !ok3 {
-		return nil, errBuilder
+		return errBuilder
 	}
 
 	sku, ok1 := it.FieldBuilder(0).(*array.StringBuilder)
@@ -93,12 +101,12 @@ func fakeOrdersBatchIDs(sc *arrow.Schema, order []int) (arrow.RecordBatch, error
 	tags, ok4 := it.FieldBuilder(3).(*array.ListBuilder)
 
 	if !ok1 || !ok2 || !ok3 || !ok4 {
-		return nil, errBuilder
+		return errBuilder
 	}
 
 	tag, ok := tags.ValueBuilder().(*array.StringBuilder)
 	if !ok {
-		return nil, errBuilder
+		return errBuilder
 	}
 
 	names := []string{"Ana", "Bruno", "Carla", "Diego", "Elisa"}
@@ -134,7 +142,7 @@ func fakeOrdersBatchIDs(sc *arrow.Schema, order []int) (arrow.RecordBatch, error
 		total.Append(float64(id%1000) * 1.25)
 	}
 
-	return bld.NewRecordBatch(), nil
+	return nil
 }
 
 // FakeStorageStats counts what the fake Storage Read path did.
@@ -216,20 +224,30 @@ func encodeOrders(sc *arrow.Schema, schemaMsg []byte, start, n int) ([]byte, err
 }
 
 // table serves orders_<n>: the first n orders, the last batch encoded on
-// demand when n is not a multiple of the batch size; and
+// demand when n is not a multiple of the batch size;
 // orders_<n>_by_<column>_<asc|desc>, the same orders sorted (a server
-// sort's result table), encoded on demand.
+// sort's result table); and derived-column tables with __drv_ suffixes.
 func (s *FakeStorage) table(t bqstorage.Table) (bqstorage.FakeTable, bool) {
-	ns, ok := strings.CutPrefix(t.Table, fakeStorageTable)
-	ns, sortSpec, sorted := strings.Cut(ns, "_by_")
-	n, err := strconv.Atoi(ns)
-
-	if sorted && ok && err == nil && t.Project == FakeProject && t.Dataset == FakeStorageDataset && n >= 0 && n <= s.maxRows {
-		return s.sortedTable(n, sortSpec)
+	if t.Project != FakeProject || t.Dataset != FakeStorageDataset {
+		return bqstorage.FakeTable{}, false
 	}
 
-	if t.Project != FakeProject || t.Dataset != FakeStorageDataset || !ok || err != nil || n < 0 || n > s.maxRows {
+	n, sortCol, sortDesc, steps, ok := parseFakeStorageTable(t.Table)
+	if !ok || n < 0 || n > s.maxRows {
 		return bqstorage.FakeTable{}, false
+	}
+
+	if len(steps) > 0 {
+		return s.derivedTable(n, sortCol, sortDesc, steps)
+	}
+
+	if sortCol != "" {
+		dir := "asc"
+		if sortDesc {
+			dir = "desc"
+		}
+
+		return s.sortedTable(n, sortCol+"_"+dir)
 	}
 
 	full, rest := n/s.batchRows, n%s.batchRows
@@ -283,6 +301,60 @@ func (s *FakeStorage) sortedTable(n int, spec string) (bqstorage.FakeTable, bool
 		defer rec.Release()
 
 		return bqstorage.EncodeBatch(s.schema, rec)
+	}}, true
+}
+
+func (s *FakeStorage) derivedTable(n int, sortCol string, sortDesc bool, steps []fakeDeriveStep) (bqstorage.FakeTable, bool) {
+	order, vals, ok := fakeComputeDerived(n, sortCol, sortDesc, steps)
+	if !ok {
+		return bqstorage.FakeTable{}, false
+	}
+
+	base := FakeOrdersArrowSchema()
+	fields := append([]arrow.Field(nil), base.Fields()...)
+	for _, st := range steps {
+		fields = append(fields, arrow.Field{Name: st.Alias, Type: arrow.PrimitiveTypes.Float64, Nullable: true})
+	}
+
+	sc := arrow.NewSchema(fields, nil)
+
+	schemaMsg, err := bqstorage.EncodeSchema(sc)
+	if err != nil {
+		return bqstorage.FakeTable{}, false
+	}
+
+	var rows []int64
+	for start := 0; start < n; start += s.batchRows {
+		rows = append(rows, int64(min(s.batchRows, n-start)))
+	}
+
+	return bqstorage.FakeTable{Schema: schemaMsg, BatchRows: rows, Batch: func(i int) ([]byte, error) {
+		start := i * s.batchRows
+		end := min(n, start+s.batchRows)
+		batchOrder := order[start:end]
+
+		bld := array.NewRecordBuilder(memory.DefaultAllocator, sc)
+		defer bld.Release()
+
+		if err := fillFakeOrdersBuilder(bld, batchOrder); err != nil {
+			return nil, err
+		}
+
+		for si, colVals := range vals {
+			fb, ok := bld.Field(len(base.Fields()) + si).(*array.Float64Builder)
+			if !ok {
+				return nil, errBuilder
+			}
+
+			for _, id := range batchOrder {
+				fb.Append(colVals[id])
+			}
+		}
+
+		rec := bld.NewRecordBatch()
+		defer rec.Release()
+
+		return bqstorage.EncodeBatch(schemaMsg, rec)
 	}}, true
 }
 

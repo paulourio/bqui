@@ -13,6 +13,8 @@ type ControlInputs struct {
 	Run *RunSnapshot
 	// Exporting is true while an export runs.
 	Exporting bool
+	// Deriving is true while a derived-column dry-run or job runs.
+	Deriving bool
 	// SyntaxError is true while the open document has a syntax error.
 	SyntaxError bool
 	// Draft is true while a draft of a job (Open Job) is open.
@@ -51,7 +53,7 @@ func ControlsFor(in ControlInputs) Controls {
 
 	return Controls{
 		Run:     !active || r.Kind != RunKindQuery,
-		Stop:    in.Exporting || active,
+		Stop:    in.Exporting || in.Deriving || active,
 		Format:  !in.SyntaxError,
 		JobPlan: plan,
 		JobInfo: job || in.Draft,

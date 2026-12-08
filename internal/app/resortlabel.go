@@ -14,11 +14,11 @@ func IsResort(sql string) bool {
 }
 
 // LatestQueryRun is the newest of runs (newest first) that is the query's
-// own: a server sort's job is listed with the query it re-sorts, but its
-// rows are that query's in another order, not a run of it.
+// own: a server sort's or derived-column's job is listed with the query it
+// transforms, not as a run of the query itself.
 func LatestQueryRun(runs []store.Run) (store.Run, bool) {
 	for _, r := range runs {
-		if !IsResort(r.SQL) {
+		if !IsResort(r.SQL) && !IsDerive(r.SQL) {
 			return r, true
 		}
 	}

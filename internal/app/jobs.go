@@ -38,9 +38,14 @@ type JobRow struct {
 }
 
 // Summary returns the query collapsed to one line; a server sort's job
-// reads "Re-sort of <job> by <column> ▼" (ResortLabel).
+// reads "Re-sort of <job> by <column> ▼" (ResortLabel) and a derived-column
+// job reads "Add <alias> to <job>" (DeriveLabel).
 func (r JobRow) Summary() string {
 	if label, ok := ResortLabel(r.SQL); ok {
+		return label
+	}
+
+	if label, ok := DeriveLabel(r.SQL); ok {
 		return label
 	}
 
@@ -57,6 +62,10 @@ func SummaryPrefix(sql string, n int) string {
 	}
 
 	if label, ok := ResortLabel(sql); ok {
+		return label[:runeCut(label, n)]
+	}
+
+	if label, ok := DeriveLabel(sql); ok {
 		return label[:runeCut(label, n)]
 	}
 
