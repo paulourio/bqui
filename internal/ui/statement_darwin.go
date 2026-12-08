@@ -188,11 +188,24 @@ func (p *StatementPane) apply() {
 	p.showNote(p.noteText(sb))
 
 	if p.scroll && p.m != nil && p.stage >= 0 {
+		if !p.Text.CanLayout() {
+			return
+		}
+
 		p.scroll = false
 
 		if len(ranges) > 0 && !p.Text.BoxInView() {
 			p.Text.ScrollToRange(ranges[0])
 		}
+	}
+}
+
+// Revealed restores any scroll offset or stage-box scroll deferred while the
+// pane was folded or hidden.
+func (p *StatementPane) Revealed() {
+	p.Text.RestorePendingScroll()
+	if p.scroll {
+		p.apply()
 	}
 }
 

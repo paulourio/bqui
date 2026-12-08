@@ -4,6 +4,7 @@ package appkit
 
 import (
 	"math"
+	"strings"
 
 	"github.com/paulourio/bqui/internal/objc"
 )
@@ -28,10 +29,19 @@ const bodyCellID = "BQUIBodyCell"
 // to the cell's edges, and height holds the view at the height its text
 // needs at width.
 type bodyCell struct {
-	tv     objc.ID // the NSTextView (the cell holds it)
-	height objc.ID // the text view's height constraint (the cell holds it)
-	col    objc.ID // the column it was last shown in (the outline holds it)
-	width  float64 // the text width height was measured at (0: none)
+	tv        objc.ID // the NSTextView (the cell holds it)
+	height    objc.ID // the text view's height constraint (the cell holds it)
+	col       objc.ID // the column it was last shown in (the outline holds it)
+	width     float64 // the text width height was measured at (0: none)
+	plainText string
+	spans     []bodySpan
+}
+
+type bodySpan struct {
+	text  string
+	color objc.ID
+	bg    objc.ID
+	rng   objc.Range
 }
 
 // bodyDelegates maps each outline's text view delegate to its outline.
@@ -114,10 +124,26 @@ func (o *Outline) RestyleBody(item uint64, column string, spans []Span) bool {
 		return false
 	}
 
-	text, runs, length := spanRuns(spans)
+	return o.restyleBodyCell(b, spans)
+}
+
+func (o *Outline) restyleBodyCell(b *bodyCell, spans []Span) bool {
+	if b.restyleDiff(spans) {
+		return true
+	}
+
+	plain, runs, extras, cached, length := compileBodySpans(spans)
 	storage := objc.Msg(b.tv, "textStorage")
 
-	if objc.Send[uint64](storage, "length") != length || objc.GoString(objc.Msg(storage, "string")) != text {
+	if objc.Send[uint64](storage, "length") != length {
+		return false
+	}
+
+	if b.plainText != "" {
+		if b.plainText != plain {
+			return false
+		}
+	} else if objc.GoString(objc.Msg(storage, "string")) != plain {
 		return false
 	}
 
@@ -133,15 +159,79 @@ func (o *Outline) RestyleBody(item uint64, column string, spans []Span) bool {
 
 	objc.Msg(storage, "removeAttribute:range:", backgroundKey(), all)
 
-	for _, x := range spanExtras(spans) {
+	for _, x := range extras {
 		if x.background != objc.Nil {
 			objc.Msg(storage, "addAttribute:value:range:", backgroundKey(), x.background, x.rng)
 		}
 	}
 
 	objc.Msg(storage, "endEditing")
+	b.plainText = plain
+	b.spans = cached
 
 	return true
+}
+
+func (b *bodyCell) restyleDiff(spans []Span) bool {
+	if len(b.spans) == 0 || len(spans) != len(b.spans) {
+		return false
+	}
+
+	changed := false
+
+	for i := range spans {
+		if spans[i].Text != b.spans[i].text {
+			return false
+		}
+
+		if b.spans[i].rng.Length > 0 && (spans[i].Color != b.spans[i].color || spans[i].Background != b.spans[i].bg) {
+			changed = true
+		}
+	}
+
+	if changed {
+		b.applySpanDiff(spans)
+	}
+
+	return true
+}
+
+func (b *bodyCell) applySpanDiff(spans []Span) {
+	storage := objc.Msg(b.tv, "textStorage")
+	_, colorKey := attributeKeys()
+	bgKey := backgroundKey()
+	labelCol := textColor(false)
+
+	objc.Msg(storage, "beginEditing")
+
+	for i := range spans {
+		bs := &b.spans[i]
+		if bs.rng.Length == 0 {
+			continue
+		}
+
+		if spans[i].Color != bs.color {
+			col := spans[i].Color
+			if col == objc.Nil {
+				col = labelCol
+			}
+
+			objc.Msg(storage, "addAttribute:value:range:", colorKey, col, bs.rng)
+			bs.color = spans[i].Color
+		}
+
+		if spans[i].Background != bs.bg {
+			if spans[i].Background == objc.Nil {
+				objc.Msg(storage, "removeAttribute:range:", bgKey, bs.rng)
+			} else {
+				objc.Msg(storage, "addAttribute:value:range:", bgKey, spans[i].Background, bs.rng)
+			}
+
+			bs.bg = spans[i].Background
+		}
+	}
+
+	objc.Msg(storage, "endEditing")
 }
 
 // ClickBodyLink sends the text view of item's body cell in column the
@@ -354,20 +444,15 @@ func (b *bodyCell) setText(c CellText, font objc.ID) {
 		spans = []Span{{Text: c.Text}}
 	}
 
+	mode := lineBreakByWordWrapping
+	if c.CharWrap {
+		mode = lineBreakByCharWrapping
+	}
+
 	objc.WithPool(func() {
-		text := attributed(spans, font)
-		addSpanExtras(text, spans)
-
-		mode := lineBreakByWordWrapping
-		if c.CharWrap {
-			mode = lineBreakByCharWrapping
-		}
-
-		style := objc.Msg(objc.Msg(objc.Cls("NSMutableParagraphStyle"), "alloc"), "init")
-		objc.Msg(style, "setLineBreakMode:", mode)
-		objc.Msg(text, "addAttribute:value:range:", objc.String("NSParagraphStyle"), style,
-			objc.Range{Length: objc.Send[uint64](text, "length")})
-		objc.Release(style)
+		text, plain, cached := bodyAttributed(spans, font, mode)
+		b.plainText = plain
+		b.spans = cached
 
 		// Emptying first avoids NSMutableAttributedString's quadratic
 		// replace of many runs by many runs (TextView.replaceStorage).
@@ -381,6 +466,122 @@ func (b *bodyCell) setText(c CellText, font objc.ID) {
 	})
 
 	b.width = 0
+}
+
+func bodyAttributed(spans []Span, font objc.ID, mode uint64) (attr objc.ID, plain string, cached []bodySpan) {
+	if font == objc.Nil {
+		font, _, _ = gridFonts()
+	}
+
+	plain, runs, extras, cached, length := compileBodySpans(spans)
+
+	s := objc.String(plain)
+	if s == objc.Nil || objc.Send[uint64](s, "length") != length {
+		out := attributedPerSpan(spans, font)
+		addSpanExtras(out, spans)
+		applyBodyParagraphStyle(out, mode)
+
+		return out, "", nil
+	}
+
+	out := objc.MsgIDs(objc.Msg(objc.Cls("NSMutableAttributedString"), "alloc"),
+		"initWithString:attributes:", s, spanAttributes(font))
+
+	objc.Msg(out, "beginEditing")
+
+	_, colorKey := attributeKeys()
+	for _, r := range runs {
+		objc.Msg(out, "addAttribute:value:range:", colorKey, r.color, r.rng)
+	}
+
+	applyBodyExtras(out, extras)
+	applyBodyParagraphStyle(out, mode)
+
+	objc.Msg(out, "endEditing")
+
+	return objc.Msg(out, "autorelease"), plain, cached
+}
+
+func compileBodySpans(spans []Span) (plain string, runs []colorRun, extras []spanExtra, cached []bodySpan, length uint64) {
+	total := 0
+	for _, sp := range spans {
+		total += len(sp.Text)
+	}
+
+	var b strings.Builder
+
+	b.Grow(total)
+	cached = make([]bodySpan, len(spans))
+
+	for i, sp := range spans {
+		t, n := cleanSpanText(sp.Text)
+		if n == 0 {
+			cached[i] = bodySpan{text: sp.Text, color: sp.Color, bg: sp.Background}
+
+			continue
+		}
+
+		rng := nsRange{Location: length, Length: n}
+		cached[i] = bodySpan{text: sp.Text, color: sp.Color, bg: sp.Background, rng: rng}
+		b.WriteString(t)
+
+		if sp.Color != objc.Nil {
+			if k := len(runs) - 1; k >= 0 && runs[k].color == sp.Color && runs[k].rng.Location+runs[k].rng.Length == length {
+				runs[k].rng.Length += n
+			} else {
+				runs = append(runs, colorRun{color: sp.Color, rng: rng})
+			}
+		}
+
+		if sp.Background != objc.Nil || sp.ToolTip != "" || sp.Link != "" {
+			extras = append(extras, spanExtra{rng: rng, background: sp.Background, toolTip: sp.ToolTip, link: sp.Link})
+		}
+
+		length += n
+	}
+
+	return b.String(), runs, extras, cached, length
+}
+
+func applyBodyExtras(text objc.ID, extras []spanExtra) {
+	if len(extras) == 0 {
+		return
+	}
+
+	bg, tip, link := backgroundKey(), toolTipKey(), linkKey()
+	nsStrings := make(map[string]objc.ID, 64)
+	intern := func(s string) objc.ID {
+		if id, ok := nsStrings[s]; ok {
+			return id
+		}
+
+		id := objc.String(s)
+		nsStrings[s] = id
+
+		return id
+	}
+
+	for _, x := range extras {
+		if x.background != objc.Nil {
+			objc.Msg(text, "addAttribute:value:range:", bg, x.background, x.rng)
+		}
+
+		if x.toolTip != "" {
+			objc.Msg(text, "addAttribute:value:range:", tip, intern(x.toolTip), x.rng)
+		}
+
+		if x.link != "" {
+			objc.Msg(text, "addAttribute:value:range:", link, intern(x.link), x.rng)
+		}
+	}
+}
+
+func applyBodyParagraphStyle(text objc.ID, mode uint64) {
+	style := objc.Msg(objc.Msg(objc.Cls("NSMutableParagraphStyle"), "alloc"), "init")
+	objc.Msg(style, "setLineBreakMode:", mode)
+	objc.Msg(text, "addAttribute:value:range:", objc.String("NSParagraphStyle"), style,
+		objc.Range{Length: objc.Send[uint64](text, "length")})
+	objc.Release(style)
 }
 
 // measure lays the text out at width and sets the cell's height to fit

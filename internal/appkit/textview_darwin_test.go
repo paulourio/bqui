@@ -280,3 +280,160 @@ func TestTextViewReplaceColoredSpansFast(t *testing.T) {
 		}
 	})
 }
+
+// TestTextViewReplaceSpansZeroWidth verifies that ReplaceSpans on a
+// scrolled wrapping TextView returns immediately without hanging in
+// NSLayoutManager when hidden (folded pane with non-zero frame) or
+// shrunk to narrow (<= 16 pt) or zero width.
+func TestTextViewReplaceSpansZeroWidth(t *testing.T) {
+	type subCase struct {
+		name      string
+		prefix    string
+		scrollY   float64
+		restoredY float64
+		gotText   string
+		colorOK   bool
+	}
+
+	var (
+		win       objc.ID
+		tv        *TextView
+		red, blue objc.ID
+		cases     []subCase
+	)
+
+	build := func(tag string, color objc.ID, n int) []Span {
+		spans := make([]Span, 0, 2*n)
+		for i := range n {
+			spans = append(spans,
+				Span{Text: fmt.Sprintf("%s-%03d", tag, i), Color: color},
+				Span{Text: ": " + strings.Repeat("x", 40) + "\n"},
+			)
+		}
+
+		return spans
+	}
+
+	onMain(t, func() {
+		SharedApplication()
+
+		red = objc.Retain(RGB(0.8, 0.1, 0.1, 1))
+		blue = objc.Retain(RGB(0.1, 0.3, 0.9, 1))
+
+		win = NewWindow("textview-zero-width", MakeRect(0, 0, 320, 200))
+		cv := objc.Msg(win, "contentView")
+		tv = NewTextView()
+		UseAutoLayout(tv.Scroll)
+		objc.Msg(cv, "addSubview:", tv.Scroll)
+
+		width := EqualConst(Anchor(tv.Scroll, "widthAnchor"), 320)
+		Activate(
+			width,
+			Equal(Anchor(tv.Scroll, "leadingAnchor"), Anchor(cv, "leadingAnchor"), 0),
+			Equal(Anchor(tv.Scroll, "topAnchor"), Anchor(cv, "topAnchor"), 0),
+			Equal(Anchor(tv.Scroll, "bottomAnchor"), Anchor(cv, "bottomAnchor"), 0),
+		)
+
+		objc.Msg(win, "orderFront:", objc.Nil)
+		objc.Msg(cv, "layoutSubtreeIfNeeded")
+
+		clip := objc.Msg(tv.Scroll, "contentView")
+		tc := objc.Msg(tv.View, "textContainer")
+
+		resetScrolled := func() float64 {
+			SetHidden(tv.Scroll, false)
+			objc.Msg(width, "setConstant:", 320.0)
+			objc.Msg(cv, "layoutSubtreeIfNeeded")
+			objc.Msg(tc, "setContainerSize:", Size{Width: 320, Height: noWrapSize})
+			tv.SetSpans(build("initial", red, 120))
+			objc.Msg(win, "displayIfNeeded")
+			ScrollDocumentTo(tv.Scroll, Point{Y: 200})
+			objc.Msg(win, "displayIfNeeded")
+
+			return objc.Send[Rect](clip, "bounds").Origin.Y
+		}
+
+		colorMatches := func(got, want, old objc.ID) bool {
+			return got != objc.Nil &&
+				objc.Send[bool](got, "isEqual:", want) &&
+				!objc.Send[bool](got, "isEqual:", old)
+		}
+
+		// (a) Hidden/folded while retaining non-zero frame: scroll Y restores on unhide,
+		// and BoxInView / ScrollToRange while hidden return immediately without hanging.
+		sy := resetScrolled()
+		tv.SetBoxes([]Range16{{Start: 0, End: 10}}, red)
+		SetHidden(tv.Scroll, true)
+		if tv.CanLayout() || tv.BoxInView() {
+			t.Errorf("hidden TextView reported CanLayout=%v BoxInView=%v", tv.CanLayout(), tv.BoxInView())
+		}
+		tv.ScrollToRange(Range16{Start: 100, End: 120})
+		tv.ReplaceSpans(build("hidden", blue, 120))
+		SetHidden(tv.Scroll, false)
+		objc.Msg(win, "displayIfNeeded")
+		cases = append(cases, subCase{
+			name: "hidden", prefix: "hidden-000:",
+			scrollY: sy, restoredY: objc.Send[Rect](clip, "bounds").Origin.Y,
+			gotText: tv.String(), colorOK: colorMatches(tv.ColorAt(0), blue, red),
+		})
+
+		// (b) Narrow 8 pt width (<= 16 pt): scroll Y restores on widening.
+		sy = resetScrolled()
+		objc.Msg(width, "setConstant:", 8.0)
+		objc.Msg(cv, "layoutSubtreeIfNeeded")
+		objc.Msg(tc, "setContainerSize:", Size{Width: 8, Height: noWrapSize})
+		tv.ReplaceSpans(build("narrow", blue, 120))
+		objc.Msg(width, "setConstant:", 320.0)
+		objc.Msg(tc, "setContainerSize:", Size{Width: 320, Height: noWrapSize})
+		objc.Msg(cv, "layoutSubtreeIfNeeded")
+		tv.RestorePendingScroll()
+		objc.Msg(win, "displayIfNeeded")
+		cases = append(cases, subCase{
+			name: "narrow-8pt", prefix: "narrow-000:",
+			scrollY: sy, restoredY: objc.Send[Rect](clip, "bounds").Origin.Y,
+			gotText: tv.String(), colorOK: colorMatches(tv.ColorAt(0), blue, red),
+		})
+
+		// (c) Zero width: scroll Y restores on widening.
+		sy = resetScrolled()
+		objc.Msg(width, "setConstant:", 0.0)
+		objc.Msg(cv, "layoutSubtreeIfNeeded")
+		objc.Msg(tc, "setContainerSize:", Size{Width: 0, Height: noWrapSize})
+		tv.ReplaceSpans(build("zero", blue, 120))
+		objc.Msg(width, "setConstant:", 320.0)
+		objc.Msg(tc, "setContainerSize:", Size{Width: 320, Height: noWrapSize})
+		objc.Msg(cv, "layoutSubtreeIfNeeded")
+		tv.RestorePendingScroll()
+		objc.Msg(win, "displayIfNeeded")
+		cases = append(cases, subCase{
+			name: "zero-width", prefix: "zero-000:",
+			scrollY: sy, restoredY: objc.Send[Rect](clip, "bounds").Origin.Y,
+			gotText: tv.String(), colorOK: colorMatches(tv.ColorAt(0), blue, red),
+		})
+	})
+
+	defer onMain(t, func() {
+		objc.Msg(win, "close")
+		DetachContent(win)
+		objc.Release(red)
+		objc.Release(blue)
+	})
+
+	for _, c := range cases {
+		if c.scrollY <= 0 {
+			t.Fatalf("%s: expected non-zero scroll Y before collapse, got %v", c.name, c.scrollY)
+		}
+
+		if !strings.HasPrefix(c.gotText, c.prefix) {
+			t.Errorf("%s: text prefix = %.20q, want %s", c.name, c.gotText, c.prefix)
+		}
+
+		if !c.colorOK {
+			t.Errorf("%s: ColorAt(0) did not match replacement color", c.name)
+		}
+
+		if c.restoredY != c.scrollY {
+			t.Errorf("%s: restored scroll Y = %v, want %v", c.name, c.restoredY, c.scrollY)
+		}
+	}
+}

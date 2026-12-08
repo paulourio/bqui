@@ -36,7 +36,8 @@ func (p *ResultsPane) copySelected(kind app.CopyKind, line int) {
 	}
 
 	startCopy(p.post, p.Notify, copyJob{
-		run: p.shownRun(), req: app.CopyRequest{Kind: kind, Grid: p.grid, Lines: lines}, cleanup: sel.Close,
+		run: p.shownRun(), NotifyError: p.notifyError,
+		req: app.CopyRequest{Kind: kind, Grid: p.grid, Lines: lines}, cleanup: sel.Close,
 	})
 }
 
@@ -48,7 +49,7 @@ func (p *ResultsPane) copyAll(kind app.CopyKind) {
 	}
 
 	startCopy(p.post, p.Notify, copyJob{
-		run: p.shownRun(), req: p.copyAllRequest(kind),
+		run: p.shownRun(), NotifyError: p.notifyError, req: p.copyAllRequest(kind),
 		done: func(res app.CopyResult) { p.sample.follow("Copy All copied", res.Sample) },
 	})
 }

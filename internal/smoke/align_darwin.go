@@ -24,6 +24,13 @@ type alignResult struct {
 	// Off is the same typing with align_on_type off.
 	Off alignStepsOnly `json:"-"`
 
+	// Directive checks an in-file `-- bqlang: format.indentation = 4` directive.
+	Directive alignStepsOnly `json:"-"`
+
+	// Tabs checks tab-indented realignment (`\t\t` -> `  FROM `) and stop move.
+	Tabs     alignStepsOnly `json:"-"`
+	TabsStop alignStepsOnly `json:"-"`
+
 	// Go's counters after the flow.
 	Go ui.LayoutStats `json:"-"`
 
@@ -141,6 +148,49 @@ func alignFlow(s *ui.Shell) alignResult {
 
 	onMain(func() { s.Editor.SetOptions(map[string]any{"bquiAlignOnType": true}) })
 
+	if err == nil {
+		onMain(func() {
+			s.NewWorkbook()
+			s.Editor.SetTextAt("-- bqlang: format.indentation = 4\nSELECT CASE", 1, len("SELECT CASE"))
+		})
+
+		var draw json.RawMessage
+
+		draw, err = s.Editor.ProbeAlign([]ui.AlignStep{typeAll("\n")}, loadTimeout)
+		if err == nil {
+			err = json.Unmarshal(draw, &r.Directive)
+		}
+	}
+
+	if err == nil {
+		onMain(func() {
+			s.NewWorkbook()
+			s.Editor.SetTextAt("SELECT abc\n\t\t", 1, 2)
+		})
+
+		var traw json.RawMessage
+
+		traw, err = s.Editor.ProbeAlign(typeEach("FROM "), loadTimeout)
+		if err == nil {
+			err = json.Unmarshal(traw, &r.Tabs)
+		}
+	}
+
+	if err == nil {
+		onMain(func() {
+			s.NewWorkbook()
+			s.Editor.SetTextAt("", 0, 0)
+			s.Editor.InsertText("  SELECT abc\n\t\t")
+		})
+
+		var sraw json.RawMessage
+
+		sraw, err = s.Editor.ProbeAlign([]ui.AlignStep{{Key: "backspace"}}, loadTimeout)
+		if err == nil {
+			err = json.Unmarshal(sraw, &r.TabsStop)
+		}
+	}
+
 	// Hand over with Go holding the page's text, so no change report of
 	// this flow is still in the page's debounce when the next one starts.
 	if page, perr := s.Editor.ProbeSync("", "", loadTimeout); perr == nil {
@@ -232,4 +282,36 @@ func alignChecks(rep *Report, r alignResult) {
 
 			return off[len(off)-1].lastLine()
 		}())
+
+	alignEdgeChecks(rep, r)
+}
+
+func alignEdgeChecks(rep *Report, r alignResult) {
+	dirLine, dirCol := "", 0
+	if len(r.Directive.Steps) > 0 {
+		dirLine = r.Directive.Steps[0].lastLine()
+		dirCol = r.Directive.Steps[0].Column
+	}
+
+	rep.check("align-directive", len(r.Directive.Steps) == 1 && dirLine == strings.Repeat(" ", 11) && dirCol == 12,
+		"in-file format.indentation=4: steps=%d line=%q col=%d", len(r.Directive.Steps), dirLine, dirCol)
+
+	tabLine, tabCol := "", 0
+	if len(r.Tabs.Steps) > 0 {
+		last := r.Tabs.Steps[len(r.Tabs.Steps)-1]
+		tabLine = last.lastLine()
+		tabCol = last.Column
+	}
+
+	rep.check("align-tabs-from", len(r.Tabs.Steps) == 5 && tabLine == "  FROM " && tabCol == 8,
+		"tab-indented FROM: steps=%d line=%q col=%d, want \"  FROM \" col 8", len(r.Tabs.Steps), tabLine, tabCol)
+
+	stopLine, stopCol := "", 0
+	if len(r.TabsStop.Steps) > 0 {
+		stopLine = r.TabsStop.Steps[0].lastLine()
+		stopCol = r.TabsStop.Steps[0].Column
+	}
+
+	rep.check("align-tabs-stop", len(r.TabsStop.Steps) == 1 && stopLine == "  " && stopCol == 3 && r.TabsStop.Steps[0].Key,
+		"tab-indented backspace stop: steps=%d line=%q col=%d", len(r.TabsStop.Steps), stopLine, stopCol)
 }

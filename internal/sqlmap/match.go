@@ -22,6 +22,10 @@ type matcher struct {
 	res   map[int]resolved
 	// foreign memoizes foreignStage.
 	foreign map[int64]bool
+	// readSrc maps a uniquely assigned (stage, readStep) to its SQL Source.
+	readSrc map[readRef]int32
+	// omitted memoizes stageHasOmitted.
+	omitted map[int64]bool
 }
 
 // foreignStage reports a stage whose data comes only from tables the SQL
@@ -112,6 +116,7 @@ func newMatcher(d *Doc, p *plan.Plan) *matcher {
 	m := &matcher{
 		d: d, p: p, r: r, known: make(map[int32][]string), aggs: make(map[varKey]aggPick),
 		owns: make(map[int32][]int), res: make(map[int]resolved), foreign: make(map[int64]bool),
+		readSrc: make(map[readRef]int32), omitted: make(map[int64]bool),
 	}
 	m.t = newTracer(r, func(source string) bool { return !plan.IsTable(source) || len(m.tableCands(source)) > 0 })
 
@@ -237,8 +242,9 @@ func (m *matcher) stage(ctx context.Context, s plan.Stage) ([]Box, error) {
 
 	st.countShapes()
 
-	// Aggregates first: GROUP BY affinity needs them.
-	for n, pass := range [][]string{{"READ", "JOIN"}, {"AGGREGATE"}, {"FILTER", "ANALYTIC_FUNCTION", "SORT", "LIMIT", "COMPUTE", "WRITE"}} {
+	// READs first so assignReads resolves table instances before JOINs;
+	// aggregates next because GROUP BY affinity needs them.
+	for n, pass := range [][]string{{"READ"}, {"JOIN", "AGGREGATE"}, {"FILTER", "ANALYTIC_FUNCTION", "SORT", "LIMIT", "COMPUTE", "WRITE"}} {
 		if err := st.pass(ctx, pass); err != nil {
 			return nil, err
 		}
@@ -427,3 +433,40 @@ func box(s Span, k Kind, step int, weak bool) Box {
 
 // sameSet compares two sorted, unique name lists.
 func sameSet(a, b []string) bool { return slices.Equal(a, b) }
+
+// stageHasOmitted reports whether stage id or any stage it reads has
+// a folded READ ("(N similar tables omitted)").
+func (m *matcher) stageHasOmitted(id int64) bool {
+	if v, ok := m.omitted[id]; ok {
+		return v
+	}
+
+	v := m.findOmitted(id, map[int64]bool{})
+	m.omitted[id] = v
+
+	return v
+}
+
+func (m *matcher) findOmitted(id int64, seen map[int64]bool) bool {
+	if seen[id] {
+		return false
+	}
+
+	seen[id] = true
+
+	if s, ok := m.p.Stage(id); ok {
+		for _, step := range s.Steps {
+			if step.Kind == "READ" && omitted(step) > 0 {
+				return true
+			}
+		}
+
+		for _, in := range s.Inputs {
+			if m.findOmitted(in, seen) {
+				return true
+			}
+		}
+	}
+
+	return false
+}

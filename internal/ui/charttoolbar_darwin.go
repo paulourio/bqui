@@ -847,7 +847,7 @@ func (p *ChartPane) CopyImage() {
 	defer func() { p.hover, p.pointerIn = hover, pointerIn }()
 
 	size := p.ImageSize()
-	copyImage(p.main, p.notify, "chart", p.Canvas, size, func() {
+	copyImage(p.main, p.notify, p.notifyError, "chart", p.Canvas, size, func() {
 		appkit.FillRect(appkit.MakeRect(0, 0, size.Width, size.Height), p.look.background)
 		appkit.WithTransform(func(t objc.ID) { objc.Msg(t, "translateXBy:yBy:", chartImagePad, chartImagePad) },
 			func() { p.Draw(b) })

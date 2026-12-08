@@ -46,10 +46,12 @@ type statementRows struct {
 	// index lists the statements shown, by position (nil: all, in
 	// execution order); runOf labels a grouped statement's run ("#2 of
 	// 3").
-	index   []int
-	runOf   map[int]string
-	pricing app.Pricing
-	state   string // the run's state for the summary (app.Statement…)
+	index     []int
+	runOf     map[int]string
+	pricing   app.Pricing
+	state     string // the run's state for the summary (app.Statement…)
+	summary   string
+	rootItems []uint64
 }
 
 // listingHost is what the listing's rows do.
@@ -148,7 +150,12 @@ func newStatementsPane(rows *statementRows, host *listingHost, hint string) *Sta
 // reload shows the shared rows: a new statement count reloads the
 // outline, else the rows redraw in place (expanded SQL stays open).
 func (p *StatementsPane) reload() {
-	appkit.SetString(p.summary, p.rows.summaryLine())
+	summary := p.rows.summary
+	if summary == "" {
+		summary = p.rows.summaryLine()
+	}
+
+	appkit.SetString(p.summary, summary)
 	p.setCostShown(p.rows.pricing.Shown())
 
 	if n := p.rows.count(); n != p.shown {
@@ -163,7 +170,9 @@ func (p *StatementsPane) reload() {
 
 func (p *StatementsPane) setCostShown(on bool) {
 	if col := objc.Msg(p.Outline.View, "tableColumnWithIdentifier:", objc.String("cost")); col != objc.Nil {
-		objc.Msg(col, "setHidden:", !on)
+		if objc.Send[bool](col, "isHidden") != !on {
+			objc.Msg(col, "setHidden:", !on)
+		}
 	}
 }
 
@@ -171,7 +180,9 @@ func (p *StatementsPane) setCostShown(on bool) {
 // OnSelect that follows sees the pick already made).
 func (p *StatementsPane) selectStmt(stmt int) {
 	if stmt < 0 {
-		p.Outline.Deselect()
+		if objc.Send[int64](p.Outline.View, "numberOfSelectedRows") > 0 {
+			p.Outline.Deselect()
+		}
 
 		return
 	}
@@ -252,6 +263,26 @@ func (r *statementRows) at(k int) int {
 	return k
 }
 
+// ensureRootItems returns the cached root item handles for 0..count()-1.
+func (r *statementRows) ensureRootItems() []uint64 {
+	n := r.count()
+	if cap(r.rootItems) < n {
+		r.rootItems = make([]uint64, n)
+		for k := range r.rootItems {
+			r.rootItems[k] = listingItem(k)
+		}
+	} else if len(r.rootItems) < n {
+		prev := len(r.rootItems)
+		r.rootItems = r.rootItems[:n]
+
+		for k := prev; k < n; k++ {
+			r.rootItems[k] = listingItem(k)
+		}
+	}
+
+	return r.rootItems[:n]
+}
+
 // summaryLine sums the script up: "5.2 s elapsed · 4 statements · ✓
 // Succeeded · 15.9 MiB processed · $0.02".
 func (r *statementRows) summaryLine() string {
@@ -319,7 +350,7 @@ func firstLineOf(s string) string {
 
 // stagesText is a statement's Stages cell: "4", "3 of 4", "…" while its
 // job is fetched, "—" when unknown (with why in tip).
-func (r *statementRows) stagesText(st app.Statement) (text, tip string) {
+func (r *statementRows) stagesText(st *app.Statement) (text, tip string) {
 	c := st.Stages
 	if got, ok := r.stages[st.Ref.JobID]; ok {
 		c = got
@@ -342,29 +373,24 @@ func (r *statementRows) stagesText(st app.Statement) (text, tip string) {
 // statementSource feeds a StatementsPane.
 type statementSource struct{ p *StatementsPane }
 
-func (s statementSource) stmt(item uint64) (app.Statement, int, bool, bool) {
+func (s statementSource) stmt(item uint64) (*app.Statement, int, bool, bool) {
 	if item < 2 {
-		return app.Statement{}, 0, false, false
+		return nil, 0, false, false
 	}
 
 	k, body := listingStmt(item)
 	if k < 0 || k >= s.p.rows.count() {
-		return app.Statement{}, 0, false, false
+		return nil, 0, false, false
 	}
 
 	i := s.p.rows.at(k)
 
-	return s.p.rows.script.Statements[i], i, body, true
+	return &s.p.rows.script.Statements[i], i, body, true
 }
 
 func (s statementSource) Children(parent uint64) []uint64 {
 	if parent == 0 {
-		out := make([]uint64, s.p.rows.count())
-		for k := range out {
-			out[k] = listingItem(k)
-		}
-
-		return out
+		return s.p.rows.ensureRootItems()
 	}
 
 	if _, _, body, ok := s.stmt(parent); ok && !body {
@@ -410,7 +436,7 @@ func (s statementSource) CellText(item uint64, column string) appkit.CellText {
 }
 
 // rowCell is column's cell on statement i's row.
-func (s statementSource) rowCell(st app.Statement, i int, column string) appkit.CellText {
+func (s statementSource) rowCell(st *app.Statement, i int, column string) appkit.CellText {
 	r := s.p.rows
 
 	switch column {
@@ -464,16 +490,17 @@ func (s statementSource) rowCell(st app.Statement, i int, column string) appkit.
 }
 
 // posCell is a statement's line:col with its go-to button.
-func (s statementSource) posCell(st app.Statement) appkit.CellText {
+func (s statementSource) posCell(st *app.Statement) appkit.CellText {
 	if st.Pos.Line <= 0 {
 		return appkit.CellText{}
 	}
 
 	c := appkit.CellText{Text: strconv.Itoa(st.Pos.Line) + ":" + strconv.Itoa(st.Pos.Column), Mono: true, Right: true}
 	if goTo := s.p.host.goTo; goTo != nil && st.Procedure == "" {
+		val := *st
 		c.Buttons = []appkit.CellButton{{
 			Icon: appkit.Icon{Symbol: "text.cursor"}, Tip: "Go to line " + strconv.Itoa(st.Pos.Line) + " in the editor",
-			Run: func() { goTo(st) },
+			Run: func() { goTo(val) },
 		}}
 	}
 
@@ -481,7 +508,7 @@ func (s statementSource) posCell(st app.Statement) appkit.CellText {
 }
 
 // resultsCell is a finished statement's View Results link.
-func (s statementSource) resultsCell(st app.Statement, i int) appkit.CellText {
+func (s statementSource) resultsCell(st *app.Statement, i int) appkit.CellText {
 	if st.State != app.StatementDone || s.p.host.viewResults == nil {
 		return appkit.CellText{}
 	}

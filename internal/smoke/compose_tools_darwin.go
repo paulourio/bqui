@@ -80,17 +80,22 @@ func composeToolsFlow(s *ui.Shell, d composeDriver) {
 	}
 }
 
+func hasExplorerEvents(s *ui.Shell) bool {
+	for _, o := range s.Explorer.Model.LoadedTables() {
+		if strings.EqualFold(o.Project, app.FakeProject) &&
+			strings.EqualFold(o.Dataset, "analytics") &&
+			strings.EqualFold(o.Name, "events") {
+			return true
+		}
+	}
+
+	return false
+}
+
 func ensureExplorerEvents(s *ui.Shell) {
 	var has bool
-	onMain(func() {
-		for _, o := range s.Explorer.Model.LoadedTables() {
-			if strings.Contains(strings.ToLower(o.Name), "events") {
-				has = true
 
-				break
-			}
-		}
-	})
+	onMain(func() { has = hasExplorerEvents(s) })
 
 	if has {
 		return
@@ -111,15 +116,7 @@ func ensureExplorerEvents(s *ui.Shell) {
 			s.Explorer.Model.Expand(id)
 		}
 	})
-	waitMain(loadTimeout, func() bool {
-		for _, o := range s.Explorer.Model.LoadedTables() {
-			if strings.Contains(strings.ToLower(o.Name), "events") {
-				return true
-			}
-		}
-
-		return false
-	})
+	waitMain(loadTimeout, func() bool { return hasExplorerEvents(s) })
 }
 
 func lastMCPCall(recordPath, tool string) (allowed bool, text string) {

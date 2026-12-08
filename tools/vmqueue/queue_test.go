@@ -27,9 +27,10 @@ esac
 `
 
 const (
-	healthy = "free=4194304\nos=27.0\nvm=1\ngui=1\nleft=\n"
-	noGUI   = "free=4194304\nos=27.0\nvm=1\ngui=0\nleft=\n"
-	lowDisk = "free=524288\nos=26.1\nvm=1\ngui=1\nleft=\n"
+	healthy = "free=4194304\nos=27.0\nvm=1\ngui=1\nws=1\nleft=\n"
+	noGUI   = "free=4194304\nos=27.0\nvm=1\ngui=0\nws=0\nleft=\n"
+	noWS    = "free=4194304\nos=27.0\nvm=1\ngui=1\nws=0\nleft=\n"
+	lowDisk = "free=524288\nos=26.1\nvm=1\ngui=1\nws=1\nleft=\n"
 )
 
 type harness struct {
@@ -234,5 +235,187 @@ func TestQueueStuckJob(t *testing.T) {
 	c.Stdout = &buf
 	if err := c.Run(); c.ProcessState.ExitCode() != 3 {
 		t.Errorf("exit status %v (%v)", c.ProcessState.ExitCode(), err)
+	}
+}
+
+// TestQueueWedgeRestartsGuest verifies that a guest whose GUI processes run
+// but WindowServer fails the 20s probe (ws=0) is restarted and used once up.
+func TestQueueWedgeRestartsGuest(t *testing.T) {
+	h := newHarness(t)
+	h.file("vm1.health", noWS)
+	h.file("vm1.health-after", healthy)
+	h.file("vm1.restart-ok", "")
+
+	out, err := h.cmd(nil, "vm1", "--", "echo", "ran").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "ran VM_HOST=vm1") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+
+	if want := "WindowServer did not answer within 20s"; !strings.Contains(string(out), want) || !strings.Contains(h.status(), want) {
+		t.Errorf("missing %q in output or status:\n%s\n%s", want, out, h.status())
+	}
+
+	if !strings.Contains(h.read("calls"), "restart vm1 mini") {
+		t.Errorf("calls: %s", h.read("calls"))
+	}
+}
+
+// TestQueueWedgeMarksDown verifies that repeated ws=0 failures mark a guest
+// down after maxRestarts, while the Mini is marked down without restarting.
+func TestQueueWedgeMarksDown(t *testing.T) {
+	h := newHarness(t)
+	h.file("vm1.health", noWS) // no restart-ok: kickstart fails
+	h.file("mini.health", strings.Replace(noWS, "vm=1", "vm=0", 1))
+	h.file("vm26.health", healthy)
+
+	out, err := h.cmd(nil, "vm1", "mini", "vm26", "--", "echo", "ran").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "ran VM_HOST=vm26") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+
+	calls := h.read("calls")
+	if strings.Count(calls, "restart vm1") != 2 || strings.Contains(calls, "restart mini") {
+		t.Errorf("calls:\n%s", calls)
+	}
+
+	st := h.status()
+	for _, want := range []string{"WindowServer did not answer within 20s", "after 2 failed restarts", "MARKED DOWN", "the Mini is the user's machine"} {
+		if !strings.Contains(st+string(out), want) {
+			t.Errorf("missing %q:\n%s\n%s", want, out, st)
+		}
+	}
+}
+
+// TestQueueRestartStaysWedged verifies that a guest whose kickstart succeeds
+// and brings Finder/Dock up (gui=1) while WindowServer remains wedged (ws=0)
+// does not reset Restarts or loop forever, and is marked down after maxRestarts.
+func TestQueueRestartStaysWedged(t *testing.T) {
+	h := newHarness(t)
+	h.file("vm1.health", noWS)
+	h.file("vm1.health-after", noWS)
+	h.file("vm1.restart-ok", "")
+	h.file("vm26.health", healthy)
+
+	out, err := h.cmd(nil, "vm1", "vm26", "--", "echo", "ran").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "ran VM_HOST=vm26") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+
+	calls := h.read("calls")
+	if strings.Count(calls, "restart vm1") != 2 {
+		t.Errorf("calls (want 2 restarts):\n%s", calls)
+	}
+
+	st := h.status()
+	for _, want := range []string{"WindowServer did not answer within 20s", "after 2 failed restarts", "MARKED DOWN", "WINDOWSERVER WEDGED"} {
+		if !strings.Contains(st+string(out), want) {
+			t.Errorf("missing %q:\n%s\n%s", want, out, st)
+		}
+	}
+}
+
+func TestHealthScriptTimeoutBound(t *testing.T) {
+	if !strings.Contains(healthScript, "sleep 20") {
+		t.Errorf("healthScript missing 20s timeout bound")
+	}
+}
+
+// TestQueuePreWSCachedHostInfo verifies backward compatibility with shared
+// LOCK.queue/host-*.json entries written by worktrees without the ws field.
+func TestQueuePreWSCachedHostInfo(t *testing.T) {
+	h := newHarness(t)
+	h.file("mini.health", strings.Replace(healthy, "vm=1", "vm=0", 1))
+	h.file("vm1.health", healthy)
+
+	qdir := h.lock + ".queue"
+	if err := os.MkdirAll(qdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	preMini := `{"os":"27.0","vm":false,"freeMB":50000,"gui":true,"at":"` + now + `"}`
+	preVM1 := `{"os":"27.0","vm":true,"freeMB":4096,"gui":true,"at":"` + now + `"}`
+
+	if err := os.WriteFile(filepath.Join(qdir, "host-mini.json"), []byte(preMini), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(filepath.Join(qdir, "host-vm1.json"), []byte(preVM1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	stBefore, err := exec.Command(h.bin, "--status", h.lock, "mini", "mini", "vm1").CombinedOutput()
+	if err != nil || strings.Contains(string(stBefore), "WINDOWSERVER WEDGED") {
+		t.Fatalf("pre-ws cache shown as wedged:\n%s", stBefore)
+	}
+
+	// Run without VMQUEUE_FAST so the 1-minute healthTTL is active.
+	c := exec.Command(h.bin, h.lock, "mini", "mini", "vm1", "--", "echo", "ran")
+	c.Env = append(os.Environ(), "VMQUEUE_REMOTE="+filepath.Join(filepath.Dir(h.fake), "remote.sh"), "FAKE="+h.fake)
+
+	out, err := c.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "ran VM_HOST=mini") {
+		t.Fatalf("job did not use healthy mini (%v):\n%s", err, out)
+	}
+
+	calls := h.read("calls")
+	if strings.Contains(calls, "restart") || strings.Contains(string(out), "marked down") {
+		t.Errorf("unexpected restart or mark-down:\ncalls:\n%s\nout:\n%s", calls, out)
+	}
+}
+
+// TestQueueBareMetalMiniViaAlias verifies that addressing the bare-metal Mini
+// (vm=0) via an SSH alias other than DEFAULT_HOST never restarts or cleans it.
+func TestQueueBareMetalMiniViaAlias(t *testing.T) {
+	h := newHarness(t)
+	h.file("mac.health", strings.Replace(noWS, "vm=1", "vm=0", 1))
+	h.file("vm1.health", healthy)
+
+	c := exec.Command(h.bin, h.lock, "owl@mac.home.arpa", "mac", "vm1", "--", "echo", "ran")
+	c.Env = append(os.Environ(), "VMQUEUE_FAST=1", "VMQUEUE_REMOTE="+filepath.Join(filepath.Dir(h.fake), "remote.sh"), "FAKE="+h.fake)
+
+	out, err := c.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "ran VM_HOST=vm1") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+
+	if strings.Contains(h.read("calls"), "restart mac") {
+		t.Errorf("bare-metal Mini restarted via alias:\n%s", h.read("calls"))
+	}
+
+	h2 := newHarness(t)
+	h2.file("mac.health", strings.Replace(lowDisk, "vm=1", "vm=0", 1))
+	h2.file("vm1.health", healthy)
+
+	c2 := exec.Command(h2.bin, "-disk", "1024", h2.lock, "owl@mac.home.arpa", "mac", "vm1", "--", "echo", "ran")
+	c2.Env = append(os.Environ(), "VMQUEUE_FAST=1", "VMQUEUE_REMOTE="+filepath.Join(filepath.Dir(h2.fake), "remote.sh"), "FAKE="+h2.fake)
+
+	out2, err2 := c2.CombinedOutput()
+	if err2 != nil || !strings.Contains(string(out2), "ran VM_HOST=vm1") {
+		t.Fatalf("%v\n%s", err2, out2)
+	}
+
+	if strings.Contains(h2.read("calls"), "clean mac") {
+		t.Errorf("bare-metal Mini cleaned via alias:\n%s", h2.read("calls"))
+	}
+}
+
+// TestQueueLeftoverSurvivesRestartBounded verifies that a guest whose leftover
+// process survives kickstart does not loop infinitely and marks down after maxRestarts.
+func TestQueueLeftoverSurvivesRestartBounded(t *testing.T) {
+	h := newHarness(t)
+	withLeftover := "free=4194304\nos=27.0\nvm=1\ngui=1\nws=1\nleft=123 /bqui-dev-x/bqui.app/Contents/MacOS/bqui;\n"
+	h.file("vm1.health", withLeftover)
+	h.file("vm1.health-after", withLeftover)
+	h.file("vm1.restart-ok", "")
+	h.file("vm26.health", healthy)
+
+	out, err := h.cmd(nil, "vm1", "vm26", "--", "echo", "ran").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "ran VM_HOST=vm26") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+
+	if got := strings.Count(h.read("calls"), "restart vm1"); got != maxRestarts {
+		t.Errorf("restart vm1 count = %d, want %d\ncalls:\n%s", got, maxRestarts, h.read("calls"))
 	}
 }

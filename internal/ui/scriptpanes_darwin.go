@@ -89,6 +89,7 @@ func (sp *ScriptPanes) show(parent *bigquery.Job, script app.Script, state strin
 	r.parent, r.script, r.state, r.pricing = parent, script, state, pricing
 	r.stages, r.pending, r.limit = d.Stages, d.Pending, d.Limit
 	r.index, r.runOf = v.index, v.runOf
+	r.summary = r.summaryLine()
 
 	for _, p := range []*StatementsPane{sp.Results, sp.Plan, sp.Graph} {
 		p.reload()

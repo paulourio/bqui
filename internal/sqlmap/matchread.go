@@ -175,6 +175,10 @@ func (st *stageMatch) assignReads() {
 	m := st.m
 
 	for _, rd := range st.reads {
+		if len(rd.cands) == 1 {
+			m.readSrc[readRef{stage: st.sv.Stage, step: rd.step}] = rd.cands[0]
+		}
+
 		opts := make([]option, 0, len(rd.cands))
 		for _, src := range rd.cands {
 			opts = append(opts, option{block: m.d.Sources[src].Block, boxes: m.readBoxes(src, rd.cols, rd.step)})

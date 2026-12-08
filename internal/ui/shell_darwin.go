@@ -336,7 +336,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Explorer = newExplorerPane(s, opts.Backend)
 
 	s.runPanes = newRunPanes(runPanesOptions{
-		Post: s.main, Notify: s.notify, Fail: s.fail, Rows: s.Inspector, Jobs: opts.Jobs, OnStage: s.ShowStage, State: s.State,
+		Post: s.main, Notify: s.notify, NotifyError: s.notifyError, Fail: s.fail, Rows: s.Inspector, Jobs: opts.Jobs, OnStage: s.ShowStage, Statement: s.layout,
 		Listing: &listingHost{
 			pick:        func(i int) { s.pick.userPick(i) },
 			viewResults: s.viewStatementResults,
@@ -346,7 +346,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		Chart: chartHost{
 			post: s.main, app: s.App, picks: s.Workspace.ChartPicks(),
 			open:   func() (string, string) { return s.Workspace.FileID(), s.Workspace.Tab().File },
-			source: s.chartSource, notify: s.notify,
+			source: s.chartSource, notify: s.notify, notifyError: s.notifyError,
 		},
 	})
 	s.Graph.onCall = s.Inspector.markCall
@@ -987,6 +987,11 @@ func (s *Shell) SelectTab(i int) {
 
 	s.Chart.SetVisible(i == TabChart)
 
+	if i == TabGraph && s.Statement != nil {
+		objc.Msg(s.tabViews[i], "layoutSubtreeIfNeeded")
+		s.Statement.Revealed()
+	}
+
 	// A row shown from one view is shown the way the other view does.
 	if i == TabResults || i == TabJSON {
 		s.Inspector.SyncRowForm(i == TabJSON)
@@ -1339,7 +1344,7 @@ ORDER BY total DESC
 LIMIT 100;
 `
 
-// layoutOptionsCache keeps the open query's resolved format options:
+// layoutOptionsCache keeps the open query's resolved configuration:
 // resolving walks the folder chain, too slow for every key typed. It is
 // keyed by the query's path and cleared when the configuration files are
 // read again (applyUserSettings). Safe for concurrent use.
@@ -1353,34 +1358,37 @@ type layoutOptionsCache struct {
 func (c *layoutOptionsCache) clear() {
 	c.mu.Lock()
 	c.set = false
+	c.opts = nil
 	c.mu.Unlock()
 }
 
 // layoutOptions returns the open query's format options for alignment
 // while typing; nil (bqfmt's defaults) when its configuration has an
-// error. In-file "-- bqlang: format.*" directives are not applied. Any
-// goroutine.
+// error. In-file "-- bqlang: format.*" directives are overlaid in
+// editor.Layout from the LayoutWindow source. Any goroutine.
 func (s *Shell) layoutOptions() *formatter.PrintOptions {
 	path := s.Workspace.DocPath()
 
 	c := &s.layoutCache
 	c.mu.Lock()
 	if c.set && c.path == path {
-		o := c.opts
+		opts := c.opts
 		c.mu.Unlock()
 
-		return o
+		return opts
 	}
 	c.mu.Unlock()
 
-	var o *formatter.PrintOptions
-	if cfg, err := s.opts.Config.ConfigFor(path, path == ""); err == nil {
-		o = cfg.PrintOptions
+	var resolved *formatter.PrintOptions
+	if s.opts.Config != nil {
+		if cfg, err := s.opts.Config.ConfigFor(path, path == ""); err == nil && cfg != nil {
+			resolved = cfg.PrintOptions
+		}
 	}
 
 	c.mu.Lock()
-	c.set, c.path, c.opts = true, path, o
+	c.set, c.path, c.opts = true, path, resolved
 	c.mu.Unlock()
 
-	return o
+	return resolved
 }

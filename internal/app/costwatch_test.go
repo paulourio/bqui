@@ -308,3 +308,351 @@ func TestExceedsJumpOverflowSafe(t *testing.T) {
 		t.Error("baseline 0 must be false")
 	}
 }
+
+func TestCostWatcherPendingOfflineDoesNotFlicker(t *testing.T) {
+	var w CostWatcher
+
+	uri := "file:///q.sql"
+
+	// Establish a live dry-run baseline.
+	d := w.OnCost(DocCost{
+		URI:                 uri,
+		TotalBytesProcessed: 1 << 30,
+		Statements: []CostStatement{{
+			Label:          "Est. 1.00 GiB ($0.01)",
+			Source:         costSourceDryRun,
+			BytesProcessed: 1 << 30,
+		}},
+	})
+	if d.Text != "Est. 1.00 GiB ($0.01)" {
+		t.Fatalf("initial live = %+v", d)
+	}
+
+	// Single-statement offline bound while dry run is pending must not flicker.
+	d = w.OnCost(DocCost{
+		URI:                 uri,
+		TotalBytesProcessed: 2300 << 20,
+		Source:              costSourceOffline,
+		Statements: []CostStatement{{
+			Label:          "Est. ≤ 2.30 GiB ($0.01, offline)",
+			Source:         costSourceOffline,
+			BytesProcessed: 2300 << 20,
+		}},
+	})
+	if d.Text != "Est. 1.00 GiB ($0.01)" || strings.Contains(d.Text, "offline") || strings.Contains(d.Text, "≤") {
+		t.Fatalf("pending single offline flickered = %+v", d)
+	}
+
+	// Multi-statement offline bound while dry run is pending must not flicker.
+	d = w.OnCost(DocCost{
+		URI:                 uri,
+		TotalBytesProcessed: 2300 << 20,
+		FormattedBytes:      "2.30 GiB",
+		FormattedCost:       "$0.01",
+		Statements: []CostStatement{
+			{Label: "Est. 1.00 GiB ($0.01)", Source: costSourceDryRun, BytesProcessed: 1 << 30},
+			{Label: "Est. ≤ 1.30 GiB ($0.01, offline)", Source: costSourceOffline, BytesProcessed: 1300 << 20},
+		},
+	})
+	if d.Text != "Est. 1.00 GiB ($0.01)" || strings.Contains(d.Text, "offline") {
+		t.Fatalf("pending multi offline flickered = %+v", d)
+	}
+
+	// Status "pending" without statements must not clear or replace shown estimate.
+	d = w.OnCost(DocCost{
+		URI:     uri,
+		Status:  "pending",
+		Summary: "Estimating...",
+	})
+	if d.Text != "Est. 1.00 GiB ($0.01)" {
+		t.Fatalf("pending without statements flickered = %+v", d)
+	}
+
+	// Live dry run completes -> displayed estimate updates.
+	d = w.OnCost(DocCost{
+		URI:                 uri,
+		TotalBytesProcessed: 2 << 30,
+		Statements: []CostStatement{{
+			Label:          "Est. 2.00 GiB ($0.01)",
+			Source:         costSourceDryRun,
+			BytesProcessed: 2 << 30,
+		}},
+	})
+	if d.Text != "Est. 2.00 GiB ($0.01)" {
+		t.Fatalf("settled live = %+v", d)
+	}
+
+	// With active BQP001 warning, pending offline still keeps the live estimate.
+	d, ok := w.OnPartitionFilter(uri, []string{"Table events requires a filter on event_date"})
+	if !ok || !d.Warning || !d.MissingPartitionFilter {
+		t.Fatalf("partition filter = %+v (ok=%v)", d, ok)
+	}
+
+	d = w.OnCost(DocCost{
+		URI:                 uri,
+		TotalBytesProcessed: 3 << 30,
+		Source:              costSourceOffline,
+		Statements: []CostStatement{{
+			Label:          "Est. ≤ 3.00 GiB ($0.02, offline)",
+			Source:         costSourceOffline,
+			BytesProcessed: 3 << 30,
+		}},
+	})
+	if d.Text != "Est. 2.00 GiB ($0.01) · Partition filter required ⚠" {
+		t.Fatalf("pending offline with partition warning = %+v", d)
+	}
+}
+
+func TestCostWatcherMidEditErrorKeepsShownCostAndUpdatesErrors(t *testing.T) {
+	var w CostWatcher
+
+	uri := "file:///edit.sql"
+
+	// Establish live estimate.
+	d := w.OnCost(DocCost{
+		URI:                 uri,
+		TotalBytesProcessed: 1 << 30,
+		Statements: []CostStatement{{
+			Label:          "Est. 1.00 GiB ($0.01)",
+			Source:         costSourceDryRun,
+			BytesProcessed: 1 << 30,
+		}},
+	})
+	if d.Text != "Est. 1.00 GiB ($0.01)" {
+		t.Fatalf("initial = %+v", d)
+	}
+
+	// Mid-edit syntax error with no statements must not flash empty.
+	d = w.OnCost(DocCost{
+		URI:        uri,
+		Status:     "error",
+		Summary:    "Invalid SQL (Ln 1)",
+		ErrorCount: 1,
+		Errors:     []CostError{{Line: 1, Message: "Syntax error"}},
+	})
+	if d.Text != "Est. 1.00 GiB ($0.01)" || d.Warning {
+		t.Fatalf("syntax error flashed = %+v", d)
+	}
+
+	// Mid-edit partial error with remaining statement must keep established estimate.
+	d = w.OnCost(DocCost{
+		URI:                 uri,
+		Status:              "error",
+		Summary:             "Invalid SQL (Ln 2)",
+		TotalBytesProcessed: 10 << 20,
+		ErrorCount:          1,
+		Errors:              []CostError{{Line: 2, Message: "Syntax error"}},
+		Statements: []CostStatement{{
+			Label:          "Est. 10.00 MiB (<$0.01)",
+			Source:         costSourceDryRun,
+			BytesProcessed: 10 << 20,
+		}},
+	})
+	if d.Text != "Est. 1.00 GiB ($0.01)" {
+		t.Fatalf("partial error replaced shownCost = %+v", d)
+	}
+
+	// Mid-edit dry-run partition-filter error keeps shownCost AND updates Errors.
+	d = w.OnCost(DocCost{
+		URI:        uri,
+		Status:     "error",
+		ErrorCount: 1,
+		Errors: []CostError{{
+			Message: "Cannot query over table 'p.d.t' without a filter over column(s) 'dt' that can be used for partition elimination",
+		}},
+	})
+	if !d.Warning || !d.MissingPartitionFilter || d.Text != "Est. 1.00 GiB ($0.01) · Partition filter required ⚠" {
+		t.Fatalf("partition error = %+v", d)
+	}
+
+	// Fixing filter sends pending offline bound with cleared Errors -> warning clears, live estimate preserved.
+	d = w.OnCost(DocCost{
+		URI:                 uri,
+		TotalBytesProcessed: 3 << 30,
+		Source:              costSourceOffline,
+		Statements: []CostStatement{{
+			Label:          "Est. ≤ 3.00 GiB ($0.02, offline)",
+			Source:         costSourceOffline,
+			BytesProcessed: 3 << 30,
+		}},
+	})
+	if d.Warning || d.MissingPartitionFilter || d.Text != "Est. 1.00 GiB ($0.01)" {
+		t.Fatalf("after fix pending offline = %+v", d)
+	}
+
+	// Live dry run settles -> new estimate is displayed.
+	d = w.OnCost(DocCost{
+		URI:                 uri,
+		TotalBytesProcessed: 1500 << 20,
+		Statements: []CostStatement{{
+			Label:          "Est. 1.50 GiB ($0.01)",
+			Source:         costSourceDryRun,
+			BytesProcessed: 1500 << 20,
+		}},
+	})
+	if d.Text != "Est. 1.50 GiB ($0.01)" {
+		t.Fatalf("settled live = %+v", d)
+	}
+}
+
+func TestCostWatcherShownCostNegativeControls(t *testing.T) {
+	uri := "file:///neg.sql"
+	live := DocCost{
+		URI:                 uri,
+		TotalBytesProcessed: 1 << 30,
+		Statements: []CostStatement{{
+			Label:          "Est. 1.00 GiB ($0.01)",
+			Source:         costSourceDryRun,
+			BytesProcessed: 1 << 30,
+		}},
+	}
+
+	// 1. Clearing document (no statements, no errors) clears shownCost.
+	var w CostWatcher
+	if d := w.OnCost(live); d.Text != "Est. 1.00 GiB ($0.01)" {
+		t.Fatalf("setup = %+v", d)
+	}
+
+	if d := w.OnCost(DocCost{URI: uri}); d.Text != "" || d.Warning {
+		t.Fatalf("clearing document did not clear shownCost: %+v", d)
+	}
+
+	// 2. Reset() clears shownCost.
+	_ = w.OnCost(live)
+	w.Reset()
+
+	if d := w.Display(); d.Text != "" || d.Warning {
+		t.Fatalf("Reset did not clear shownCost: %+v", d)
+	}
+
+	// 3. SetDocument() clears shownCost.
+	_ = w.OnCost(live)
+	w.SetDocument("file:///other.sql")
+
+	if d := w.Display(); d.Text != "" || d.Warning {
+		t.Fatalf("SetDocument did not clear shownCost: %+v", d)
+	}
+
+	// 4. Offline baseline updates on subsequent offline estimates and keeps estimate on mid-edit error.
+	var off CostWatcher
+
+	d := off.OnCost(DocCost{
+		URI:                 uri,
+		TotalBytesProcessed: 1 << 30,
+		Source:              costSourceOffline,
+		Statements: []CostStatement{{
+			Label:          "Est. ≤ 1.00 GiB ($0.01, offline)",
+			Source:         costSourceOffline,
+			BytesProcessed: 1 << 30,
+		}},
+	})
+	if d.Text != "Est. ≤ 1.00 GiB ($0.01, offline)" {
+		t.Fatalf("offline baseline = %+v", d)
+	}
+
+	d = off.OnCost(DocCost{
+		URI:                 uri,
+		TotalBytesProcessed: 2 << 30,
+		Source:              costSourceOffline,
+		Statements: []CostStatement{{
+			Label:          "Est. ≤ 2.00 GiB ($0.01, offline)",
+			Source:         costSourceOffline,
+			BytesProcessed: 2 << 30,
+		}},
+	})
+	if d.Text != "Est. ≤ 2.00 GiB ($0.01, offline)" {
+		t.Fatalf("offline baseline should update on offline edit = %+v", d)
+	}
+
+	d = off.OnCost(DocCost{
+		URI:        uri,
+		Status:     "error",
+		ErrorCount: 1,
+		Errors:     []CostError{{Line: 1, Message: "Syntax error"}},
+	})
+	if d.Text != "Est. ≤ 2.00 GiB ($0.01, offline)" {
+		t.Fatalf("offline baseline should not flash empty on error = %+v", d)
+	}
+
+	// 5. Pending status before any estimate shows nothing (not a placeholder).
+	var fresh CostWatcher
+	if d := fresh.OnCost(DocCost{URI: uri, Status: "pending", Summary: "Estimating..."}); d.Text != "" {
+		t.Fatalf("fresh pending should be empty: %+v", d)
+	}
+
+	// 6. Clearing document while a >10x jump warning is active clears both shownCost and Jump.
+	var jumpW CostWatcher
+	_ = jumpW.OnCost(live)
+	if d := jumpW.OnCost(DocCost{
+		URI:                 uri,
+		TotalBytesProcessed: 340 << 30,
+		Statements: []CostStatement{{
+			Label:          "Est. 340.00 GiB ($2.13)",
+			Source:         costSourceDryRun,
+			BytesProcessed: 340 << 30,
+		}},
+	}); !d.Jump || !d.Warning {
+		t.Fatalf("expected active jump: %+v", d)
+	}
+
+	if d := jumpW.OnCost(DocCost{URI: uri}); d.Text != "" || d.Warning || d.Jump {
+		t.Fatalf("clearing document left stale jump warning: %+v", d)
+	}
+
+	// 7. Terminal BigQuery dry_run error (e.g. missing table) and unavailable/config error clear stale shownCost.
+	var errW CostWatcher
+	_ = errW.OnCost(live)
+	if d := errW.OnCost(DocCost{
+		URI:        uri,
+		Status:     "error",
+		Summary:    "Dry run error",
+		ErrorCount: 1,
+		Errors:     []CostError{{Line: 1, Source: costSourceDryRun, Message: "Not found: Table p:d.missing"}},
+	}); d.Text != "" || d.Warning {
+		t.Fatalf("terminal dry_run error retained stale cost: %+v", d)
+	}
+
+	_ = errW.OnCost(live)
+	if d := errW.OnCost(DocCost{
+		URI:        uri,
+		Status:     "unavailable",
+		ErrorCount: 1,
+		Errors:     []CostError{{Line: 1, Source: "config", Message: "bigquery_project is not configured"}},
+	}); d.Text != "" || d.Warning {
+		t.Fatalf("unavailable config error retained stale cost: %+v", d)
+	}
+
+	// 8. Settled final offline estimate (Status=="ok", Pending==false, e.g. Jinja template) replaces prior dry_run cost,
+	// whereas intermediate pending offline estimate (Status=="ok", Pending==true) keeps prior dry_run cost without flicker.
+	var settledW CostWatcher
+	_ = settledW.OnCost(live)
+	if d := settledW.OnCost(DocCost{
+		URI:                 uri,
+		Status:              "ok",
+		Pending:             true,
+		TotalBytesProcessed: 10 << 40,
+		Source:              costSourceOffline,
+		Statements: []CostStatement{{
+			Label:          "Est. ≤ 10.00 TiB ($62.50, offline)",
+			Source:         costSourceOffline,
+			BytesProcessed: 10 << 40,
+		}},
+	}); d.Text != "Est. 1.00 GiB ($0.01)" {
+		t.Fatalf("pending Status==ok offline flickered: %+v", d)
+	}
+
+	if d := settledW.OnCost(DocCost{
+		URI:                 uri,
+		Status:              "ok",
+		Pending:             false,
+		TotalBytesProcessed: 10 << 40,
+		Source:              costSourceOffline,
+		Statements: []CostStatement{{
+			Label:          "Est. ≤ 10.00 TiB ($62.50, offline)",
+			Source:         costSourceOffline,
+			BytesProcessed: 10 << 40,
+		}},
+	}); d.Text != "Est. ≤ 10.00 TiB ($62.50, offline)" || d.Warning {
+		t.Fatalf("settled final offline estimate blocked: %+v", d)
+	}
+}

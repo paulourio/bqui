@@ -13,14 +13,8 @@ const copyTableImageTitle = "Visible Rows as Image"
 // loop, once the context menu and its highlight of the clicked row are
 // gone.
 func (p *ResultsPane) copyTableImage() {
-	notify := func(msg string) {
-		if p.Notify != nil {
-			p.Notify(msg)
-		}
-	}
-
 	p.post(func() {
 		size, draw := p.Table.VisibleImage()
-		copyImage(p.post, notify, "table", p.Table.View, size, draw)
+		copyImage(p.post, p.notify, p.notifyError, "table", p.Table.View, size, draw)
 	})
 }

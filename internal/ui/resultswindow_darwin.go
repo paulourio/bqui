@@ -239,8 +239,8 @@ func (w *ResultsWindow) build(title string, initialTab int) {
 	// the palette is the app's. Copy as Image works here as in an editor
 	// window; its messages show in the header.
 	w.panes = newRunPanes(runPanesOptions{
-		Post: w.main, Notify: w.notify, Fail: w.fail, Rows: w.drawer, Jobs: w.app.opts.Jobs, State: w.app.State,
-		Chart: chartHost{post: w.main, app: w.app, notify: w.notify},
+		Post: w.main, Notify: w.notify, NotifyError: w.notifyError, Fail: w.fail, Rows: w.drawer, Jobs: w.app.opts.Jobs,
+		Chart: chartHost{post: w.main, app: w.app, notify: w.notify, notifyError: w.notifyError},
 		Listing: &listingHost{
 			pick:        func(i int) { w.pick.userPick(i) },
 			viewResults: w.viewStatementResults,
@@ -347,6 +347,11 @@ func (w *ResultsWindow) main(fn func()) {
 // the main window's banner: the main window may be showing other results.
 func (w *ResultsWindow) fail(what string, err error) {
 	w.notify("✕ " + app.ExplainFailure(what, err).Summary())
+}
+
+// notifyError shows an error message in the window's header.
+func (w *ResultsWindow) notifyError(msg string) {
+	w.notify("✕ " + msg)
 }
 
 // notify shows an app message in the header for a few seconds: a
@@ -634,6 +639,11 @@ func (w *ResultsWindow) SelectTab(i int) {
 
 	w.panes.Chart.SetVisible(i == TabChart)
 
+	if i == TabGraph && w.panes.Statement != nil {
+		objc.Msg(w.views[i], "layoutSubtreeIfNeeded")
+		w.panes.Statement.Revealed()
+	}
+
 	if i == TabResults || i == TabJSON {
 		w.drawer.SyncRowForm(i == TabJSON)
 	}
@@ -879,6 +889,26 @@ func (w *ResultsWindow) Chart() *ChartPane { return w.panes.Chart }
 // Graph is the window's Execution graph pane (smoke checks).
 func (w *ResultsWindow) Graph() *GraphPane { return w.panes.Graph }
 
+// GraphTabRestored reports whether the Exec Graph split view has applied
+// its initial size (smoke checks).
+func (w *ResultsWindow) GraphTabRestored() bool { return w.panes.GraphTab.Restored() }
+
+// StatementWidth is the Exec Graph statement pane's width (smoke checks).
+func (w *ResultsWindow) StatementWidth() float64 { return w.panes.GraphTab.StatementWidth() }
+
+// StatementFolded reports whether the Exec Graph statement pane is folded
+// (smoke checks).
+func (w *ResultsWindow) StatementFolded() bool { return w.panes.GraphTab.Folded() }
+
+// SetStatementWidth moves the Exec Graph statement pane's divider (smoke
+// checks).
+func (w *ResultsWindow) SetStatementWidth(width float64) {
+	w.panes.GraphTab.SetStatementWidth(width)
+}
+
+// Statement is the window's Exec Graph statement pane (smoke checks).
+func (w *ResultsWindow) Statement() *StatementPane { return w.panes.Statement }
+
 // Run is the run the window shows (smoke checks).
 func (w *ResultsWindow) Run() *app.Run { return w.run }
 
@@ -950,7 +980,7 @@ var _ rowSink = (*rowDrawer)(nil)
 func newRowDrawer(w *ResultsWindow) *rowDrawer {
 	d := &rowDrawer{w: w}
 	d.rows = newRowInspector(rowInspectorOptions{
-		Post: w.main, Notify: w.notify,
+		Post: w.main, Notify: w.notify, NotifyError: w.notifyError,
 		Colors: func() map[results.JSONKind]objc.ID { return w.panes.JSON.colors },
 	})
 

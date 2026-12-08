@@ -167,8 +167,8 @@ func TestCopySchemaNoColumns(t *testing.T) {
 
 	onMain(t, func() {
 		recent := s.Bar.Recent()
-		if !slices.ContainsFunc(recent, func(m app.StatusMessage) bool { return m.Text == want }) {
-			t.Errorf("status %+v, want %q", recent, want)
+		if !slices.ContainsFunc(recent, func(m app.StatusMessage) bool { return m.Text == want && m.Level == app.StatusError }) {
+			t.Errorf("status %+v, want error %q", recent, want)
 		}
 	})
 }

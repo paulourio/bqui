@@ -262,8 +262,12 @@ func TestIndexGroupAndOrder(t *testing.T) {
 func TestIndexPredicates(t *testing.T) {
 	t.Parallel()
 
-	d := mustIndex(t, "SELECT a FROM p.d.t WHERE 5 < b AND NOT c LIKE 'x%' AND c IS NULL AND d IS NOT NULL "+
-		"AND e BETWEEN 1 AND 2.0 AND f IN (1, 0x2) AND g <> DATE '2026-01-01' AND h = -3 AND STARTS_WITH(i, 'q') AND j = k")
+	d := mustIndex(t, "SELECT SAFE_CAST(a AS STRING), CAST(a AS STRING) FROM p.d.t WHERE 5 < b AND NOT c LIKE 'x%' AND c IS NULL AND d IS NOT NULL "+
+		"AND e BETWEEN 1 AND 2.0 AND f IN (1, 0x2) AND g <> DATE '2026-01-01' AND h = -3 AND STARTS_WITH(i, 'q') AND j = k AND flag")
+
+	if len(d.Calls) != 2 || d.Calls[0].Name != "SAFE_CAST" || !d.Calls[0].Safe || !slices.Equal(d.Calls[0].Args, []string{"a"}) || d.Calls[1].Name != "STARTS_WITH" {
+		t.Errorf("cast calls = %+v", d.Calls)
+	}
 
 	want := []struct {
 		op   Op
@@ -279,6 +283,7 @@ func TestIndexPredicates(t *testing.T) {
 		{OpEq, []string{"-3"}},
 		{OpCall, nil},
 		{OpEq, nil},
+		{OpBool, nil},
 	}
 
 	if len(d.Preds) != len(want) {

@@ -11,12 +11,12 @@ import (
 func tk(id string, hosts ...string) Ticket { return Ticket{ID: id, Hosts: hosts} }
 
 func guest(os string, freeMB int) *HostInfo {
-	return &HostInfo{OS: os, VM: true, FreeMB: freeMB, GUI: true}
+	return &HostInfo{OS: os, VM: true, FreeMB: freeMB, GUI: true, WS: true, WSChecked: true}
 }
 
 func TestPickOrder(t *testing.T) {
 	slots := map[string]Slot{
-		"mini": {Host: "mini", Info: &HostInfo{OS: "27.0", FreeMB: 9000, GUI: true}},
+		"mini": {Host: "mini", Info: &HostInfo{OS: "27.0", FreeMB: 9000, GUI: true, WS: true}},
 		"vm1":  {Host: "vm1", Info: guest("27.0", 2000)},
 		"vm26": {Host: "vm26", Info: guest("26.1", 900)},
 	}
@@ -59,7 +59,7 @@ func TestPickOrder(t *testing.T) {
 
 func TestPickNeeds(t *testing.T) {
 	slots := map[string]Slot{
-		"mini": {Host: "mini", Info: &HostInfo{OS: "27.0", FreeMB: 9000, GUI: true}},
+		"mini": {Host: "mini", Info: &HostInfo{OS: "27.0", FreeMB: 9000, GUI: true, WS: true}},
 		"vm1":  {Host: "vm1", Info: guest("27.0", 2000)},
 		"vm26": {Host: "vm26", Info: guest("26.1", 900)},
 		"new":  {Host: "new"}, // never checked
@@ -86,7 +86,7 @@ func TestPickNeeds(t *testing.T) {
 	// Low disk: the Mini is skipped outright; a guest is tried (it gets
 	// a clean-up) unless it was cleaned lately.
 	low := map[string]Slot{
-		"mini": {Host: "mini", Info: &HostInfo{OS: "27.0", FreeMB: 500, GUI: true}},
+		"mini": {Host: "mini", Info: &HostInfo{OS: "27.0", FreeMB: 500, GUI: true, WS: true}},
 		"vm26": {Host: "vm26", Info: guest("26.1", 500), Cleaned: true},
 		"vm1":  {Host: "vm1", Info: guest("27.0", 500)},
 	}
@@ -116,7 +116,7 @@ func TestPickNeeds(t *testing.T) {
 
 func TestDecide(t *testing.T) {
 	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
-	ok := HostInfo{OS: "27.0", VM: true, FreeMB: 5000, GUI: true}
+	ok := HostInfo{OS: "27.0", VM: true, FreeMB: 5000, GUI: true, WS: true, WSChecked: true}
 	job := Ticket{DiskMB: 1024}
 
 	with := func(f func(*HostInfo)) HostInfo { h := ok; f(&h); return h }
@@ -129,16 +129,24 @@ func TestDecide(t *testing.T) {
 		want Action
 	}{
 		{"healthy", ok, SlotState{}, false, Use},
+		{"pre-ws cached HostInfo", with(func(h *HostInfo) { h.WS = false; h.WSChecked = false }), SlotState{}, false, Use},
 		{"no GUI guest", with(func(h *HostInfo) { h.GUI = false }), SlotState{}, false, Restart},
 		{"no GUI guest after 2 failed restarts", with(func(h *HostInfo) { h.GUI = false }), SlotState{Restarts: 2}, false, MarkDown},
 		{"no GUI Mini", with(func(h *HostInfo) { h.GUI = false; h.VM = false }), SlotState{}, true, MarkDown},
+		{"no GUI Mini via alias (mini=false, VM=false)", with(func(h *HostInfo) { h.GUI = false; h.VM = false }), SlotState{}, false, MarkDown},
+		{"no WS guest", with(func(h *HostInfo) { h.WS = false }), SlotState{}, false, Restart},
+		{"no WS guest after 2 failed restarts", with(func(h *HostInfo) { h.WS = false }), SlotState{Restarts: 2}, false, MarkDown},
+		{"no WS Mini", with(func(h *HostInfo) { h.WS = false; h.VM = false }), SlotState{}, true, MarkDown},
+		{"no WS Mini via alias (mini=false, VM=false)", with(func(h *HostInfo) { h.WS = false; h.VM = false }), SlotState{}, false, MarkDown},
 		{"unreachable guest", HostInfo{Err: "exit status 255"}, SlotState{}, false, Restart},
 		{"unreachable Mini", HostInfo{Err: "exit status 255"}, SlotState{}, true, MarkDown},
 		{"leftover on guest", with(func(h *HostInfo) { h.Leftover = "123 bqui" }), SlotState{}, false, Restart},
 		{"leftover on Mini", with(func(h *HostInfo) { h.Leftover = "123 bqui"; h.VM = false }), SlotState{}, true, Use},
+		{"leftover on Mini via alias", with(func(h *HostInfo) { h.Leftover = "123 bqui"; h.VM = false }), SlotState{}, false, Use},
 		{"low disk guest", with(func(h *HostInfo) { h.FreeMB = 900 }), SlotState{}, false, Clean},
 		{"low disk guest cleaned lately", with(func(h *HostInfo) { h.FreeMB = 900 }), SlotState{CleanedAt: now.Add(-time.Minute)}, false, Skip},
 		{"low disk Mini", with(func(h *HostInfo) { h.FreeMB = 900; h.VM = false }), SlotState{}, true, Skip},
+		{"low disk Mini via alias", with(func(h *HostInfo) { h.FreeMB = 900; h.VM = false }), SlotState{}, false, Skip},
 		{"down", ok, SlotState{DownUntil: now.Add(time.Minute), Reason: "x"}, false, Skip},
 		{"down expired", ok, SlotState{DownUntil: now.Add(-time.Minute)}, false, Use},
 	} {
@@ -183,9 +191,36 @@ func TestQueueDropsDeadTickets(t *testing.T) {
 }
 
 func TestParseHealth(t *testing.T) {
-	hi := parseHealth("free=2097152\nos=26.1\nvm=1\ngui=0\nleft=12 bqui;13 x.test;", nil)
-	if hi.Err != "" || hi.FreeMB != 2048 || hi.OS != "26.1" || !hi.VM || hi.GUI || hi.Leftover != "12 bqui;13 x.test" {
+	hi := parseHealth("free=2097152\nos=26.1\nvm=1\ngui=0\nws=0\nleft=12 bqui;13 x.test;", nil)
+	if hi.Err != "" || hi.FreeMB != 2048 || hi.OS != "26.1" || !hi.VM || hi.GUI || hi.WS || hi.Leftover != "12 bqui;13 x.test" {
 		t.Errorf("%+v", hi)
+	}
+
+	ok := parseHealth("free=4194304\nos=27.0\nvm=1\ngui=1\nws=1\nleft=\n", nil)
+	if ok.Err != "" || !ok.GUI || !ok.WS {
+		t.Errorf("healthy: %+v", ok)
+	}
+
+	if missing := parseHealth("free=4194304\nos=27.0\nvm=1\ngui=1\nleft=\n", nil); missing.Err == "" {
+		t.Error("missing ws= parsed without error")
+	}
+
+	if dup := parseHealth("free=4194304\nos=27.0\nos=27.0\nvm=1\ngui=1\nleft=\n", nil); dup.Err == "" {
+		t.Error("duplicate key masking missing ws= parsed without error")
+	}
+
+	if badFlag := parseHealth("free=4194304\nos=27.0\nvm=1\ngui=1\nws=maybe\nleft=\n", nil); badFlag.Err == "" {
+		t.Error("invalid ws= flag parsed without error")
+	}
+
+	if validRemoteDir("bqui-dev-wt") != nil {
+		t.Error("valid --remote-dir rejected")
+	}
+
+	for _, bad := range []string{".", "../x", "/abs", "~/home", "a b", "a;rm"} {
+		if validRemoteDir(bad) == nil {
+			t.Errorf("unsafe --remote-dir %q accepted", bad)
+		}
 	}
 
 	if hi := parseHealth("garbage", nil); hi.Err == "" {

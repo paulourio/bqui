@@ -1,6 +1,6 @@
 // Compose: the inline AI edit box (docs/compose.md). bqui-editor.js calls
 // window.bquiCompose(ctx) once Monaco is up, with ctx = { editor, monaco,
-// app, state }, and routes Go's "compose" messages to recv.
+// app, state, takeFocus }, and routes Go's "compose" messages to recv.
 //
 // The box is a view zone, which reserves the space between lines, with an
 // overlay widget drawn over it, as Monaco's own zone widgets do: a view
@@ -20,6 +20,7 @@
 
   window.bquiCompose = function (ctx) {
     var ed = ctx.editor, monaco = ctx.monaco, app = ctx.app, state = ctx.state;
+    var takeFocus = typeof ctx.takeFocus === 'function' ? ctx.takeFocus : null;
     var nextId = 1;
     var box = null;         // the open box, or null
     var drafts = new Map(); // doc → unsent instruction (MRU, capped at DRAFTS_MAX)
@@ -333,7 +334,7 @@
       b.switching = p;
       send({ op: 'model', id: b.id, model: p.model, effort: p.effort || '' });
       render(b);
-      focus(b);
+      focus(b, true);
     }
 
     // tableRow lists the tables picked from table menus; while the box
@@ -352,7 +353,7 @@
             e.stopPropagation();
             b.tables.splice(i, 1);
             render(b);
-            focus(b);
+            focus(b, true);
           });
           chip.appendChild(x);
         }
@@ -396,29 +397,42 @@
     function renderBox(b) {
       if (!b.node) return;
       var n = b.node;
-      // Rebuilding drops the focused element; the input survives, so it
-      // gets the focus back, with its caret.
+      // Keep the input head mounted across typing/refining re-renders so
+      // active typing, IME composition, and text selection are not dropped.
       var hadInput = document.activeElement === b.input;
-      var caret = hadInput ? b.input.selectionStart : 0;
+      var selStart = hadInput ? b.input.selectionStart : 0;
+      var selEnd = hadInput ? b.input.selectionEnd : 0;
+      var selDir = hadInput ? b.input.selectionDirection : 'none';
       var hadButton = !hadInput && n.contains(document.activeElement);
-      n.textContent = '';
+      var keepHead = (b.phase === 'typing' || b.phase === 'refining') &&
+        b.head && b.head.parentNode === n && b.input.parentNode === b.head;
+      if (keepHead) {
+        while (n.children.length > 1) n.removeChild(n.children[n.children.length - 1]);
+        if (b.phase === 'typing') b.input.placeholder = placeholder(b);
+      } else {
+        n.textContent = '';
+        b.head = null;
+      }
       n.dataset.phase = b.phase;
 
-      var head = el('div', 'bqui-compose-head');
-      head.appendChild(el('span', 'bqui-compose-mark', '✦'));
-      if (b.phase === 'typing' || b.phase === 'refining') {
-        if (b.phase === 'typing') b.input.placeholder = placeholder(b);
-        head.appendChild(b.input);
-      } else {
-        head.appendChild(el('span', 'bqui-compose-instr', b.instruction));
-        if (b.label && (b.phase === 'review' || b.phase === 'conflict')) head.appendChild(el('span', 'bqui-compose-label', b.label));
+      if (!keepHead) {
+        var head = el('div', 'bqui-compose-head');
+        head.appendChild(el('span', 'bqui-compose-mark', '✦'));
+        if (b.phase === 'typing' || b.phase === 'refining') {
+          if (b.phase === 'typing') b.input.placeholder = placeholder(b);
+          head.appendChild(b.input);
+          b.head = head;
+        } else {
+          head.appendChild(el('span', 'bqui-compose-instr', b.instruction));
+          if (b.label && (b.phase === 'review' || b.phase === 'conflict')) head.appendChild(el('span', 'bqui-compose-label', b.label));
+        }
+        n.appendChild(head);
       }
-      n.appendChild(head);
       if (b.tables.length) n.appendChild(tableRow(b));
 
       if (b.notice && (b.phase === 'typing' || b.phase === 'refining')) {
         var nl = el('div', 'bqui-compose-notice', b.notice + '. ');
-        nl.appendChild(button('OK', function () { b.notice = ''; render(b); focus(b); }));
+        nl.appendChild(button('OK', function () { b.notice = ''; render(b); focus(b, true); }));
         n.appendChild(nl);
       }
       if (b.warning) n.appendChild(el('div', 'bqui-compose-warning', '⚠ ' + b.warning));
@@ -496,10 +510,11 @@
       n.appendChild(foot);
       fit(b);
       if (hadInput && b.input.isConnected) {
-        b.input.focus();
-        b.input.setSelectionRange(caret, caret);
+        if (document.activeElement !== b.input) {
+          restoreFocus(b, selStart, selEnd, selDir);
+        }
       } else if (hadButton) {
-        focus(b);
+        focus(b, false);
       }
     }
 
@@ -536,16 +551,39 @@
       t.select();
       try { document.execCommand('copy'); } catch (err) { console.warn('compose: copy', err); }
       document.body.removeChild(t);
-      focus(box);
+      focus(box, true);
     }
 
-    function focus(b) {
-      if (!b || !b.node) return;
-      if (b.phase === 'typing' || b.phase === 'refining') b.input.focus();
-      else {
-        var first = b.node.querySelector('button.primary') || b.node.querySelector('button');
-        if (first) first.focus();
+    function focusTargetEl(b) {
+      if (!b || !b.node || box !== b) return null;
+      if (b.phase === 'typing' || b.phase === 'refining') return b.input;
+      return b.node.querySelector('button.primary') || b.node.querySelector('button');
+    }
+
+    function focusEl(b, selStart, selEnd, selDir) {
+      var t = focusTargetEl(b);
+      if (!t || !t.isConnected) return;
+      t.focus();
+      if (t === b.input && typeof selStart === 'number') {
+        var end = typeof selEnd === 'number' ? selEnd : selStart;
+        if (selDir && selDir !== 'none') t.setSelectionRange(selStart, end, selDir);
+        else t.setSelectionRange(selStart, end);
       }
+    }
+
+    function restoreFocus(b, selStart, selEnd, selDir) {
+      if (!b || !b.node || !document.hasFocus()) return;
+      focusEl(b, selStart, selEnd, selDir);
+    }
+
+    // focus moves DOM focus inside the box only when the user initiated it
+    // or the webview still holds focus, always confirmed by Go's wantFocus
+    // gate so WebKit never steals native AppKit firstResponder.
+    function focus(b, userInitiated) {
+      if (!b || !b.node) return;
+      if (!userInitiated && !document.hasFocus()) return;
+      if (takeFocus) takeFocus(function () { focusEl(b); });
+      else focusEl(b);
     }
 
     function tick(b) {
@@ -616,7 +654,7 @@
       tables = tables || [];
       if (box && box.doc === state.doc && box.node) {
         if (tables.length) addTables(box, tables);
-        focus(box);
+        focus(box, true);
         return;
       }
       if (box) close(box, true);
@@ -633,13 +671,13 @@
       b.node.addEventListener('keydown', onBoxKey);
       setInput(b, getDraft(b.doc));
       render(b);
-      focus(b);
+      focus(b, true);
       send(openMessage(b, agent));
     }
 
     function submit(b) {
       var text = b.input.value.trim();
-      if (!text) { b.input.focus(); return; }
+      if (!text) { focus(b, true); return; }
       if (history[history.length - 1] !== text) {
         history.push(text);
         if (history.length > HISTORY_MAX) history.shift();
@@ -662,7 +700,7 @@
       }
       render(b);
       tick(b);
-      focus(b);
+      focus(b, true);
     }
 
     // The text and cursor let bqui start fetching the schemas of the
@@ -716,7 +754,7 @@
       send({ op: 'fix', id: b.id, instruction: errText });
       render(b);
       tick(b);
-      focus(b);
+      focus(b, true);
     }
 
     function stop(b) {
@@ -724,7 +762,7 @@
       b.phase = 'stopped';
       b.error = { text: 'Stopped', kind: 'request' };
       render(b);
-      focus(b);
+      focus(b, true);
     }
 
     // retry resends a failed request with the current text; after a failed
@@ -738,7 +776,7 @@
       b.phase = 'typing';
       if (b.instruction) setInput(b, b.instruction);
       render(b);
-      focus(b);
+      focus(b, true);
     }
 
     function useAgent(b, key) {
@@ -749,7 +787,7 @@
       if (b.instruction) setInput(b, b.instruction);
       send(openMessage(b, key));
       render(b);
-      focus(b);
+      focus(b, true);
     }
 
     function close(b, keepDraft) {
@@ -759,7 +797,8 @@
       send({ op: 'close', id: b.id });
       unmount(b);
       if (box === b) box = null;
-      ed.focus();
+      if (takeFocus) takeFocus();
+      else ed.focus();
     }
 
     // showWindow asks Go for the Compose window, which grows out of the
@@ -787,7 +826,7 @@
       setInput(b, b.refineDraft || '');
       b.input.placeholder = 'Refine: what should change? (⇧⏎ for a new line)';
       render(b);
-      focus(b);
+      focus(b, true);
     }
 
     // refineBack gives up refining: the box shows the review again, and
@@ -797,7 +836,7 @@
       b.phase = 'review';
       b.blocked = '';
       render(b);
-      focus(b);
+      focus(b, true);
     }
 
     // ---- review -------------------------------------------------------
@@ -940,7 +979,7 @@
       apply(b, b.forced || []);
       b.phase = 'review';
       render(b);
-      focus(b);
+      focus(b, true);
     }
 
     // Typing inside a change under review keeps that change: it counts as
@@ -1077,7 +1116,7 @@
       }
       render(b);
       if (m.op === 'review' || m.op === 'answer') reveal(b);
-      if (m.op !== 'state' || m.phase === 'stopped') focus(b);
+      if (m.op !== 'state' || m.phase === 'stopped') focus(b, false);
     }
 
     // ---- hooks for the editor -----------------------------------------
@@ -1113,21 +1152,21 @@
     function runGuard(fromKey) {
       var b = box;
       if (!b || !b.node) return false;
-      var inBox = fromKey && b.node.contains(document.activeElement);
+      var inBox = fromKey && document.hasFocus() && b.node.contains(document.activeElement);
       if (inBox && (b.phase === 'typing' || b.phase === 'refining')) { submit(b); return true; }
       if (b.phase === 'review') {
         if (inBox) accept(b);
         else {
           b.blocked = 'Accept (⌘⏎) or discard (Esc) the Compose change first';
           render(b);
-          focus(b);
+          if (document.hasFocus()) focus(b, fromKey);
         }
         return true;
       }
       if (b.phase === 'refining') {
         b.blocked = 'Accept the Compose change, or go back (Esc) and discard it, first';
         render(b);
-        focus(b);
+        if (document.hasFocus()) focus(b, fromKey);
         return true;
       }
       return false;

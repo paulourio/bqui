@@ -23,7 +23,9 @@ const (
 // Kind says what a box covers.
 type Kind uint8
 
-// The kinds of boxes.
+// The kinds of boxes. Declaration order also breaks ties when two boxes
+// cover the exact same span (spans.go): higher values win so outer
+// clauses (e.g. KFilter, KWindow) precede inner KColumn references.
 const (
 	KTable Kind = iota
 	KColumn

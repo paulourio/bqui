@@ -77,6 +77,7 @@ const (
 	OpIsNotNull
 	OpBetween
 	OpCall // a boolean function call
+	OpBool // a bare boolean column reference
 )
 
 // Doc is the index of one statement: every part a plan stage can point
@@ -112,6 +113,7 @@ type Block struct {
 // Item is one select-list entry.
 type Item struct {
 	Name string   // alias, or a path's last name; "*" for a star; "" unnamed
+	Span Span     // the item's expression span
 	Cols []string // sorted, unique column names it reads
 	Agg  bool     // it holds an aggregate call
 }
@@ -154,17 +156,18 @@ func (r Ref) Path() string {
 
 // Call is a function call, aggregate or analytic call.
 type Call struct {
-	Block    int32
-	Name     string // upper case, last path name ("PARSE_DATE")
-	Safe     bool   // called with the SAFE. prefix
-	Span     Span   // the whole call; an analytic call includes its OVER
-	Agg      bool   // a known aggregate name, outside an OVER clause
-	Distinct bool
-	Args     []string // sorted, unique lower-case column names under the call; "*" for COUNT(*)
-	Lits     []string // normalized literal arguments, in order
-	OrderDir []bool   // ORDER BY items inside the call: true = DESC; nil when none
-	LimitLit string   // LIMIT literal inside the call
-	Window   *Window  // analytic calls
+	Block     int32
+	Name      string // upper case, last path name ("PARSE_DATE")
+	Safe      bool   // called with the SAFE. prefix
+	Span      Span   // the whole call; an analytic call includes its OVER
+	Agg       bool   // a known aggregate name, outside an OVER clause
+	Distinct  bool
+	Args      []string // sorted, unique lower-case column names under the call; "*" for COUNT(*)
+	Lits      []string // normalized literal arguments, in order
+	OrderDir  []bool   // ORDER BY items inside the call: true = DESC; nil when none
+	LimitLit  string   // LIMIT literal inside the call
+	PlainArgs bool     // every call argument is a column path or a literal
+	Window    *Window  // analytic calls
 }
 
 // Window is an analytic call's OVER clause.
@@ -202,22 +205,26 @@ type Limit struct {
 
 // Join is one join of a FROM clause.
 type Join struct {
-	Block int32
-	Span  Span // from the join keyword to the end of ON or USING
-	Type  JoinFamily
-	Pairs [][2]string // ON equality pairs and USING names, lower case
-	Using []string    // USING names, lower case: either side's column
-	Other bool        // ON holds conditions other than column equalities
+	Block                int32
+	Span                 Span // from the join keyword to the end of ON or USING
+	Type                 JoinFamily
+	LeftStart, LeftEnd   int32       // Doc.Sources range [LeftStart, LeftEnd) of the join's left subtree
+	RightStart, RightEnd int32       // Doc.Sources range [RightStart, RightEnd) of the join's right subtree
+	Pairs                [][2]string // ON equality pairs and USING names, lower case
+	PairRefs             [][2]int32  // Doc.Refs indices for each pair's two sides (-1 when none)
+	Using                []string    // USING names, lower case: either side's column
+	Other                bool        // ON holds conditions other than column equalities
 }
 
 // Pred is one conjunct of WHERE, HAVING, QUALIFY or a join's ON.
 type Pred struct {
-	Block  int32
-	Span   Span
-	Op     Op
-	Cols   []string // column names it reads, sorted, unique
-	Lits   []string // normalized literals
-	Clause Clause
+	Block   int32
+	Span    Span
+	Op      Op
+	Cols    []string // column names it reads, sorted, unique
+	Lits    []string // normalized literals
+	TwoCols bool     // binary comparison of two direct column paths
+	Clause  Clause
 }
 
 // Target is the table a DDL or DML statement writes.

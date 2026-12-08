@@ -21,6 +21,16 @@ type TextView struct {
 	// boxes and overlay draw SetBoxes' outlines (nil until first used).
 	boxes   *textBoxes
 	overlay objc.ID
+
+	// pendingY and hasPendingY hold a vertical scroll position deferred while
+	// ReplaceSpans ran on a hidden or narrow (<= minLayoutWidth) view; savedY
+	// and hasSavedY record the last scroll origin observed while CanLayout was
+	// true so collapsing a split pane to 0 width before ReplaceSpans does not
+	// overwrite the pre-collapse scroll offset with the clamped inset origin.
+	pendingY    float64
+	hasPendingY bool
+	savedY      float64
+	hasSavedY   bool
 }
 
 // SetFontFamily draws the next SetSpans text in a font family at the mono
@@ -41,8 +51,21 @@ func (t *TextView) font() objc.ID {
 }
 
 var (
-	textViewFont objc.ID
-	readOnlyText objc.ID // the shared delegate; text views do not retain it
+	textViewFont    objc.ID
+	readOnlyText    objc.ID // the shared delegate; text views do not retain it
+	textScrollViews objc.Registry[*TextView]
+
+	textScrollClass = objc.LazyClass("BQUITextScrollView", "NSScrollView", nil, func() []objc.Method {
+		return []objc.Method{{
+			Sel: "viewDidUnhide",
+			Fn: func(self objc.ID, cmd objc.SEL) {
+				objc.SendSuperOf[objc.ID](self, objc.Cls("NSScrollView"), cmd)
+				if t, ok := textScrollViews.Get(self); ok {
+					t.RestorePendingScroll()
+				}
+			},
+		}}
+	})
 
 	readOnlyTextClass = objc.LazyClass("BQUIReadOnlyTextDelegate", "NSObject", []string{"NSTextViewDelegate"}, func() []objc.Method {
 		return []objc.Method{{
@@ -83,7 +106,7 @@ func readOnlyTextMenu() objc.ID {
 // thread for over a second. TextKit 1 takes about 0.06 ms per KiB with
 // colors and 0.003 ms per KiB without (TestSpansCostProbe).
 func NewTextView() *TextView {
-	sv := objc.Msg(objc.Msg(objc.Msg(objc.Cls("NSScrollView"), "alloc"), "initWithFrame:", MakeRect(0, 0, 100, 100)), "autorelease")
+	sv := objc.Msg(objc.Msg(objc.Msg(textScrollClass(), "alloc"), "initWithFrame:", MakeRect(0, 0, 100, 100)), "autorelease")
 	objc.Msg(sv, "setHasVerticalScroller:", true)
 
 	// Apple's recipe for a text view in a scroll view ("Putting an
@@ -121,7 +144,11 @@ func NewTextView() *TextView {
 
 	// sv is autoreleased so its superview owns it and releases it when the
 	// window tears down, matching NewTable and NewOutline.
-	return &TextView{Scroll: sv, View: tv}
+	out := &TextView{Scroll: sv, View: tv}
+	textScrollViews.Bind(sv, out)
+	OnScrollChange(sv, out.onScrollOrResize)
+
+	return out
 }
 
 func monoTextFont() objc.ID {
@@ -132,44 +159,139 @@ func monoTextFont() objc.ID {
 	return textViewFont
 }
 
+const (
+	// replaceEnsureMaxY caps how far from the top ReplaceSpans lays out
+	// contiguously to keep an exact scroll offset (about 1,100 lines, a few
+	// milliseconds); deeper offsets stay on non-contiguous layout so multi-MiB
+	// rows never lay out from the top.
+	replaceEnsureMaxY = 16_384
+
+	// minLayoutWidth is the smallest clip/container width at which TextKit 1
+	// line layout is allowed to run (narrower containers force glyph-by-glyph
+	// line-fragment subdivision on multi-KiB text).
+	minLayoutWidth = 16.0
+)
+
+// CanLayout reports whether the text view is visible in a window with a
+// clip view and text container wide enough to lay out safely.
+func (t *TextView) CanLayout() bool {
+	if t == nil || t.Scroll == objc.Nil || t.View == objc.Nil {
+		return false
+	}
+
+	if objc.Send[bool](t.Scroll, "isHiddenOrHasHiddenAncestor") || objc.Msg(t.View, "window") == objc.Nil {
+		return false
+	}
+
+	if ViewBounds(t.Scroll).Size.Width <= minLayoutWidth {
+		return false
+	}
+
+	clip := objc.Msg(t.Scroll, "contentView")
+	clipSize := objc.Send[Rect](clip, "bounds").Size
+	tvWidth := ViewBounds(t.View).Size.Width
+	tc := objc.Msg(t.View, "textContainer")
+	tcSize := objc.Send[Size](tc, "containerSize")
+
+	return clipSize.Width > minLayoutWidth && clipSize.Height > 0 &&
+		tvWidth > minLayoutWidth && tcSize.Width > minLayoutWidth
+}
+
+func (t *TextView) onScrollOrResize() {
+	if !t.CanLayout() {
+		return
+	}
+
+	if t.hasPendingY {
+		t.RestorePendingScroll()
+
+		return
+	}
+
+	clip := objc.Msg(t.Scroll, "contentView")
+	t.savedY, t.hasSavedY = objc.Send[Rect](clip, "bounds").Origin.Y, true
+}
+
 // SetSpans replaces the text with spans in the monospaced font (a nil
 // color is the label color), scrolls to the top and clears the selection.
 func (t *TextView) SetSpans(spans []Span) {
+	t.pendingY, t.hasPendingY = 0, false
+	t.savedY, t.hasSavedY = 0, false
+
 	objc.WithPool(func() {
 		t.replaceStorage(spans)
-		objc.Msg(t.View, "scrollRangeToVisible:", objc.Range{})
+		if t.CanLayout() {
+			objc.Msg(t.View, "scrollRangeToVisible:", objc.Range{})
+		}
 	})
 }
-
-// replaceEnsureMaxY caps how far from the top ReplaceSpans lays out
-// contiguously to keep an exact scroll offset (about 1,100 lines, a few
-// milliseconds); deeper offsets stay on non-contiguous layout so multi-MiB
-// rows never lay out from the top.
-const replaceEnsureMaxY = 16_384
 
 // ReplaceSpans replaces the text like SetSpans but keeps the vertical
 // scroll position, as far as the new text reaches (the same text laid
 // out again at another width).
 func (t *TextView) ReplaceSpans(spans []Span) {
 	clip := objc.Msg(t.Scroll, "contentView")
+	canLayout := t.CanLayout()
+
 	y := objc.Send[Rect](clip, "bounds").Origin.Y
+	if t.hasPendingY {
+		y = t.pendingY
+	} else if !canLayout && t.hasSavedY {
+		y = t.savedY
+	}
 
 	objc.WithPool(func() { t.replaceStorage(spans) })
 
+	if !canLayout {
+		t.pendingY, t.hasPendingY = y, true
+
+		return
+	}
+
+	t.pendingY, t.hasPendingY = 0, false
+	t.restoreScrollY(y)
+}
+
+// RestorePendingScroll applies any vertical scroll position deferred while
+// ReplaceSpans ran on a hidden or narrow view.
+func (t *TextView) RestorePendingScroll() {
+	if !t.hasPendingY || !t.CanLayout() {
+		return
+	}
+
+	y := t.pendingY
+	t.pendingY, t.hasPendingY = 0, false
+	t.restoreScrollY(y)
+}
+
+func (t *TextView) restoreScrollY(y float64) {
+	clip := objc.Msg(t.Scroll, "contentView")
 	clipSize := objc.Send[Rect](clip, "bounds").Size
+	tc := objc.Msg(t.View, "textContainer")
+
+	if objc.Send[bool](tc, "widthTracksTextView") {
+		inset := objc.Send[Size](t.View, "textContainerInset")
+		if wantW := ViewBounds(t.View).Size.Width - 2*inset.Width; wantW > minLayoutWidth {
+			if cur := objc.Send[Size](tc, "containerSize"); cur.Width != wantW {
+				objc.Msg(tc, "setContainerSize:", Size{Width: wantW, Height: cur.Height})
+			}
+		}
+	}
+
 	if y > 0 && y <= replaceEnsureMaxY {
 		// Emptying the storage clears the layout above y; without laying
 		// out up to y+clipH first, non-contiguous layout shifts the scroll
 		// origin when the next display resolves line heights.
 		lm := objc.Msg(t.View, "layoutManager")
-		tc := objc.Msg(t.View, "textContainer")
 		objc.Msg(lm, "ensureLayoutForBoundingRect:inTextContainer:", MakeRect(0, 0, clipSize.Width, y+clipSize.Height), tc)
 		_ = objc.Send[Rect](lm, "usedRectForTextContainer:", tc)
 	}
 
+	objc.Msg(t.View, "sizeToFit")
 	objc.Msg(t.View, "layoutSubtreeIfNeeded")
 	maxY := max(0, ViewBounds(t.View).Size.Height-clipSize.Height)
 	ScrollDocumentTo(t.Scroll, Point{Y: min(y, maxY)})
+	t.savedY, t.hasSavedY = objc.Send[Rect](clip, "bounds").Origin.Y, true
 }
 
 // replaceStorage sets spans into the text storage and clears the

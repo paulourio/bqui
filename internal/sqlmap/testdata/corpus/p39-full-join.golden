@@ -1,3 +1,4 @@
+S00 Function "COALESCE(a.corpus, b.corpus)" @7
 S00 Column "corpus" @63
 S00 Table "`bigquery-public-data.samples.shakespeare`" @75
 S00 Filter "corpus_date < 1600" @124

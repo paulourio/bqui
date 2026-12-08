@@ -159,7 +159,7 @@ func TestPrefetchBounds(t *testing.T) {
 
 			onMain(t, func() {
 				rows := &statementRows{script: p.script, stages: host.details.Stages, pending: host.details.Pending, limit: host.details.Limit}
-				last := p.script.Statements[n-1]
+				last := &p.script.Statements[n-1]
 				text, tip := rows.stagesText(last)
 
 				if n > maxStatementDetails {

@@ -157,7 +157,7 @@ func TestDetachContentReleasesHandlersAndRegistryStatsComplete(t *testing.T) {
 		seen[s.Name] = true
 	}
 
-	for _, want := range []string{"cellFills", "popUps", "viewLists", "tableHeaders"} {
+	for _, want := range []string{"cellFills", "popUps", "viewLists", "tableHeaders", "bodyDelegates", "boxOverlays", "textScrollViews"} {
 		if !seen[want] {
 			t.Errorf("RegistryStats missing %q", want)
 		}

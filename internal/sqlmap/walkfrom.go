@@ -146,7 +146,10 @@ func (w *walker) tableSubquery(x *googlesql.ASTTableSubquery, b int32) {
 func (w *walker) join(x *googlesql.ASTJoin, b int32) {
 	j := Join{Block: b, Span: w.span(x)}
 
-	var on, using node
+	var (
+		on, using node
+		side      int
+	)
 
 	for _, c := range sqlorder.Children(x) {
 		switch c.(type) {
@@ -158,7 +161,18 @@ func (w *walker) join(x *googlesql.ASTJoin, b int32) {
 			using = c
 		case *googlesql.ASTHint:
 		default:
+			before := int32(len(w.d.Sources)) //nolint:gosec // bounded by MaxIndexNodes
 			w.tableExpr(c, b)
+			after := int32(len(w.d.Sources)) //nolint:gosec // bounded by MaxIndexNodes
+
+			switch side {
+			case 0:
+				j.LeftStart, j.LeftEnd = before, after
+			case 1:
+				j.RightStart, j.RightEnd = before, after
+			}
+
+			side++
 		}
 	}
 
@@ -177,6 +191,7 @@ func (w *walker) join(x *googlesql.ASTJoin, b int32) {
 				name, _ := id.GetAsString()
 				name = strings.ToLower(name)
 				j.Pairs = append(j.Pairs, [2]string{name, name})
+				j.PairRefs = append(j.PairRefs, [2]int32{-1, -1})
 				j.Using = append(j.Using, name)
 			}
 		}
@@ -207,8 +222,9 @@ func (w *walker) onCond(cond node, b int32, j *Join) {
 	}
 
 	for _, c := range conj {
-		if pair, ok := w.eqPair(c, b); ok {
+		if pair, refs, ok := w.eqPair(c, b); ok {
 			j.Pairs = append(j.Pairs, pair)
+			j.PairRefs = append(j.PairRefs, refs)
 
 			continue
 		}
@@ -218,37 +234,46 @@ func (w *walker) onCond(cond node, b int32, j *Join) {
 	}
 }
 
-// eqPair indexes a = b between two column paths and returns their names.
-func (w *walker) eqPair(c node, b int32) ([2]string, bool) {
+// eqPair indexes a = b between two column paths and returns their names
+// and Doc.Refs indices.
+func (w *walker) eqPair(c node, b int32) ([2]string, [2]int32, bool) {
 	be, ok := c.(*googlesql.ASTBinaryExpression)
 	if !ok {
-		return [2]string{}, false
+		return [2]string{}, [2]int32{-1, -1}, false
 	}
 
 	if op, _ := be.GetSQLForOperator(); op != "=" {
-		return [2]string{}, false
+		return [2]string{}, [2]int32{-1, -1}, false
 	}
 
 	kids := sqlorder.Children(be)
 	if len(kids) != 2 {
-		return [2]string{}, false
+		return [2]string{}, [2]int32{-1, -1}, false
 	}
 
 	for _, k := range kids {
 		if _, ok := k.(*googlesql.ASTPathExpression); !ok {
-			return [2]string{}, false
+			return [2]string{}, [2]int32{-1, -1}, false
 		}
 	}
 
 	var pair [2]string
 
+	refs := [2]int32{-1, -1}
+
 	for i, k := range kids {
 		pe, _ := k.(*googlesql.ASTPathExpression)
+		idx := len(w.d.Refs)
 		w.ref(pe, b, InOn)
+
+		if len(w.d.Refs) == idx+1 {
+			refs[i] = int32(idx) //nolint:gosec // bounded by MaxIndexNodes
+		}
+
 		pair[i] = w.colName(pe, b)
 	}
 
-	return pair, pair[0] != "" && pair[1] != ""
+	return pair, refs, pair[0] != "" && pair[1] != ""
 }
 
 // colName is the column a path names in b, without recording it.

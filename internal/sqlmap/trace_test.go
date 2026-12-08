@@ -109,6 +109,33 @@ func TestTraceFlagControl(t *testing.T) {
 	}
 }
 
+func TestTraceWindowAndUndef(t *testing.T) {
+	t.Parallel()
+
+	p := mkPlan([]string{
+		"READ: $1:corpus, $2:word_count | FROM p.d.t",
+		"READ: $90 | FROM __BROADCAST0",
+		"ANALYTIC_FUNCTION: $10 := ROW_NUMBER() OVER (PARTITION BY $1 ORDER BY $2 DESC)",
+		"COMPUTE: $20 := coalesce($1, $99) | $21 := coalesce($1, $90)",
+	})
+	tr := newT(p)
+
+	w := tr.trace(0, 10)
+	if w.Window == nil || !w.Window.PartTraced || !w.Window.OrderTraced ||
+		len(w.Window.PartCols) != 1 || !slices.Equal(w.Window.PartCols[0], []string{"corpus"}) ||
+		len(w.Window.OrderCols) != 1 || !slices.Equal(w.Window.OrderCols[0], []string{"word_count"}) {
+		t.Errorf("window trace = %+v", w.Window)
+	}
+
+	if u := tr.trace(0, 20); u.Complete || !u.Undef || !slices.Equal(u.Cols, []string{"corpus"}) {
+		t.Errorf("undef trace = %+v", u)
+	}
+
+	if internal := tr.trace(0, 21); internal.Complete || internal.Undef {
+		t.Errorf("internal trace unexpectedly Undef: %+v", internal)
+	}
+}
+
 // TestTraceBounds crosses MaxTraceDepth and MaxTraceCols with controls.
 func TestTraceBounds(t *testing.T) {
 	t.Parallel()

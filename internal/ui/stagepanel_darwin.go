@@ -59,8 +59,13 @@ var chips chipInks
 // colour (sql nil: plain), chips in their colours with their tooltip and
 // a var: link.
 func stepAppkitSpans(spans []stepSpan, sql map[app.SQLKind]objc.ID, dark bool) []appkit.Span {
+	return buildStepAppkitSpans(spans, sql, dark, true)
+}
+
+func buildStepAppkitSpans(spans []stepSpan, sql map[app.SQLKind]objc.ID, dark, withLinks bool) []appkit.Span {
 	out := make([]appkit.Span, len(spans))
-	base := fallbackGraphPalette(dark).Base
+	pal := fallbackGraphPalette(dark)
+	base, fallbackLabel := pal.Base, pal.Label
 
 	var accent colorscale.RGB // a picked call's mark, resolved once
 	if slices.ContainsFunc(spans, func(s stepSpan) bool { return s.Call }) {
@@ -72,17 +77,21 @@ func stepAppkitSpans(spans []stepSpan, sql map[app.SQLKind]objc.ID, dark bool) [
 			out[i] = appkit.Span{Text: s.Text, Color: sql[s.Kind]}
 		} else {
 			fg, bg := chips.ink(dark, s.Color, s.Selected)
-			out[i] = appkit.Span{Text: s.Text, Color: fg, Background: bg, ToolTip: s.Tip, Link: varLink(s.Var)}
+			if withLinks {
+				out[i] = appkit.Span{Text: s.Text, Color: fg, Background: bg, ToolTip: s.Tip, Link: varLink(s.Var)}
+			} else {
+				out[i] = appkit.Span{Text: s.Text, Color: fg, Background: bg}
+			}
 		}
 
 		if s.Call {
 			// The mark is opaque and the text moves to AA on it.
-			label := appkit.SystemColor("labelColor")
-			if out[i].Color != objc.Nil {
-				label = out[i].Color
+			label := out[i].Color
+			if label == objc.Nil {
+				label = appkit.SystemColor("labelColor")
 			}
 
-			fg, bg := markInk(base, accent, resolveRGB(label, fallbackGraphPalette(dark).Label))
+			fg, bg := markInk(base, accent, resolveRGB(label, fallbackLabel))
 			out[i].Color, out[i].Background = ink(fg), ink(bg)
 		}
 	}
@@ -122,6 +131,12 @@ func (s *detailsSource) stepCell(r app.Detail) appkit.CellText {
 	return appkit.CellText{Body: true, Mono: true, Wrap: true, Spans: stepAppkitSpans(spans, s.sqlColors, s.dark())}
 }
 
+func (s *detailsSource) stepRestyleSpans(step *app.StepBody, dark bool) []appkit.Span {
+	spans := stepSpans(step, !s.stepVars, s.selVar, s.call)
+
+	return buildStepAppkitSpans(spans, s.sqlColors, dark, false)
+}
+
 // dark reports whether the details outline draws dark.
 func (s *detailsSource) dark() bool {
 	return s.view != objc.Nil && viewDark(s.view)
@@ -158,34 +173,46 @@ func (p *InspectorPane) onLink(_ uint64, link string) {
 	p.restyleSteps()
 }
 
-// restyleSteps gives the step rows on screen their new marks (a chip
-// click, a picked call): only colours change, so the text views are
+// restyleSteps gives the visible step rows on screen their new marks (a
+// chip click, a picked call): only colours change, so the text views are
 // restyled in place, with no reload and no new row heights. A row whose
-// text no longer matches is reloaded.
+// text no longer matches is reloaded. Offscreen rows are skipped and
+// styled on demand when scrolled into view.
 func (p *InspectorPane) restyleSteps() {
-	reloaded := false
+	dark := p.detailsSrc.dark()
 
-	for _, item := range p.detailsSrc.stepItems() {
-		if p.details.RestyleBody(item, "value", p.detailsSrc.stepCell(p.detailsSrc.rows[item]).Spans) {
-			continue
+	p.details.RestyleBodies("value", func(item uint64) ([]appkit.Span, bool) {
+		r, ok := p.detailsSrc.rows[item]
+		if !ok || r.Step == nil {
+			return nil, false
 		}
 
-		p.details.RedrawItem(item)
-		reloaded = true
-	}
-
-	if reloaded {
-		p.details.InvalidateRowHeights()
-	}
+		return p.detailsSrc.stepRestyleSpans(r.Step, dark), true
+	})
 }
 
-// redrawSteps reloads the step rows (their text changed: the form).
+// redrawSteps reloads visible step rows (their text changed: the form)
+// and invalidates row heights so offscreen rows remeasure on demand.
 func (p *InspectorPane) redrawSteps() {
-	for _, item := range p.detailsSrc.stepItems() {
-		p.details.RedrawItem(item)
+	hasSteps := false
+
+	for _, r := range p.detailsSrc.rows {
+		if r.Step != nil {
+			hasSteps = true
+
+			break
+		}
 	}
 
-	p.details.InvalidateRowHeights()
+	if !hasSteps {
+		return
+	}
+
+	p.details.RedrawItems(func(item uint64) bool {
+		r, ok := p.detailsSrc.rows[item]
+
+		return ok && r.Step != nil
+	})
 }
 
 // setStepNames shows the steps in the Names form (false: $n) and sets

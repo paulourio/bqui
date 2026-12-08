@@ -20,6 +20,8 @@ func (w *walker) expr(n node, b int32, cl Clause) {
 		w.ref(x, b, cl)
 	case *googlesql.ASTFunctionCall:
 		w.call(x, b, cl, nil)
+	case *googlesql.ASTCastExpression:
+		w.cast(x, b, cl)
 	case *googlesql.ASTAnalyticFunctionCall:
 		w.analytic(x, b, cl)
 	case *googlesql.ASTQuery:
@@ -116,7 +118,7 @@ func (w *walker) call(fc *googlesql.ASTFunctionCall, b int32, cl Clause, win *Wi
 		return -1
 	}
 
-	c := Call{Block: b, Span: w.span(fc)}
+	c := Call{Block: b, Span: w.span(fc), PlainArgs: true}
 
 	if pe, ok := kids[0].(*googlesql.ASTPathExpression); ok {
 		names := w.names(pe)
@@ -142,6 +144,43 @@ func (w *walker) call(fc *googlesql.ASTFunctionCall, b int32, cl Clause, win *Wi
 	w.d.Calls = append(w.d.Calls, c)
 
 	return len(w.d.Calls) - 1
+}
+
+// cast indexes a CAST or SAFE_CAST expression; only SAFE_CAST is
+// recorded as a Call so plain CAST stays unboxed.
+func (w *walker) cast(x *googlesql.ASTCastExpression, b int32, cl Clause) {
+	safe, err := x.IsSafeCast()
+	ex, exErr := x.Expr()
+
+	if exErr != nil || ex == nil {
+		w.exprKids(x, b, cl, -1)
+
+		return
+	}
+
+	if err != nil || !safe {
+		w.expr(ex, b, cl)
+
+		return
+	}
+
+	w.push()
+	w.expr(ex, b, cl)
+	args := w.pop()
+
+	_, plain := ex.(*googlesql.ASTPathExpression)
+	if !plain {
+		_, plain = w.literal(ex)
+	}
+
+	w.d.Calls = append(w.d.Calls, Call{
+		Block:     b,
+		Name:      "SAFE_CAST",
+		Safe:      true,
+		Span:      w.span(x),
+		Args:      args,
+		PlainArgs: plain,
+	})
 }
 
 // callArg indexes one argument or modifier of a call.
@@ -179,6 +218,7 @@ func (w *walker) callArg(c *Call, k node, b int32, cl Clause) {
 			return
 		}
 
+		c.PlainArgs = false
 		w.expr(k, b, cl)
 	}
 }
@@ -269,7 +309,7 @@ func (w *walker) preds(cond node, b int32, cl Clause) {
 // pred records one conjunct.
 func (w *walker) pred(c node, b int32, cl Clause) {
 	p := Pred{Block: b, Span: w.span(c), Clause: cl}
-	p.Op, p.Lits = w.classify(c)
+	p.Op, p.Lits, p.TwoCols = w.classify(c)
 
 	w.push()
 	w.expr(c, b, cl)
@@ -286,32 +326,35 @@ var comparisons = map[string]Op{
 // flipped is the operator with its operands swapped.
 var flipped = map[Op]Op{OpLt: OpGt, OpLe: OpGe, OpGt: OpLt, OpGe: OpLe}
 
-// classify finds a conjunct's operator and literal operands.
-func (w *walker) classify(c node) (Op, []string) {
+// classify finds a conjunct's operator, literal operands, and whether it
+// directly compares two column paths.
+func (w *walker) classify(c node) (Op, []string, bool) {
 	switch x := c.(type) {
 	case *googlesql.ASTBinaryExpression:
 		return w.binary(x)
 	case *googlesql.ASTBetweenExpression:
 		if not, _ := x.IsNot(); not {
-			return OpOther, nil
+			return OpOther, nil, false
 		}
 
-		return OpBetween, w.lits(sqlorder.Children(x)[1:])
+		return OpBetween, w.lits(sqlorder.Children(x)[1:]), false
 	case *googlesql.ASTInExpression:
 		if not, _ := x.IsNot(); not {
-			return OpOther, nil
+			return OpOther, nil, false
 		}
 
 		for _, k := range sqlorder.Children(x) {
 			if _, ok := k.(*googlesql.ASTInList); ok {
-				return OpIn, w.lits(sqlorder.Children(k))
+				return OpIn, w.lits(sqlorder.Children(k)), false
 			}
 		}
 	case *googlesql.ASTFunctionCall:
-		return OpCall, nil
+		return OpCall, nil, false
+	case *googlesql.ASTPathExpression:
+		return OpBool, nil, false
 	}
 
-	return OpOther, nil
+	return OpOther, nil, false
 }
 
 // lits are the normalized literals among nodes.
@@ -328,10 +371,10 @@ func (w *walker) lits(nodes []node) []string {
 }
 
 // binary classifies a comparison; a literal on the left flips it.
-func (w *walker) binary(x *googlesql.ASTBinaryExpression) (Op, []string) {
+func (w *walker) binary(x *googlesql.ASTBinaryExpression) (Op, []string, bool) {
 	kids := sqlorder.Children(x)
 	if len(kids) != 2 {
-		return OpOther, nil
+		return OpOther, nil, false
 	}
 
 	sym, _ := x.GetSQLForOperator()
@@ -341,19 +384,19 @@ func (w *walker) binary(x *googlesql.ASTBinaryExpression) (Op, []string) {
 
 	if strings.EqualFold(sym, "IS") || strings.EqualFold(sym, "IS NOT") {
 		if !rok || rv != "NULL" {
-			return OpOther, nil
+			return OpOther, nil, false
 		}
 
 		if not || strings.EqualFold(sym, "IS NOT") {
-			return OpIsNotNull, nil
+			return OpIsNotNull, nil, false
 		}
 
-		return OpIsNull, nil
+		return OpIsNull, nil, false
 	}
 
 	op, ok := comparisons[strings.ToUpper(sym)]
 	if !ok || not || (lok && rok) {
-		return OpOther, nil
+		return OpOther, nil, false
 	}
 
 	if lok {
@@ -361,12 +404,15 @@ func (w *walker) binary(x *googlesql.ASTBinaryExpression) (Op, []string) {
 			op = f
 		}
 
-		return op, []string{lv}
+		return op, []string{lv}, false
 	}
 
 	if !rok {
-		return op, nil
+		_, lPath := kids[0].(*googlesql.ASTPathExpression)
+		_, rPath := kids[1].(*googlesql.ASTPathExpression)
+
+		return op, nil, lPath && rPath
 	}
 
-	return op, []string{rv}
+	return op, []string{rv}, false
 }

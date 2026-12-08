@@ -49,9 +49,11 @@ type ResultsPane struct {
 	// OnZoomScroll receives a ⌘-scroll over the grid in points (positive
 	// zooms in).
 	OnZoomScroll func(dy float64)
-	// Notify shows an app message, such as why a copy was refused (nil:
-	// dropped).
-	Notify func(string)
+	// Notify shows an informational app message (nil: dropped);
+	// NotifyError shows an error message such as a refused copy or failed
+	// style load (nil: falls back to Notify).
+	Notify      func(string)
+	NotifyError func(string)
 	// Fail shows an error: what failed and why (nil: Notify with both).
 	Fail func(what string, err error)
 	// ExportAs gives the title and action of the Export as button at the
@@ -991,14 +993,15 @@ func (p *ResultsPane) InspectCell(line, col int) {
 
 // copyRow copies the logical row behind line in form; the row is read
 // and the text built off the main thread, and a refused copy (past
-// app.MaxCopyBytes) goes to Notify.
+// app.MaxCopyBytes) goes to NotifyError.
 func (p *ResultsPane) copyRow(form app.RowCopy, line int) {
 	if p.grid == nil {
 		return
 	}
 
 	startCopy(p.post, p.Notify, copyJob{
-		run: p.shownRun(), req: app.CopyRequest{Kind: form, Grid: p.grid, Line: p.gridLine(int64(line)), Cols: p.jsonCols},
+		run: p.shownRun(), NotifyError: p.notifyError,
+		req: app.CopyRequest{Kind: form, Grid: p.grid, Line: p.gridLine(int64(line)), Cols: p.jsonCols},
 	})
 }
 
@@ -1009,7 +1012,10 @@ func (p *ResultsPane) copyCell(line, col int) {
 		return
 	}
 
-	startCopy(p.post, p.Notify, copyJob{run: p.shownRun(), req: app.CopyRequest{Kind: app.CopyCell, Grid: p.grid, Line: p.gridLine(int64(line)), Col: col}})
+	startCopy(p.post, p.Notify, copyJob{
+		run: p.shownRun(), NotifyError: p.notifyError,
+		req: app.CopyRequest{Kind: app.CopyCell, Grid: p.grid, Line: p.gridLine(int64(line)), Col: col},
+	})
 }
 
 // SetPricing sets the slot-time price and currency shown beside a finished job's slot time.

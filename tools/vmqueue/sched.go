@@ -24,13 +24,15 @@ type Ticket struct {
 
 // HostInfo is what a health check of a slot found.
 type HostInfo struct {
-	OS       string    `json:"os"` // macOS product version, e.g. "26.1"
-	VM       bool      `json:"vm"` // a guest, not the Mini itself
-	FreeMB   int       `json:"freeMB"`
-	GUI      bool      `json:"gui"`                // Finder and Dock run for the login user
-	Leftover string    `json:"leftover,omitempty"` // bqui or test processes nobody's job owns
-	At       time.Time `json:"at"`
-	Err      string    `json:"err,omitempty"` // ssh failed
+	OS        string    `json:"os"` // macOS product version, e.g. "26.1"
+	VM        bool      `json:"vm"` // a guest, not the Mini itself
+	FreeMB    int       `json:"freeMB"`
+	GUI       bool      `json:"gui"`                 // Finder and Dock run for the login user
+	WS        bool      `json:"ws"`                  // WindowServer answered within 20s
+	WSChecked bool      `json:"wsChecked,omitempty"` // true when healthScript probed ws= (absent in older worktrees)
+	Leftover  string    `json:"leftover,omitempty"`  // bqui or test processes nobody's job owns
+	At        time.Time `json:"at"`
+	Err       string    `json:"err,omitempty"` // ssh failed
 }
 
 // Slot is one test Mac as the scheduler sees it.

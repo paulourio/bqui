@@ -337,6 +337,10 @@ func (p *exprParser) call(name string) *Expr {
 		p.next()
 	}
 
+	if (name == "CAST" || name == "SAFE_CAST") && len(x.Args) == 1 && p.peekWord("AS") {
+		p.skipCastType()
+	}
+
 	if p.peekWord("ORDER") {
 		x.Order = p.orderItems()
 	}
@@ -352,6 +356,51 @@ func (p *exprParser) call(name string) *Expr {
 	}
 
 	return x
+}
+
+// skipCastType consumes "AS <type> [FORMAT ...]" inside CAST(expr AS type)
+// up to the closing ")" of the CAST call.
+func (p *exprParser) skipCastType() {
+	p.next() // AS
+
+	depth := 0
+	angles := 0
+	sawType := false
+
+	for !p.done() {
+		t := p.peek()
+		if depth == 0 && angles == 0 && t.text == ")" {
+			if !sawType {
+				p.failed = true
+			}
+
+			return
+		}
+
+		p.next()
+
+		sawType = true
+
+		switch t.text {
+		case "(", "[", "{":
+			depth++
+		case ")", "]", "}":
+			depth--
+			if depth < 0 {
+				p.failed = true
+
+				return
+			}
+		case "<":
+			angles++
+		case ">":
+			if angles > 0 {
+				angles--
+			}
+		}
+	}
+
+	p.failed = true
 }
 
 func (p *exprParser) over() *Over {

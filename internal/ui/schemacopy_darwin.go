@@ -31,7 +31,7 @@ func (s *Shell) copySchemaItem(info app.ObjectInfo) appkit.MenuItem {
 
 // copySchema runs a schema copy through the copy pipeline (main thread).
 func (s *Shell) copySchema(sc *app.SchemaCopy) {
-	startCopy(s.main, s.notify, copyJob{req: app.CopyRequest{Kind: app.CopySchema, Schema: sc}})
+	startCopy(s.main, s.notify, copyJob{NotifyError: s.notifyError, req: app.CopyRequest{Kind: app.CopySchema, Schema: sc}})
 }
 
 // forgetMetadata drops key ("": every object) from every window's

@@ -160,5 +160,111 @@ func TestOutlineBodyCell(t *testing.T) {
 		if got := menuTitles(); len(got) != 3 || got[0] != "Copy" || got[2] != "item 2" {
 			t.Errorf("menu with a selection %q, want [Copy, separator, item 2]", got)
 		}
+
+		// RedrawVisible must preserve the user's text selection inside a live body cell.
+		o.RedrawVisible()
+		if sel := objc.Send[objc.Range](tv, "selectedRange"); sel.Length != 6 {
+			t.Errorf("RedrawVisible cleared body selection: got %+v, want Length=6", sel)
+		}
+
+		// RestyleBody span-count change fallback refreshes b.spans so subsequent
+		// same-count RestyleBody calls still apply new colors.
+		full := objc.GoString(objc.Msg(tv, "string"))
+		blue := SystemColor("systemBlueColor")
+		green := SystemColor("systemGreenColor")
+		if !o.RestyleBody(2, "value", []Span{{Text: full, Color: blue}}) {
+			t.Fatal("RestyleBody single-span fallback returned false")
+		}
+		origGreen := src.spans()
+		for i := range origGreen {
+			if origGreen[i].Color != objc.Nil {
+				origGreen[i].Color = green
+			}
+		}
+		if !o.RestyleBody(2, "value", origGreen) {
+			t.Fatal("RestyleBody back to multi-span returned false")
+		}
+		if !o.RestyleBody(2, "value", src.spans()) {
+			t.Fatal("RestyleBody diff to red returned false")
+		}
+		as2 := CellAttributedString(objc.Msg(o.View, "viewAtColumn:row:makeIfNecessary:", col, row, true))
+		if c := objc.Msg(as2, "attribute:atIndex:effectiveRange:", objc.String("NSColor"), uint64(0), objc.Nil); !objc.Send[bool](c, "isEqual:", src.red) {
+			t.Error("RestyleBody after span-count fallback kept stale cached colors")
+		}
+	})
+}
+
+type buttonRebindSrc struct {
+	group   int
+	clicked *int
+}
+
+func (*buttonRebindSrc) Children(parent uint64) []uint64 {
+	if parent == 0 {
+		return []uint64{1}
+	}
+
+	return nil
+}
+
+func (*buttonRebindSrc) Expandable(uint64) bool { return false }
+
+func (s *buttonRebindSrc) Cell(uint64) OutlineCell {
+	return OutlineCell{Title: fmt.Sprintf("row-g%d", s.group)}
+}
+
+func (s *buttonRebindSrc) CellText(_ uint64, col string) CellText {
+	if col != "action" {
+		return CellText{Text: fmt.Sprintf("val-%d", s.group)}
+	}
+
+	g := s.group
+
+	return CellText{
+		Text: "View Results",
+		Buttons: []CellButton{{
+			Icon: Icon{Symbol: "tablecells"},
+			Tip:  "View Results",
+			Run:  func() { *s.clicked = g },
+		}},
+	}
+}
+
+func TestOutlineRedrawVisibleRebindsButtonClosures(t *testing.T) {
+	onMain(t, func() {
+		clicked := -1
+		src := &buttonRebindSrc{group: 1, clicked: &clicked}
+		o := NewOutline(src, OutlineOptions{
+			Columns: []Column{
+				{ID: "num", Title: "#", Width: 80},
+				{ID: "val", Title: "Val", Width: 80},
+				{ID: "action", Title: "Results", Width: 140},
+			},
+			AutomaticRowHeights: true,
+		})
+		win := NewWindow("button-rebind", MakeRect(0, 0, 400, 200))
+		defer objc.Msg(win, "close")
+
+		AddFilling(objc.Msg(win, "contentView"), o.Scroll, 0)
+		o.Reload(0)
+		objc.Msg(win, "orderFront:", objc.Nil)
+		objc.Msg(o.View, "layoutSubtreeIfNeeded")
+
+		src.group = 2
+		o.RedrawVisible()
+		objc.Msg(o.View, "layoutSubtreeIfNeeded")
+
+		col := objc.Send[int64](o.View, "columnWithIdentifier:", objc.String("action"))
+		cell := objc.Msg(o.View, "viewAtColumn:row:makeIfNecessary:", col, int64(0), false)
+		if cell == objc.Nil {
+			t.Fatal("action cell is nil")
+		}
+
+		btn := objc.Msg(objc.Msg(cell, "subviews"), "objectAtIndex:", uint64(1))
+		objc.Msg(btn, "performClick:", objc.Nil)
+
+		if clicked != 2 {
+			t.Fatalf("clicked button ran stale closure for group %d, want 2", clicked)
+		}
 	})
 }

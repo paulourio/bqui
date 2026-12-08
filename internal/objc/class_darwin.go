@@ -261,6 +261,19 @@ func TargetFor(owner ID, fn func(sender ID)) ID {
 	return Own(owner, NewTarget(fn))
 }
 
+// SetTarget replaces the function called by a live target from NewTarget or
+// NewModalTarget, keeping its lifetime tie unchanged. It reports false when
+// t is not a live target.
+func SetTarget(t ID, fn func(sender ID)) bool {
+	if _, ok := targets.Get(t); !ok {
+		return false
+	}
+
+	targets.Put(t, fn)
+
+	return true
+}
+
 // TargetCount is how many targets made by NewTarget are alive (tests).
 func TargetCount() int { return targets.Len() }
 

@@ -306,24 +306,29 @@
   var MONACO_TEXT_INPUTS = ['inputarea', 'native-edit-context'];
   var focusWantedAt = 0;
   var focusSeq = 0;
-  function takeFocus() {
+  var focusTarget = null;
+  function takeFocus(fn) {
     focusWantedAt = performance.now();
     focusSeq++;
+    focusTarget = typeof fn === 'function' ? fn : null;
     app('wantFocus', { seq: focusSeq });
   }
   // focusNow is Go's answer to the latest wantFocus: the web view still
-  // has the first responder, so Monaco takes the DOM focus, unless the
-  // request lapsed or a newer one waits for its own answer.
+  // has the first responder, so Monaco (or Compose) takes the DOM focus,
+  // unless the request lapsed or a newer one waits for its own answer.
   function focusNow(seq) {
     if (seq !== focusSeq || !focusWantedAt || performance.now() - focusWantedAt >= FOCUS_INTENT_MS) return;
     focusWantedAt = 0;
-    state.editor.focus();
+    var fn = focusTarget;
+    focusTarget = null;
+    if (fn) fn(); else state.editor.focus();
   }
   // cancelFocus revokes any pending wantFocus/focusNow when native first
   // responder leaves the web view so a queued focusNow cannot steal focus.
   function cancelFocus() {
     focusSeq++;
     focusWantedAt = 0;
+    focusTarget = null;
   }
   function isMonacoText(t) {
     if (state.editor && state.editor.hasTextFocus()) return true;
@@ -338,19 +343,28 @@
   }
   window.addEventListener('focus', function () {
     var wanted = focusWantedAt && performance.now() - focusWantedAt < FOCUS_INTENT_MS;
+    var target = wanted ? focusTarget : null;
     var a = document.activeElement;
     focusWantedAt = 0;
+    focusTarget = null;
     if (!state.editor) return;
     // The event can be as late as the page's focus state, so Go confirms
     // the first responder here too.
-    if (wanted || ((!a || a === document.body) && !selectedOutsideEditor())) takeFocus();
+    if (wanted) takeFocus(target);
+    else if ((!a || a === document.body) && !selectedOutsideEditor()) takeFocus();
   });
   document.addEventListener('focusin', function (e) {
     if (!focusWantedAt) return;
     var t = e.target;
+    var seq = focusSeq;
     // Monaco updates its own focus state from the same event: look once
     // it has.
-    Promise.resolve().then(function () { if (!isMonacoText(t)) focusWantedAt = 0; });
+    Promise.resolve().then(function () {
+      if (focusSeq === seq && !isMonacoText(t)) {
+        focusWantedAt = 0;
+        focusTarget = null;
+      }
+    });
   }, true);
 
   // textSum is a change report's checksum: FNV-1a (32 bits) over the
@@ -1662,7 +1676,7 @@
     // Compose: the inline AI edit box (bqui-compose.js). Query ▸ Compose…
     // and its key run this action through the app's keymap.
     if (window.bquiCompose) {
-      state.compose = window.bquiCompose({ editor: ed, monaco: monaco, app: app, state: state });
+      state.compose = window.bquiCompose({ editor: ed, monaco: monaco, app: app, state: state, takeFocus: takeFocus });
       ed.addAction({
         id: 'bqui.compose',
         label: 'Compose…',

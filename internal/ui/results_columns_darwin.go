@@ -275,7 +275,7 @@ func (p *ResultsPane) SetStyleKey(key string) {
 
 			if err != nil {
 				slog.Default().Warn("column styles not loaded", "key", key, "err", err)
-				p.notify("Column styles not loaded; changes apply but are not saved: " + err.Error())
+				p.notifyError("Column styles not loaded; changes apply but are not saved: " + err.Error())
 
 				return
 			}
@@ -612,7 +612,17 @@ func (p *ResultsPane) notify(msg string) {
 	}
 }
 
-// fail shows an error through Fail, else as a message.
+func (p *ResultsPane) notifyError(msg string) {
+	if p.NotifyError != nil {
+		p.NotifyError(msg)
+
+		return
+	}
+
+	p.notify(msg)
+}
+
+// fail shows an error through Fail, else as an error message.
 func (p *ResultsPane) fail(what string, err error) {
 	if p.Fail != nil {
 		p.Fail(what, err)
@@ -620,7 +630,7 @@ func (p *ResultsPane) fail(what string, err error) {
 		return
 	}
 
-	p.notify(what + ": " + err.Error())
+	p.notifyError(what + ": " + err.Error())
 }
 
 // headerMenu is the menu of column's title: the sort items, then

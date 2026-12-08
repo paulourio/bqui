@@ -4,6 +4,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -14,10 +15,58 @@ import (
 
 // Job tree geometry.
 const (
-	jobListWidth       = 220.0
-	jobListFoldedWidth = 28.0
-	jobListDurWidth    = 52.0
-	jobListEmpty       = "No job yet"
+	jobListWidth        = 220.0
+	jobListMinWidth     = 140.0
+	jobListMaxWidth     = 480.0
+	jobListMinContentW  = 240.0
+	jobListFoldedWidth  = 28.0
+	jobListDurWidth     = 52.0
+	jobListColumnPad    = 8.0
+	jobListDividerWidth = 6.0
+	jobListEmpty        = "No job yet"
+
+	jobListNoAutoresizing uint64 = 0 // NSTableViewNoColumnAutoresizing
+)
+
+var (
+	jobDividers     objc.Registry[*JobList]
+	jobDividerClass = objc.LazyClass("BQUIJobListDivider", "NSView", nil, func() []objc.Method {
+		return []objc.Method{
+			{Sel: "acceptsFirstMouse:", Fn: func(objc.ID, objc.SEL, objc.ID) bool { return true }},
+			{Sel: "resetCursorRects", Fn: func(self objc.ID, _ objc.SEL) {
+				if l, ok := jobDividers.Get(self); ok && !l.isFolded {
+					b := objc.Send[appkit.Rect](self, "bounds")
+					objc.Msg(self, "addCursorRect:cursor:", b,
+						objc.Msg(objc.Cls("NSCursor"), "resizeLeftRightCursor"))
+				}
+			}},
+			{Sel: "drawRect:", Fn: func(self objc.ID, _ objc.SEL) {
+				if l, ok := jobDividers.Get(self); ok && !l.isFolded {
+					b := objc.Send[appkit.Rect](self, "bounds")
+					if b.Size.Width >= 1 && b.Size.Height > 0 {
+						objc.Msg(appkit.SystemColor("separatorColor"), "setFill")
+						objc.Msg(objc.Cls("NSBezierPath"), "fillRect:",
+							appkit.MakeRect(b.Size.Width-1, 0, 1, b.Size.Height))
+					}
+				}
+			}},
+			{Sel: "mouseDown:", Fn: func(self objc.ID, _ objc.SEL, event objc.ID) {
+				if l, ok := jobDividers.Get(self); ok {
+					l.dividerMouseDown(event)
+				}
+			}},
+			{Sel: "mouseDragged:", Fn: func(self objc.ID, _ objc.SEL, event objc.ID) {
+				if l, ok := jobDividers.Get(self); ok {
+					l.dividerMouseDragged(event)
+				}
+			}},
+			{Sel: "mouseUp:", Fn: func(self objc.ID, _ objc.SEL, event objc.ID) {
+				if l, ok := jobDividers.Get(self); ok {
+					l.dividerMouseUp(event)
+				}
+			}},
+		}
+	})
 )
 
 // Job tree item handles: the run's job is the root, statement i is i+2,
@@ -52,13 +101,19 @@ type JobList struct {
 	outline *appkit.Outline
 
 	expanded, folded   objc.ID // the tree with its header; the strip
+	divider            objc.ID // the trailing resize handle, shown when unfolded
 	foldBtn, unfoldBtn objc.ID
 	note, empty        objc.ID
-	width              objc.ID // the width constraint (jobListWidth or jobListFoldedWidth)
-	treeWidth          objc.ID // the tree's own width (jobListWidth), clipped while folded
+	width              objc.ID // the width constraint (unfolded or jobListFoldedWidth)
+	treeWidth          objc.ID // the tree's own width (unfolded), clipped while folded
+	userWidth          float64 // dragged unfolded width (0: default jobListWidth)
+	dragging           bool
+	dragStartX         float64
+	dragStartW         float64
 	// place is the tree's placement beside the tabs (placeBeside).
-	place    treePlace
-	isFolded bool
+	place        treePlace
+	observedHost objc.ID
+	isFolded     bool
 
 	rows   []app.JobListRow
 	picked int // -1: the root (or a group: pickedGroup)
@@ -98,6 +153,7 @@ func newJobList(onPick func(int)) *JobList {
 		},
 	})
 	objc.Msg(l.outline.View, "setHeaderView:", objc.Nil)
+	objc.Msg(l.outline.View, "setColumnAutoresizingStyle:", jobListNoAutoresizing)
 
 	title := appkit.SecondaryLabel("Jobs")
 	fold := appkit.IconButton(foldJobsIcon, foldJobsTip, func() { l.SetFolded(true) })
@@ -124,13 +180,13 @@ func newJobList(onPick func(int)) *JobList {
 	appkit.Activate(
 		appkit.Equal(appkit.Anchor(header, "topAnchor"), appkit.Anchor(l.expanded, "topAnchor"), 6),
 		appkit.Equal(appkit.Anchor(header, "leadingAnchor"), lead, 10),
-		appkit.Equal(appkit.Anchor(header, "trailingAnchor"), trail, -4),
+		appkit.Equal(appkit.Anchor(header, "trailingAnchor"), trail, -jobListDividerWidth),
 		appkit.Equal(appkit.Anchor(l.outline.Scroll, "topAnchor"), appkit.Anchor(header, "bottomAnchor"), 4),
 		appkit.Equal(appkit.Anchor(l.outline.Scroll, "leadingAnchor"), lead, 0),
-		appkit.Equal(appkit.Anchor(l.outline.Scroll, "trailingAnchor"), trail, 0),
+		appkit.Equal(appkit.Anchor(l.outline.Scroll, "trailingAnchor"), trail, -1),
 		appkit.Equal(appkit.Anchor(l.note, "topAnchor"), appkit.Anchor(l.outline.Scroll, "bottomAnchor"), 2),
 		appkit.Equal(appkit.Anchor(l.note, "leadingAnchor"), lead, 10),
-		appkit.LessOrEqual(appkit.Anchor(l.note, "trailingAnchor"), trail, -4),
+		appkit.LessOrEqual(appkit.Anchor(l.note, "trailingAnchor"), trail, -jobListDividerWidth),
 		appkit.Equal(appkit.Anchor(l.note, "bottomAnchor"), appkit.Anchor(l.expanded, "bottomAnchor"), -4),
 	)
 
@@ -162,12 +218,30 @@ func newJobList(onPick func(int)) *JobList {
 	)
 	appkit.AddFilling(l.View, l.folded, 0)
 
+	l.divider = newJobDivider(l)
+	appkit.SetIdentifier(l.divider, "job-list-divider")
+	objc.Msg(l.View, "addSubview:", l.divider)
+	appkit.Activate(
+		appkit.Equal(appkit.Anchor(l.divider, "topAnchor"), appkit.Anchor(l.View, "topAnchor"), 0),
+		appkit.Equal(appkit.Anchor(l.divider, "bottomAnchor"), appkit.Anchor(l.View, "bottomAnchor"), 0),
+		appkit.Equal(appkit.Anchor(l.divider, "trailingAnchor"), appkit.Anchor(l.View, "trailingAnchor"), 0),
+		appkit.EqualConst(appkit.Anchor(l.divider, "widthAnchor"), jobListDividerWidth),
+	)
+
 	l.width = appkit.EqualConst(appkit.Anchor(l.View, "widthAnchor"), jobListFoldedWidth)
 	appkit.Activate(l.width)
 	l.syncFold()
 	l.syncEmpty()
 
 	return l
+}
+
+func newJobDivider(l *JobList) objc.ID {
+	v := objc.Msg(objc.Msg(jobDividerClass(), "alloc"), "initWithFrame:", appkit.MakeRect(0, 0, jobListDividerWidth, 100))
+	appkit.UseAutoLayout(v)
+	jobDividers.Bind(v, l)
+
+	return objc.Msg(v, "autorelease")
 }
 
 // SetFolded folds the tree to its strip, or unfolds it.
@@ -180,17 +254,139 @@ func (l *JobList) SetFolded(folded bool) {
 	l.syncFold()
 }
 
-func (l *JobList) syncFold() {
-	w := jobListWidth
-	if l.isFolded {
-		w = jobListFoldedWidth
+func (l *JobList) unfoldedWidth() float64 {
+	if l.userWidth > 0 {
+		return l.userWidth
 	}
 
-	objc.Msg(l.width, "setConstant:", appkit.UISize(w))
-	objc.Msg(l.treeWidth, "setConstant:", appkit.UISize(jobListWidth))
+	return appkit.UISize(jobListWidth)
+}
+
+func (l *JobList) paneWidth() float64 {
+	if l.View == objc.Nil {
+		return 0
+	}
+
+	sv := objc.Msg(l.View, "superview")
+	if sv == objc.Nil {
+		return 0
+	}
+
+	return appkit.ViewBounds(sv).Size.Width
+}
+
+func (l *JobList) clampWidth(w float64) float64 {
+	maxW := jobListMaxWidth
+	if pw := l.paneWidth(); pw > 0 {
+		maxW = min(jobListMaxWidth, pw-jobListMinContentW)
+		if maxW < jobListMinWidth {
+			maxW = jobListMinWidth
+		}
+	}
+
+	return min(max(w, jobListMinWidth), maxW)
+}
+
+func (l *JobList) fitColumns(w float64) {
+	if l.outline == nil || l.outline.View == objc.Nil {
+		return
+	}
+
+	durW := jobListDurWidth
+	jobW := max(0.0, w-durW-jobListColumnPad)
+	l.outline.SetColumnWidth("job", jobW)
+	l.outline.SetColumnWidth("dur", durW)
+}
+
+func (l *JobList) setWidth(w float64) {
+	if l.isFolded {
+		return
+	}
+
+	w = l.clampWidth(w)
+	l.userWidth = w
+
+	objc.Msg(l.width, "setConstant:", w)
+	objc.Msg(l.treeWidth, "setConstant:", w)
+	l.place.sync(false, w)
+	l.fitColumns(w)
+
+	if sv := objc.Msg(l.View, "superview"); sv != objc.Nil {
+		objc.Msg(sv, "layoutSubtreeIfNeeded")
+	}
+}
+
+func (l *JobList) dividerMouseDown(event objc.ID) {
+	if l.isFolded {
+		l.dragging = false
+
+		return
+	}
+
+	l.dragging = true
+	l.dragStartX = objc.Send[appkit.Point](event, "locationInWindow").X
+	l.dragStartW = l.Width()
+}
+
+func (l *JobList) dividerMouseDragged(event objc.ID) {
+	if !l.dragging || l.isFolded {
+		return
+	}
+
+	x := objc.Send[appkit.Point](event, "locationInWindow").X
+	l.setWidth(l.dragStartW + (x - l.dragStartX))
+}
+
+func (l *JobList) dividerMouseUp(objc.ID) {
+	l.dragging = false
+}
+
+func (l *JobList) syncFold() {
+	if l.isFolded {
+		l.dragging = false
+	}
+
+	unfolded := l.clampWidth(l.unfoldedWidth())
+	w := unfolded
+	if l.isFolded {
+		w = appkit.UISize(jobListFoldedWidth)
+	}
+
+	objc.Msg(l.width, "setConstant:", w)
+	objc.Msg(l.treeWidth, "setConstant:", unfolded)
 	appkit.SetHidden(l.expanded, l.isFolded)
 	appkit.SetHidden(l.folded, !l.isFolded)
-	l.place.sync(l.isFolded, appkit.UISize(w))
+	if l.divider != objc.Nil {
+		appkit.SetHidden(l.divider, l.isFolded)
+		if win := objc.Msg(l.divider, "window"); win != objc.Nil {
+			objc.Msg(win, "invalidateCursorRectsForView:", l.divider)
+		}
+	}
+	l.place.sync(l.isFolded, w)
+
+	if !l.isFolded {
+		l.fitColumns(unfolded)
+	}
+}
+
+func (l *JobList) fitSuperview() {
+	if l.isFolded {
+		return
+	}
+
+	w := l.clampWidth(l.unfoldedWidth())
+	if math.Abs(l.Width()-w) < 0.5 {
+		return
+	}
+
+	objc.Msg(l.width, "setConstant:", w)
+	objc.Msg(l.treeWidth, "setConstant:", w)
+	l.place.sync(false, w)
+	l.fitColumns(w)
+}
+
+func (l *JobList) rescaleUI() {
+	l.syncFold()
 }
 
 // Placement priorities: folded, the tree's top follows the tab content;
@@ -248,12 +444,17 @@ func (l *JobList) placeBeside(top, bottom, lead, tabBar, content objc.ID, tabIns
 		appkit.Equal(appkit.Anchor(content, "leadingAnchor"), appkit.Anchor(l.View, "trailingAnchor"), 0),
 	}
 
-	w := jobListWidth
-	if l.isFolded {
-		w = jobListFoldedWidth
+	w := appkit.UISize(jobListFoldedWidth)
+	if !l.isFolded {
+		w = l.clampWidth(l.unfoldedWidth())
 	}
 
-	l.place.sync(l.isFolded, appkit.UISize(w))
+	l.place.sync(l.isFolded, w)
+
+	if sv := objc.Msg(l.View, "superview"); sv != objc.Nil && sv != l.observedHost {
+		l.observedHost = sv
+		appkit.OnFrameChange(sv, l.fitSuperview)
+	}
 
 	return cs
 }
@@ -420,6 +621,9 @@ func (l *JobList) Folded() bool { return l.isFolded }
 
 // Width is the tree's width constraint (smoke checks).
 func (l *JobList) Width() float64 { return objc.Send[float64](l.width, "constant") }
+
+// Divider is the tree's trailing resize handle (tests and smoke checks).
+func (l *JobList) Divider() objc.ID { return l.divider }
 
 // Rows returns the listed nodes, the root first (smoke checks).
 func (l *JobList) Rows() []app.JobListRow { return l.rows }

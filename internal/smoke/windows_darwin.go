@@ -4,6 +4,7 @@ package smoke
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"runtime"
 	"slices"
@@ -20,15 +21,18 @@ import (
 const windowCycles = 20
 
 type windowsResult struct {
-	Opened, Windows int
-	SameWorkbook    bool
-	OwnTab          bool
-	BothRan         bool
-	RunsDiffer      bool
-	BothThemed      bool
-	Closed          bool
-	WindowsAfter    int
-	Sync            windowsSyncResult
+	Opened, Windows        int
+	SameWorkbook           bool
+	OwnTab                 bool
+	BothRan                bool
+	RunsDiffer             bool
+	StatementPerWindow     bool
+	ResultsWindowKeepsMain bool
+	StatementDiag          string
+	BothThemed             bool
+	Closed                 bool
+	WindowsAfter           int
+	Sync                   windowsSyncResult
 	// Whether every closed window was freed at three points: the start
 	// (after the keys phase's ⇧⌘N window), after the window that ran a
 	// query closed, and after the sync flow's windows closed.
@@ -133,6 +137,8 @@ func windowsFlow(s *ui.Shell) windowsResult {
 		r.RunsDiffer = r1 != r2 && r1.Snapshot().TotalRows != r2.Snapshot().TotalRows
 	}
 
+	r.StatementPerWindow, r.ResultsWindowKeepsMain, r.StatementDiag = checkStatementPanePerWindow(s, w)
+
 	// A theme change reaches both editors.
 	var before string
 
@@ -211,6 +217,8 @@ func windowsChecks(rep *Report, r windowsResult) {
 	rep.check("windows-open", r.Opened == 1 && r.Windows == 2 && r.SameWorkbook && r.OwnTab,
 		"opened %d, %d windows, new query in the same workbook %v, own tab %v", r.Opened, r.Windows, r.SameWorkbook, r.OwnTab)
 	rep.check("windows-run-both", r.BothRan && r.RunsDiffer, "both windows ran %v, separate results %v", r.BothRan, r.RunsDiffer)
+	rep.check("windows-statement-pane", r.StatementPerWindow && r.ResultsWindowKeepsMain,
+		"per-window statement pane %v, ResultsWindow isolated %v (%s)", r.StatementPerWindow, r.ResultsWindowKeepsMain, r.StatementDiag)
 	rep.check("windows-theme-both", r.BothThemed, "Midnight reached both editors: %v", r.BothThemed)
 	rep.check("windows-close", r.Closed && r.WindowsAfter == 1 && r.FreedAtStart && r.FreedAfterSync && r.FreedAfterRun,
 		"closed %v, %d windows left; closed windows freed at the start %v, after the sync windows %v, after the run window %v",
@@ -362,3 +370,98 @@ const (
 // windowGoroutineSlack allows for goroutines that come and go on their own
 // (timers, the watchdog) between the two counts.
 const windowGoroutineSlack = 5
+
+// checkStatementPanePerWindow verifies that resizing and folding the
+// Exec Graph statement pane in w leaves s's width and fold state
+// untouched, and that resizing/folding in a ResultsWindow leaves both
+// main windows' persisted states untouched.
+func checkStatementPanePerWindow(s, w *ui.Shell) (perWindow, rwIsolated bool, diag string) {
+	onMain(func() {
+		s.SelectTab(ui.TabGraph)
+		w.SelectTab(ui.TabGraph)
+		layoutWindow(s.Window)
+		layoutWindow(w.Window)
+	})
+
+	if !waitMain(loadTimeout, func() bool { return s.GraphTab.Restored() && w.GraphTab.Restored() }) {
+		onMain(func() {
+			diag = fmt.Sprintf("restored timeout: s=%v w=%v", s.GraphTab.Restored(), w.GraphTab.Restored())
+		})
+
+		return false, false, diag
+	}
+
+	const testWidth = 220.0
+
+	var (
+		sWidth0, sPersisted0, wWidth0, wWidth1 float64
+		sFold0, sPersistedFold0                bool
+	)
+
+	onMain(func() {
+		sWidth0, sFold0 = s.GraphTab.StatementWidth(), s.GraphTab.Folded()
+		sPersisted0, sPersistedFold0 = s.Layout().StatementPane()
+		wWidth0 = w.GraphTab.StatementWidth()
+		w.GraphTab.SetStatementWidth(testWidth)
+		layoutWindow(w.Window)
+		wWidth1 = w.GraphTab.StatementWidth()
+	})
+
+	onMain(func() {
+		objc.Msg(w.Statement.Fold, "performClick:", objc.Nil)
+		layoutWindow(w.Window)
+		layoutWindow(s.Window)
+	})
+
+	onMain(func() {
+		sw, sf := s.Layout().StatementPane()
+		ww, wf := w.Layout().StatementPane()
+		resized := math.Abs(wWidth0-app.StatementWidth) < 2 &&
+			math.Abs(wWidth1-testWidth) < 2
+		perWindow = resized && w.GraphTab.Folded() &&
+			math.Abs(ww-wWidth1) < 2 && wf &&
+			math.Abs(s.GraphTab.StatementWidth()-sWidth0) < 2 &&
+			s.GraphTab.Folded() == sFold0 &&
+			math.Abs(sw-sPersisted0) < 2 && sf == sPersistedFold0
+		diag = fmt.Sprintf("w0=%.1f w1=%.1f wFold=%v wPersisted=(%.1f,%v) s0=(%.1f,%v) sNow=(%.1f,%v) sPersisted0=(%.1f,%v) sPersisted=(%.1f,%v)",
+			wWidth0, wWidth1, w.GraphTab.Folded(), ww, wf, sWidth0, sFold0, s.GraphTab.StatementWidth(), s.GraphTab.Folded(), sPersisted0, sPersistedFold0, sw, sf)
+	})
+
+	var rw *ui.ResultsWindow
+
+	onMain(func() { rw = s.OpenResultsWindow(ui.TabGraph) })
+	if rw != nil {
+		onMain(func() { layoutWindow(rw.Window) })
+
+		if waitMain(loadTimeout, rw.GraphTabRestored) {
+			onMain(func() {
+				rw.SetStatementWidth(240)
+				layoutWindow(rw.Window)
+			})
+			onMain(func() {
+				objc.Msg(rw.Statement().Fold, "performClick:", objc.Nil)
+				layoutWindow(rw.Window)
+				sw2, sf2 := s.Layout().StatementPane()
+				ww2, wf2 := w.Layout().StatementPane()
+				rwIsolated = rw.StatementFolded() &&
+					math.Abs(ww2-wWidth1) < 2 && wf2 &&
+					math.Abs(sw2-sPersisted0) < 2 && sf2 == sPersistedFold0
+				diag += fmt.Sprintf("; rwFold=%v wAfterRW=(%.1f,%v) sAfterRW=(%.1f,%v)", rw.StatementFolded(), ww2, wf2, sw2, sf2)
+			})
+		} else {
+			diag += "; rw restore timeout"
+		}
+
+		onMain(func() { objc.Msg(rw.Window, "performClose:", objc.Nil) })
+		waitMain(loadTimeout, rw.Closed)
+	} else {
+		diag += "; rw nil"
+	}
+
+	onMain(func() {
+		s.SelectTab(ui.TabResults)
+		w.SelectTab(ui.TabResults)
+	})
+
+	return perWindow, rwIsolated, diag
+}

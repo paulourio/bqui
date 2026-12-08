@@ -46,6 +46,10 @@ const (
 // itself: the user's machine, never restarted and never cleaned, only
 // marked down with a message.
 func Decide(t Ticket, hi HostInfo, st SlotState, mini bool, now time.Time) Decision {
+	if hi.Err == "" && !hi.VM {
+		mini = true
+	}
+
 	if now.Before(st.DownUntil) {
 		return Decision{Skip, fmt.Sprintf("marked down until %s: %s", st.DownUntil.Format("15:04"), st.Reason)}
 	}
@@ -57,6 +61,8 @@ func Decide(t Ticket, hi HostInfo, st SlotState, mini bool, now time.Time) Decis
 		broken = "does not answer ssh (" + hi.Err + ")"
 	case !hi.GUI:
 		broken = "has no desktop session (Finder and Dock are not running)"
+	case hi.GUI && hi.WSChecked && !hi.WS:
+		broken = "WindowServer did not answer within 20s"
 	case hi.Leftover != "" && !mini:
 		broken = "runs leftover processes of a dead job: " + hi.Leftover
 	}

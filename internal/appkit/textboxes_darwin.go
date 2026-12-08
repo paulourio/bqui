@@ -89,6 +89,10 @@ func (t *TextView) BoxRects() []Rect {
 // visibleChars is the run of characters laid out in the visible rect,
 // as [start, end).
 func (b *textBoxes) visibleChars(overlay objc.ID) (start, end int) {
+	if !b.tv.CanLayout() {
+		return 0, 0
+	}
+
 	tv := b.tv.View
 	lm := objc.Msg(tv, "layoutManager")
 	tc := objc.Msg(tv, "textContainer")
@@ -107,7 +111,7 @@ func (b *textBoxes) visibleChars(overlay objc.ID) (start, end int) {
 
 // rects lays out the visible boxes: one rectangle per line fragment.
 func (b *textBoxes) rects(overlay objc.ID) []Rect {
-	if len(b.ranges) == 0 {
+	if len(b.ranges) == 0 || !b.tv.CanLayout() {
 		return nil
 	}
 
@@ -178,7 +182,7 @@ func (b *textBoxes) draw(overlay objc.ID) {
 
 // BoxInView reports whether any box lies in the visible part of the text.
 func (t *TextView) BoxInView() bool {
-	if t.boxes == nil {
+	if t.boxes == nil || !t.CanLayout() {
 		return false
 	}
 
@@ -195,5 +199,10 @@ func (t *TextView) BoxInView() bool {
 
 // ScrollToRange scrolls the text so that a range is visible.
 func (t *TextView) ScrollToRange(r Range16) {
+	if !t.CanLayout() {
+		return
+	}
+
+	t.pendingY, t.hasPendingY = 0, false
 	objc.Msg(t.View, "scrollRangeToVisible:", objc.Range{Location: uint64(r.Start), Length: uint64(r.End - r.Start)}) //nolint:gosec // a box range
 }

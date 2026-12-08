@@ -84,7 +84,7 @@ func StartRestore(s *ui.Shell, dir, phaseName string, done func(error)) {
 		}
 	}
 
-	err := writeJSON(filepath.Join(dir, "report-restore-"+phaseName+".json"), rep)
+	err := writeJSON(ReportPath(dir, phaseName), rep)
 	if err == nil && rep.Failed > 0 {
 		err = fmt.Errorf("%w: %d of %d", ErrChecksFailed, rep.Failed, len(rep.Checks))
 	}

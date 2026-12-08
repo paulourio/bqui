@@ -17,12 +17,20 @@ import (
 // unless a newer copy (of text or an image) started meanwhile: there is
 // one pasteboard. what names the image in the messages notify shows.
 // Main thread only.
-func copyImage(post func(func()), notify func(string), what string, v objc.ID, size appkit.Size, draw func()) {
+func copyImage(post func(func()), notify, notifyError func(string), what string, v objc.ID, size appkit.Size, draw func()) {
+	if notify == nil {
+		notify = func(string) {}
+	}
+
+	if notifyError == nil {
+		notifyError = notify
+	}
+
 	backing := backingScale(v)
 
 	scale, refusal := imageCopyPlan(what, size.Width, size.Height, backing)
 	if refusal != "" {
-		notify(refusal)
+		notifyError(refusal)
 
 		return
 	}
@@ -32,7 +40,7 @@ func copyImage(post func(func()), notify func(string), what string, v objc.ID, s
 	appkit.DrawAs(v, func() { img = appkit.RenderImage(size, scale, draw) })
 
 	if img == objc.Nil {
-		notify("Nothing copied: the " + what + " could not be drawn.")
+		notifyError("Nothing copied: the " + what + " could not be drawn.")
 
 		return
 	}
@@ -59,7 +67,7 @@ func copyImage(post func(func()), notify func(string), what string, v objc.ID, s
 
 			switch {
 			case err != nil:
-				notify("Nothing copied: " + err.Error())
+				notifyError("Nothing copied: " + err.Error())
 			case seq != copySeq:
 				paste.Drop()
 			default:

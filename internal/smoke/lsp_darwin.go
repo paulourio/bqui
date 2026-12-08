@@ -2,6 +2,7 @@ package smoke
 
 import (
 	"encoding/json"
+	"errors"
 	"regexp"
 	"strings"
 	"time"
@@ -45,6 +46,9 @@ func lspFlow(s *ui.Shell) lspResult {
 	raw, err := s.Editor.ProbeLSP(lspFixSQL, lspFixCode, lspProbeTimeout)
 	if err == nil {
 		err = json.Unmarshal(raw, &r)
+		if !editorFlushed(s.Editor, loadTimeout) && err == nil {
+			err = errors.New("editor flush timed out")
+		}
 	}
 
 	r.err = err

@@ -4,12 +4,48 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"math"
+	"slices"
 	"strconv"
 	"time"
 	"unicode/utf8"
 )
 
-const jsonHex = "0123456789abcdef"
+const (
+	jsonHex = "0123456789abcdef"
+
+	// smallStringThreshold skips the exact-length pre-scan on short strings
+	// (field names, small cells) where len(s)+2 fits or grows cheaply.
+	smallStringThreshold = 64
+)
+
+var plainJSONASCII = func() [utf8.RuneSelf]bool {
+	var t [utf8.RuneSelf]bool
+
+	for b := byte(0x20); b < utf8.RuneSelf; b++ {
+		if b != '\\' && b != '"' && b != '<' && b != '>' && b != '&' {
+			t[b] = true
+		}
+	}
+
+	return t
+}()
+
+var jsonASCIIBytes = func() [utf8.RuneSelf]uint8 {
+	var t [utf8.RuneSelf]uint8
+
+	for b := range byte(utf8.RuneSelf) {
+		switch {
+		case plainJSONASCII[b]:
+			t[b] = 1
+		case b == '\\' || b == '"' || b == '\b' || b == '\f' || b == '\n' || b == '\r' || b == '\t':
+			t[b] = 2
+		default:
+			t[b] = 6
+		}
+	}
+
+	return t
+}()
 
 // AppendRowJSON appends one row as a JSON object in the BigQuery console's
 // JSON encoding: field order preserved, INT64/NUMERIC/BIGNUMERIC as strings,
@@ -29,6 +65,8 @@ func AppendRowJSONLimit(dst []byte, fields []Field, row []any, maxBytes int) ([]
 }
 
 func appendStructLimit(dst []byte, fields []Field, vals []any, maxBytes int) ([]byte, bool) {
+	floor := max(len(dst), maxBytes)
+
 	dst = append(dst, '{')
 	if withinLimit(dst, maxBytes) {
 		var ok bool
@@ -44,16 +82,25 @@ func appendStructLimit(dst []byte, fields []Field, vals []any, maxBytes int) ([]
 			}
 
 			if dst, ok = appendFieldLimit(dst, f, v, maxBytes); !ok {
-				return dst, false
+				return clampLimit(dst, maxBytes, floor), false
 			}
 		}
 
 		dst = append(dst, '}')
-
-		return dst, withinLimit(dst, maxBytes)
+		if withinLimit(dst, maxBytes) {
+			return dst, true
+		}
 	}
 
-	return dst, false
+	return clampLimit(dst, maxBytes, floor), false
+}
+
+func clampLimit(dst []byte, maxBytes, floor int) []byte {
+	if maxBytes > 0 && len(dst) > floor {
+		return dst[:floor]
+	}
+
+	return dst
 }
 
 func appendFieldLimit(dst []byte, f Field, v any, maxBytes int) ([]byte, bool) {
@@ -158,8 +205,10 @@ func appendValueLimit(dst []byte, f Field, v any, maxBytes int) ([]byte, bool) {
 
 		return dst, maxBytes <= 0 || len(dst) <= maxBytes
 	case string:
-		if f.Type == TypeJSON && json.Valid(stringBytes(x)) {
-			return appendCompactJSONLimit(dst, x, maxBytes)
+		if f.Type == TypeJSON {
+			if out, ok, handled := appendTypeJSONLimit(dst, x, maxBytes); handled {
+				return out, ok
+			}
 		}
 
 		return appendStringLimit(dst, x, maxBytes)
@@ -182,6 +231,35 @@ func appendTimestampJSON(dst []byte, t time.Time) []byte {
 	}
 
 	return append(dst, ` UTC"`...)
+}
+
+// appendTypeJSONLimit compacts valid JSON directly into dst up to maxBytes
+// without scanning multi-MiB strings past maxBytes first. When x's compacted
+// length exceeds rem, even string-literal fallback (len(x)+2 > compactedLen)
+// would exceed maxBytes, so aborting immediately is exact.
+func appendTypeJSONLimit(dst []byte, s string, maxBytes int) (out []byte, ok, handled bool) {
+	if maxBytes <= 0 {
+		if !json.Valid(stringBytes(s)) {
+			return dst, false, false
+		}
+
+		out, ok = appendCompactJSONLimit(dst, s, 0)
+
+		return out, ok, true
+	}
+
+	mark := len(dst)
+
+	out, ok = appendCompactJSONLimit(dst, s, maxBytes)
+	if !ok {
+		return out[:mark], false, true
+	}
+
+	if !json.Valid(out[mark:]) {
+		return out[:mark], false, false
+	}
+
+	return out, true, true
 }
 
 // appendCompactJSONLimit appends valid JSON s with insignificant whitespace
@@ -235,20 +313,85 @@ func appendString(dst []byte, s string) []byte {
 // Marshal escaping (HTML-safe, U+2028/U+2029, invalid UTF-8 as \ufffd),
 // aborting immediately if maxBytes > 0 and len(dst) would exceed maxBytes.
 func appendStringLimit(dst []byte, s string, maxBytes int) ([]byte, bool) {
-	if maxBytes > 0 && len(dst)+2+len(s) > maxBytes {
-		return dst, false
+	if maxBytes > 0 {
+		rem := maxBytes - len(dst)
+		if rem < 2 || len(s) > rem-2 {
+			return dst, false
+		}
+
+		dst = slices.Grow(dst, len(s)+2)
+
+		return appendStringBounded(dst, s, maxBytes)
 	}
 
+	grow := len(s) + 2
+	if len(s) > smallStringThreshold {
+		grow = stringJSONBytes(s)
+	}
+
+	dst = slices.Grow(dst, grow)
+
+	return appendStringUnbounded(dst, s), true
+}
+
+func appendStringUnbounded(dst []byte, s string) []byte {
 	dst = append(dst, '"')
-	if !withinLimit(dst, maxBytes) {
-		return dst, false
-	}
-
 	start := 0
 
 	for i := 0; i < len(s); {
 		if b := s[i]; b < utf8.RuneSelf {
-			if isPlainJSONASCII(b) {
+			if plainJSONASCII[b] {
+				i++
+
+				continue
+			}
+
+			dst = append(dst, s[start:i]...)
+			dst = appendEscapedASCII(dst, b)
+			i++
+			start = i
+
+			continue
+		}
+
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			dst = append(dst, s[start:i]...)
+			dst = append(dst, "\uFFFD"...)
+			i++
+			start = i
+
+			continue
+		}
+
+		if r == '\u2028' || r == '\u2029' {
+			dst = append(dst, s[start:i]...)
+			dst = append(dst, '\\', 'u', '2', '0', '2', jsonHex[r&0xF])
+			i += size
+			start = i
+
+			continue
+		}
+
+		i += size
+	}
+
+	dst = append(dst, s[start:]...)
+
+	return append(dst, '"')
+}
+
+func appendStringBounded(dst []byte, s string, maxBytes int) ([]byte, bool) {
+	if len(dst)+2 > maxBytes {
+		return dst, false
+	}
+
+	dst = append(dst, '"')
+	start := 0
+
+	for i := 0; i < len(s); {
+		if b := s[i]; b < utf8.RuneSelf {
+			if plainJSONASCII[b] {
 				i++
 
 				continue
@@ -259,11 +402,11 @@ func appendStringLimit(dst []byte, s string, maxBytes int) ([]byte, bool) {
 				return dst, false
 			}
 
-			dst = appendEscapedASCII(dst, b)
-			if !withinLimit(dst, maxBytes) {
+			if len(dst)+escapedASCIILen(b) > maxBytes {
 				return dst, false
 			}
 
+			dst = appendEscapedASCII(dst, b)
 			i++
 			start = i
 
@@ -288,13 +431,11 @@ func appendStringLimit(dst []byte, s string, maxBytes int) ([]byte, bool) {
 		return dst, false
 	}
 
-	dst = append(dst, '"')
+	if len(dst)+1 > maxBytes {
+		return dst, false
+	}
 
-	return dst, withinLimit(dst, maxBytes)
-}
-
-func isPlainJSONASCII(b byte) bool {
-	return b >= 0x20 && b != '\\' && b != '"' && b != '<' && b != '>' && b != '&'
+	return append(dst, '"'), true
 }
 
 func appendSpanLimit(dst []byte, span string, maxBytes int) ([]byte, bool) {
@@ -307,6 +448,15 @@ func appendSpanLimit(dst []byte, span string, maxBytes int) ([]byte, bool) {
 	}
 
 	return append(dst, span...), true
+}
+
+func escapedASCIILen(b byte) int {
+	switch b {
+	case '\\', '"', '\b', '\f', '\n', '\r', '\t':
+		return 2
+	default:
+		return 6
+	}
 }
 
 func appendEscapedASCII(dst []byte, b byte) []byte {
@@ -335,9 +485,11 @@ func appendNonASCIIJSON(dst []byte, s string, start, i, maxBytes int) (out []byt
 			return dst, start, 0, false
 		}
 
-		dst = append(dst, "\uFFFD"...)
+		if len(dst)+len("\uFFFD") > maxBytes {
+			return dst, start, 0, false
+		}
 
-		return dst, i + 1, 1, withinLimit(dst, maxBytes)
+		return append(dst, "\uFFFD"...), i + 1, 1, true
 	}
 
 	if r == '\u2028' || r == '\u2029' {
@@ -345,9 +497,11 @@ func appendNonASCIIJSON(dst []byte, s string, start, i, maxBytes int) (out []byt
 			return dst, start, 0, false
 		}
 
-		dst = append(dst, '\\', 'u', '2', '0', '2', jsonHex[r&0xF])
+		if len(dst)+6 > maxBytes {
+			return dst, start, 0, false
+		}
 
-		return dst, i + size, size, withinLimit(dst, maxBytes)
+		return append(dst, '\\', 'u', '2', '0', '2', jsonHex[r&0xF]), i + size, size, true
 	}
 
 	return dst, start, size, true
@@ -537,15 +691,7 @@ func stringJSONBytes(s string) int {
 
 	for i := 0; i < len(s); {
 		if b := s[i]; b < utf8.RuneSelf {
-			switch {
-			case b >= 0x20 && b != '\\' && b != '"' && b != '<' && b != '>' && b != '&':
-				n++
-			case b == '\\' || b == '"' || b == '\b' || b == '\f' || b == '\n' || b == '\r' || b == '\t':
-				n += 2
-			default:
-				n += 6
-			}
-
+			n += int(jsonASCIIBytes[b])
 			i++
 
 			continue

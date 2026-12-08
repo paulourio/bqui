@@ -5,6 +5,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"math"
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -23,12 +24,17 @@ const (
 	healthLineSpacing  = 3.0  // between a row's name line and its detail
 	healthDotSize      = 9.0
 	healthRowIconSize  = 13.0
+	healthTitleSize    = 12.0
 	healthProbeTimeout = 2 * time.Second
 )
 
-// healthRow holds the views for one service inside the health popover.
+// healthRow holds the views and size constraints for one service inside the
+// health popover.
 type healthRow struct {
+	view   objc.ID
 	icon   objc.ID
+	iconW  objc.ID
+	iconH  objc.ID
 	name   objc.ID
 	state  objc.ID
 	detail objc.ID
@@ -37,11 +43,15 @@ type healthRow struct {
 // healthSegment is the status bar's service health indicator dot and popover.
 // Main thread only.
 type healthSegment struct {
-	s      *Shell
-	button objc.ID
-	pop    *appkit.Popover
-	root   objc.ID // the popover's content view
-	rows   []healthRow
+	s          *Shell
+	button     objc.ID
+	pop        *appkit.Popover
+	title      objc.ID
+	refreshBtn objc.ID
+	body       objc.ID // the vertical stack holding header, separator and rows
+	root       objc.ID // the popover's content view
+	rootW      objc.ID // width constraint on root
+	rows       []healthRow
 }
 
 // newHealthSegment builds the status bar health dot button and appends it to
@@ -57,70 +67,69 @@ func (s *Shell) newHealthSegment() {
 	h.refresh(s.HealthSnapshot())
 }
 
+func newHealthRow() healthRow {
+	iconSize := appkit.UISize(healthRowIconSize)
+	r := healthRow{
+		icon:   objc.Msg(objc.Cls("NSImageView"), "imageViewWithImage:", appkit.SymbolImage("checkmark.circle.fill", "OK")),
+		name:   appkit.BoldLabel("", statusFontSize),
+		state:  appkit.Label("OK", statusFontSize),
+		detail: appkit.Label("", statusFontSize),
+	}
+	appkit.UseAutoLayout(r.icon)
+	r.iconW = appkit.EqualConst(appkit.Anchor(r.icon, "widthAnchor"), iconSize)
+	r.iconH = appkit.EqualConst(appkit.Anchor(r.icon, "heightAnchor"), iconSize)
+	appkit.Activate(r.iconW, r.iconH)
+	objc.Msg(r.icon, "setSymbolConfiguration:",
+		objc.Msg(objc.Cls("NSImageSymbolConfiguration"), "configurationWithPointSize:weight:", iconSize, 0.0))
+
+	objc.Msg(r.state, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
+	objc.Msg(r.detail, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
+	objc.Msg(r.detail, "setUsesSingleLineMode:", false)
+	objc.Msg(r.detail, "setMaximumNumberOfLines:", int64(2))
+	objc.Msg(r.detail, "setLineBreakMode:", lineBreakTruncatingTail)
+
+	rowSpacer := appkit.NewView()
+	appkit.SetHuggingPriority(rowSpacer, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
+	appkit.SetCompressionResistance(rowSpacer, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
+
+	topLine := appkit.HStack(6, r.icon, r.name, rowSpacer, r.state)
+	r.view = appkit.VStack(healthLineSpacing, 0, topLine, r.detail)
+
+	return r
+}
+
 func (h *healthSegment) ensurePopover() {
 	if h.pop != nil {
 		return
 	}
 
-	title := appkit.BoldLabel("Service Health", 12)
-	refreshBtn := newStatusButton("Refresh", "Re-check service health", "Refresh service health", func() {
+	h.title = appkit.BoldLabel("Service Health", healthTitleSize)
+	h.refreshBtn = newStatusButton("Refresh", "Re-check service health", "Refresh service health", func() {
 		h.s.RefreshHealth()
 	})
-	objc.Msg(refreshBtn, "setImage:", appkit.SymbolImage("arrow.clockwise", "Refresh"))
-	objc.Msg(refreshBtn, "setImagePosition:", statusButtonImageLeading)
+	objc.Msg(h.refreshBtn, "setImage:", appkit.SymbolImage("arrow.clockwise", "Refresh"))
+	objc.Msg(h.refreshBtn, "setImagePosition:", statusButtonImageLeading)
 
 	spacer := appkit.NewView()
 	appkit.SetHuggingPriority(spacer, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
 	appkit.SetCompressionResistance(spacer, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
 
-	header := appkit.HStack(8, title, spacer, refreshBtn)
+	header := appkit.HStack(8, h.title, spacer, h.refreshBtn)
 
 	sep := objc.Msg(objc.New("NSBox"), "autorelease")
 	objc.Msg(sep, "setBoxType:", boxTypeSeparator)
 	appkit.UseAutoLayout(sep)
 
-	serviceNames := []string{"BigQuery", "bqpls", "Compose", "Autocomplete"}
-	h.rows = make([]healthRow, len(serviceNames))
-	rowViews := make([]objc.ID, len(serviceNames))
+	h.body = appkit.VStack(healthRowSpacing, 0, header, sep)
 
-	for i, name := range serviceNames {
-		r := healthRow{
-			icon:   objc.Msg(objc.Cls("NSImageView"), "imageViewWithImage:", appkit.SymbolImage("checkmark.circle.fill", "OK")),
-			name:   appkit.BoldLabel(name, statusFontSize),
-			state:  appkit.Label("OK", statusFontSize),
-			detail: appkit.Label("", statusFontSize),
-		}
-		appkit.UseAutoLayout(r.icon)
-		appkit.Activate(
-			appkit.EqualConst(appkit.Anchor(r.icon, "widthAnchor"), healthRowIconSize),
-			appkit.EqualConst(appkit.Anchor(r.icon, "heightAnchor"), healthRowIconSize),
-		)
-
-		objc.Msg(r.state, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
-		objc.Msg(r.detail, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
-		objc.Msg(r.detail, "setUsesSingleLineMode:", false)
-		objc.Msg(r.detail, "setMaximumNumberOfLines:", int64(2))
-		objc.Msg(r.detail, "setLineBreakMode:", lineBreakTruncatingTail)
-
-		rowSpacer := appkit.NewView()
-		appkit.SetHuggingPriority(rowSpacer, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
-		appkit.SetCompressionResistance(rowSpacer, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
-
-		topLine := appkit.HStack(6, r.icon, r.name, rowSpacer, r.state)
-		rowBox := appkit.VStack(healthLineSpacing, 0, topLine, r.detail)
-		h.rows[i] = r
-		rowViews[i] = rowBox
-	}
-
-	stackItems := append([]objc.ID{header, sep}, rowViews...)
-	body := appkit.VStack(healthRowSpacing, 0, stackItems...)
-
+	popW := appkit.UISize(healthPopWidth)
 	root := appkit.NewView()
-	appkit.AddFilling(root, body, healthPopInset)
-	appkit.Activate(appkit.EqualConst(appkit.Anchor(root, "widthAnchor"), healthPopWidth))
+	appkit.AddFilling(root, h.body, healthPopInset)
+	h.rootW = appkit.EqualConst(appkit.Anchor(root, "widthAnchor"), popW)
+	appkit.Activate(h.rootW)
 	h.root = root
 
-	h.pop = appkit.NewPopover(root, healthPopWidth, objc.Send[appkit.Size](root, "fittingSize").Height, nil)
+	h.pop = appkit.NewPopover(root, popW, h.fittedHeight(), nil)
 	if h.s.opts.Deterministic {
 		h.pop.SetAnimates(false)
 	}
@@ -138,8 +147,74 @@ func (h *healthSegment) toggle() {
 	}
 
 	h.ensurePopover()
+	h.fitPopover()
 	h.syncPopover(h.s.HealthSnapshot())
 	h.pop.Show(h.button, appkit.EdgeMaxY)
+}
+
+func setHealthLabelFont(v objc.ID, size float64, bold bool) {
+	if v == objc.Nil {
+		return
+	}
+
+	if font := objc.Msg(v, "font"); font != objc.Nil {
+		if got := objc.Send[float64](font, "pointSize"); math.Abs(got-size) <= 1e-6 {
+			return
+		}
+	}
+
+	sel := "systemFontOfSize:"
+	if bold {
+		sel = "boldSystemFontOfSize:"
+	}
+
+	objc.Msg(v, "setFont:", objc.Msg(objc.Cls("NSFont"), sel, size))
+}
+
+// fitPopover moves the popover's text, icons and size to the current
+// interface size. An open popover's window is among those
+// appkit.RescaleWindows visits, so visible controls may have moved
+// already; setting target sizes guarded by pointSize avoids
+// double-scaling while also updating hidden detail labels and constraints.
+func (h *healthSegment) fitPopover() {
+	if h.pop == nil {
+		return
+	}
+
+	titleSize := appkit.UISize(healthTitleSize)
+	bodySize := appkit.UISize(statusFontSize)
+	iconSize := appkit.UISize(healthRowIconSize)
+	popW := appkit.UISize(healthPopWidth)
+
+	setHealthLabelFont(h.title, titleSize, true)
+	setHealthLabelFont(h.refreshBtn, bodySize, false)
+
+	iconCfg := objc.Msg(objc.Cls("NSImageSymbolConfiguration"), "configurationWithPointSize:weight:", iconSize, 0.0)
+	for _, r := range h.rows {
+		objc.Msg(r.iconW, "setConstant:", iconSize)
+		objc.Msg(r.iconH, "setConstant:", iconSize)
+		objc.Msg(r.icon, "setSymbolConfiguration:", iconCfg)
+
+		setHealthLabelFont(r.name, bodySize, true)
+		setHealthLabelFont(r.state, bodySize, false)
+		setHealthLabelFont(r.detail, bodySize, false)
+	}
+
+	objc.Msg(h.rootW, "setConstant:", popW)
+	h.pop.SetSize(popW, h.fittedHeight())
+}
+
+// fittedHeight is the height the popover's content needs at its width.
+func (h *healthSegment) fittedHeight() float64 {
+	return objc.Send[appkit.Size](h.root, "fittingSize").Height
+}
+
+// rescaleUI fits an open popover to a new interface size after
+// appkit.RescaleWindows; a closed one is fitted when it next shows.
+func (h *healthSegment) rescaleUI() {
+	if h != nil && h.pop != nil && h.pop.Shown() {
+		h.fitPopover()
+	}
 }
 
 func (h *healthSegment) refresh(snap app.HealthSnapshot) {
@@ -174,11 +249,21 @@ func (h *healthSegment) syncPopover(snap app.HealthSnapshot) {
 		return
 	}
 
-	for i, svc := range snap.Services {
-		if i >= len(h.rows) {
-			break
-		}
+	for len(h.rows) < len(snap.Services) {
+		r := newHealthRow()
+		h.rows = append(h.rows, r)
+		objc.Msg(h.body, "addArrangedSubview:", r.view)
+		appkit.Activate(appkit.Equal(appkit.Anchor(r.view, "widthAnchor"), appkit.Anchor(h.body, "widthAnchor"), 0))
+	}
 
+	for len(h.rows) > len(snap.Services) {
+		last := h.rows[len(h.rows)-1]
+		h.rows = h.rows[:len(h.rows)-1]
+		objc.Msg(h.body, "removeArrangedSubview:", last.view)
+		objc.Msg(last.view, "removeFromSuperview")
+	}
+
+	for i, svc := range snap.Services {
 		r := h.rows[i]
 		st := healthRowStyle(svc.State)
 		objc.Msg(r.icon, "setImage:", appkit.SymbolImage(st.Symbol, svc.State.Label()))
@@ -191,7 +276,7 @@ func (h *healthSegment) syncPopover(snap app.HealthSnapshot) {
 		appkit.SetHidden(r.detail, svc.Detail == "")
 	}
 
-	h.pop.SetSize(healthPopWidth, objc.Send[appkit.Size](h.root, "fittingSize").Height)
+	h.pop.SetSize(appkit.UISize(healthPopWidth), h.fittedHeight())
 }
 
 func (h *healthSegment) close() {
@@ -202,6 +287,12 @@ func (h *healthSegment) close() {
 	if h.pop != nil {
 		h.pop.Release()
 		h.pop = nil
+		h.root = objc.Nil
+		h.rootW = objc.Nil
+		h.body = objc.Nil
+		h.title = objc.Nil
+		h.refreshBtn = objc.Nil
+		h.rows = nil
 	}
 }
 
@@ -240,8 +331,8 @@ func healthRowStyle(st app.HealthState) healthStyle {
 	}
 }
 
-// HealthSnapshot returns the current health of BigQuery, bqpls, Compose and
-// Autocomplete. Main thread only.
+// HealthSnapshot returns the current health of BigQuery, bqpls, Compose,
+// Autocomplete and Catalog. Main thread only.
 func (a *App) HealthSnapshot() app.HealthSnapshot {
 	bqSvc := app.BigQueryHealth(a.opts.Live, a.projects.state, a.settings.BillingProject, a.bqHealthErr)
 

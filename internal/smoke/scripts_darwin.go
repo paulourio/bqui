@@ -60,14 +60,22 @@ type scriptJobsResult struct {
 	Pick2Owners            int
 	BackSame, BackHeldNone bool
 
-	// Fold, park, History.
-	FoldedWidth, UnfoldedWidth float64
-	NewWindowFolded            bool
-	ParkPicked                 int
-	ParkSame                   bool
-	HistoryRows                int
-	HistoryPicked              int
-	HistoryShows               string // the job Results shows after the pick
+	// Fold, divider drag, park, History.
+	FoldedWidth, UnfoldedWidth          float64
+	NewWindowFolded                     bool
+	DragHit                             bool
+	DragBefore, DragAfter               float64
+	DragSidebarBefore, DragSidebarAfter float64
+	DragDurBefore, DragDurAfter         float64
+	DragJobBefore, DragJobAfter         float64
+	DragFoldedHidden                    bool
+	DragReopenedWidth                   float64
+	DragRestoredWidth                   float64
+	ParkPicked                          int
+	ParkSame                            bool
+	HistoryRows                         int
+	HistoryPicked                       int
+	HistoryShows                        string // the job Results shows after the pick
 
 	// A held run: the pick stays where the user put it.
 	RunningRows      int
@@ -337,6 +345,8 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 
 	r.NewWindowFolded = r.StartFolded && r.StartWidth == 28
 
+	scriptDividerDrag(s, &r)
+
 	// A statement picked, another query and back: the script, on Script.
 	pickNode(s, 0)
 	r.wait("scriptJobsFlow: shownDone(s, child(0))", func() bool { return shownDone(s, child(0)) })
@@ -359,14 +369,82 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 	return r
 }
 
+const nsLeftMouseUp = 2
+
+// scriptDividerDrag drags the job tree's trailing divider via real mouse
+// events after script-fold recorded UnfoldedWidth == 220, verifies that
+// the tree widens while the Explorer sidebar stays unchanged, verifies that
+// folding hides the divider and unfolding preserves the dragged width,
+// and drags the divider back to 220.
+func scriptDividerDrag(s *ui.Shell, r *scriptJobsResult) {
+	onMain(func() {
+		layoutWindow(s.Window)
+
+		div := s.JobList().Divider()
+		r.DragBefore = s.JobList().Width()
+		r.DragSidebarBefore, _, _ = s.SidebarWidth()
+		r.DragDurBefore = s.JobList().Outline().ColumnWidth("dur")
+		r.DragJobBefore = s.JobList().Outline().ColumnWidth("job")
+
+		divB := appkit.ViewBounds(div)
+		mid := objc.Point{X: divB.Size.Width / 2, Y: divB.Size.Height / 2}
+		if cv := objc.Msg(s.Window, "contentView"); cv != objc.Nil {
+			pt := objc.Send[objc.Point](div, "convertPoint:toView:", mid, objc.Msg(cv, "superview"))
+			r.DragHit = objc.Msg(cv, "hitTest:", pt) == div
+		}
+
+		dragJobDividerBy(s.Window, div, 60.0)
+		layoutWindow(s.Window)
+
+		r.DragAfter = s.JobList().Width()
+		r.DragSidebarAfter, _, _ = s.SidebarWidth()
+		r.DragDurAfter = s.JobList().Outline().ColumnWidth("dur")
+		r.DragJobAfter = s.JobList().Outline().ColumnWidth("job")
+
+		objc.Msg(s.JobList().FoldButton(), "performClick:", objc.Nil)
+		layoutWindow(s.Window)
+		r.DragFoldedHidden = !appkit.IsVisible(div)
+
+		objc.Msg(s.JobList().UnfoldButton(), "performClick:", objc.Nil)
+		layoutWindow(s.Window)
+		r.DragReopenedWidth = s.JobList().Width()
+
+		dragJobDividerBy(s.Window, div, r.DragBefore-r.DragAfter)
+		layoutWindow(s.Window)
+		r.DragRestoredWidth = s.JobList().Width()
+	})
+}
+
+func dragJobDividerBy(win, div objc.ID, dx float64) {
+	b := appkit.ViewBounds(div)
+	c := objc.Point{X: b.Size.Width / 2, Y: b.Size.Height / 2}
+	start := objc.Send[objc.Point](div, "convertPoint:toView:", c, objc.Nil)
+	end := objc.Point{X: start.X + dx, Y: start.Y}
+	wn := objc.Send[int64](win, "windowNumber")
+
+	ev := func(kind uint64, pt objc.Point) objc.ID {
+		return objc.Msg(objc.Cls("NSEvent"),
+			"mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:",
+			kind, pt, uint64(0), float64(0), wn, objc.Nil, int64(0), int64(1), float32(1))
+	}
+
+	objc.Msg(div, "mouseDown:", ev(nsLeftMouseDown, start))
+	objc.Msg(div, "mouseDragged:", ev(nsLeftMouseDragged, end))
+	objc.Msg(div, "mouseUp:", ev(nsLeftMouseUp, end))
+}
+
 // scriptHistory opens the script's job from History (Show Results): it
 // gets its own tree and picks its last statement.
 func scriptHistory(s *ui.Shell, job string, r *scriptJobsResult) {
+	prevScope := ui.HistoryScopeRuns
+
 	onMain(func() {
+		prevScope = s.History.Scope()
 		s.SelectTab(ui.TabHistory)
-		s.History.SetScope(0)
-		s.History.Reload()
+		s.History.SetScope(ui.HistoryScopeMine)
 	})
+
+	defer onMain(func() { s.History.SetScope(prevScope) })
 
 	found := -1
 
@@ -939,6 +1017,14 @@ func scriptJobsChecks(rep *Report, r scriptJobsResult) {
 	rep.check("script-back", r.BackSame && r.BackHeldNone, "Script picked: same run %v, nothing held %v", r.BackSame, r.BackHeldNone)
 	rep.check("script-fold", r.FoldedWidth == 28 && r.UnfoldedWidth == 220 && r.NewWindowFolded,
 		"folded %v pt, unfolded %v pt, a new window folded %v", r.FoldedWidth, r.UnfoldedWidth, r.NewWindowFolded)
+	rep.check("script-job-divider", r.DragHit && r.DragBefore == 220 && r.DragAfter == 280 &&
+		r.DragSidebarAfter-r.DragSidebarBefore > -0.5 && r.DragSidebarAfter-r.DragSidebarBefore < 0.5 &&
+		r.DragDurBefore == r.DragDurAfter && r.DragJobAfter > r.DragJobBefore &&
+		r.DragFoldedHidden && r.DragReopenedWidth == 280 && r.DragRestoredWidth == 220,
+		"hit %v, width %v → %v (reopened %v, restored %v), sidebar %v → %v, dur %v → %v, job %v → %v, folded hidden %v",
+		r.DragHit, r.DragBefore, r.DragAfter, r.DragReopenedWidth, r.DragRestoredWidth,
+		r.DragSidebarBefore, r.DragSidebarAfter, r.DragDurBefore, r.DragDurAfter,
+		r.DragJobBefore, r.DragJobAfter, r.DragFoldedHidden)
 	rep.check("script-park", r.ParkPicked == -1 && r.ParkSame, "back on the query: picked %d, script run %v", r.ParkPicked, r.ParkSame)
 	rep.check("script-history", r.HistoryRows == 5 && r.HistoryPicked == 3 && strings.HasSuffix(r.HistoryShows, "_3"),
 		"Show Results of the script job: %d tree rows, picked %d, Results shows %q", r.HistoryRows, r.HistoryPicked, r.HistoryShows)

@@ -10,17 +10,25 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
+// statementPaneStore reads and persists a window's Exec Graph
+// statement pane state (nil: kept in memory only, as in a Results
+// window).
+type statementPaneStore interface {
+	StatementPane() (width float64, folded bool)
+	SetStatementPane(width float64, folded bool)
+}
+
 // graphTab is the Exec Graph tab: the statement pane and the graph side
 // by side in a split view. The pane folds away with its header button
-// and comes back with a button at the tab's bottom-leading corner; its
-// width and fold state are shared by every window and kept across
-// launches (app.State.StatementPane).
+// and comes back with a button at the tab's bottom-leading corner; each
+// main window keeps its own width and fold state across launches
+// (app.Window.StatementPane).
 type graphTab struct {
 	View   objc.ID
 	split  objc.ID
 	stmt   *StatementPane
-	Unfold objc.ID    // shown while the pane is folded
-	state  *app.State // nil: nothing is remembered
+	Unfold objc.ID            // shown while the pane is folded
+	state  statementPaneStore // nil: nothing is remembered
 	post   func(func())
 
 	width    float64
@@ -40,7 +48,7 @@ const (
 )
 
 // newGraphTab builds the tab; post is the window's main-thread dispatch.
-func newGraphTab(stmt *StatementPane, graph objc.ID, state *app.State, post func(func())) *graphTab {
+func newGraphTab(stmt *StatementPane, graph objc.ID, state statementPaneStore, post func(func())) *graphTab {
 	t := &graphTab{stmt: stmt, state: state, post: orMain(post), width: app.StatementWidth}
 	if state != nil {
 		t.width, t.folded = state.StatementPane()
@@ -100,12 +108,13 @@ func (t *graphTab) restore() {
 	}
 
 	first := !t.restored
-	t.restored = true
 
 	// Inside the layout pass that sized the split, AppKit would undo a
 	// new divider position: move it on the next main-loop turn.
 	at := t.fitWidth()
 	if !first && (t.folded || math.Abs(t.StatementWidth()-at) < 0.5) {
+		t.splitW = w
+
 		return
 	}
 
@@ -115,6 +124,9 @@ func (t *graphTab) restore() {
 			objc.Msg(t.split, "setPosition:ofDividerAtIndex:", at, int64(0))
 			t.moving = false
 		}
+
+		t.splitW = appkit.ViewBounds(t.split).Size.Width
+		t.restored = true
 	})
 }
 
@@ -171,6 +183,8 @@ func (t *graphTab) setFolded(folded bool) {
 		t.moving = true
 		objc.Msg(t.split, "setPosition:ofDividerAtIndex:", t.fitWidth(), int64(0))
 		t.moving = false
+		objc.Msg(t.split, "layoutSubtreeIfNeeded")
+		t.stmt.Revealed()
 	}
 
 	t.save()
@@ -182,3 +196,18 @@ func (t *graphTab) Folded() bool { return t.folded }
 
 // StatementWidth is the statement pane's width on screen (smoke checks).
 func (t *graphTab) StatementWidth() float64 { return appkit.ViewBounds(t.stmt.View).Size.Width }
+
+// Restored reports whether the split view has received its initial size
+// and applied the saved divider position (smoke checks).
+func (t *graphTab) Restored() bool { return t.restored }
+
+// SetStatementWidth moves the split divider to w (as if dragged by the
+// user), recording and saving the new width when restored (smoke checks).
+func (t *graphTab) SetStatementWidth(w float64) {
+	if t.restored {
+		t.splitW = appkit.ViewBounds(t.split).Size.Width
+	}
+
+	objc.Msg(t.split, "setPosition:ofDividerAtIndex:", w, int64(0))
+	objc.Msg(t.split, "layoutSubtreeIfNeeded")
+}

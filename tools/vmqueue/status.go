@@ -63,8 +63,12 @@ func slotLine(sp Spool, h string, now time.Time) string {
 		line += fmt.Sprintf(" [no answer at %s]", hi.At.Format("15:04"))
 	default:
 		desk := "desktop up"
-		if !hi.GUI {
+
+		switch {
+		case !hi.GUI:
 			desk = "NO DESKTOP"
+		case hi.WSChecked && !hi.WS:
+			desk = "WINDOWSERVER WEDGED"
 		}
 
 		line += fmt.Sprintf(" [macOS %s, %d MB free, %s at %s]", hi.OS, hi.FreeMB, desk, hi.At.Format("15:04"))

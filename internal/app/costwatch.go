@@ -35,6 +35,8 @@ type CostWatcher struct {
 	doc          string
 	lastCost     DocCost
 	hasCost      bool
+	shownCost    DocCost
+	hasShownCost bool
 	hasBase      bool
 	baseBytes    int64 // last non-warning baseline estimate (0 B is one)
 	baseOffline  bool  // baseBytes is bqpls' offline upper bound, not a dry run
@@ -92,10 +94,79 @@ func (w *CostWatcher) OnCost(c DocCost) CostDisplay {
 	// statements has no estimate yet; neither moves the baseline. A clean
 	// report of 0 B does: the query reads no partition.
 	if len(c.Statements) > 0 && !c.Errored() {
-		w.track(effectiveCostBytes(c), isOfflineCost(c))
+		w.track(effectiveCostBytes(c), isOfflineCost(c), c.Status == "ok" && !c.Pending)
 	}
 
+	w.updateShownCost(c)
+
 	return w.Display()
+}
+
+func (w *CostWatcher) updateShownCost(c DocCost) {
+	if isTerminalCostFailure(c) {
+		w.shownCost = DocCost{}
+		w.hasShownCost = false
+		w.clearJump()
+
+		return
+	}
+
+	if len(c.Statements) == 0 {
+		// Clearing the document (no statements, no errors, not pending)
+		// clears the shown estimate and any active jump warning. Mid-edit
+		// errors or pending dry runs keep any established estimate so the
+		// status bar does not flash empty.
+		if !c.Errored() && !c.Pending && c.Status != "pending" {
+			w.shownCost = DocCost{}
+			w.hasShownCost = false
+			w.clearJump()
+		}
+
+		return
+	}
+
+	// An intermediate offline upper bound (while a background dry run is still
+	// pending, or in legacy reports omitting Status) never replaces an
+	// established non-offline estimate; a settled Status=="ok" offline report
+	// (!c.Pending, e.g. Jinja template or bigquery_api_enabled=false) updates
+	// the baseline and shown estimate normally.
+	if isOfflineCost(c) && (c.Pending || c.Status == "pending" || c.Status == "") &&
+		w.hasBase && !w.baseOffline && w.hasShownCost && !isOfflineCost(w.shownCost) {
+		return
+	}
+
+	// A mid-edit error report totals only the statements that parsed, so keep
+	// any established estimate steady until the SQL parses cleanly again.
+	if c.Errored() && w.hasShownCost {
+		return
+	}
+
+	w.shownCost = c
+	w.hasShownCost = true
+}
+
+func isTerminalCostFailure(c DocCost) bool {
+	if c.Status == "unavailable" {
+		return true
+	}
+
+	if len(c.Statements) > 0 || !c.Errored() {
+		return false
+	}
+
+	hasTerminal := false
+
+	for _, e := range c.Errors {
+		if isRequiredPartitionFilterError(e.Message) {
+			return false
+		}
+
+		if e.Source == costSourceDryRun || e.Source == "config" {
+			hasTerminal = true
+		}
+	}
+
+	return hasTerminal
 }
 
 // track compares an estimate with the baseline when both are of the same
@@ -104,11 +175,11 @@ func (w *CostWatcher) OnCost(c DocCost) CostDisplay {
 // offline bound never counts against a dry-run baseline: it would flash a
 // false jump after every edit of a pruned query. A dry run replaces an
 // offline baseline without a comparison.
-func (w *CostWatcher) track(bytes int64, offline bool) {
+func (w *CostWatcher) track(bytes int64, offline, settled bool) {
 	if w.hasBase && offline != w.baseOffline {
-		if !offline {
+		if !offline || settled {
 			w.clearJump()
-			w.setBase(bytes, false)
+			w.setBase(bytes, offline)
 		}
 
 		return
@@ -168,8 +239,8 @@ func (w *CostWatcher) OnPartitionFilter(uri string, messages []string) (CostDisp
 // Text is "" when there is no estimate and nothing to warn about.
 func (w *CostWatcher) Display() CostDisplay {
 	est := ""
-	if w.hasCost {
-		est = w.lastCost.Estimate()
+	if w.hasShownCost {
+		est = w.shownCost.Estimate()
 	}
 
 	partErrs := w.partitionFilterReasons()

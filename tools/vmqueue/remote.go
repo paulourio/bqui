@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -24,16 +25,45 @@ type Remote interface {
 	Kill(host, dir string) (string, error)
 }
 
-const remoteTimeout = 2 * time.Minute
+const (
+	remoteTimeout        = 2 * time.Minute
+	maxRemoteOutputBytes = 64 << 10
+)
 
-// healthScript prints free=<KB> os=<version> vm=<0|1> gui=<0|1>
+// healthScript prints free=<KB> os=<version> vm=<0|1> gui=<0|1> ws=<0|1>
 // left=<processes>. The patterns are bracketed so they never match the
-// shell running them.
+// shell running them. When the desktop session is up, WindowServer is
+// probed via CoreGraphics in JXA (no Xcode CLT or TCC Automation prompt)
+// with a hard 20-second timeout so a wedged WindowServer fails fast.
 const healthScript = `u=$(id -u)
 echo "free=$(df -Pk ~ | awk 'NR==2 {print $4}')"
 echo "os=$(sw_vers -productVersion)"
 echo "vm=$(sysctl -n kern.hv_vmm_present 2>/dev/null || echo 0)"
-if pgrep -x -u "$u" Finder > /dev/null && pgrep -x -u "$u" Dock > /dev/null; then echo gui=1; else echo gui=0; fi
+if pgrep -x -u "$u" Finder > /dev/null && pgrep -x -u "$u" Dock > /dev/null; then gui=1; else gui=0; fi
+echo "gui=$gui"
+ws=0
+if [ "$gui" = 1 ]; then
+	(
+		js='ObjC.import("CoreGraphics"); const w = $.CGWindowListCopyWindowInfo(0, 0); if (!w || ObjC.unwrap(w) === undefined) throw new Error("ws")'
+		if launchctl asuser "$u" /usr/bin/true 2>/dev/null; then
+			exec launchctl asuser "$u" /usr/bin/osascript -l JavaScript -e "$js"
+		fi
+		exec /usr/bin/osascript -l JavaScript -e "$js"
+	) </dev/null >/dev/null 2>&1 &
+	wpid=$!
+	(
+		trap '[ -n "${spid:-}" ] && kill "$spid" 2>/dev/null; exit 0' TERM INT
+		sleep 20 </dev/null >/dev/null 2>&1 &
+		spid=$!
+		wait "$spid" 2>/dev/null || exit 0
+		kill -KILL "$wpid" 2>/dev/null || true
+	) </dev/null >/dev/null 2>&1 &
+	kpid=$!
+	if wait "$wpid" 2>/dev/null; then ws=1; fi
+	kill "$kpid" 2>/dev/null || true
+	wait "$kpid" 2>/dev/null || true
+fi
+echo "ws=$ws"
 echo "left=$(pgrep -fl -u "$u" '(/bqui-dev[^/]*/bqui[.]app/Contents/MacOS/bqui|paulourio_bqui_[^ ]*[.]test)' | tr '\n' ';')"
 `
 
@@ -69,16 +99,54 @@ func newRemote() Remote {
 
 type sshRemote struct{}
 
+type limitBuffer struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (b *limitBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	if rem := b.max - b.buf.Len(); rem > 0 {
+		if len(p) > rem {
+			p = p[:rem]
+		}
+
+		_, _ = b.buf.Write(p)
+	}
+
+	return n, nil
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func runBounded(cmd *exec.Cmd) (string, error) {
+	out := &limitBuffer{max: maxRemoteOutputBytes}
+	cmd.Stdout = out
+	cmd.Stderr = out
+	err := cmd.Run()
+
+	return strings.TrimSpace(out.buf.String()), err
+}
+
 func ssh(host, script string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), remoteTimeout)
 	defer cancel()
 
-	argv := []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, "bash -s -- " + strings.Join(args, " ")}
+	var remoteCmd strings.Builder
+	remoteCmd.WriteString("bash -s --")
+
+	for _, a := range args {
+		remoteCmd.WriteByte(' ')
+		remoteCmd.WriteString(shellQuote(a))
+	}
+
+	argv := []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=10", host, remoteCmd.String()}
 	cmd := exec.CommandContext(ctx, "ssh", argv...)
 	cmd.Stdin = strings.NewReader(script)
-	out, err := cmd.CombinedOutput()
 
-	return strings.TrimSpace(string(out)), err
+	return runBounded(cmd)
 }
 
 func (sshRemote) Health(host string) HostInfo {
@@ -110,9 +178,7 @@ func (r scriptRemote) call(args ...string) (string, error) {
 	defer cancel()
 
 	//nolint:gosec // G204: VMQUEUE_REMOTE, a stand-in program the tests set.
-	out, err := exec.CommandContext(ctx, r.prog, args...).CombinedOutput()
-
-	return strings.TrimSpace(string(out)), err
+	return runBounded(exec.CommandContext(ctx, r.prog, args...))
 }
 
 func (r scriptRemote) Health(host string) HostInfo {
@@ -134,6 +200,16 @@ func (r scriptRemote) Clean(host string) (string, error) { return r.call("clean"
 
 func (r scriptRemote) Kill(host, dir string) (string, error) { return r.call("kill", host, dir) }
 
+const (
+	seenFree = 1 << iota
+	seenOS
+	seenVM
+	seenGUI
+	seenWS
+	seenLeft
+	seenAll = (1 << iota) - 1
+)
+
 // parseHealth reads healthScript's output.
 func parseHealth(out string, err error) HostInfo {
 	hi := HostInfo{At: time.Now()}
@@ -150,38 +226,83 @@ func parseHealth(out string, err error) HostInfo {
 	seen := 0
 
 	for line := range strings.SplitSeq(out, "\n") {
-		k, v, _ := strings.Cut(strings.TrimSpace(line), "=")
-
-		switch k {
-		case "free":
-			kb, err := strconv.Atoi(v)
-			if err != nil {
-				hi.Err = fmt.Sprintf("unexpected free space %q", v)
-
-				return hi
-			}
-
-			hi.FreeMB = kb / 1024
-		case "os":
-			hi.OS = v
-		case "vm":
-			hi.VM = v == "1"
-		case "gui":
-			hi.GUI = v == "1"
-		case "left":
-			hi.Leftover = strings.TrimSuffix(v, ";")
-		default:
+		k, v, hasEq := strings.Cut(strings.TrimSpace(line), "=")
+		if !hasEq {
 			continue
 		}
 
-		seen++
+		bit, kerr := applyHealthKV(&hi, k, v)
+		if kerr != "" {
+			hi.Err = kerr
+
+			return hi
+		}
+
+		seen |= bit
 	}
 
-	if seen < 5 {
+	if seen != seenAll {
 		hi.Err = fmt.Sprintf("unexpected health output %q", firstLine(out))
 	}
 
 	return hi
+}
+
+func applyHealthKV(hi *HostInfo, k, v string) (int, string) {
+	switch k {
+	case "free":
+		kb, err := strconv.Atoi(v)
+		if err != nil {
+			return 0, fmt.Sprintf("unexpected free space %q", v)
+		}
+
+		hi.FreeMB = kb / 1024
+
+		return seenFree, ""
+	case "os":
+		hi.OS = v
+
+		return seenOS, ""
+	case "vm":
+		return applyHealthBool(&hi.VM, "vm", v, seenVM)
+	case "gui":
+		return applyHealthBool(&hi.GUI, "gui", v, seenGUI)
+	case "ws":
+		bit, err := applyHealthBool(&hi.WS, "ws", v, seenWS)
+		if err == "" {
+			hi.WSChecked = true
+		}
+
+		return bit, err
+	case "left":
+		hi.Leftover = strings.TrimSuffix(v, ";")
+
+		return seenLeft, ""
+	default:
+		return 0, ""
+	}
+}
+
+func applyHealthBool(dst *bool, name, v string, bit int) (int, string) {
+	b, ok := parseZeroOne(v)
+	if !ok {
+		return 0, fmt.Sprintf("unexpected %s flag %q", name, v)
+	}
+
+	*dst = b
+
+	return bit, ""
+}
+
+func parseZeroOne(v string) (bool, bool) {
+	switch v {
+	case "0":
+		return false, true
+	case "1":
+		return true, true
+	default:
+		return false, false
+	}
 }
 
 func firstLine(s string) string {

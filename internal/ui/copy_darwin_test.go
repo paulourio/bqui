@@ -151,16 +151,45 @@ func TestCopyReplacedRun(t *testing.T) {
 		t.Errorf("spill files after the copy = %d", n)
 	}
 
-	var notes []string
+	var notes, errs []string
 
 	clearPasteboard(t)
 	onMain(t, func() {
-		startCopy(objc.Main, func(m string) { notes = append(notes, m) }, copyJob{run: r, req: ndjsonReq(r)})
+		startCopy(objc.Main, func(m string) { notes = append(notes, m) }, copyJob{
+			run:         r,
+			req:         ndjsonReq(r),
+			NotifyError: func(m string) { errs = append(errs, m) },
+		})
 	})
 	time.Sleep(100 * time.Millisecond)
 	onMain(t, func() {
-		if got := appkit.PasteboardString(); got != "-marker-" || len(notes) != 1 || !strings.Contains(notes[0], "results were discarded") {
-			t.Errorf("copy after Close: pasteboard %.30q, notes %q", got, notes)
+		if got := appkit.PasteboardString(); got != "-marker-" || len(notes) != 0 || len(errs) != 1 || !strings.Contains(errs[0], "results were discarded") {
+			t.Errorf("copy after Close: pasteboard %.30q, notes %q, errs %q", got, notes, errs)
+		}
+	})
+
+	// Refusal from BuildCopy (empty Text, non-empty Msg) also routes to NotifyError.
+	origBuild := buildCopy
+	buildCopy = func(context.Context, app.CopyRequest) app.CopyResult {
+		return app.CopyResult{Msg: "Nothing copied: refused."}
+	}
+	defer func() { buildCopy = origBuild }()
+
+	notes, errs = nil, nil
+	r2 := ordersRun(t, dir)
+	defer r2.Close()
+
+	onMain(t, func() {
+		startCopy(objc.Main, func(m string) { notes = append(notes, m) }, copyJob{
+			run:         r2,
+			req:         ndjsonReq(r2),
+			NotifyError: func(m string) { errs = append(errs, m) },
+		})
+	})
+	waitMain(t, "refused copy", func() bool { return !copyBusy() })
+	onMain(t, func() {
+		if len(notes) != 0 || len(errs) != 1 || errs[0] != "Nothing copied: refused." {
+			t.Errorf("refused copy: notes %q, errs %q", notes, errs)
 		}
 	})
 }

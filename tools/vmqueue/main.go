@@ -121,7 +121,24 @@ func parse(args []string) (options, error) {
 		o.cwd, _ = os.Getwd()
 	}
 
+	if err := validRemoteDir(o.remoteDir); err != nil {
+		return o, err
+	}
+
 	return o, ValidNeed(o.need, o.hosts)
+}
+
+func validRemoteDir(dir string) error {
+	if dir == "" {
+		return nil
+	}
+
+	if dir == "." || strings.HasPrefix(dir, "/") || strings.HasPrefix(dir, "~") || strings.Contains(dir, "..") ||
+		strings.ContainsAny(dir, " \t\r\n'\"\\$;|&<>()`") {
+		return fmt.Errorf("--remote-dir %q: want a clean relative path without '..' or shell metacharacters", dir)
+	}
+
+	return nil
 }
 
 func run(args []string, out io.Writer) int {
@@ -376,65 +393,94 @@ func (q *queue) slots(hosts []string) map[string]Slot {
 
 // ready checks host, whose lock the job holds, and repairs what it can:
 // it returns whether the job may use the slot, and why not.
+func needsHealthProbe(hi *HostInfo, force bool, ttl time.Duration) bool {
+	return force || hi == nil || hi.Err != "" || (hi.GUI && !hi.WSChecked) || time.Since(hi.At) > ttl
+}
+
 func (q *queue) ready(host string) (string, bool) {
-	mini := host == q.sp.Default
+	defaultMini := host == q.sp.Default
 	force := false
 
 	for {
 		hi := q.sp.Info(host)
-		if force || hi == nil || hi.Err != "" || time.Since(hi.At) > q.tm.healthTTL {
+		if needsHealthProbe(hi, force, q.tm.healthTTL) {
 			p := q.rem.Health(host)
 			q.sp.SetInfo(host, p)
 			hi = &p
 		}
 
 		force = true
+		mini := defaultMini || (hi.Err == "" && !hi.VM)
 		st := q.sp.State(host)
 		d := Decide(q.t, *hi, st, mini, time.Now())
 
-		switch d.Action {
-		case Use:
-			if d.Why != "" {
-				q.event(host, "%s", d.Why)
-			}
+		why, use, done, keepFresh := q.applyDecision(host, d, st, mini)
+		if done {
+			return why, use
+		}
 
-			if st.Restarts > 0 {
-				st.Restarts = 0
-				q.sp.SetState(host, st)
-			}
-
-			return "", true
-		case Skip:
-			return d.Why, false
-		case MarkDown:
-			st.DownUntil, st.Reason, st.Restarts = time.Now().Add(downFor), d.Why, 0
-			q.sp.SetState(host, st)
-			q.event(host, "marked down for %s: %s", downFor, d.Why)
-
-			return d.Why, false
-		case Clean:
-			q.event(host, "removing stale ~/bqui-dev-* copies: %s", d.Why)
-
-			rep, err := q.rem.Clean(host)
-			if err != nil {
-				rep += " (" + err.Error() + ")"
-			}
-
-			st.CleanedAt = time.Now()
-			q.sp.SetState(host, st)
-			q.event(host, "clean-up: %s", rep)
-		case Restart:
-			q.event(host, "restarting the guest: it %s (restart %d of %d)", d.Why, st.Restarts+1, maxRestarts)
-
-			if q.restart(host) {
-				st.Restarts = 0
-			} else {
-				st.Restarts++
-			}
-
-			q.sp.SetState(host, st)
+		if keepFresh {
+			force = false
 		}
 	}
+}
+
+func (q *queue) applyDecision(host string, d Decision, st SlotState, mini bool) (why string, use, done, keepFresh bool) {
+	switch d.Action {
+	case Use:
+		if d.Why != "" {
+			q.event(host, "%s", d.Why)
+		}
+
+		if st.Restarts > 0 {
+			st.Restarts = 0
+			q.sp.SetState(host, st)
+		}
+
+		return "", true, true, false
+	case Skip:
+		return d.Why, false, true, false
+	case MarkDown:
+		st.DownUntil, st.Reason, st.Restarts = time.Now().Add(downFor), d.Why, 0
+		q.sp.SetState(host, st)
+		q.event(host, "marked down for %s: %s", downFor, d.Why)
+
+		return d.Why, false, true, false
+	case Clean:
+		if mini {
+			return d.Why, false, true, false
+		}
+
+		q.cleanSlot(host, d.Why, st)
+
+		return "", false, false, false
+	case Restart:
+		if mini {
+			return d.Why, false, true, false
+		}
+
+		q.event(host, "restarting the guest: it %s (restart %d of %d)", d.Why, st.Restarts+1, maxRestarts)
+		ok := q.restart(host)
+		st.Restarts++
+		q.sp.SetState(host, st)
+
+		return "", false, false, ok
+	}
+
+	return "", false, true, false
+}
+
+func (q *queue) cleanSlot(host, why string, st SlotState) {
+	q.event(host, "removing stale ~/bqui-dev-* copies: %s", why)
+
+	rep, err := q.rem.Clean(host)
+	if err != nil {
+		rep += " (" + err.Error() + ")"
+	}
+
+	st.CleanedAt = time.Now()
+	q.sp.SetState(host, st)
+	q.event(host, "clean-up: %s", rep)
 }
 
 // restart restarts guest host and waits for ssh and its desktop.
@@ -453,7 +499,7 @@ func (q *queue) restart(host string) bool {
 		hi := q.rem.Health(host)
 		q.sp.SetInfo(host, hi)
 
-		if hi.Err == "" && hi.GUI {
+		if hi.Err == "" && hi.GUI && hi.WSChecked && hi.WS && hi.Leftover == "" {
 			q.event(host, "restarted; ssh and desktop up after %s", time.Since(start).Round(time.Second))
 
 			return true

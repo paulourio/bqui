@@ -11,6 +11,7 @@ import (
 	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/plan"
 )
@@ -215,5 +216,127 @@ func TestStagePanelBudgetTiming(t *testing.T) {
 	const limit = 30 * time.Second
 	if show > limit || toVars > limit || toNames > limit || click > limit {
 		t.Errorf("main thread past %v", limit)
+	}
+}
+
+// TestStagePanelVisibleOnlyRestyleAndRedraw verifies that a stage with
+// many step rows builds, restyles, and reloads only visible/prepared
+// rows rather than eagerly materializing offscreen step rows, and
+// renders offscreen rows with the updated form and chip selection when
+// scrolled into view.
+func TestStagePanelVisibleOnlyRestyleAndRedraw(t *testing.T) {
+	const stepCount = 120
+
+	steps := make([]*bigquery.ExplainQueryStep, stepCount)
+	for i := range steps {
+		v := i*6 + 10
+		steps[i] = &bigquery.ExplainQueryStep{
+			Kind: "COMPUTE",
+			Substeps: []string{
+				"$" + strconv.Itoa(v) + " := f($2)",
+				"$" + strconv.Itoa(v+1) + " := g($2)",
+				"$" + strconv.Itoa(v+2) + " := h($2)",
+				"$" + strconv.Itoa(v+3) + " := p($2)",
+				"$" + strconv.Itoa(v+4) + " := q($2)",
+				"$3 := r($2)",
+			},
+		}
+	}
+
+	pl := plan.FromJob(&bigquery.Job{Statistics: &bigquery.JobStatistics{Query: &bigquery.JobStatistics2{
+		QueryPlan: []*bigquery.ExplainQueryStage{{Id: 0, Name: "S00: Many", Status: "COMPLETE", Steps: steps}},
+	}}})
+	st, _ := pl.Stage(0)
+	secs := app.StageSections(pl, st)
+
+	s := newStageShell(t)
+
+	var (
+		gotItems, h0Len, h1Len, h2Len int
+		rows                          int64
+		visibleItems                  int
+		collapsed                     bool
+		viewBounds                    appkit.Rect
+		scrolledText                  string
+	)
+
+	onMain(t, func() {
+		s.setPaneCollapsed(inspectorItem, false)
+		objc.Msg(s.Window, "setFrame:display:", appkit.MakeRect(0, 0, 1200, 520), false)
+		layoutShell(s)
+		s.Inspector.ShowSections(st.Name, "plan stage", secs)
+		objc.Msg(objc.Msg(s.Window, "contentView"), "layoutSubtreeIfNeeded")
+
+		o := s.Inspector.DetailsOutline()
+		items := s.Inspector.StepRowItems()
+		gotItems = len(items)
+
+		// StageSections has 14 metadata/header rows before the first step;
+		// scroll the first step rows into view while keeping ~100+ offscreen.
+		if len(items) > 2 {
+			stepRow := objc.Send[int64](o.View, "rowForItem:", objc.Number(items[2]))
+			objc.Msg(o.View, "scrollRowToVisible:", stepRow)
+		}
+
+		objc.Msg(objc.Msg(s.Window, "contentView"), "layoutSubtreeIfNeeded")
+		objc.Msg(s.Inspector.View, "displayIfNeeded")
+		renderView(s.Inspector.View)
+
+		rows = o.Rows()
+		visibleItems = len(o.VisibleItems())
+		collapsed = s.InspectorCollapsed()
+		viewBounds = appkit.ViewBounds(o.View)
+
+		h0, _ := o.BodyHeights()
+		h0Len = len(h0)
+
+		if gotItems == 0 || h0Len == 0 {
+			return
+		}
+
+		// Chip click restyles only visible rows without building offscreen cells.
+		s.Inspector.onLink(0, varLink(2))
+		h1, _ := o.BodyHeights()
+		h1Len = len(h1)
+
+		// Switching Names -> $n reloads only visible rows without materializing all rows.
+		s.Inspector.setStepNames(false)
+		objc.Msg(objc.Msg(s.Window, "contentView"), "layoutSubtreeIfNeeded")
+		objc.Msg(s.Inspector.View, "displayIfNeeded")
+		renderView(s.Inspector.View)
+		h2, _ := o.BodyHeights()
+		h2Len = len(h2)
+
+		// Scrolling the last step row into view renders it with $n form.
+		lastItem := items[len(items)-1]
+		row := objc.Send[int64](o.View, "rowForItem:", objc.Number(lastItem))
+		col := objc.Send[int64](o.View, "columnWithIdentifier:", objc.String("value"))
+		objc.Msg(o.View, "scrollRowToVisible:", row)
+		cell := objc.Msg(o.View, "viewAtColumn:row:makeIfNecessary:", col, row, true)
+
+		if as := appkit.CellAttributedString(cell); as != objc.Nil {
+			scrolledText = objc.GoString(objc.Msg(as, "string"))
+		}
+	})
+
+	if gotItems != stepCount {
+		t.Fatalf("got %d step items, want %d", gotItems, stepCount)
+	}
+
+	if h0Len == 0 || h0Len >= stepCount {
+		t.Fatalf("expected only visible/prepared body cells (< %d), got %d (rows=%d visibleItems=%d collapsed=%v bounds=%+v)",
+			stepCount, h0Len, rows, visibleItems, collapsed, viewBounds)
+	}
+
+	if h1Len != h0Len {
+		t.Errorf("chip click materialized extra body cells: %d -> %d", h0Len, h1Len)
+	}
+
+	if h2Len >= stepCount {
+		t.Errorf("Names -> $n materialized all %d step rows (got %d body cells)", stepCount, h2Len)
+	}
+
+	if !strings.Contains(scrolledText, "$2") {
+		t.Errorf("scrolled offscreen row did not render in $n form: %q", scrolledText)
 	}
 }

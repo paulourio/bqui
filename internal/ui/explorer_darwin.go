@@ -63,6 +63,7 @@ func newExplorerPane(s *Shell, be app.Backend) *ExplorerPane {
 
 	p.Outline = appkit.NewOutline(explorerSource{p}, appkit.OutlineOptions{
 		OnSelect:            p.onSelect,
+		OnReclick:           p.onReclick,
 		PersistentSelection: true,
 		// Expanding reloads the outline; never do that inside its own
 		// delegate callback (AppKit warns about reentrancy), so defer it.
@@ -298,7 +299,7 @@ func (p *ExplorerPane) expandLoaded(id uint64) {
 }
 
 func (p *ExplorerPane) onSelect(id uint64) {
-	if p.quiet {
+	if id == 0 || p.quiet {
 		return
 	}
 
@@ -316,6 +317,20 @@ func (p *ExplorerPane) onSelect(id uint64) {
 		p.Model.Expand(id)
 		p.Outline.Expand(id, false)
 	}
+}
+
+func (p *ExplorerPane) onReclick(id uint64) {
+	if id == 0 || p.quiet {
+		return
+	}
+
+	info, ok := p.Model.Info(id)
+	if !ok {
+		return
+	}
+
+	p.s.Inspect(info)
+	p.Model.NoteSelected(id)
 }
 
 func (p *ExplorerPane) onDoubleClick(id uint64) {

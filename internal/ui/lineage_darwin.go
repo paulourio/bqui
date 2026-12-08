@@ -30,6 +30,9 @@ type LineagePane struct {
 	Copy objc.ID
 	// Window opens the lineage window (the tab only; Nil in the window).
 	Window objc.ID
+	// Notify and NotifyError override Shell's status callbacks (tests).
+	Notify      func(string)
+	NotifyError func(string)
 
 	ctl      *lineageCtl
 	inWindow bool
@@ -431,7 +434,25 @@ func (p *LineagePane) CopyImage() {
 		bg = appkit.SystemColor("windowBackgroundColor")
 	}
 
-	copyImage(p.ctl.s.main, p.ctl.s.notify, lineageCopyWhat, p.Canvas, size, func() {
+	notify, notifyErr := p.Notify, p.NotifyError
+	if notify == nil && p.ctl != nil && p.ctl.s != nil {
+		notify = p.ctl.s.notify
+	}
+
+	if notifyErr == nil {
+		if p.Notify != nil {
+			notifyErr = p.Notify
+		} else if p.ctl != nil && p.ctl.s != nil {
+			notifyErr = p.ctl.s.notifyError
+		}
+	}
+
+	var post func(func())
+	if p.ctl != nil && p.ctl.s != nil {
+		post = p.ctl.s.main
+	}
+
+	copyImage(orMain(post), notify, notifyErr, lineageCopyWhat, p.Canvas, size, func() {
 		p.drawAll = true
 		defer func() { p.drawAll = false }()
 

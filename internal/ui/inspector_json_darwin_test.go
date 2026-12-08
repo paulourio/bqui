@@ -327,8 +327,8 @@ func TestCopyRowLaterNewestWins(t *testing.T) {
 
 	clearPasteboard(t)
 	onMain(t, func() {
-		copyRowLater(objc.Main, notify, app.CopyRowJSON, jsonRowFields, jsonRow(1), results.DefaultColumns)     // slow
-		copyRowLater(objc.Main, notify, app.CopyRowIndented, jsonRowFields, jsonRow(1), results.DefaultColumns) // fast, newer
+		copyRowLater(objc.Main, notify, nil, app.CopyRowJSON, jsonRowFields, jsonRow(1), results.DefaultColumns)     // slow
+		copyRowLater(objc.Main, notify, nil, app.CopyRowIndented, jsonRowFields, jsonRow(1), results.DefaultColumns) // fast, newer
 	})
 	waitMain(t, "the newer copy", func() bool { return appkit.PasteboardString() == indented })
 
@@ -503,6 +503,77 @@ func TestInspectorRowOfReplacedResult(t *testing.T) {
 
 		if s.Inspector.ShowsRowJSON() {
 			t.Error("a row of the current result did not follow the tab")
+		}
+	})
+}
+
+// TestRowAndJSONRefusedCopyUsesNotifyError checks that refused row, value,
+// and JSONPane copies report through NotifyError without calling Notify.
+func TestRowAndJSONRefusedCopyUsesNotifyError(t *testing.T) {
+	t.Cleanup(func() { SetCopyLimits(results.CopyLimits{}) })
+
+	// 1. rowInspector: refused Copy (lowered byte cap) and copyValue (past MaxCopyBytes).
+	var info, errs []string
+
+	onMain(t, func() {
+		r := newRowInspector(rowInspectorOptions{
+			Post:        objc.Main,
+			Notify:      func(m string) { info = append(info, m) },
+			NotifyError: func(m string) { errs = append(errs, m) },
+		})
+		keepView(r.View())
+		r.copyValue(strings.Repeat("x", app.MaxCopyBytes+1))
+
+		if len(errs) != 1 || !strings.Contains(errs[0], "Nothing copied") || len(info) != 0 {
+			t.Errorf("copyValue refusal: info=%q errs=%q", info, errs)
+		}
+
+		info, errs = nil, nil
+		SetCopyLimits(results.CopyLimits{Bytes: 4})
+		r.ShowTree(jsonRowFields, jsonRow(1), 0, "")
+		r.Copy()
+	})
+	waitMain(t, "row copy refusal", func() bool { return !copyBusy() })
+	onMain(t, func() {
+		if len(errs) != 1 || !strings.Contains(errs[0], "Nothing copied") || len(info) != 0 {
+			t.Errorf("rowInspector.Copy refusal: info=%q errs=%q", info, errs)
+		}
+	})
+
+	// 2. JSONPane: refused row copy -> NotifyError only; truncated Copy All -> Notify only.
+	g := memGrid(t, 5, "n")
+	info, errs = nil, nil
+
+	onMain(t, func() {
+		SetCopyLimits(results.CopyLimits{Bytes: 2})
+		jp := newJSONPane(objc.Main, nil, nil, nil)
+		keepView(jp.View)
+		jp.notifyHook = func(m string) { info = append(info, m) }
+		jp.NotifyError = func(m string) { errs = append(errs, m) }
+		jp.Update(app.RunSnapshot{Grid: g})
+		jp.copyRow(app.CopyRowJSON, 0)
+	})
+	waitMain(t, "JSON row copy refusal", func() bool { return !copyBusy() })
+	onMain(t, func() {
+		if len(errs) != 1 || !strings.Contains(errs[0], "Nothing copied") || len(info) != 0 {
+			t.Errorf("JSONPane refused copy: info=%q errs=%q", info, errs)
+		}
+	})
+
+	info, errs = nil, nil
+	onMain(t, func() {
+		SetCopyLimits(results.CopyLimits{Bytes: 15})
+		jp := newJSONPane(objc.Main, nil, nil, nil)
+		keepView(jp.View)
+		jp.notifyHook = func(m string) { info = append(info, m) }
+		jp.NotifyError = func(m string) { errs = append(errs, m) }
+		jp.Update(app.RunSnapshot{Grid: g})
+		jp.copyAll()
+	})
+	waitMain(t, "JSON truncated Copy All", func() bool { return !copyBusy() })
+	onMain(t, func() {
+		if len(info) != 1 || !strings.Contains(info[0], "Copied the first") || len(errs) != 0 {
+			t.Errorf("JSONPane truncated copy: info=%q errs=%q", info, errs)
 		}
 	})
 }

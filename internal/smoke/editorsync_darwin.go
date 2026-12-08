@@ -101,6 +101,14 @@ func editorSyncFlow(s *ui.Shell) editorSyncResult {
 		return r
 	}
 
+	// Wait for the switch (setText(a)) and any pending page reports to
+	// finish before sampling sync0, so earlier edits cannot land after it.
+	if !editorFlushed(s.Editor, loadTimeout) {
+		r.Err = "editor flush after switch timed out"
+
+		return r
+	}
+
 	sync0 := s.Editor.SyncStats()
 
 	// probe makes one edit and waits until Go's text is the page's.

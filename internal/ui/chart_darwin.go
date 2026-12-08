@@ -157,9 +157,11 @@ type chartHost struct {
 	picks *app.ChartPicks              // nil: picks live in the pane only
 	open  func() (fileID, path string) // the editor's query (nil: none)
 	// source is the query a run's picks belong to (nil: none, picks
-	// in memory only); notify shows app messages (nil: dropped).
-	source func(*app.Run) chartSource
-	notify func(string)
+	// in memory only); notify shows app messages (nil: dropped);
+	// notifyError shows error messages (nil: falls back to notify).
+	source      func(*app.Run) chartSource
+	notify      func(string)
+	notifyError func(string)
 }
 
 // main runs fn on the main thread through the host's dispatch.
@@ -178,6 +180,17 @@ func (p *ChartPane) notify(msg string) {
 	if p.host.notify != nil {
 		p.host.notify(msg)
 	}
+}
+
+// notifyError shows an error message through the host (falls back to notify).
+func (p *ChartPane) notifyError(msg string) {
+	if p.host.notifyError != nil {
+		p.host.notifyError(msg)
+
+		return
+	}
+
+	p.notify(msg)
 }
 
 // openQuery is the query the host's editor has open; false when the host

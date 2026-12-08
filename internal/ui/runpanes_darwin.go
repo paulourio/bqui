@@ -35,21 +35,23 @@ type runPanes struct {
 
 // runPanesOptions connect the panes to their window.
 type runPanesOptions struct {
-	Post    func(func())            // the window's main-thread dispatch
-	Notify  func(string)            // app messages
-	Fail    func(string, error)     // errors: what failed and why
-	Rows    rowSink                 // where inspected rows open
-	Chart   chartHost               // the chart's palette, picks and editor
-	Jobs    app.JobsBackend         // Job info
-	OnStage func(*plan.Plan, int64) // a selected plan stage (nil: none)
-	Listing *listingHost            // what the statement listing's rows do
-	State   *app.State              // keeps the statement pane's width (nil: none)
+	Post        func(func())            // the window's main-thread dispatch
+	Notify      func(string)            // app messages
+	NotifyError func(string)            // error messages (nil: falls back to Notify)
+	Fail        func(string, error)     // errors: what failed and why
+	Rows        rowSink                 // where inspected rows open
+	Chart       chartHost               // the chart's palette, picks and editor
+	Jobs        app.JobsBackend         // Job info
+	OnStage     func(*plan.Plan, int64) // a selected plan stage (nil: none)
+	Listing     *listingHost            // what the statement listing's rows do
+	Statement   statementPaneStore      // keeps this window's statement pane state (nil: none)
 }
 
 func newRunPanes(o runPanesOptions) runPanes {
 	res := newResultsPane(o.Post)
-	res.Notify, res.Fail = o.Notify, o.Fail
+	res.Notify, res.NotifyError, res.Fail = o.Notify, o.NotifyError, o.Fail
 	json := newJSONPane(o.Post, o.Notify, o.Rows, res)
+	json.NotifyError = o.NotifyError
 	res.onStatus = json.SetRunStatus // one status text for both tabs
 
 	// The chart's Automatic number format is each column's in the grid,
@@ -71,6 +73,7 @@ func newRunPanes(o runPanesOptions) runPanes {
 		}
 	}
 	graph := newGraphPane(o.Post, o.Notify, onStage)
+	graph.NotifyError = o.NotifyError
 
 	v := runPanes{
 		Results:   res,
@@ -80,7 +83,7 @@ func newRunPanes(o runPanesOptions) runPanes {
 		Graph:     graph,
 		Job:       newJobPane(o.Jobs, o.Post),
 		Statement: stmt,
-		GraphTab:  newGraphTab(stmt, graph.View, o.State, o.Post),
+		GraphTab:  newGraphTab(stmt, graph.View, o.Statement, o.Post),
 	}
 
 	listing := o.Listing
