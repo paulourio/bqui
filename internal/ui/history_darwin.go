@@ -411,6 +411,7 @@ func (p *HistoryPane) jobMenu(r app.JobRow) []appkit.MenuItem {
 	items = append(items, appkit.MenuItem{},
 		appkit.MenuItem{Title: "Show Results", Symbol: "tablecells", Run: func() { p.s.SelectTab(TabResults); p.s.showRun(p.s.Runner.OpenJob(r.Ref)) }},
 		appkit.MenuItem{Title: "Show Details", Symbol: "info.circle", Run: func() { p.s.Inspector.ShowJob(r.Ref) }},
+		appkit.MenuItem{Title: "Inspect in New Window", Symbol: "macwindow.badge.plus", Run: func() { p.s.OpenJobInspectorWindow(r.Ref) }},
 	)
 
 	if r.State == "running" || r.State == "pending" {

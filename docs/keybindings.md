@@ -73,6 +73,7 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.inspectorSchema` | View > Inspector > Schema | ⌃⌥⌘1 |
 | `bqui.inspectorDetails` | View > Inspector > Details | ⌃⌥⌘2 |
 | `bqui.inspectorPreview` | View > Inspector > Preview | ⌃⌥⌘3 |
+| `bqui.inspectorOpenWindow` | View > Inspector > Open in New Window | none |
 | `bqui.zoomIn` | View > Zoom In | ⌘+, ⌘=, ⇧⌘+ |
 | `bqui.zoomOut` | View > Zoom Out | ⌘- |
 | `bqui.actualSize` | View > Actual Size | ⌘0 |

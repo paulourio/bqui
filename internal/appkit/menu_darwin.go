@@ -155,6 +155,27 @@ func SetMainMenu(app objc.ID, menus []Menu) {
 	objc.Release(bar)
 }
 
+// PopUpMenu opens items as a native dropdown menu just below view (such as
+// an IconButton), with full icon, separator, tooltip and validation support.
+func PopUpMenu(view objc.ID, items []MenuItem) {
+	if view == objc.Nil || len(items) == 0 {
+		return
+	}
+
+	menu := buildMenu(&Menu{Items: items})
+	defer objc.Release(menu)
+
+	b := objc.Send[Rect](view, "bounds")
+	pt := Point{X: 0, Y: 0}
+	if objc.Send[bool](view, "isFlipped") {
+		pt.Y = b.Size.Height + 2
+	} else {
+		pt.Y = -2
+	}
+
+	objc.Msg(menu, "popUpMenuPositioningItem:atLocation:inView:", objc.Nil, pt, view)
+}
+
 // newMenu returns a menu the caller owns.
 func newMenu(title string) objc.ID {
 	return objc.Msg(objc.Msg(objc.Cls("NSMenu"), "alloc"), "initWithTitle:", nsString(title))

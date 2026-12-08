@@ -74,6 +74,7 @@ var Commands = []Command{
 	{"bqui.inspectorSchema", "Schema"},
 	{"bqui.inspectorDetails", "Details"},
 	{"bqui.inspectorPreview", "Preview"},
+	{"bqui.inspectorOpenWindow", "Open in New Window"},
 	{"bqui.zoomIn", "Zoom In"},
 	{"bqui.zoomOut", "Zoom Out"},
 	{"bqui.actualSize", "Actual Size"},

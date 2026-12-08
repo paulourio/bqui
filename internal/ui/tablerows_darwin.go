@@ -28,14 +28,17 @@ func (s *Shell) tableButtons(ref bq.TableRef) []appkit.CellButton {
 }
 
 // tableMenu is the context menu of a details row naming ref: its buttons'
-// actions.
+// actions plus Open in New Window.
 func (s *Shell) tableMenu(ref bq.TableRef) []appkit.MenuItem {
 	buttons := s.tableButtons(ref)
-	items := make([]appkit.MenuItem, len(buttons))
+	items := make([]appkit.MenuItem, 0, len(buttons)+1)
 
-	for i, b := range buttons {
-		items[i] = appkit.MenuItem{Title: b.Tip, Symbol: b.Icon.Symbol, Run: b.Run}
+	for _, b := range buttons {
+		items = append(items, appkit.MenuItem{Title: b.Tip, Symbol: b.Icon.Symbol, Run: b.Run})
 	}
 
-	return items
+	return append(items, appkit.MenuItem{
+		Title: openWindowTitle, Symbol: "macwindow.badge.plus",
+		Run: func() { s.OpenObjectInspectorWindow(s.tableObject(ref)) },
+	})
 }

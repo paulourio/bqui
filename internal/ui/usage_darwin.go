@@ -491,6 +491,11 @@ func (a *App) refreshAllUsage() {
 		w.panes.Job.SetPricing(pricing)
 	}
 
+	for _, w := range a.inspectors {
+		w.pane.SetPricing(pricing)
+		w.pane.PreviewPane().SetPricing(pricing)
+	}
+
 	if a.columnFormatter.Symbol() != pricing.Symbol {
 		a.refreshColumnFormats()
 	}

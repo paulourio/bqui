@@ -162,12 +162,34 @@ func cutRunes(s string, n int) string {
 func (s *detailsSource) copySQL(item uint64, sh *Shell) {
 	text, err := app.CheckQuerySQL(s.wholeSQL(item))
 	if err != nil {
-		sh.fail("Copy SQL", err)
+		s.reportFail(sh, "Copy SQL", err)
 
 		return
 	}
 
 	appkit.CopyToPasteboard(text)
+}
+
+func (s *detailsSource) dispatch(sh *Shell, fn func()) {
+	if s.post != nil {
+		s.post(fn)
+
+		return
+	}
+
+	sh.main(fn)
+}
+
+func (s *detailsSource) reportFail(sh *Shell, what string, err error) {
+	if s.fail != nil {
+		s.fail(what, err)
+
+		return
+	}
+
+	if sh != nil {
+		sh.fail(what, err)
+	}
 }
 
 // formatSQL asks for item's SQL formatted (main thread).
@@ -212,7 +234,7 @@ func (s *detailsSource) runFormat(req *sqlFormatReq) {
 			row = app.FormattedDetail(req.row, out)
 		}
 
-		req.sh.main(func() { s.formatDone(req, out, row, err) })
+		s.dispatch(req.sh, func() { s.formatDone(req, out, row, err) })
 	}()
 }
 
@@ -226,7 +248,7 @@ func (s *detailsSource) formatDone(req *sqlFormatReq, out string, row app.Detail
 
 		if err != nil {
 			st.err = err.Error()
-			req.sh.fail("Format SQL", err)
+			s.reportFail(req.sh, "Format SQL", err)
 		} else {
 			st.formatted, st.text, st.row = true, out, row
 		}

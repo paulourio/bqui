@@ -63,7 +63,7 @@ func (p *InspectorPane) reportSlowShow(info app.ObjectInfo, sections []app.Secti
 	passes := p.details.HeightPasses() - t.passes0
 	width := appkit.ViewBounds(p.details.Scroll).Size.Width
 
-	p.s.main(func() {
+	p.post(func() {
 		total := time.Since(t.t0)
 		if total < slowShow {
 			return

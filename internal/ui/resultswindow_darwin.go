@@ -234,7 +234,10 @@ func initialResultsTab(tab int, snap app.RunSnapshot) int {
 
 // build makes the window and its views.
 func (w *ResultsWindow) build(title string, initialTab int) {
-	w.drawer = newRowDrawer(w)
+	w.drawer = newRowDrawer(rowInspectorOptions{
+		Post: w.main, Notify: w.notify, NotifyError: w.notifyError,
+		Colors: func() map[results.JSONKind]objc.ID { return w.panes.JSON.colors },
+	})
 	// Chart picks live in the window only (no store, no editor query);
 	// the palette is the app's. Copy as Image works here as in an editor
 	// window; its messages show in the header.
@@ -259,6 +262,7 @@ func (w *ResultsWindow) build(title string, initialTab int) {
 			MinThickness: drawerMin, MaxThickness: drawerMax, Collapsed: true,
 		},
 	})
+	w.drawer.split = w.split
 
 	w.Window = appkit.NewPlainWindow(title, appkit.MakeRect(0, 0, resultsWindowWidth, resultsWindowHeight))
 	objc.Msg(w.Window, "setRestorable:", false)
@@ -866,7 +870,7 @@ func (w *ResultsWindow) handleKey(ev appkit.KeyEvent) bool {
 				appkit.Beep()
 			}
 		}
-	case app.RoleNone:
+	case app.RoleNone, app.RoleInspector:
 		if !ev.Repeat {
 			appkit.Beep()
 		}
@@ -964,11 +968,11 @@ func (w *ResultsWindow) Closed() bool { return w.closed }
 // HandleKey offers a key to the window as its key handler (smoke checks).
 func (w *ResultsWindow) HandleKey(ev appkit.KeyEvent) bool { return w.handleKey(ev) }
 
-// rowDrawer is a results window's row inspector: the row a double-click
+// rowDrawer is a secondary window's row inspector: the row a double-click
 // or a JSON selection opened, with a title and a copy button. It never
 // uses the main window's inspector.
 type rowDrawer struct {
-	w                      *ResultsWindow
+	split                  objc.ID
 	view                   objc.ID
 	title, subtitle, place objc.ID
 	copyBtn                objc.ID
@@ -977,12 +981,9 @@ type rowDrawer struct {
 
 var _ rowSink = (*rowDrawer)(nil)
 
-func newRowDrawer(w *ResultsWindow) *rowDrawer {
-	d := &rowDrawer{w: w}
-	d.rows = newRowInspector(rowInspectorOptions{
-		Post: w.main, Notify: w.notify, NotifyError: w.notifyError,
-		Colors: func() map[results.JSONKind]objc.ID { return w.panes.JSON.colors },
-	})
+func newRowDrawer(o rowInspectorOptions) *rowDrawer {
+	d := &rowDrawer{}
+	d.rows = newRowInspector(o)
 
 	d.title = appkit.WrappingLabel("Row", 0)
 	objc.Msg(d.title, "setFont:", objc.Msg(objc.Cls("NSFont"), "boldSystemFontOfSize:", appkit.UISize(inspectorTitleSize)))
@@ -1046,7 +1047,11 @@ func (d *rowDrawer) heading() {
 
 // item is the drawer's split view item.
 func (d *rowDrawer) item() objc.ID {
-	items := objc.ArrayItems(objc.Msg(d.w.split, "splitViewItems"))
+	if d.split == objc.Nil {
+		return objc.Nil
+	}
+
+	items := objc.ArrayItems(objc.Msg(d.split, "splitViewItems"))
 	if len(items) < 2 {
 		return objc.Nil
 	}

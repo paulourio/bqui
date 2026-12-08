@@ -418,6 +418,8 @@ func (s *Shell) objectMenu(info app.ObjectInfo, o objectMenuOptions) []appkit.Me
 		refresh = []appkit.MenuItem{*o.Refresh, {}}
 	}
 
+	openWin := appkit.MenuItem{Title: openWindowTitle, Symbol: "macwindow.badge.plus", Run: func() { s.OpenObjectInspectorWindow(info) }}
+
 	switch info.Kind {
 	case app.KindProject:
 		items := slices.Concat(refresh, []appkit.MenuItem{{Title: "Use as Billing Project", Symbol: "creditcard", Run: func() { s.PickBillingProject(info.Project) }}})
@@ -434,7 +436,7 @@ func (s *Shell) objectMenu(info app.ObjectInfo, o objectMenuOptions) []appkit.Me
 			star, starSymbol = "Remove from Starred", "star.slash"
 		}
 
-		items := []appkit.MenuItem{{Title: star, Symbol: starSymbol, Run: func() { s.Explorer.ToggleStar(info) }}, {}}
+		items := []appkit.MenuItem{{Title: star, Symbol: starSymbol, Run: func() { s.Explorer.ToggleStar(info) }}, openWin, {}}
 
 		return append(append(items, refresh...), copyID, copySQL, console)
 	case app.KindTable, app.KindView, app.KindMaterializedView, app.KindExternalTable,
@@ -454,6 +456,8 @@ func (s *Shell) objectMenu(info app.ObjectInfo, o objectMenuOptions) []appkit.Me
 			}
 		}
 
+		items = append(items, openWin)
+
 		items = append(items, appkit.MenuItem{},
 			appkit.MenuItem{Title: "Compose in Current Query…", Symbol: "sparkles", Run: func() { s.ComposeWithTable(info, false) }, Enabled: s.composeEnabled},
 			appkit.MenuItem{Title: "Compose in New Query…", Symbol: "sparkles", Run: func() { s.ComposeWithTable(info, true) }, Enabled: s.composeEnabled})
@@ -469,11 +473,12 @@ func (s *Shell) objectMenu(info app.ObjectInfo, o objectMenuOptions) []appkit.Me
 	case app.KindRoutine:
 		return []appkit.MenuItem{
 			{Title: "Insert Reference", Symbol: "text.insert", Mirror: true, Run: func() { s.Editor.InsertText(info.SQLName()) }},
+			openWin,
 			{},
 			copyID, copySQL, console,
 		}
 	case app.KindModel:
-		return []appkit.MenuItem{copyID, copySQL, console}
+		return []appkit.MenuItem{openWin, {}, copyID, copySQL, console}
 	case app.KindRoot, app.KindSection, app.KindPlaceholder:
 	}
 
@@ -595,8 +600,8 @@ func (p *ExplorerPane) Activate(id uint64) { p.onDoubleClick(id) }
 // window is key, or no window is (the app is in the background).
 func (s *Shell) EditorFocused() bool {
 	// Find, Go to Definition and the command palette would act on a
-	// background editor (a results, Help or Settings window is key).
-	if kw := objc.Msg(s.NSApp, "keyWindow"); s.keyResultsWindow() != nil || (kw != objc.Nil && kw != s.Window) {
+	// background editor (a results, inspector, Help or Settings window is key).
+	if kw := objc.Msg(s.NSApp, "keyWindow"); s.keyResultsWindow() != nil || s.keyInspectorWindow() != nil || (kw != objc.Nil && kw != s.Window) {
 		return false
 	}
 

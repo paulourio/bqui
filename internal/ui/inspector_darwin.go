@@ -43,6 +43,47 @@ const (
 	inspectorLoadingDelay = 100 * time.Millisecond
 )
 
+// inspectorHost adapts InspectorPane to its containing window: an editor
+// Shell (docked) or an InspectorWindow (separate window).
+type inspectorHost struct {
+	app      *App
+	shell    *Shell // owning Shell when docked; nil when detached
+	detached bool
+
+	post             func(func())
+	notify           func(string)
+	notifyError      func(string)
+	fail             func(string, error)
+	runner           func() *app.Runner
+	jsonColors       func() map[results.JSONKind]objc.ID
+	onPreviewInspect func(fields []results.Field, row []any, index int64, focus string)
+	onMoreMenu       func() []appkit.MenuItem
+	onPopOut         func()
+}
+
+func shellInspectorHost(s *Shell) inspectorHost {
+	if s == nil {
+		return inspectorHost{
+			post:        orMain(nil),
+			notify:      orDrop(nil),
+			notifyError: orDrop(nil),
+			fail:        func(string, error) {},
+		}
+	}
+
+	return inspectorHost{
+		app:         s.App,
+		shell:       s,
+		post:        s.main,
+		notify:      s.notify,
+		notifyError: s.notifyError,
+		fail:        func(what string, err error) { s.fail(what, err) },
+		runner:      func() *app.Runner { return s.Runner },
+		jsonColors:  s.jsonColors,
+		onPopOut:    func() { s.OpenInspectorWindow() },
+	}
+}
+
 // InspectorPane shows the selected object's schema and details.
 type InspectorPane struct {
 	View objc.ID
@@ -51,18 +92,20 @@ type InspectorPane struct {
 	jobs app.JobsBackend
 	fmt  app.Formatter
 
-	title, subtitle, status objc.ID
-	copyButton, actions     objc.ID // actions: Query, Insert Reference, Run Again, Open Job
-	queryButton, insertBtn  objc.ID
-	runAgainBtn, openJobBtn objc.ID   // shown for jobs (see syncRunAgain)
-	job                     *jobAgain // the job shown, nil for other objects
-	copyToActions           objc.ID   // copy button trailing → actions leading
-	copyText                string    // what the copy button copies ("" hides it)
-	seg                     *appkit.TabBar
-	schema, details         *appkit.Outline
-	schemaSrc               *schemaSource
-	detailsSrc              *detailsSource
-	s                       *Shell
+	title, subtitle, notice, status objc.ID
+	copyButton, actions             objc.ID // actions: Query, Insert Reference, Run Again, Open Job, Open in New Window (or More in detached window)
+	queryButton, insertBtn          objc.ID
+	runAgainBtn, openJobBtn         objc.ID   // shown for jobs (see syncRunAgain)
+	openWinBtn, moreBtn             objc.ID   // pop-out (docked) or three-dots menu (detached)
+	job                             *jobAgain // the job shown, nil for other objects
+	copyToActions                   objc.ID   // copy button trailing → actions leading
+	copyText                        string    // what the copy button copies ("" hides it)
+	seg                             *appkit.TabBar
+	schema, details                 *appkit.Outline
+	schemaSrc                       *schemaSource
+	detailsSrc                      *detailsSource
+	s                               *Shell
+	host                            inspectorHost
 	// stepMode is a plan stage's Names | $n switch, shown with a stage
 	// (stageShown) among the actions.
 	stepMode   *appkit.Segmented
@@ -103,9 +146,26 @@ type InspectorPane struct {
 }
 
 func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
-	p := &InspectorPane{s: s, be: be, cache: app.NewMetadataCache(metadataCacheTTL, metadataCacheMax)}
+	return newInspectorPaneWithHost(shellInspectorHost(s), be)
+}
+
+func newInspectorPaneWithHost(host inspectorHost, be app.Backend) *InspectorPane {
+	if host.post == nil {
+		host.post = orMain(nil)
+	}
+
+	if host.notify == nil {
+		host.notify = orDrop(nil)
+	}
+
+	if host.fail == nil {
+		host.fail = func(string, error) {}
+	}
+
+	s := host.shell
+	p := &InspectorPane{s: s, host: host, be: be, cache: app.NewMetadataCache(metadataCacheTTL, metadataCacheMax)}
 	p.schemaSrc = &schemaSource{}
-	p.detailsSrc = &detailsSource{shell: s, selVar: plan.NoVar}
+	p.detailsSrc = &detailsSource{shell: s, app: host.app, post: host.post, fail: host.fail, selVar: plan.NoVar}
 
 	p.schema = appkit.NewOutline(p.schemaSrc, appkit.OutlineOptions{
 		Columns: []appkit.Column{ // in schemaColumnIDs order
@@ -119,14 +179,18 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 		NoHorizontalScroll:  true,
 		Menu:                p.schemaMenu,
 		// Name and Type widths follow the rows on show.
-		OnExpanded:     func(uint64) { p.schemaFit.Soon() },
-		OnCollapse:     func(uint64) { p.schemaFit.Soon() },
-		OnColumnsMoved: func() { p.s.recordSchemaColumns(p.schema.ColumnOrder()) },
+		OnExpanded: func(uint64) { p.schemaFit.Soon() },
+		OnCollapse: func(uint64) { p.schemaFit.Soon() },
+		OnColumnsMoved: func() {
+			if !p.host.detached {
+				p.s.recordSchemaColumns(p.schema.ColumnOrder())
+			}
+		},
 	})
 	objc.Msg(p.schema.View, "setColumnAutoresizingStyle:", tableAutoresizingUniform)
 	// Description, or Field name when Description is hidden or sized by
 	// hand, takes what is left. Attr never shrinks: its codes do not wrap.
-	p.schemaFit = newColumnFit(p.schema, p.s.main, columnFitOptions{
+	p.schemaFit = newColumnFit(p.schema, p.post, columnFitOptions{
 		Fill: []string{"description", "name"}, Min: schemaColumnMin, Keep: []string{"attr"},
 	})
 
@@ -143,7 +207,7 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 		OnCollapse:          func(uint64) { p.detailsFit.Soon() },
 	})
 	p.detailsSrc.view = p.details.View
-	p.detailsFit = newColumnFit(p.details, p.s.main, detailsFitOptions)
+	p.detailsFit = newColumnFit(p.details, p.post, detailsFitOptions)
 
 	p.title = appkit.WrappingLabel("No selection", 0)
 	objc.Msg(p.title, "setFont:", objc.Msg(objc.Cls("NSFont"), "boldSystemFontOfSize:", appkit.UISize(inspectorTitleSize)))
@@ -153,30 +217,54 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 	p.seg = appkit.NewTabBar([]string{"Schema", "Details", "Preview"}, func(i int) {
 		p.wantSeg = i
 		p.showSegment(i)
-		p.s.recordInspectorTab(i)
+
+		if !p.host.detached {
+			p.s.recordInspectorTab(i)
+		}
 	})
 
-	// The copy button and the editor actions form one icon group at the
-	// trailing edge of the title row; the title fills the row before it
-	// and wraps there. The insert arrow points left, from the inspector
-	// toward the editor.
-	// Icon buttons have a fixed frame and highlight on hover, so they read
-	// as clickable.
+	// The copy button and the actions form one icon group at the trailing
+	// edge of the title row; the title fills the row before it and wraps
+	// there. The insert arrow points left, from the inspector toward the
+	// editor. Icon buttons have a fixed frame and highlight on hover, so
+	// they read as clickable.
 	p.copyButton = appkit.IconButton(copyIcon, copyIDTip, p.copyShown)
-	p.queryButton = appkit.IconButton(appkit.Icon{Symbol: "magnifyingglass"}, "Query in Current Query", p.QueryCurrent)
-	appkit.SetToolTip(p.queryButton, queryButtonTip)
-	p.insertBtn = appkit.IconButton(appkit.Icon{Symbol: "text.insert", Mirrored: true}, "Insert Reference", p.InsertCurrent)
-	p.runAgainBtn = appkit.IconButton(appkit.Icon{Symbol: "play"}, runAgainTitle, p.RunAgain)
-	p.openJobBtn = appkit.IconButton(appkit.Icon{Symbol: openJobSymbol}, openJobTitle, p.OpenJob)
 	// The title takes the row's spare width.
 	appkit.SetHuggingPriority(p.title, 0, hugLowest)
 
-	// A plan stage's Names | $n switch (stagepanel_darwin.go).
-	p.stepMode = appkit.NewSegmented(stepNamesLabels, func(i int) { p.s.SetStepNames(i == 0) })
-	p.stepMode.SetRounded()
-	appkit.SetToolTip(p.stepMode.View, "Show plan steps with readable names or as the plan's $n variables")
+	if host.detached {
+		p.moreBtn = appkit.IconButton(appkit.Icon{Symbol: "ellipsis"}, "Actions", func() {
+			if p.host.onMoreMenu != nil {
+				appkit.PopUpMenu(p.moreBtn, p.host.onMoreMenu())
+			}
+		})
+		p.actions = objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:", objc.Array(p.moreBtn))
+		p.notice = appkit.SecondaryLabel("")
+		objc.Msg(p.notice, "setLineBreakMode:", lineBreakTruncatingTail)
+		appkit.SetHuggingPriority(p.subtitle, 0, hugLowest)
+		appkit.SetHuggingPriority(p.notice, 0, hugRequired)
+		appkit.SetCompressionResistance(p.notice, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
+	} else {
+		p.queryButton = appkit.IconButton(appkit.Icon{Symbol: "magnifyingglass"}, "Query in Current Query", p.QueryCurrent)
+		appkit.SetToolTip(p.queryButton, queryButtonTip)
+		p.insertBtn = appkit.IconButton(appkit.Icon{Symbol: "text.insert", Mirrored: true}, "Insert Reference", p.InsertCurrent)
+		p.runAgainBtn = appkit.IconButton(appkit.Icon{Symbol: "play"}, runAgainTitle, p.RunAgain)
+		p.openJobBtn = appkit.IconButton(appkit.Icon{Symbol: openJobSymbol}, openJobTitle, p.OpenJob)
+		p.openWinBtn = appkit.IconButton(appkit.Icon{Symbol: "macwindow.on.rectangle"}, openWindowTitle, func() {
+			if p.host.onPopOut != nil {
+				p.host.onPopOut()
+			}
+		})
 
-	p.actions = objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:", objc.Array(p.stepMode.View, p.queryButton, p.insertBtn, p.runAgainBtn, p.openJobBtn))
+		// A plan stage's Names | $n switch (stagepanel_darwin.go).
+		p.stepMode = appkit.NewSegmented(stepNamesLabels, func(i int) { p.s.SetStepNames(i == 0) })
+		p.stepMode.SetRounded()
+		appkit.SetToolTip(p.stepMode.View, "Show plan steps with readable names or as the plan's $n variables")
+
+		p.actions = objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:",
+			objc.Array(p.stepMode.View, p.queryButton, p.insertBtn, p.runAgainBtn, p.openJobBtn, p.openWinBtn))
+	}
+
 	objc.Msg(p.actions, "setSpacing:", actionSpacing)
 	// A stack view hugs weakly; without this it stretches over the title's
 	// space and its icons drift left with the leading gravity. A stack has
@@ -186,7 +274,12 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 	p.View = appkit.NewView()
 	content := appkit.NewView()
 
-	for _, v := range []objc.ID{p.title, p.copyButton, p.subtitle, p.actions, p.seg.View, content} {
+	subviews := []objc.ID{p.title, p.copyButton, p.subtitle, p.actions, p.seg.View, content}
+	if p.notice != objc.Nil {
+		subviews = append(subviews, p.notice)
+	}
+
+	for _, v := range subviews {
 		appkit.UseAutoLayout(v)
 		objc.Msg(p.View, "addSubview:", v)
 	}
@@ -195,7 +288,7 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 	appkit.AddFilling(content, p.details.Scroll, 0)
 
 	p.rows = newRowInspector(rowInspectorOptions{
-		Post: s.main, Notify: s.notify, NotifyError: s.notifyError, InsertPath: s.insertPath(), Colors: s.jsonColors,
+		Post: p.post, Notify: p.host.notify, NotifyError: p.host.notifyError, InsertPath: p.insertPathFn(), Colors: p.host.jsonColors,
 	})
 	appkit.AddFilling(content, p.rows.View(), 0)
 	appkit.AddFilling(content, p.newPreview(), 0)
@@ -213,7 +306,7 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 	lead, trail := appkit.Anchor(p.View, "leadingAnchor"), appkit.Anchor(p.View, "trailingAnchor")
 	subtitleTop := appkit.Equal(appkit.Anchor(p.subtitle, "topAnchor"), appkit.Anchor(p.title, "bottomAnchor"), subtitleGap)
 	objc.Msg(subtitleTop, "setPriority:", subtitlePullPrio)
-	appkit.Activate(
+	constraints := []objc.ID{
 		appkit.Equal(appkit.Anchor(p.title, "topAnchor"), safeTop, inspectorInset),
 		appkit.Equal(appkit.Anchor(p.title, "leadingAnchor"), lead, inspectorInset),
 		// A wrapping label has no intrinsic width, so the title is pinned
@@ -232,7 +325,6 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 		appkit.GreaterOrEqual(appkit.Anchor(p.subtitle, "topAnchor"), appkit.Anchor(p.actions, "bottomAnchor"), subtitleGap),
 		subtitleTop,
 		appkit.Equal(appkit.Anchor(p.subtitle, "leadingAnchor"), lead, inspectorInset),
-		appkit.Equal(appkit.Anchor(p.subtitle, "trailingAnchor"), trail, -inspectorInset),
 		appkit.Equal(appkit.Anchor(p.seg.View, "topAnchor"), appkit.Anchor(p.subtitle, "bottomAnchor"), segGap),
 		appkit.Equal(appkit.Anchor(p.seg.View, "leadingAnchor"), lead, inspectorInset),
 		appkit.Equal(appkit.Anchor(p.seg.View, "trailingAnchor"), trail, -inspectorInset),
@@ -240,7 +332,21 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 		appkit.Equal(appkit.Anchor(content, "leadingAnchor"), lead, 0),
 		appkit.Equal(appkit.Anchor(content, "trailingAnchor"), trail, 0),
 		appkit.Equal(appkit.Anchor(content, "bottomAnchor"), appkit.Anchor(p.View, "bottomAnchor"), 0),
-	)
+	}
+
+	if p.notice != objc.Nil {
+		constraints = append(constraints,
+			appkit.Equal(appkit.Anchor(p.subtitle, "trailingAnchor"), appkit.Anchor(p.notice, "leadingAnchor"), -8),
+			appkit.Equal(appkit.Anchor(p.notice, "firstBaselineAnchor"), appkit.Anchor(p.subtitle, "firstBaselineAnchor"), 0),
+			appkit.Equal(appkit.Anchor(p.notice, "trailingAnchor"), trail, -inspectorInset),
+		)
+	} else {
+		constraints = append(constraints,
+			appkit.Equal(appkit.Anchor(p.subtitle, "trailingAnchor"), trail, -inspectorInset),
+		)
+	}
+
+	appkit.Activate(constraints...)
 
 	// The copy button sits just before the actions; setActions drops the
 	// gap when they are hidden (jobs), so it then ends at the inset. The
@@ -253,6 +359,73 @@ func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
 
 	return p
 }
+
+// post schedules fn on the main thread through this pane's window guard.
+func (p *InspectorPane) post(fn func()) { p.host.post(fn) }
+
+// editorShell is the editor window editor-targeting actions act on: the
+// owning Shell when docked, or the active editor window when detached.
+func (p *InspectorPane) editorShell() *Shell {
+	if p.s != nil {
+		return p.s
+	}
+
+	if p.host.app != nil {
+		return p.host.app.Main()
+	}
+
+	return nil
+}
+
+// runner is the Runner previews and dry-run estimates use.
+func (p *InspectorPane) runner() *app.Runner {
+	if p.host.runner != nil {
+		return p.host.runner()
+	}
+
+	return nil
+}
+
+// billingProject is the app's billing project ("" in standalone tests).
+func (p *InspectorPane) billingProject() string {
+	if p.host.app != nil {
+		return p.host.app.BillingProject()
+	}
+
+	return ""
+}
+
+// insertPathFn is the value tree's Insert Path in Editor callback.
+func (p *InspectorPane) insertPathFn() func(string) {
+	if p.s == nil && p.host.app == nil {
+		return nil
+	}
+
+	return func(path string) {
+		if sh := p.editorShell(); sh != nil {
+			sh.Editor.InsertText(path)
+		}
+	}
+}
+
+// recordInspected records the inspected object in the layout (docked only).
+func (p *InspectorPane) recordInspected(info *app.ObjectInfo) {
+	if !p.host.detached {
+		p.s.recordInspected(info)
+	}
+}
+
+// CanOpenWindow reports whether the shown object or job can open in a
+// separate inspector window.
+func (p *InspectorPane) CanOpenWindow() bool {
+	return app.CanOpenInspectorWindow(p.current, p.job != nil)
+}
+
+// OpenWindowButton returns the docked inspector's pop-out button (smoke).
+func (p *InspectorPane) OpenWindowButton() objc.ID { return p.openWinBtn }
+
+// MoreButton returns the detached inspector's three-dots button (smoke).
+func (p *InspectorPane) MoreButton() objc.ID { return p.moreBtn }
 
 type inspectorState int
 
@@ -280,7 +453,7 @@ func (p *InspectorPane) setState(st inspectorState) {
 
 // ShowSections shows prepared detail sections (plan stages).
 func (p *InspectorPane) ShowSections(title, subtitle string, sections []app.Section) {
-	p.s.recordInspected(nil)
+	p.recordInspected(nil)
 	p.gen++
 	p.rows.Leave()
 	p.current = app.ObjectInfo{Kind: app.KindPlaceholder, Name: title}
@@ -308,7 +481,7 @@ func (p *InspectorPane) ShowSections(title, subtitle string, sections []app.Sect
 // ShowRow shows one result row as a typed value tree, revealing and
 // selecting focus (a value path such as "items[1].sku"; "" for none).
 func (p *InspectorPane) ShowRow(fields []results.Field, row []any, index int64, focus string) {
-	p.s.recordInspected(nil)
+	p.recordInspected(nil)
 	p.cancelFetches()
 	p.gen++
 	p.rows.ShowTree(fields, row, index, focus)
@@ -335,16 +508,6 @@ func (p *InspectorPane) ValueRows() (int64, string) { return p.rows.ValueRows() 
 // ValueFontFamily is the font family of the value tree's value cell in
 // row ("" without one; smoke).
 func (p *InspectorPane) ValueFontFamily(row int64) string { return p.rows.valueFontFamily(row) }
-
-// insertPath is the value tree's Insert Path in Editor action (nil
-// without a window, as for panes built on their own in tests).
-func (s *Shell) insertPath() func(string) {
-	if s == nil {
-		return nil
-	}
-
-	return func(path string) { s.Editor.InsertText(path) }
-}
 
 // jsonColors are the JSON view's token colors (nil without one).
 func (s *Shell) jsonColors() map[results.JSONKind]objc.ID {
@@ -616,7 +779,7 @@ func (p *InspectorPane) ViewPromptViews() (holder, prompt, text objc.ID) {
 
 // ShowTable loads table metadata directly on the main thread (smoke checks).
 func (p *InspectorPane) ShowTable(info app.ObjectInfo, tbl *bigquery.Table) {
-	p.s.recordInspected(&info)
+	p.recordInspected(&info)
 	p.cancelFetches()
 	p.gen++
 	p.rows.Leave()
@@ -637,8 +800,8 @@ func (p *InspectorPane) ShowTable(info app.ObjectInfo, tbl *bigquery.Table) {
 // prefetchView has the catalog start finding a view's partition column,
 // which its preview may need, whatever tab shows.
 func (p *InspectorPane) prefetchView(info app.ObjectInfo) {
-	if info.Kind == app.KindView && p.s != nil && p.s.Runner != nil {
-		p.s.Runner.PrefetchView(info.ObjectRef())
+	if rn := p.runner(); info.Kind == app.KindView && rn != nil {
+		rn.PrefetchView(info.ObjectRef())
 	}
 }
 
@@ -683,7 +846,7 @@ func (p *InspectorPane) Close() {
 // beginJob prepares the inspector for a job load and returns its generation
 // and placeholder ObjectInfo.
 func (p *InspectorPane) beginJob(ref bq.JobRef) (uint64, app.ObjectInfo) {
-	p.s.recordInspected(nil)
+	p.recordInspected(nil)
 	p.cancelFetches()
 	p.gen++
 	p.rows.Leave()
@@ -724,7 +887,7 @@ func (p *InspectorPane) ShowJob(ref bq.JobRef) {
 			v = jobView{job: job, sections: f.JobSections(job)}
 		}
 
-		p.s.main(func() { p.apply(gen, info, v, err) })
+		p.post(func() { p.apply(gen, info, v, err) })
 	}()
 }
 
@@ -742,7 +905,7 @@ func (p *InspectorPane) ShowJobDetails(ref bq.JobRef, job *bigquery.Job, err err
 
 	go func() {
 		v := jobView{job: job, sections: f.JobSections(job)}
-		p.s.main(func() { p.apply(gen, info, v, nil) })
+		p.post(func() { p.apply(gen, info, v, nil) })
 	}()
 }
 
@@ -754,7 +917,7 @@ type jobView struct {
 
 // Show displays an explorer object, fetching its metadata off the main thread.
 func (p *InspectorPane) Show(info app.ObjectInfo) {
-	p.s.recordInspected(&info)
+	p.recordInspected(&info)
 	p.cancelFetches()
 	p.gen++
 	p.rows.Leave()
@@ -801,7 +964,7 @@ func (p *InspectorPane) Show(info app.ObjectInfo) {
 			p.store(info.FullID(), v)
 		}
 
-		p.s.main(func() { p.apply(gen, info, v, err) })
+		p.post(func() { p.apply(gen, info, v, err) })
 	}()
 }
 
@@ -836,16 +999,26 @@ func (p *InspectorPane) setActions(info app.ObjectInfo, copyText string) {
 }
 
 // layoutActions shows the editor actions given and, for a job, Run Again
-// and Open Job.
+// and Open Job (docked), or the three-dots menu button (detached).
 func (p *InspectorPane) layoutActions(query, insert bool) {
-	job := p.job != nil
-	shown := (query || insert || job || p.stageShown) && p.s != nil
-	appkit.SetHidden(p.stepMode.View, !p.stageShown)
-	appkit.SetHidden(p.queryButton, !query)
-	appkit.SetHidden(p.insertBtn, !insert)
-	appkit.SetHidden(p.runAgainBtn, !job)
-	appkit.SetHidden(p.openJobBtn, !job)
-	appkit.SetHidden(p.actions, !shown)
+	var shown bool
+
+	if p.host.detached {
+		shown = p.host.onMoreMenu != nil
+		appkit.SetHidden(p.moreBtn, !shown)
+		appkit.SetHidden(p.actions, !shown)
+	} else {
+		job := p.job != nil
+		popOut := p.host.onPopOut != nil && p.CanOpenWindow()
+		shown = (query || insert || job || popOut || p.stageShown) && p.s != nil
+		appkit.SetHidden(p.stepMode.View, !p.stageShown)
+		appkit.SetHidden(p.queryButton, !query)
+		appkit.SetHidden(p.insertBtn, !insert)
+		appkit.SetHidden(p.runAgainBtn, !job)
+		appkit.SetHidden(p.openJobBtn, !job)
+		appkit.SetHidden(p.openWinBtn, !popOut)
+		appkit.SetHidden(p.actions, !shown)
+	}
 
 	gap := 0.0
 	if shown {
@@ -858,29 +1031,31 @@ func (p *InspectorPane) layoutActions(query, insert bool) {
 // QueryCurrent appends a SELECT of the shown object to the editor and
 // focuses it; a ⌘-click puts it in a new query instead.
 func (p *InspectorPane) QueryCurrent() {
-	if p.s == nil {
+	sh := p.editorShell()
+	if sh == nil {
 		return
 	}
 
 	if appkit.CommandClick() {
-		p.s.QueryInNewQuery(p.current)
+		sh.QueryInNewQuery(p.current)
 
 		return
 	}
 
-	p.s.Editor.AppendText(selectStar(p.current))
-	p.s.Editor.Focus()
+	sh.Editor.AppendText(selectStar(p.current))
+	sh.Editor.Focus()
 }
 
 // InsertCurrent inserts the shown object's SQL reference at the editor's
 // cursor and focuses it.
 func (p *InspectorPane) InsertCurrent() {
-	if p.s == nil {
+	sh := p.editorShell()
+	if sh == nil {
 		return
 	}
 
-	p.s.Editor.InsertText(p.current.SQLName())
-	p.s.Editor.Focus()
+	sh.Editor.InsertText(p.current.SQLName())
+	sh.Editor.Focus()
 }
 
 // ActionViews returns the copy button and the action row (smoke checks).
@@ -1025,7 +1200,11 @@ func (p *InspectorPane) schemaMenu(item uint64) []appkit.MenuItem {
 	path := p.schemaSrc.path(item)
 
 	return append([]appkit.MenuItem{
-		{Title: "Insert Field Name", Symbol: "text.insert", Mirror: true, Run: func() { p.s.Editor.InsertText(path) }},
+		{Title: "Insert Field Name", Symbol: "text.insert", Mirror: true, Run: func() {
+			if sh := p.editorShell(); sh != nil {
+				sh.Editor.InsertText(path)
+			}
+		}},
 		{Title: "Copy Field Name", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(f.Name) }},
 		{Title: "Copy Field Path", Symbol: "link", Run: func() { appkit.CopyToPasteboard(path) }},
 	}, p.schemaJSONItems(item)...)
@@ -1037,12 +1216,14 @@ func (p *InspectorPane) detailsMenu(item uint64) []appkit.MenuItem {
 		return nil
 	}
 
+	sh := p.editorShell()
+
 	if r.Body != nil {
-		return p.detailsSrc.sqlMenu(item, p.s, redrawDetails(p.details, p.detailsFit))
+		return p.detailsSrc.sqlMenu(item, sh, redrawDetails(p.details, p.detailsFit))
 	}
 
-	if r.Table != nil && p.s != nil {
-		return p.s.tableMenu(*r.Table)
+	if r.Table != nil && sh != nil {
+		return sh.tableMenu(*r.Table)
 	}
 
 	return []appkit.MenuItem{
@@ -1163,8 +1344,11 @@ type detailsSource struct {
 	gen     uint64
 	format  sqlFormatQueue
 	// shell gives rows naming a table their buttons (nil: panes built
-	// alone in tests show none).
+	// alone in tests show none, or detached windows resolve app.Main()).
 	shell *Shell
+	app   *App
+	post  func(func())
+	fail  func(string, error)
 	// view is the details outline view (its appearance colours chips).
 	view objc.ID
 	// stepVars shows plan steps in the $n form (false: Names); selVar
@@ -1235,11 +1419,25 @@ func (s *detailsSource) CellText(item uint64, column string) appkit.CellText {
 	}
 
 	cell := appkit.CellText{Text: r.Value, Mono: r.Mono, Wrap: true, CharWrap: needsCharWrap(r.Value), ToolTip: r.Value}
-	if r.Table != nil && s.shell != nil {
-		cell.Buttons = s.shell.tableButtons(*r.Table)
+	if r.Table != nil {
+		if sh := s.targetShell(); sh != nil {
+			cell.Buttons = sh.tableButtons(*r.Table)
+		}
 	}
 
 	return cell
+}
+
+func (s *detailsSource) targetShell() *Shell {
+	if s.shell != nil {
+		return s.shell
+	}
+
+	if s.app != nil {
+		return s.app.Main()
+	}
+
+	return nil
 }
 
 // sqlSpans colors SQL runs (nil without theme colors).
@@ -1294,9 +1492,11 @@ func (p *InspectorPane) setSubtitle(text string) {
 // newPreview builds the Preview tab: a results grid, and a prompt with a
 // Run Preview Query button for views (whose preview runs a query).
 func (p *InspectorPane) newPreview() objc.ID {
-	p.preview = newResultsPane(p.s.main)
-	p.preview.Notify = p.s.notify
-	p.preview.NotifyError = p.s.notifyError
+	p.preview = newResultsPane(p.post)
+	p.preview.Notify = p.host.notify
+	p.preview.NotifyError = p.host.notifyError
+	p.preview.Fail = p.host.fail
+	p.preview.Inspect = p.host.onPreviewInspect
 	p.preview.SetEmptyText(previewEmptyText)
 
 	p.prompt = newPreviewPrompt(func() { p.LoadViewPreview() })
@@ -1358,11 +1558,16 @@ func (p *InspectorPane) preparePreview() {
 		return
 	}
 
+	rn := p.runner()
+	if rn == nil {
+		return
+	}
+
 	p.previewFor = id
 
 	if p.isView() {
 		p.preview.Reset()
-		p.prompt.set(app.ViewPromptFor(p.table.Type, p.s.BillingProject(), p.s.Runner.PreviewRows()))
+		p.prompt.set(app.ViewPromptFor(p.table.Type, p.billingProject(), rn.PreviewRows()))
 		p.startEstimate()
 		p.showViewPrompt(true)
 
@@ -1370,26 +1575,31 @@ func (p *InspectorPane) preparePreview() {
 	}
 
 	p.showViewPrompt(false)
-	p.preview.Show(p.s.Runner.PreviewTable(p.current.ObjectRef(), p.table)) // metadata already loaded
+	p.preview.Show(rn.PreviewTable(p.current.ObjectRef(), p.table)) // metadata already loaded
 	p.preview.SetStyleKey(previewStyleKey(p.current.ObjectRef()))
 }
 
 // LoadViewPreview runs the view preview query (capped at [ui.preview] rows
 // and 10 seconds, under the user's byte limit and with their labels).
 func (p *InspectorPane) LoadViewPreview() {
-	if p.table == nil {
+	rn := p.runner()
+	if p.table == nil || rn == nil || p.host.app == nil {
 		return
 	}
 
-	req, err := p.s.previewRequest(p.table.Location)
+	req, err := p.host.app.previewRequest(p.table.Location)
 	if err != nil {
-		p.s.problem(configProblem(err))
+		if p.s != nil {
+			p.s.problem(configProblem(err))
+		} else {
+			p.host.fail("Preview", err)
+		}
 
 		return
 	}
 
 	p.showViewPrompt(false)
-	p.preview.Show(p.s.Runner.PreviewQuery(p.current.ObjectRef(), req, app.PreviewQueryTimeout))
+	p.preview.Show(rn.PreviewQuery(p.current.ObjectRef(), req, app.PreviewQueryTimeout))
 	p.preview.SetStyleKey(previewStyleKey(p.current.ObjectRef()))
 }
 
@@ -1423,5 +1633,45 @@ func (p *InspectorPane) SelectSegment(i int) {
 	p.seg.Select(i)
 	p.wantSeg = i
 	p.showSegment(i)
-	p.s.recordInspectorTab(i)
+
+	if !p.host.detached {
+		p.s.recordInspectorTab(i)
+	}
+}
+
+// RefreshCurrent drops cached metadata for the shown object or job and
+// reloads it, resetting any loaded preview.
+func (p *InspectorPane) RefreshCurrent() {
+	if p.job != nil {
+		p.ShowJob(p.job.ref)
+
+		return
+	}
+
+	if !app.CanOpenInspectorWindow(p.current, false) {
+		return
+	}
+
+	p.cache.Delete(p.current.FullID())
+	p.table = nil
+	p.resetPreview()
+	p.Show(p.current)
+}
+
+// cachedLoaded returns the cached metadata for the currently shown catalog
+// object, or p.table when loaded via ShowTable (nil if not cached).
+func (p *InspectorPane) cachedLoaded() any {
+	if p.job != nil || !app.CanOpenInspectorWindow(p.current, false) {
+		return nil
+	}
+
+	if v, ok := p.cached(p.current.FullID()); ok {
+		return v
+	}
+
+	if p.table != nil {
+		return p.table
+	}
+
+	return nil
 }
