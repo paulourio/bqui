@@ -62,6 +62,10 @@ func (s Spec) String() string {
 		parts = append(parts, "decimals="+strconv.Itoa(n))
 	}
 
+	if n, ok := s.MaxDecimals(); ok {
+		parts = append(parts, "maxdecimals="+strconv.Itoa(n))
+	}
+
 	if s.noGroup {
 		parts = append(parts, "nogroup")
 	}
@@ -139,9 +143,13 @@ func (s Spec) option(tok string) (group string, next Spec, err error) {
 	case tok == "parens":
 		return "negative", s.WithNegative(Parens), nil
 	case strings.HasPrefix(tok, "decimals="):
-		n, err := parseDecimals(tok)
+		n, err := parseDecimals(tok, "decimals=")
 
 		return "decimals", s.WithDecimals(n), err
+	case (s.kind == KindNumber || s.kind == KindPercent) && strings.HasPrefix(tok, "maxdecimals="):
+		n, err := parseDecimals(tok, "maxdecimals=")
+
+		return "maxdecimals", s.WithMaxDecimals(n), err
 	case s.kind == KindBytes && tok == "trim":
 		return "trim", s.WithTrimmedZeros(true), nil
 	case s.kind == KindBytes && (tok == "iec" || tok == "si"):
@@ -182,8 +190,8 @@ func (s Spec) durationOption(tok string) (string, Spec, error) {
 	return "", s, fmt.Errorf("%w: %q does not apply to duration", ErrSpec, tok)
 }
 
-func parseDecimals(tok string) (int, error) {
-	v := strings.TrimPrefix(tok, "decimals=")
+func parseDecimals(tok, prefix string) (int, error) {
+	v := strings.TrimPrefix(tok, prefix)
 	if v == "" || len(v) > 3 || strings.Trim(v, "0123456789") != "" {
 		return 0, fmt.Errorf("%w: %q is not a decimal count", ErrSpec, tok)
 	}

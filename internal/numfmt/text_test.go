@@ -28,6 +28,8 @@ func TestParseSpec(t *testing.T) {
 		{"currency $ parens", Currency("$").WithNegative(Parens), "currency $ parens"},
 		{"currency USD decimals=0 nogroup", Currency("USD").WithDecimals(0).WithGrouping(false), "currency USD decimals=0 nogroup"},
 		{"number decimals=38", Number().WithDecimals(38), "number decimals=38"},
+		{"number maxdecimals=6 nogroup", Number().WithMaxDecimals(6).WithGrouping(false), "number maxdecimals=6 nogroup"},
+		{"percent maxdecimals=3", Percent().WithMaxDecimals(3), "percent maxdecimals=3"},
 	}
 
 	for _, c := range cases {
@@ -51,22 +53,25 @@ func TestParseSpecErrors(t *testing.T) {
 	t.Parallel()
 
 	bad := map[string]string{
-		"":                             "empty",
-		"money":                        `"money"`,
-		"currency":                     "symbol",
-		"currency a=b":                 "a=b",
-		"number decimals=39":           "decimals=39",
-		"number decimals=-1":           "decimals=-1",
-		"number decimals=":             "decimals=",
-		"number decimals=0001":         "decimals=0001",
-		"number nogroup nogroup":       "nogroup",
-		"number decimals=1 decimals=2": "decimals=2",
-		"number si":                    `"si"`,
-		"percent ms":                   `"ms"`,
-		"duration ms s":                `"s"`,
-		"duration clock compact":       `"compact"`,
-		"bytes iec si":                 `"si"`,
-		"duration weeks":               `"weeks"`,
+		"":                                   "empty",
+		"money":                              `"money"`,
+		"currency":                           "symbol",
+		"currency a=b":                       "a=b",
+		"number decimals=39":                 "decimals=39",
+		"number decimals=-1":                 "decimals=-1",
+		"number decimals=":                   "decimals=",
+		"number decimals=0001":               "decimals=0001",
+		"number nogroup nogroup":             "nogroup",
+		"number decimals=1 decimals=2":       "decimals=2",
+		"number maxdecimals=39":              "maxdecimals=39",
+		"number maxdecimals=1 maxdecimals=2": "maxdecimals=2",
+		"currency $ maxdecimals=2":           "maxdecimals=2",
+		"number si":                          `"si"`,
+		"percent ms":                         `"ms"`,
+		"duration ms s":                      `"s"`,
+		"duration clock compact":             `"compact"`,
+		"bytes iec si":                       `"si"`,
+		"duration weeks":                     `"weeks"`,
 	}
 
 	for text, token := range bad {

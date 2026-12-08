@@ -134,6 +134,8 @@ func TestSpecValidate(t *testing.T) {
 		Currency(""),
 		Currency("U S"),
 		Number().WithTrimmedZeros(true),
+		Currency("$").WithMaxDecimals(2),
+		Bytes(IEC).WithMaxDecimals(2),
 		Currency("a=b"),
 		Currency("\x01"),
 		Currency("\xff"),
@@ -158,6 +160,14 @@ func TestSpecValidate(t *testing.T) {
 
 	if n, ok := Number().WithDecimals(-1).Decimals(); ok {
 		t.Errorf("WithDecimals(-1) = %d, want automatic", n)
+	}
+
+	if n, ok := Number().WithMaxDecimals(-1).MaxDecimals(); ok {
+		t.Errorf("WithMaxDecimals(-1) = %d, want uncapped", n)
+	}
+
+	if n, ok := Number().WithMaxDecimals(99).MaxDecimals(); !ok || n != MaxDecimals {
+		t.Errorf("WithMaxDecimals(99) = %d, %v; want %d, true", n, ok, MaxDecimals)
 	}
 }
 
@@ -376,4 +386,132 @@ func abs(n int) int {
 	}
 
 	return n
+}
+
+func TestFormatMaxDecimals(t *testing.T) {
+	t.Parallel()
+
+	dec := func(s string) Value { return mustDecimal(t, s) }
+	plain6 := Number().WithGrouping(false).WithMaxDecimals(6)
+	plain1 := Number().WithGrouping(false).WithMaxDecimals(1)
+	grouped6 := Number().WithMaxDecimals(6)
+
+	cases := []struct {
+		spec Spec
+		in   Value
+		want string
+	}{
+		// Shortest round-trip decimal rounded half away from zero: 0.15 → 0.2.
+		{plain1, Float(0.15), "0.2"},
+		{plain1, Float(-0.15), "-0.2"},
+		{plain1, Float(0.25), "0.3"},
+		{plain1, Float(2.65), "2.7"},
+		// Capped at 6 fractional digits with trailing zeros trimmed.
+		{plain6, Float(12345.6), "12345.6"},
+		{plain6, Float(123.45), "123.45"},
+		{plain6, Int(42), "42"},
+		{plain6, Int(math.MinInt64), "-9223372036854775808"},
+		{plain6, Float(0.1234565), "0.123457"},
+		{plain6, Float(-0.1234565), "-0.123457"},
+		{plain6, Float(0.1234564), "0.123456"},
+		{plain6, Float(0.1500001), "0.15"},
+		{plain6, Float(9.9999995), "10"},
+		{plain6, Float(0.000001), "0.000001"},
+		{plain6, Float(1.5e-7), "1.5e-07"},
+		{plain6, Float(1e21), "1e+21"},
+		{plain6, Float(math.NaN()), "NaN"},
+		{plain6, Float(math.Inf(1)), "Infinity"},
+		{plain6, Float(math.Inf(-1)), "-Infinity"},
+		// NUMERIC / BIGNUMERIC strings across small/big uint64 boundaries.
+		{plain6, dec("0.1234565"), "0.123457"},
+		{plain6, dec("-0.0000001"), "0"},
+		{plain6, dec("12345678901234567890.1234565"), "12345678901234567890.123457"},
+		{plain6, dec("18446744073709551615"), "18446744073709551615"},
+		{plain6, dec("18446744073709551616"), "18446744073709551616"},
+		{plain6, dec("0.0000000000000000005"), "0"},
+		{plain6, dec("18446744073709551615e-19"), "1.844674"},
+		{grouped6, Float(12345.1234565), "12,345.123457"},
+		// Percent with WithMaxDecimals caps and trims trailing fractional zeros.
+		{Percent().WithMaxDecimals(3), Float(0.123455), "12.346%"},
+		{Percent().WithMaxDecimals(3), Float(0.125), "12.5%"},
+		{Percent().WithMaxDecimals(3), Float(0.5), "50%"},
+		{Percent().WithMaxDecimals(1), Float(0.0015), "0.2%"},
+		// Fixed decimals take precedence over WithMaxDecimals.
+		{Number().WithDecimals(2).WithMaxDecimals(6), Float(1.5), "1.50"},
+	}
+
+	for _, c := range cases {
+		if got := mustFormat(t, c.spec, c.in); got != c.want {
+			t.Errorf("%+v %+v: got %q, want %q", c.spec, c.in, got, c.want)
+		}
+	}
+}
+
+func TestSmallDecimalRoundBoundary(t *testing.T) {
+	t.Parallel()
+
+	// Exercise k = 18, 19, 20 rounding boundaries near math.MaxUint64.
+	cases := []struct {
+		s      string
+		places int
+		want   string
+	}{
+		{"18446744073709551615e-18", 0, "18"},
+		{"18500000000000000000e-18", 0, "19"},
+		{"14999999999999999999e-19", 0, "1"},
+		{"15000000000000000000e-19", 0, "2"},
+		{"18446744073709551615e-19", 0, "2"},
+		{"18446744073709551615e-20", 0, "0"},
+		{"5000000000000000000e-19", 0, "1"},
+		{"4999999999999999999e-19", 0, "0"},
+	}
+
+	for _, c := range cases {
+		n := mustDecimal(t, c.s)
+		if got := mustFormat(t, Number().WithGrouping(false).WithDecimals(c.places), n); got != c.want {
+			t.Errorf("round(%q, %d) = %q, want %q", c.s, c.places, got, c.want)
+		}
+	}
+}
+
+func TestSmallDecimalZeroAllocs(t *testing.T) {
+	// Not parallel: testing.AllocsPerRun measures process-wide allocations.
+	if allocs := testing.AllocsPerRun(100, func() {
+		d := floatDecimal(0.1234565)
+		d = d.round(6).trimFrac()
+		if d.small != 123457 || d.exp != -6 {
+			t.Fatalf("unexpected %+v", d)
+		}
+	}); allocs != 0 {
+		t.Errorf("floatDecimal+round+trimFrac allocated %.1f times, want 0", allocs)
+	}
+
+	if allocs := testing.AllocsPerRun(100, func() {
+		d := intDecimal(math.MinInt64)
+		if d.small != 1<<63 || !d.neg {
+			t.Fatalf("unexpected %+v", d)
+		}
+	}); allocs != 0 {
+		t.Errorf("intDecimal allocated %.1f times, want 0", allocs)
+	}
+
+	if allocs := testing.AllocsPerRun(100, func() {
+		d, err := parseDecimal("-123456.789012")
+		if err != nil || d.big != nil || d.small != 123456789012 {
+			t.Fatalf("unexpected %+v, %v", d, err)
+		}
+	}); allocs != 0 {
+		t.Errorf("parseDecimal (small) allocated %.1f times, want 0", allocs)
+	}
+
+	spec := Number().WithGrouping(false).WithMaxDecimals(6)
+	val := Float(12345.1234565)
+	if allocs := testing.AllocsPerRun(100, func() {
+		out, err := spec.Format(val)
+		if err != nil || out != "12345.123457" {
+			t.Fatalf("unexpected %q, %v", out, err)
+		}
+	}); allocs > 1 {
+		t.Errorf("Format(Float) allocated %.1f times, want ≤1 (output string)", allocs)
+	}
 }
