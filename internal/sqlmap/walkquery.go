@@ -252,7 +252,7 @@ func (w *walker) selectItem(col node, b int32) {
 		agg = agg || (c.Agg && c.Block == b)
 	}
 
-	w.d.Blocks[b].Items = append(w.d.Blocks[b].Items, Item{Name: name, Cols: cols, Agg: agg})
+	w.d.Blocks[b].Items = append(w.d.Blocks[b].Items, Item{Name: name, Span: w.span(expr), Cols: cols, Agg: agg})
 }
 
 // groupBy records b's GROUP BY. Ordinals, select-list names and GROUP BY

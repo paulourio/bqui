@@ -1,4 +1,4 @@
-S00 Column "corpus_date" @17
+S00 Function "SAFE_CAST(corpus_date AS STRING)" @7
 S00 Function "UPPER(word)" @46
 S00 Table "`bigquery-public-data.samples.shakespeare`" @68
 S00 Filter "LOWER(corpus) LIKE 'h%'" @117

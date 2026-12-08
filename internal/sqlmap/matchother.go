@@ -48,16 +48,24 @@ func (m *matcher) pred(stage int64, x *Expr) (int, bool, bool) {
 		return -1, false, false
 	}
 
+	if tr.Window != nil {
+		return m.windowPred(stage, c, tr.Window)
+	}
+
+	if c.op == OpBool && !tr.Complete && tr.Undef {
+		return m.unnestBoolPred(stage)
+	}
+
 	strong := tr.Complete && len(tr.Cols) > 0 && tr.Agg == nil
+	folded := false
 
 	if c.other != nil {
-		tl := m.t.expr(stage, plan.NoVar, c.other)
-		if !strong || !tl.Complete || tl.Agg != nil || tl.Foreign {
+		var ok bool
+
+		strong, folded, ok = m.predOther(stage, strong, &tr, c.other)
+		if !ok {
 			return -1, false, false
 		}
-
-		tr.Cols = sortUnique(append(slices.Clone(tr.Cols), tl.Cols...))
-		tr.Tables = sortUnique(append(slices.Clone(tr.Tables), tl.Tables...))
 	}
 
 	if !strong && !slices.ContainsFunc(c.lits, func(l string) bool { return !trivial[l] }) {
@@ -67,7 +75,7 @@ func (m *matcher) pred(stage int64, x *Expr) (int, bool, bool) {
 	found := -1
 
 	for k, p := range m.d.Preds {
-		if p.Op != c.op || !slices.Equal(p.Lits, c.lits) || (strong && (!sameSet(p.Cols, tr.Cols) || !m.fitsTables(p.Span, p.Block, tr.Tables))) {
+		if !m.predMatches(p, c, tr, strong, folded) {
 			continue
 		}
 
@@ -81,6 +89,309 @@ func (m *matcher) pred(stage int64, x *Expr) (int, bool, bool) {
 	return found, !strong, found >= 0
 }
 
+func (m *matcher) predMatches(p Pred, c cond, tr Trace, strong, folded bool) bool {
+	if p.Op != c.op || !slices.Equal(p.Lits, c.lits) {
+		return false
+	}
+
+	if folded {
+		return p.TwoCols &&
+			m.spanDistinctSources(p.Block, p.Span) >= 2 &&
+			containsAll(m.predCols(p), tr.Cols) &&
+			m.fitsTables(p.Span, p.Block, tr.Tables)
+	}
+
+	return !strong || (sameSet(m.predCols(p), tr.Cols) && m.fitsTables(p.Span, p.Block, tr.Tables))
+}
+
+func (m *matcher) predOther(stage int64, strong bool, tr *Trace, other *Expr) (nextStrong, folded, ok bool) {
+	tl := m.t.expr(stage, plan.NoVar, other)
+	if tl.Agg != nil || tl.Foreign {
+		return false, false, false
+	}
+
+	switch {
+	case strong && tl.Complete:
+	case m.stageHasOmitted(stage) && ((strong && tl.Undef) || (tl.Complete && len(tl.Cols) > 0 && tr.Undef)):
+		strong = true
+		folded = true
+	default:
+		return false, false, false
+	}
+
+	tr.Cols = sortUnique(append(slices.Clone(tr.Cols), tl.Cols...))
+	tr.Tables = sortUnique(append(slices.Clone(tr.Tables), tl.Tables...))
+
+	return strong, folded, true
+}
+
+func (m *matcher) spanDistinctSources(block int32, s Span) int {
+	var seen []int32
+
+	for i, r := range m.d.Refs {
+		if r.Block != block || r.Span.Start < s.Start || r.Span.End > s.End {
+			continue
+		}
+
+		if src := m.resolve(i).src; src >= 0 && !slices.Contains(seen, src) {
+			seen = append(seen, src)
+		}
+	}
+
+	return len(seen)
+}
+
+// predCols returns the column paths referenced directly inside p, with
+// UNNEST aliases expanded via resolve.
+func (m *matcher) predCols(p Pred) []string {
+	var cols []string
+
+	for i, r := range m.d.Refs {
+		if r.Block == p.Block && r.Span.Start >= p.Span.Start && r.Span.End <= p.Span.End {
+			cols = append(cols, m.resolve(i).path)
+		}
+	}
+
+	if len(cols) == 0 {
+		return p.Cols
+	}
+
+	if slices.Contains(p.Cols, "*") {
+		cols = append(cols, "*")
+	}
+
+	return sortUnique(cols)
+}
+
+// unnestBoolPred maps a bare boolean variable FILTER "$n" whose variable
+// is undefined in stage (an UNNEST-flattened column such as
+// hits.isEntrance) to the unique OpBool predicate whose UNNEST-resolved
+// path matches a READ column of stage.
+func (m *matcher) unnestBoolPred(stage int64) (int, bool, bool) {
+	sv, ok := m.r.Stage(stage)
+	if !ok {
+		return -1, false, false
+	}
+
+	found := -1
+
+	for k, p := range m.d.Preds {
+		if !isUnnestBoolPredOp(p) || !m.predBlockFitsStage(stage, p.Block) {
+			continue
+		}
+
+		cols := m.predCols(p)
+		if len(cols) != 1 || !m.predThroughUnnest(p) || !m.stageReadsCol(sv, p, cols[0]) {
+			continue
+		}
+
+		if found >= 0 {
+			return -1, false, false
+		}
+
+		found = k
+	}
+
+	return found, true, found >= 0
+}
+
+func isUnnestBoolPredOp(p Pred) bool {
+	if p.Op == OpBool {
+		return true
+	}
+
+	return (p.Op == OpEq || p.Op == OpNe) && len(p.Lits) == 1 && (p.Lits[0] == "TRUE" || p.Lits[0] == "FALSE")
+}
+
+func (m *matcher) predThroughUnnest(p Pred) bool {
+	for i, r := range m.d.Refs {
+		if r.Block != p.Block || r.Span.Start < p.Span.Start || r.Span.End > p.Span.End {
+			continue
+		}
+
+		src := r.Src
+		if src < 0 {
+			src = m.unqualifiedOwner(i, false)
+		}
+
+		if src >= 0 && m.d.Sources[src].Kind == SrcUnnest && m.d.Sources[src].Elem >= 0 {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (m *matcher) stageReadsCol(sv *plan.StageVars, p Pred, col string) bool {
+	for _, d := range sv.Defs {
+		if d.Kind != plan.DefColumn || !strings.EqualFold(d.Column, col) {
+			continue
+		}
+
+		if m.t.named(d.Source) && m.fitsTables(p.Span, p.Block, []string{tableName(d.Source)}) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// windowPred matches a filter over an analytic function (such as QUALIFY
+// ROW_NUMBER() OVER (...) = 1) against a Pred holding that analytic call.
+func (m *matcher) windowPred(stage int64, c cond, w *WindowOrigin) (int, bool, bool) {
+	if c.other != nil {
+		return -1, false, false
+	}
+
+	traced := w.PartTraced || w.OrderTraced || (w.Arg.Complete && len(w.Arg.Cols) > 0)
+	found := -1
+
+	for k, p := range m.d.Preds {
+		if p.Op != c.op || !slices.Equal(p.Lits, c.lits) || !m.predBlockFitsStage(stage, p.Block) || !m.predHasWindow(p, w) {
+			continue
+		}
+
+		if found >= 0 {
+			return -1, false, false
+		}
+
+		found = k
+	}
+
+	return found, !traced, found >= 0
+}
+
+func (m *matcher) predHasWindow(p Pred, w *WindowOrigin) bool {
+	if m.spanHasWindow(p.Block, p.Span, w) {
+		return true
+	}
+
+	if p.Block < 0 || int(p.Block) >= len(m.d.Blocks) {
+		return false
+	}
+
+	for _, r := range m.d.Refs {
+		if !r.Alias || r.Block != p.Block || r.Span.Start < p.Span.Start || r.Span.End > p.Span.End {
+			continue
+		}
+
+		for _, it := range m.d.Blocks[p.Block].Items {
+			if strings.EqualFold(it.Name, r.Col) && m.spanHasWindow(p.Block, it.Span, w) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func (m *matcher) spanHasWindow(block int32, span Span, w *WindowOrigin) bool {
+	for _, c := range m.d.Calls {
+		cw := c.Window
+		if cw == nil || c.Block != block || c.Span.Start < span.Start || c.Span.End > span.End {
+			continue
+		}
+
+		if c.Name != w.Name || cw.PartN != w.PartN || !slices.Equal(cw.OrderDir, w.OrderDir) {
+			continue
+		}
+
+		if w.PartTraced && !slices.EqualFunc(cw.PartArgs, w.PartCols, sameSet) {
+			continue
+		}
+
+		if w.OrderTraced && !slices.EqualFunc(cw.OrderArgs, w.OrderCols, sameSet) {
+			continue
+		}
+
+		if w.Arg.Complete && len(w.Arg.Cols) > 0 && !sameSet(c.Args, w.Arg.Cols) {
+			continue
+		}
+
+		if !m.fitsTables(c.Span, c.Block, w.Tables) {
+			continue
+		}
+
+		return true
+	}
+
+	return false
+}
+
+// predBlockFitsStage reports whether block is compatible with the assigned
+// table READ blocks of stage (and its input stages): either one of those
+// blocks, an enclosing parent block, or a consumer block referencing one
+// via a CTE or subquery (excluding disjoint UNION ALL branches).
+func (m *matcher) predBlockFitsStage(stage int64, block int32) bool {
+	if block < 0 {
+		return true
+	}
+
+	assigned := map[int32]bool{}
+	m.collectAssignedReadBlocks(stage, map[int64]bool{}, assigned)
+
+	if len(assigned) == 0 {
+		return true
+	}
+
+	return m.blockReachesAny(block, assigned, map[int32]bool{})
+}
+
+func (m *matcher) collectAssignedReadBlocks(id int64, seen map[int64]bool, out map[int32]bool) {
+	if seen[id] {
+		return
+	}
+
+	seen[id] = true
+
+	if s, ok := m.p.Stage(id); ok {
+		for step := range s.Steps {
+			if src, found := m.readSrc[readRef{stage: id, step: step}]; found && src >= 0 {
+				if b := m.d.Sources[src].Block; b >= 0 {
+					out[b] = true
+				}
+			}
+		}
+
+		for _, in := range s.Inputs {
+			m.collectAssignedReadBlocks(in, seen, out)
+		}
+	}
+}
+
+func (m *matcher) blockReachesAny(block int32, targets, seen map[int32]bool) bool {
+	if block < 0 || int(block) >= len(m.d.Blocks) || seen[block] {
+		return false
+	}
+
+	if targets[block] {
+		return true
+	}
+
+	seen[block] = true
+
+	// Check if block consumes a target block through a CTE or subquery source.
+	for _, srcIdx := range m.d.Blocks[block].Sources {
+		s := m.d.Sources[srcIdx]
+		if (s.Kind == SrcCTE || s.Kind == SrcSubquery) && s.Def >= 0 {
+			if m.blockReachesAny(s.Def, targets, seen) {
+				return true
+			}
+		}
+	}
+
+	// Check if a target block sits inside block as a scalar/filter subquery.
+	for tb := range targets {
+		for cur := tb; cur >= 0 && int(cur) < len(m.d.Blocks); cur = m.d.Blocks[cur].Parent {
+			if cur == block {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
 // cond is a plan condition read as SQL would write it: an operator, the
 // column side, and the other side (a non-literal) or the literals.
 type cond struct {
@@ -91,8 +402,13 @@ type cond struct {
 }
 
 // readCond reads a comparison (flipped when the literal comes first),
-// is_null(x), not(is_null(x)), between(x, lo, hi) and in(x, v...).
+// is_null(x), not(is_null(x)), between(x, lo, hi), in(x, v...) and a
+// bare boolean variable.
 func readCond(x *Expr) (cond, bool) {
+	if x.Kind == XVar {
+		return cond{op: OpBool, col: x}, true
+	}
+
 	if x.Kind != XCall || len(x.Args) == 0 {
 		return cond{}, false
 	}
@@ -205,7 +521,7 @@ func (st *stageMatch) joinCands(fam JoinFamily, conds []Cond) []int {
 	}
 
 	for k, j := range st.m.d.Joins {
-		if j.Type == fam && hasPairs(j, pairs) {
+		if j.Type == fam && st.m.hasPairs(j, pairs) {
 			cands = append(cands, k)
 		}
 	}
@@ -232,10 +548,16 @@ func planFamily(words []string) (JoinFamily, bool) {
 	return fam, true
 }
 
-// pairs traces the ON equalities to column names; a side that does not
-// trace is "". nil when no side traces.
-func (m *matcher) pairs(stage int64, conds []Cond) [][2]string {
-	var out [][2]string
+type joinPair struct {
+	cols [2]string
+	srcs [2]int32
+}
+
+// pairs traces the ON equalities to column names and uniquely assigned
+// SQL table sources; a side that does not trace is "". nil when no side
+// traces.
+func (m *matcher) pairs(stage int64, conds []Cond) []joinPair {
+	var out []joinPair
 
 	traced := false
 
@@ -244,11 +566,12 @@ func (m *matcher) pairs(stage int64, conds []Cond) [][2]string {
 			continue
 		}
 
-		var p [2]string
+		p := joinPair{srcs: [2]int32{-1, -1}}
 
 		for k, x := range []*Expr{c.L, c.R} {
 			if tr := m.t.expr(stage, plan.NoVar, x); tr.Complete && tr.Agg == nil && !tr.Foreign && len(tr.Cols) == 1 {
-				p[k] = tr.Cols[0]
+				p.cols[k] = tr.Cols[0]
+				p.srcs[k] = m.tracedSrc(tr)
 				traced = true
 			}
 		}
@@ -263,11 +586,38 @@ func (m *matcher) pairs(stage int64, conds []Cond) [][2]string {
 	return out
 }
 
+func (m *matcher) tracedSrc(tr Trace) int32 {
+	if len(tr.Reads) != 1 {
+		return -1
+	}
+
+	if src, ok := m.readSrc[tr.Reads[0]]; ok {
+		return src
+	}
+
+	return -1
+}
+
 // hasPairs reports whether every plan pair is one of the join's pairs,
-// either way round; an untraced side matches anything.
-func hasPairs(j Join, pairs [][2]string) bool {
+// either way round; an untraced side or unresolved source matches
+// anything.
+func (m *matcher) hasPairs(j Join, pairs []joinPair) bool {
 	for _, p := range pairs {
-		if !slices.ContainsFunc(j.Pairs, func(q [2]string) bool { return pairFits(p, q) }) {
+		if !m.pairFitsJoinSides(j, p) {
+			return false
+		}
+
+		matched := false
+
+		for idx := range j.Pairs {
+			if pairFits(p, m.joinPairAt(j, idx)) {
+				matched = true
+
+				break
+			}
+		}
+
+		if !matched {
 			return false
 		}
 	}
@@ -275,10 +625,85 @@ func hasPairs(j Join, pairs [][2]string) bool {
 	return true
 }
 
-func pairFits(p, q [2]string) bool {
-	fit := func(a, b string) bool { return a == "" || a == b }
+func (m *matcher) pairFitsJoinSides(j Join, p joinPair) bool {
+	if j.RightEnd <= j.RightStart {
+		return true
+	}
 
-	return (fit(p[0], q[0]) && fit(p[1], q[1])) || (fit(p[0], q[1]) && fit(p[1], q[0]))
+	return (m.srcFitsRange(p.srcs[0], j.LeftStart, j.LeftEnd) && m.srcFitsRange(p.srcs[1], j.RightStart, j.RightEnd)) ||
+		(m.srcFitsRange(p.srcs[0], j.RightStart, j.RightEnd) && m.srcFitsRange(p.srcs[1], j.LeftStart, j.LeftEnd))
+}
+
+func (m *matcher) srcFitsRange(src, start, end int32) bool {
+	if src < 0 || (src >= start && src < end) {
+		return true
+	}
+
+	for sIdx := max(int32(0), start); sIdx < end && int(sIdx) < len(m.d.Sources); sIdx++ {
+		s := m.d.Sources[sIdx]
+		if (s.Kind == SrcCTE || s.Kind == SrcSubquery) && s.Def >= 0 {
+			if m.blockContainsSrc(s.Def, src, map[int32]bool{}) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func (m *matcher) blockContainsSrc(block, targetSrc int32, seen map[int32]bool) bool {
+	if block < 0 || int(block) >= len(m.d.Blocks) || seen[block] {
+		return false
+	}
+
+	seen[block] = true
+
+	for _, sIdx := range m.d.Blocks[block].Sources {
+		if sIdx == targetSrc {
+			return true
+		}
+
+		s := m.d.Sources[sIdx]
+		if (s.Kind == SrcCTE || s.Kind == SrcSubquery) && s.Def >= 0 && m.blockContainsSrc(s.Def, targetSrc, seen) {
+			return true
+		}
+	}
+
+	for bIdx := range m.d.Blocks {
+		if m.d.Blocks[bIdx].Parent == block && m.blockContainsSrc(int32(bIdx), targetSrc, seen) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (m *matcher) joinPairAt(j Join, idx int) joinPair {
+	q := joinPair{cols: j.Pairs[idx], srcs: [2]int32{-1, -1}}
+
+	if idx >= len(j.PairRefs) {
+		return q
+	}
+
+	for side := range 2 {
+		if refIdx := j.PairRefs[idx][side]; refIdx >= 0 {
+			if src := m.resolve(int(refIdx)).src; src >= 0 && m.d.Sources[src].Kind == SrcTable {
+				q.srcs[side] = src
+			}
+		}
+	}
+
+	return q
+}
+
+func pairFits(p, q joinPair) bool {
+	fitCol := func(a, b string) bool { return a == "" || a == b }
+	fitSrc := func(a, b int32) bool { return a < 0 || b < 0 || a == b }
+
+	return (fitCol(p.cols[0], q.cols[0]) && fitSrc(p.srcs[0], q.srcs[0]) &&
+		fitCol(p.cols[1], q.cols[1]) && fitSrc(p.srcs[1], q.srcs[1])) ||
+		(fitCol(p.cols[0], q.cols[1]) && fitSrc(p.srcs[0], q.srcs[1]) &&
+			fitCol(p.cols[1], q.cols[0]) && fitSrc(p.srcs[1], q.srcs[0]))
 }
 
 // window maps an ANALYTIC_FUNCTION step: calls with the same name and

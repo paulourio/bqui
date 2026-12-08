@@ -369,37 +369,114 @@ var operators = map[string]bool{
 // compute maps a COMPUTE step's function calls, by name and traced
 // columns only.
 func (st *stageMatch) compute(i int) {
+	folded := st.m.stageHasOmitted(st.sv.Stage)
+
 	for _, d := range stepDefs(st.sv, i) {
 		if d.Kind != plan.DefExpr {
 			continue
 		}
 
-		x := ParseExpr(d.Expr)
-		if x.Kind != XCall || operators[x.Name] || aggregates[x.Name] {
+		name, callExpr, ok := unwrapCompute(ParseExpr(d.Expr))
+		if !ok {
 			continue
 		}
 
-		tr := st.m.t.union(st.sv.Stage, x.Args, nil)
-		if !tr.Complete || len(tr.Cols) == 0 || tr.Agg != nil || tr.Foreign {
+		tr := st.m.t.union(st.sv.Stage, callExpr.Args, nil)
+		if len(tr.Cols) == 0 || tr.Agg != nil || tr.Foreign {
 			continue
 		}
 
-		name := x.Name
-		if after, ok := strings.CutPrefix(name, "SAFE."); ok {
-			name = after
+		partial := !tr.Complete
+		if partial && (!folded || !tr.Undef) {
+			continue
 		}
 
-		var cands []int
-
-		for k, c := range st.m.d.Calls {
-			if !c.Agg && c.Window == nil && c.Name == name && sameSet(c.Args, tr.Cols) && st.m.fitsTables(c.Span, c.Block, tr.Tables) {
-				cands = append(cands, k)
-			}
-		}
-
-		if len(cands) == 1 {
-			c := st.m.d.Calls[cands[0]]
+		if c, ok := st.findComputeCall(name, callExpr, tr, partial); ok {
 			st.add(c.Block, box(c.Span, KFunction, i, false))
 		}
 	}
+}
+
+func unwrapCompute(x *Expr) (string, *Expr, bool) {
+	if x.Kind != XCall {
+		return "", nil, false
+	}
+
+	name := x.Name
+	if name == "SAFE_EXPR" && len(x.Args) == 1 && x.Args[0].Kind == XCall && x.Args[0].Name == "CAST" {
+		return "SAFE_CAST", x.Args[0], true
+	}
+
+	if operators[name] || aggregates[name] {
+		return "", nil, false
+	}
+
+	if after, ok := strings.CutPrefix(name, "SAFE."); ok {
+		name = after
+	}
+
+	return name, x, true
+}
+
+func (st *stageMatch) findComputeCall(name string, x *Expr, tr Trace, partial bool) (Call, bool) {
+	lits := exprLits(x.Args)
+	plainExpr := exprArgsPlain(x.Args)
+
+	var cands []int
+
+	for k, c := range st.m.d.Calls {
+		if c.Agg || c.Window != nil || c.Name != name {
+			continue
+		}
+
+		if partial {
+			if !containsAll(c.Args, tr.Cols) || (plainExpr && !c.PlainArgs) || !slices.Equal(c.Lits, lits) || st.m.spanDistinctSources(c.Block, c.Span) < 2 {
+				continue
+			}
+		} else if !sameSet(c.Args, tr.Cols) {
+			continue
+		}
+
+		if st.m.fitsTables(c.Span, c.Block, tr.Tables) {
+			cands = append(cands, k)
+		}
+	}
+
+	if len(cands) != 1 {
+		return Call{}, false
+	}
+
+	return st.m.d.Calls[cands[0]], true
+}
+
+func exprArgsPlain(xs []*Expr) bool {
+	for _, x := range xs {
+		if x.Kind != XVar && x.Kind != XLit {
+			return false
+		}
+	}
+
+	return true
+}
+
+func containsAll(have, want []string) bool {
+	for _, w := range want {
+		if !slices.Contains(have, w) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func exprLits(xs []*Expr) []string {
+	var lits []string
+
+	for _, x := range xs {
+		if x.Kind == XLit {
+			lits = append(lits, x.Lit)
+		}
+	}
+
+	return lits
 }

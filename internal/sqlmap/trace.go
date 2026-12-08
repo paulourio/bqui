@@ -1,6 +1,7 @@
 package sqlmap
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 
@@ -17,11 +18,22 @@ const (
 	MaxTraceCols = 64
 )
 
+// readRef identifies one READ step in one plan stage.
+type readRef struct {
+	stage int64
+	step  int
+}
+
 // Trace is what a plan variable's value derives from.
 type Trace struct {
 	Cols     []string // sorted, unique column names, lower case
 	Complete bool     // every leaf reached a column or a literal
-	Agg      *AggOrigin
+	// Undef: incomplete solely because at least one leaf variable is
+	// undefined in its stage (such as a second copy omitted by a folded
+	// READ), never internal, cut, or opaque.
+	Undef  bool
+	Agg    *AggOrigin
+	Window *WindowOrigin
 	// Distinct: the value passed through a grouping-flag wrapper, which
 	// BigQuery adds when it splits COUNT(DISTINCT x) from other
 	// aggregates of the same block.
@@ -30,10 +42,28 @@ type Trace struct {
 	// Tables are the READ tables the columns come from, as the plan names
 	// them (copy suffix dropped), sorted and unique.
 	Tables []string
+	// Reads are the (stage, step) READs that produced the columns,
+	// sorted and unique.
+	Reads []readRef
 	// Foreign: a column comes from a table the SQL does not name (a
 	// view's body, a table behind a function): the value cannot be the
 	// statement's own and matches nothing.
 	Foreign bool
+}
+
+// WindowOrigin is an analytic call and its traced window spec.
+type WindowOrigin struct {
+	Name        string
+	Stage       int64
+	Var         int
+	PartN       int
+	OrderDir    []bool
+	PartCols    [][]string // per PARTITION BY item when PartTraced
+	OrderCols   [][]string // per ORDER BY item when OrderTraced
+	PartTraced  bool
+	OrderTraced bool
+	Arg         Trace
+	Tables      []string
 }
 
 // AggOrigin is the first phase of an aggregate: the plan's view of one
@@ -113,7 +143,7 @@ func (t *tracer) trace(stage int64, v int) Trace {
 func (t *tracer) explain(stage int64, v int) Trace {
 	e := t.r.Explain(stage, v)
 	if e.End != plan.EndDefined || len(e.Hops) == 0 {
-		return Trace{}
+		return Trace{Undef: e.End == plan.EndUndefined}
 	}
 
 	keyed := false
@@ -129,7 +159,13 @@ func (t *tracer) explain(stage int64, v int) Trace {
 	case plan.DefColumn:
 		if c := strings.ToLower(last.Def.Column); c != "" {
 			src := tableName(last.Def.Source)
-			tr = Trace{Cols: []string{c}, Complete: true, Tables: []string{src}, Foreign: !t.named(last.Def.Source)}
+			tr = Trace{
+				Cols:     []string{c},
+				Complete: true,
+				Tables:   []string{src},
+				Reads:    []readRef{{stage: last.Stage, step: last.Def.Step}},
+				Foreign:  !t.named(last.Def.Source),
+			}
 		}
 	case plan.DefExpr:
 		tr = t.expr(last.Stage, last.Def.Var, ParseExpr(last.Def.Expr))
@@ -170,15 +206,18 @@ func (t *tracer) union(stage int64, xs []*Expr, order []OrderItem) Trace {
 	}
 
 	u := Trace{Complete: true}
+	allUndefOK := true
 
 	for _, x := range all {
 		tr := t.expr(stage, plan.NoVar, x)
 		u.Cols = append(u.Cols, tr.Cols...)
 		u.Complete = u.Complete && tr.Complete
+		allUndefOK = allUndefOK && (tr.Complete || tr.Undef)
 		u.Distinct = u.Distinct || tr.Distinct
 		u.Keyed = u.Keyed || tr.Keyed
 		u.Foreign = u.Foreign || tr.Foreign
 		u.Tables = append(u.Tables, tr.Tables...)
+		u.Reads = append(u.Reads, tr.Reads...)
 
 		if u.Agg == nil {
 			u.Agg = tr.Agg
@@ -187,18 +226,41 @@ func (t *tracer) union(stage int64, xs []*Expr, order []OrderItem) Trace {
 
 	u.Cols = sortUnique(u.Cols)
 	u.Tables = sortUnique(u.Tables)
+	u.Reads = sortUniqueReads(u.Reads)
 
 	if len(u.Cols) > MaxTraceCols {
-		u.Cols, u.Complete = u.Cols[:MaxTraceCols], false
+		u.Cols, u.Complete, allUndefOK = u.Cols[:MaxTraceCols], false, false
 	}
 
+	u.Undef = !u.Complete && allUndefOK
+
 	return u
+}
+
+func sortUniqueReads(xs []readRef) []readRef {
+	if len(xs) == 0 {
+		return nil
+	}
+
+	slices.SortFunc(xs, func(a, b readRef) int {
+		if c := cmp.Compare(a.stage, b.stage); c != 0 {
+			return c
+		}
+
+		return cmp.Compare(a.step, b.step)
+	})
+
+	return slices.Compact(xs)
 }
 
 // call traces a call: a grouping-flag wrapper is transparent, an
 // aggregate starts or finishes an AggOrigin, anything else unites its
 // arguments.
 func (t *tracer) call(stage int64, v int, x *Expr) Trace {
+	if x.Over != nil {
+		return t.windowCall(stage, v, x)
+	}
+
 	if inner, ok := t.flagWrapper(stage, x); ok {
 		tr := t.expr(stage, plan.NoVar, inner)
 		tr.Distinct = true
@@ -224,8 +286,8 @@ func (t *tracer) call(stage int64, v int, x *Expr) Trace {
 			a := inner.Arg
 
 			return Trace{
-				Cols: a.Cols, Complete: a.Complete, Agg: inner, Distinct: a.Distinct, Keyed: a.Keyed,
-				Tables: a.Tables, Foreign: a.Foreign,
+				Cols: a.Cols, Complete: a.Complete, Undef: a.Undef, Agg: inner, Distinct: a.Distinct, Keyed: a.Keyed,
+				Tables: a.Tables, Reads: a.Reads, Foreign: a.Foreign,
 			}
 		case name == "ANY_VALUE":
 			pass := *inner
@@ -239,7 +301,82 @@ func (t *tracer) call(stage int64, v int, x *Expr) Trace {
 	arg.Agg = nil
 	o.Arg = arg
 
-	return Trace{Cols: arg.Cols, Complete: arg.Complete, Agg: o, Tables: arg.Tables, Foreign: arg.Foreign}
+	return Trace{Cols: arg.Cols, Complete: arg.Complete, Undef: arg.Undef, Agg: o, Tables: arg.Tables, Reads: arg.Reads, Foreign: arg.Foreign}
+}
+
+// windowCall traces an analytic call and its OVER partition/order keys.
+func (t *tracer) windowCall(stage int64, v int, x *Expr) Trace {
+	arg := t.union(stage, x.Args, nil)
+	partCols, partTables, partTraced, partForeign := t.traceWindowItems(stage, x.Over.Part)
+
+	orderExprs := make([]*Expr, 0, len(x.Over.Order))
+	dirs := make([]bool, 0, len(x.Over.Order))
+
+	for _, it := range x.Over.Order {
+		dirs = append(dirs, it.Desc)
+		if it.X != nil {
+			orderExprs = append(orderExprs, it.X)
+		}
+	}
+
+	orderCols, orderTables, orderTraced, orderForeign := t.traceWindowItems(stage, orderExprs)
+	if len(orderExprs) != len(x.Over.Order) {
+		orderTraced = false
+	}
+
+	foreign := arg.Foreign || partForeign || orderForeign
+	tables := sortUnique(slices.Concat(arg.Tables, partTables, orderTables))
+	wo := &WindowOrigin{
+		Name:        x.Name,
+		Stage:       stage,
+		Var:         v,
+		PartN:       len(x.Over.Part),
+		OrderDir:    dirs,
+		PartCols:    partCols,
+		OrderCols:   orderCols,
+		PartTraced:  partTraced,
+		OrderTraced: orderTraced,
+		Arg:         arg,
+		Tables:      tables,
+	}
+
+	return Trace{
+		Window:  wo,
+		Tables:  tables,
+		Foreign: foreign,
+	}
+}
+
+func (t *tracer) traceWindowItems(stage int64, xs []*Expr) (cols [][]string, tables []string, traced, foreign bool) {
+	if len(xs) == 0 {
+		return nil, nil, false, false
+	}
+
+	cols = make([][]string, 0, len(xs))
+	traced = true
+
+	for _, x := range xs {
+		tr := t.expr(stage, plan.NoVar, x)
+		if tr.Foreign {
+			foreign = true
+		}
+
+		tables = append(tables, tr.Tables...)
+
+		if !tr.Complete || len(tr.Cols) == 0 || tr.Agg != nil || tr.Foreign {
+			traced = false
+
+			continue
+		}
+
+		cols = append(cols, tr.Cols)
+	}
+
+	if !traced {
+		cols = nil
+	}
+
+	return cols, sortUnique(tables), traced, foreign
 }
 
 // tableName is a READ source without backticks or the copy suffix a

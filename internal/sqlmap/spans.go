@@ -13,12 +13,16 @@ import (
 func (d *Doc) finish(boxes []Box) StageBoxes {
 	boxes = slices.DeleteFunc(boxes, func(b Box) bool { return !d.onRunes(b) })
 
-	slices.SortFunc(boxes, func(a, b Box) int {
+	slices.SortStableFunc(boxes, func(a, b Box) int {
 		if c := cmp.Compare(a.Start, b.Start); c != 0 {
 			return c
 		}
 
-		return cmp.Compare(b.End, a.End) // the larger first
+		if c := cmp.Compare(b.End, a.End); c != 0 { // the larger first
+			return c
+		}
+
+		return cmp.Compare(b.Kind, a.Kind) // outer clause (e.g. Filter) before inner Column
 	})
 
 	out := boxes[:0]
