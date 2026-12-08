@@ -31,6 +31,8 @@ type tempTablesResult struct {
 	Menu, ResultMenu    []string
 	Copy, ResultCopy    string
 	NoRun               string // the status after Preview before any run
+	StageSchema         string // the inspector's object after Show Schema of stage
+	StageSchemaSeg      int    // the inspector's segment after Show Schema of stage
 	StagePreview        string // the inspector's object after Preview of stage
 	ResultPreview       string // … of <Result>
 	WantStage, WantAnon string
@@ -114,17 +116,17 @@ func tempTablesFlow(s *ui.Shell, dir string) tempTablesResult {
 	})
 
 	// Preview before any run says to run the query first.
-	preview := func(id uint64) {
+	runTempItem := func(id uint64, title string) {
 		onMain(func() {
 			for _, it := range w.TablesMenu(id) {
-				if it.Title == "Preview" {
+				if it.Title == title {
 					it.Run()
 				}
 			}
 		})
 	}
 
-	preview(stage)
+	runTempItem(stage, "Preview")
 	waitMain(loadTimeout, func() bool { return strings.HasPrefix(s.Message().Text, "Run the query first") })
 	onMain(func() { r.NoRun = s.Message().Text })
 
@@ -147,11 +149,20 @@ func tempTablesFlow(s *ui.Shell, dir string) tempTablesResult {
 		return err == nil && j.JobID == job
 	})
 
-	preview(stage)
-	waitMain(loadTimeout, func() bool { return s.Inspector.Current().FullID() == r.WantStage })
+	runTempItem(stage, "Show Schema")
+	waitMain(loadTimeout, func() bool {
+		return s.Inspector.Current().FullID() == r.WantStage && s.Inspector.TableLoaded() && s.Inspector.Segment() == 0
+	})
+	onMain(func() {
+		r.StageSchema = s.Inspector.Current().FullID()
+		r.StageSchemaSeg = s.Inspector.Segment()
+	})
+
+	runTempItem(stage, "Preview")
+	waitMain(loadTimeout, func() bool { return s.Inspector.Current().FullID() == r.WantStage && s.Inspector.Segment() == 2 })
 	onMain(func() { r.StagePreview = s.Inspector.Current().FullID() })
 
-	preview(result)
+	runTempItem(result, "Preview")
 	waitMain(loadTimeout, func() bool { return s.Inspector.Current().FullID() == r.WantAnon })
 	onMain(func() { r.ResultPreview = s.Inspector.Current().FullID() })
 
@@ -170,11 +181,13 @@ func tempTablesChecks(rep *Report, r tempTablesResult) {
 	rep.check("temp-tables-click", r.GoTo == [2]int{3, 3} && r.EditorFocused,
 		"selecting looped sent the editor to %d:%d (want 3:3), editor focused %v", r.GoTo[0], r.GoTo[1], r.EditorFocused)
 	rep.check("temp-tables-menu",
-		slices.Equal(r.Menu, []string{"Preview", "Go to Statement", "Copy Name"}) &&
-			slices.Equal(r.ResultMenu, []string{"Preview", "Go to Statement"}) && r.Copy == "stage" && r.ResultCopy == "",
+		slices.Equal(r.Menu, []string{"Show Schema", "Preview", "Go to Statement", "Copy Name"}) &&
+			slices.Equal(r.ResultMenu, []string{"Show Schema", "Preview", "Go to Statement"}) && r.Copy == "stage" && r.ResultCopy == "",
 		"stage menu %q copy %q; result menu %q copy %q", r.Menu, r.Copy, r.ResultMenu, r.ResultCopy)
 	rep.check("temp-tables-no-run", r.NoRun == "Run the query first: stage is read from the last run",
 		"Preview before a run: %q", r.NoRun)
+	rep.check("temp-tables-schema", r.StageSchema == r.WantStage && r.StageSchemaSeg == 0 && r.WantStage != "",
+		"stage schema %q (want %q), segment %d (want 0)", r.StageSchema, r.WantStage, r.StageSchemaSeg)
 	rep.check("temp-tables-preview", r.StagePreview == r.WantStage && r.ResultPreview == r.WantAnon && r.WantStage != "",
 		"stage previews %q (want %q), <Result> %q (want %q)", r.StagePreview, r.WantStage, r.ResultPreview, r.WantAnon)
 	rep.check("temp-tables-result-only", slices.Equal(r.ResultOnly, []string{app.ResultTitle}),

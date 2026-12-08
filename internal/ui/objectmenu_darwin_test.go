@@ -73,7 +73,7 @@ func TestObjectMenuExplorerTitles(t *testing.T) {
 				app.ObjectInfo{Kind: app.KindView, Project: "p", Dataset: "d", Name: "v"},
 				explorer,
 				[]string{
-					"Query in Current Query", "Query in New Query", "Insert Reference", "Open in New Window", "-", "Compose in Current Query…", "Compose in New Query…",
+					"Query in Current Query", "Query in New Query", "Insert Reference", "Show Schema", "Open in New Window", "-", "Compose in Current Query…", "Compose in New Query…",
 					"-", "Refresh Metadata", "-", "Copy ID", "Copy SQL Reference", "Copy Schema as JSON", "Open in BigQuery Console",
 				},
 			},
@@ -98,7 +98,7 @@ func TestObjectMenuExplorerTitles(t *testing.T) {
 				app.ObjectInfo{Kind: app.KindView, Project: "p", Dataset: "d", Name: "v"},
 				objectMenuOptions{Reveal: true},
 				[]string{
-					"Query in Current Query", "Query in New Query", "Insert Reference", "Open in New Window", "-", "Compose in Current Query…", "Compose in New Query…",
+					"Query in Current Query", "Query in New Query", "Insert Reference", "Show Schema", "Open in New Window", "-", "Compose in Current Query…", "Compose in New Query…",
 					"-", "Refresh Metadata", "-", "Copy ID", "Copy SQL Reference", "Copy Schema as JSON", "Open in BigQuery Console",
 					"-", "Show in Explorer",
 				},

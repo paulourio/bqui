@@ -3,13 +3,18 @@
 package ui
 
 import (
+	"context"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/paulourio/bqlang/lsp"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/store"
 )
 
 func newTablesShell(t *testing.T) *Shell {
@@ -129,7 +134,7 @@ func TestDocTablesMenus(t *testing.T) {
 		info := p.tables.byID[id].Object
 
 		want := append(menuTitles(s.objectMenu(info, objectMenuOptions{})), "-", "Show in Explorer")
-		if got := menuTitles(p.TablesMenu(id)); !slices.Equal(got, want) || !slices.Contains(got, "Preview") {
+		if got := menuTitles(p.TablesMenu(id)); !slices.Equal(got, want) || !slices.Contains(got, "Show Schema") || !slices.Contains(got, "Preview") {
 			t.Errorf("table menu %q, want %q", got, want)
 		}
 
@@ -286,11 +291,11 @@ func TestTempTablesRows(t *testing.T) {
 			t.Errorf("stage cell %+v", c)
 		}
 
-		if got := menuTitles(p.TablesMenu(stage)); !slices.Equal(got, []string{"Preview", "Go to Statement", "Copy Name"}) {
+		if got := menuTitles(p.TablesMenu(stage)); !slices.Equal(got, []string{"Show Schema", "Preview", "Go to Statement", "Copy Name"}) {
 			t.Errorf("stage menu %q", got)
 		}
 
-		if got := menuTitles(p.TablesMenu(result)); !slices.Equal(got, []string{"Preview", "Go to Statement"}) {
+		if got := menuTitles(p.TablesMenu(result)); !slices.Equal(got, []string{"Show Schema", "Preview", "Go to Statement"}) {
 			t.Errorf("result menu %q", got)
 		}
 
@@ -341,4 +346,188 @@ func TestTempTablesRows(t *testing.T) {
 			t.Errorf("saved folds %q", got)
 		}
 	})
+}
+
+// TestDocTablesShowSchema verifies Show Schema from the Destination Tables,
+// Referenced Tables and Temp Tables (temp table and <Result>) context menus:
+// each opens a collapsed inspector on the Schema tab without changing the
+// remembered tab or starting a preview.
+func TestDocTablesShowSchema(t *testing.T) {
+	const (
+		destRef   = app.FakeProject + ".analytics.orders"
+		refRef    = app.FakeProject + ".analytics.events"
+		scriptSQL = "CREATE TEMP TABLE stage AS SELECT 1 AS x;\nSELECT x FROM stage;\n"
+	)
+
+	tmp := t.TempDir()
+
+	lib, err := store.OpenLibrary(filepath.Join(tmp, "libraries"), store.DefaultLibrary)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wb, err := lib.CreateWorkbook("wb", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	q, err := lib.CreateQuery(wb.Name, scriptSQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := store.Open(filepath.Join(tmp, "bqui.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	w, err := app.OpenWorkspace(app.WorkspaceOptions{DB: db, Library: lib, Delay: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fake := &app.FakeBackend{}
+
+	var s *Shell
+
+	onMain(t, func() {
+		var serr error
+
+		s, serr = NewShell(Options{
+			Deterministic: true,
+			Backend:       fake,
+			Queries:       fake,
+			Jobs:          fake,
+			Workspace:     w,
+			SpillDir:      t.TempDir(),
+			Settings:      &store.Settings{BillingProject: app.FakeProject},
+		})
+		if serr != nil {
+			t.Fatal(serr)
+		}
+
+		s.SelectSidebar(SidebarWorkbooks)
+		s.OpenLibraryQuery(q.Path)
+		isolateTables(s)
+	})
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	pumpMain(t)
+
+	var dstID, refID, stageID, resultID uint64
+
+	onMain(t, func() {
+		v := tablesView(">"+destRef, refRef)
+		v.Temps = app.DocTemps{
+			Tables: []app.DocTemp{{Name: "stage", Statement: 0, Line: 1, Column: 1, Statements: []int{0}}},
+			Result: &app.TempRef{Statement: 1, Line: 2, Column: 1},
+		}
+		s.Workbooks.showTablesView(v)
+
+		var ok1, ok2, ok3, ok4 bool
+
+		dstID, ok1 = s.Workbooks.TableRowID("destination", app.FakeProject, "analytics", "orders")
+		refID, ok2 = s.Workbooks.TableRowID("reference", app.FakeProject, "analytics", "events")
+		stageID, ok3 = s.Workbooks.TableRowID("temp", "stage")
+		resultID, ok4 = s.Workbooks.TableRowID("temp", app.ResultTitle)
+		if !ok1 || !ok2 || !ok3 || !ok4 {
+			t.Fatalf("rows present: dst=%v ref=%v stage=%v result=%v", ok1, ok2, ok3, ok4)
+		}
+	})
+
+	// Show Schema on Destination and Referenced rows opens a collapsed
+	// inspector on the Schema tab even when the remembered tab is Preview,
+	// without starting a preview or changing wantSeg.
+	for _, tc := range []struct {
+		name string
+		row  uint64
+		want string
+	}{
+		{"destination", dstID, destRef},
+		{"reference", refID, refRef},
+	} {
+		onMain(t, func() {
+			s.Inspector.wantSeg = segPreview
+			s.setPaneCollapsed(inspectorItem, true)
+			menuItem(t, s.Workbooks.TablesMenu(tc.row), "Show Schema").Run()
+		})
+
+		waitMain(t, tc.name+" schema in inspector", func() bool {
+			return s.Inspector.Current().FullID() == tc.want && s.Inspector.TableLoaded() && s.Inspector.Segment() == segSchema
+		})
+
+		onMain(t, func() {
+			if inspectorCollapsed(s) {
+				t.Errorf("%s: inspector still collapsed after Show Schema", tc.name)
+			}
+
+			if s.Inspector.PreviewPane().Current() != nil {
+				t.Errorf("%s: Show Schema started a preview", tc.name)
+			}
+
+			if s.Inspector.wantSeg != segPreview {
+				t.Errorf("%s: Show Schema changed remembered tab to %d, want %d", tc.name, s.Inspector.wantSeg, segPreview)
+			}
+		})
+	}
+
+	// Show Schema on a temp table before any run warns to run the query first.
+	onMain(t, func() {
+		menuItem(t, s.Workbooks.TablesMenu(stageID), "Show Schema").Run()
+	})
+	waitMain(t, "no-run warning", func() bool {
+		return strings.HasPrefix(s.Message().Text, "Run the query first")
+	})
+
+	// Run the script, then Show Schema on stage and <Result>.
+	refs := runToEnd(t, s, scriptSQL)
+	job := refs.run.Value().Snapshot().Job.JobID
+	wantStage := app.FakeProject + "._script" + job + ".stage"
+	wantAnon := app.FakeProject + "._script" + job + ".anon1"
+
+	waitMain(t, "script run recorded", func() bool {
+		runs, _, _ := s.Workspace.FileRuns(context.Background(), "")
+		j, err := app.TempRunJob(runs)
+
+		return err == nil && j.JobID == job
+	})
+
+	for _, tc := range []struct {
+		name string
+		row  uint64
+		want string
+	}{
+		{"temp", stageID, wantStage},
+		{"result", resultID, wantAnon},
+	} {
+		onMain(t, func() {
+			s.Inspector.wantSeg = segPreview
+			s.setPaneCollapsed(inspectorItem, true)
+			menuItem(t, s.Workbooks.TablesMenu(tc.row), "Show Schema").Run()
+		})
+
+		waitMain(t, tc.name+" schema in inspector", func() bool {
+			return s.Inspector.Current().FullID() == tc.want && s.Inspector.TableLoaded() && s.Inspector.Segment() == segSchema
+		})
+
+		onMain(t, func() {
+			if inspectorCollapsed(s) {
+				t.Errorf("%s: inspector still collapsed after Show Schema", tc.name)
+			}
+
+			if s.Inspector.SchemaFields() == 0 {
+				t.Errorf("%s: Show Schema loaded 0 schema fields", tc.name)
+			}
+
+			if s.Inspector.PreviewPane().Current() != nil {
+				t.Errorf("%s: Show Schema started a preview", tc.name)
+			}
+
+			if s.Inspector.wantSeg != segPreview {
+				t.Errorf("%s: Show Schema changed remembered tab to %d, want %d", tc.name, s.Inspector.wantSeg, segPreview)
+			}
+		})
+	}
 }

@@ -32,6 +32,14 @@ func (s *Shell) Preview(info app.ObjectInfo) {
 	s.Inspector.ShowPreview(info)
 }
 
+// ShowSchema shows info on the inspector's Schema tab, opening the
+// inspector if it is collapsed, without changing the remembered tab.
+func (s *Shell) ShowSchema(info app.ObjectInfo) {
+	s.recordDatasetUse(info)
+	s.setPaneCollapsed(inspectorItem, false)
+	s.Inspector.ShowSchema(info)
+}
+
 // Inspect shows info in the inspector. A click that asks to see an
 // object (opensInspector) opens the inspector if it is collapsed; a click
 // on a project or dataset, which unfolds it, leaves the inspector as it

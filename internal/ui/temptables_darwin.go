@@ -10,7 +10,7 @@ import (
 	"github.com/paulourio/bqui/internal/appkit"
 )
 
-// tempLookupTimeout bounds one Preview lookup: reading the last run and up
+// tempLookupTimeout bounds one temp table lookup: reading the last run and up
 // to app.MaxChildJobs of its child jobs.
 const tempLookupTimeout = 30 * time.Second
 
@@ -25,6 +25,7 @@ func (p *WorkbooksPane) goToTemp(r app.TempRef) {
 // tempMenu is the context menu of a temp table or the result.
 func (p *WorkbooksPane) tempMenu(r app.TempRef) []appkit.MenuItem {
 	items := []appkit.MenuItem{
+		{Title: "Show Schema", Symbol: "list.bullet.rectangle", Run: func() { p.showTempSchema(r) }},
 		{Title: "Preview", Symbol: "eye", Run: func() { p.previewTemp(r) }},
 		{Title: "Go to Statement", Symbol: "arrow.right.to.line", Run: func() { p.goToTemp(r) }},
 	}
@@ -38,9 +39,27 @@ func (p *WorkbooksPane) tempMenu(r app.TempRef) []appkit.MenuItem {
 }
 
 // previewTemp finds the table the open query's last run left for r and
-// previews it in the inspector (Shell.Preview). The lookup runs off the
-// main thread; a newer lookup drops an older one's answer.
+// previews it in the inspector (Shell.Preview).
 func (p *WorkbooksPane) previewTemp(r app.TempRef) {
+	p.lookupTemp(r, func(what string, info app.ObjectInfo) {
+		p.s.status("Previewing " + what + " from the last run: " + info.FullID())
+		p.s.Preview(info)
+	})
+}
+
+// showTempSchema finds the table the open query's last run left for r and
+// shows its schema in the inspector (Shell.ShowSchema).
+func (p *WorkbooksPane) showTempSchema(r app.TempRef) {
+	p.lookupTemp(r, func(what string, info app.ObjectInfo) {
+		p.s.status("Showing schema of " + what + " from the last run: " + info.FullID())
+		p.s.ShowSchema(info)
+	})
+}
+
+// lookupTemp finds the table the open query's last run left for r and
+// passes it to open on the main thread. The lookup runs off the main
+// thread; a newer lookup drops an older one's answer.
+func (p *WorkbooksPane) lookupTemp(r app.TempRef, open func(what string, info app.ObjectInfo)) {
 	s := p.s
 	if s.opts.Jobs == nil {
 		s.warn(app.TempLookupMessage(r.Name, app.ErrTempNoRun))
@@ -86,8 +105,7 @@ func (p *WorkbooksPane) previewTemp(r app.TempRef) {
 				return
 			}
 
-			s.status("Previewing " + what + " from the last run: " + info.FullID())
-			s.Preview(info)
+			open(what, info)
 		})
 	}()
 }

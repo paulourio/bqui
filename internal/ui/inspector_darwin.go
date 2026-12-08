@@ -132,9 +132,10 @@ type InspectorPane struct {
 	prompt        *previewPrompt
 	previewFor    string // FullID whose preview is loaded or offered
 	wantSeg       int    // tab the user last picked (kept across objects)
-	// previewGen is the Show (gen) that opens on the Preview tab without
-	// changing wantSeg (ShowPreview); 0 none.
-	previewGen uint64
+	// forceSegGen, if matching gen, opens the Show on forceSeg without
+	// changing wantSeg (ShowPreview, ShowSchema); 0 none.
+	forceSegGen uint64
+	forceSeg    int
 
 	// Column fits of the schema and details.
 	schemaFit, detailsFit *columnFit
@@ -1167,19 +1168,28 @@ func (p *InspectorPane) layoutLoaded(gen uint64, info app.ObjectInfo, v any, fie
 	// previous table while a job is shown.
 	_, isTable := v.(*bigquery.Table)
 	hasSchema := len(fields) > 0
+	canSchema := hasSchema || isTable
 	canPreview := isTable // a shard group previews its newest shard
 	// A table-like object without fields still opens its Schema tab, which
 	// says so, rather than looking broken.
-	p.seg.SetEnabled(segSchema, hasSchema || isTable)
+	p.seg.SetEnabled(segSchema, canSchema)
 	appkit.SetString(p.schemaEmpty, "This "+info.Kind.String()+" has no columns.")
 	p.seg.SetEnabled(segPreview, canPreview)
 	p.setState(stateReady)
 
-	// Keep the tab the user picked when the new object has it.
+	// Keep the tab the user picked when the new object has it, unless
+	// ShowPreview or ShowSchema asked for a specific tab on this load.
 	seg := segDetails
 
 	switch {
-	case (p.wantSeg == segPreview || (p.previewGen != 0 && p.previewGen == gen)) && canPreview:
+	case p.forceSegGen != 0 && p.forceSegGen == gen:
+		switch {
+		case p.forceSeg == segPreview && canPreview:
+			seg = segPreview
+		case p.forceSeg == segSchema && canSchema:
+			seg = segSchema
+		}
+	case p.wantSeg == segPreview && canPreview:
 		seg = segPreview
 	case p.wantSeg == segDetails:
 	case hasSchema:
@@ -1624,7 +1634,16 @@ func (p *InspectorPane) ShowPreview(info app.ObjectInfo) {
 		p.resetPreview()
 	}
 
-	p.previewGen = p.gen + 1 // the Show below: it bumps gen first
+	p.forceSegGen = p.gen + 1 // the Show below: it bumps gen first
+	p.forceSeg = segPreview
+	p.Show(info)
+}
+
+// ShowSchema shows info on the Schema tab, even when another tab was
+// last picked, without changing the remembered tab (wantSeg).
+func (p *InspectorPane) ShowSchema(info app.ObjectInfo) {
+	p.forceSegGen = p.gen + 1 // the Show below: it bumps gen first
+	p.forceSeg = segSchema
 	p.Show(info)
 }
 

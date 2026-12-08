@@ -445,6 +445,7 @@ func (s *Shell) objectMenu(info app.ObjectInfo, o objectMenuOptions) []appkit.Me
 			{Title: "Query in Current Query", Symbol: "magnifyingglass", Run: func() { s.Editor.AppendText(selectStar(info)) }},
 			{Title: "Query in New Query", Symbol: "square.and.pencil", Run: func() { s.QueryInNewQuery(info) }},
 			{Title: "Insert Reference", Symbol: "text.insert", Mirror: true, Run: func() { s.Editor.InsertText(info.SQLName()) }},
+			{Title: "Show Schema", Symbol: "list.bullet.rectangle", Run: func() { s.ShowSchema(info) }},
 		}
 
 		// Storage Read API previews cover native tables, snapshots and shards.

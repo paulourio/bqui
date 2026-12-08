@@ -45,7 +45,7 @@ type docTables struct {
 	folded       []string
 	groupsFolded [3]bool
 	pending      bool // a reload is posted
-	lookups      int  // Preview lookups of temp tables started (previewTemp)
+	lookups      int  // lookups of temp tables started (lookupTemp)
 	// reloading is set while the outline reloads: the collapses
 	// NSOutlineView reports for rows it drops or reloads under a folded
 	// group are not the user's folds.

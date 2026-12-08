@@ -84,3 +84,59 @@ func TestInspectOpensInspectorForObjects(t *testing.T) {
 		})
 	}
 }
+
+// Show Schema in the object menu opens the inspector's Schema tab (even
+// when collapsed or when another tab was last picked), leaves Results
+// untouched, does not start a preview, and preserves wantSeg.
+func TestExplorerShowSchemaOpensInspector(t *testing.T) {
+	s := newReleaseShell(t)
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	runToEnd(t, s, "CREATE TABLE `bqui-demo.analytics.daily_20261201` AS SELECT 1 AS x")
+	runToEnd(t, s, "CREATE TABLE `bqui-demo.analytics.daily_20261202` AS SELECT 2 AS x")
+	runToEnd(t, s, "SELECT 1 AS x")
+
+	objects := []app.ObjectInfo{
+		{Kind: app.KindTable, Project: app.FakeProject, Dataset: "analytics", Name: "events"},
+		{Kind: app.KindView, Project: app.FakeProject, Dataset: "analytics", Name: "active_users"},
+		{
+			Kind: app.KindShardGroup, Project: app.FakeProject, Dataset: "analytics", Name: "daily_",
+			Shards: []string{"daily_20261202", "daily_20261201"},
+		},
+	}
+
+	for _, info := range objects {
+		var before *app.Run
+
+		onMain(t, func() {
+			before = s.Results.Current()
+			s.Inspector.wantSeg = segDetails
+			s.setPaneCollapsed(inspectorItem, true)
+			menuItem(t, s.objectMenu(info, objectMenuOptions{}), "Show Schema").Run()
+		})
+
+		waitMain(t, info.Name+"'s schema in the inspector", func() bool {
+			return s.Inspector.Current().FullID() == info.FullID() && s.Inspector.SchemaFields() > 0 && s.Inspector.Segment() == segSchema
+		})
+
+		onMain(t, func() {
+			if got := s.Results.Current(); got != before {
+				t.Errorf("%s: Results show %q after Show Schema, want the query", info.Name, got.Snapshot().Title)
+			}
+
+			if inspectorCollapsed(s) {
+				t.Errorf("%s: inspector still collapsed after Show Schema", info.Name)
+			}
+
+			if s.Inspector.PreviewPane().Current() != nil {
+				t.Errorf("%s: Show Schema started a preview", info.Name)
+			}
+
+			if s.Inspector.wantSeg != segDetails {
+				t.Errorf("%s: Show Schema changed wantSeg to %d, want %d", info.Name, s.Inspector.wantSeg, segDetails)
+			}
+		})
+
+		before = nil
+	}
+}
