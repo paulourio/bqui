@@ -8,6 +8,7 @@ package colstyle
 
 import (
 	"slices"
+	"strconv"
 
 	"github.com/paulourio/bqui/internal/numfmt"
 	"github.com/paulourio/bqui/internal/results"
@@ -84,21 +85,48 @@ func knownZone(z Zone) bool { return slices.Contains(Zones, z) }
 // zone (TIMESTAMP only).
 func HasZone(typ string) bool { return typ == results.TypeTimestamp }
 
-// Format is a column's display format: a Kind with one fixed form, and
-// for a TIMESTAMP column the Zone it is shown in, which applies to
-// FormatDefault too. Per-format options are optional fields of this struct
-// and of its saved object, whose zero values keep the fixed forms, so
-// adding one changes no stored record.
+// MaxPrecision is the maximum decimal precision offered in the Precision
+// submenu (1–6; 0 is Automatic / the format's default).
+const MaxPrecision = 6
+
+// Precisions lists the precision choices in menu order (0 is Automatic).
+var Precisions = []int{0, 1, 2, 3, 4, 5, 6}
+
+// PrecisionTitle is the menu title of a precision choice.
+func PrecisionTitle(p int) string {
+	if p <= 0 {
+		return "Auto"
+	}
+
+	return strconv.Itoa(p)
+}
+
+func knownPrecision(p int) bool { return p >= 0 && p <= MaxPrecision }
+
+// HasPrecision reports whether a column of type typ supports the Precision
+// submenu (numeric columns only).
+func HasPrecision(typ string) bool { return slices.Contains(numeric, typ) }
+
+// Format is a column's display format: a Kind with one fixed form, for a
+// TIMESTAMP column the Zone it is shown in, and for a numeric column the
+// Precision (1–6 decimals; 0 is Automatic). Both Zone and Precision apply
+// to FormatDefault too. Per-format options are optional fields of this
+// struct and of its saved object, whose zero values keep the fixed forms,
+// so adding one changes no stored record.
 type Format struct {
-	Kind FormatKind `json:"kind"`
-	Zone Zone       `json:"zone,omitempty"`
+	Kind      FormatKind `json:"kind"`
+	Zone      Zone       `json:"zone,omitempty"`
+	Precision int        `json:"precision,omitempty"`
 }
 
 // Shows reports whether f changes the text of a column of type typ: its
-// kind suits the type, or the column is a TIMESTAMP shown outside UTC.
-// Such a column's title is in italics.
+// kind suits the type, the column is a TIMESTAMP shown outside UTC, or it
+// is a numeric column with an explicit Precision. Such a column's title is
+// in italics.
 func Shows(f Format, typ string) bool {
-	return (f.Kind != FormatDefault && Enabled(f.Kind, typ)) || (f.Zone != ZoneUTC && HasZone(typ))
+	return (f.Kind != FormatDefault && Enabled(f.Kind, typ)) ||
+		(f.Zone != ZoneUTC && HasZone(typ)) ||
+		(f.Precision > 0 && knownPrecision(f.Precision) && HasPrecision(typ))
 }
 
 // Align is a column's horizontal alignment. The strings are the saved
@@ -106,15 +134,17 @@ func Shows(f Format, typ string) bool {
 type Align string
 
 // Alignments. AlignAuto right-aligns numbers and left-aligns the rest.
+// AlignDecimal lines up the decimal separator of a numeric column.
 const (
-	AlignAuto   Align = ""
-	AlignLeft   Align = "left"
-	AlignCenter Align = "center"
-	AlignRight  Align = "right"
+	AlignAuto    Align = ""
+	AlignLeft    Align = "left"
+	AlignCenter  Align = "center"
+	AlignRight   Align = "right"
+	AlignDecimal Align = "decimal"
 )
 
 // Aligns lists the alignments in menu order.
-var Aligns = []Align{AlignAuto, AlignLeft, AlignCenter, AlignRight}
+var Aligns = []Align{AlignAuto, AlignLeft, AlignCenter, AlignRight, AlignDecimal}
 
 // BackgroundKind names a background colour scale. The strings are the
 // saved form.
@@ -331,9 +361,21 @@ func AlignTitle(a Align) string {
 		return "Center"
 	case AlignRight:
 		return "Right"
+	case AlignDecimal:
+		return "Decimal"
 	default:
 		return "Automatic"
 	}
+}
+
+// AlignEnabled reports whether alignment a suits a column of type typ (a
+// normalized results.Type* name). AlignDecimal suits numeric columns only.
+func AlignEnabled(a Align, typ string) bool {
+	if a == AlignDecimal {
+		return slices.Contains(numeric, typ)
+	}
+
+	return knownAlign(a)
 }
 
 func knownAlign(a Align) bool { return slices.Contains(Aligns, a) }
