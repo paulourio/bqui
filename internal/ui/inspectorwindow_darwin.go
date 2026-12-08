@@ -283,8 +283,8 @@ func (w *InspectorWindow) build(title string, jsonCols int) {
 		notify:      w.notify,
 		notifyError: w.notifyError,
 		fail:        w.fail,
-		runner:     func() *app.Runner { return w.runner },
-		jsonColors: func() map[results.JSONKind]objc.ID { return w.jsonColors },
+		runner:      func() *app.Runner { return w.runner },
+		jsonColors:  func() map[results.JSONKind]objc.ID { return w.jsonColors },
 		onPreviewInspect: func(f []results.Field, row []any, i int64, path string) {
 			w.drawer.ShowRow(f, row, i, path)
 		},
