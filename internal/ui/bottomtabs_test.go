@@ -7,12 +7,12 @@ import (
 
 func TestBottomTabOrder(t *testing.T) {
 	off := bottomTabOrder(false)
-	if want := []int{TabResults, TabJSON, TabChart, TabPlan, TabGraph, TabJob, TabHistory}; !slices.Equal(off, want) {
+	if want := []int{TabResults, TabJSON, TabChart, TabDiags, TabPlan, TabGraph, TabJob, TabHistory}; !slices.Equal(off, want) {
 		t.Fatalf("order without lineage = %v, want %v", off, want)
 	}
 
 	on := bottomTabOrder(true)
-	if want := []int{TabResults, TabJSON, TabChart, TabLineage, TabPlan, TabGraph, TabJob, TabHistory}; !slices.Equal(on, want) {
+	if want := []int{TabResults, TabJSON, TabChart, TabLineage, TabDiags, TabPlan, TabGraph, TabJob, TabHistory}; !slices.Equal(on, want) {
 		t.Fatalf("order with lineage = %v, want %v", on, want)
 	}
 
@@ -34,11 +34,12 @@ func TestBottomTabOrder(t *testing.T) {
 }
 
 // The saved names and the IDs must not move: a saved "plan" stays the
-// Exec Details tab whatever the order.
+// Plan tab whatever the order.
 func TestBottomTabNamesStable(t *testing.T) {
 	want := map[int]string{
 		TabResults: "results", TabJSON: "json", TabChart: "chart", TabPlan: "plan",
 		TabGraph: "graph", TabJob: "job", TabHistory: "history", TabLineage: "lineage",
+		TabDiags: "diags",
 	}
 
 	for id, name := range want {
@@ -47,8 +48,8 @@ func TestBottomTabNamesStable(t *testing.T) {
 		}
 	}
 
-	if TabPlan != 3 || TabHistory != 6 || TabLineage != 7 {
-		t.Errorf("tab IDs moved: plan %d, history %d, lineage %d", TabPlan, TabHistory, TabLineage)
+	if TabPlan != 3 || TabHistory != 6 || TabLineage != 7 || TabDiags != 8 {
+		t.Errorf("tab IDs moved: plan %d, history %d, lineage %d, diags %d", TabPlan, TabHistory, TabLineage, TabDiags)
 	}
 
 	for _, labels := range [][]string{bottomTabLabels, compactTabLabels, bottomTabNames} {
@@ -57,7 +58,8 @@ func TestBottomTabNamesStable(t *testing.T) {
 		}
 	}
 
-	if got := labelsOf(bottomTabOrder(true), bottomTabLabels); got[3] != "Lineage" || got[4] != "Exec Details" {
-		t.Errorf("labels with lineage = %v", got)
+	wantLabels := []string{"Results", "JSON", "Chart", "Lineage", "Diags", "Plan", "Graph", "Job", "History"}
+	if got := labelsOf(bottomTabOrder(true), bottomTabLabels); !slices.Equal(got, wantLabels) {
+		t.Errorf("labels with lineage = %v, want %v", got, wantLabels)
 	}
 }

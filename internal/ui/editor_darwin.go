@@ -140,6 +140,9 @@ type EditorOptions struct {
 	// OnDiagnostics hears that bqpls published diagnostics for a
 	// document, so its analysis is current (main thread).
 	OnDiagnostics func(uri string)
+	// OnMarkers hears that the active model or its marker set changed on
+	// the page (main thread).
+	OnMarkers func(uri string)
 	// OnPartitionFilter hears BQP001 (missing required partition filter)
 	// diagnostics for a document (main thread).
 	OnPartitionFilter func(uri string, messages []string)
@@ -222,6 +225,7 @@ type EditorPane struct {
 
 	mu            sync.Mutex
 	uri           string
+	activeURI     string
 	changes       int
 	textReports   int // change reports that carried the text
 	syncStats     SyncStats
@@ -387,6 +391,10 @@ func (p *EditorPane) SetTextAt(text string, line, character int) {
 // models) log "Unexpected error during occurrence request". Every model
 // swap must go through SendAppYield.
 func (p *EditorPane) SetDocument(d Document) {
+	p.mu.Lock()
+	p.activeURI = ""
+	p.mu.Unlock()
+
 	send := p.Bridge.SendApp
 	if d.Path != "" {
 		send = p.Bridge.SendAppYield
@@ -842,6 +850,13 @@ func (p *EditorPane) GoTo(line, column int) {
 	_ = p.Bridge.SendApp("reveal", map[string]int{"line": line, "column": column})
 }
 
+// Reveal moves the cursor to a 1-based line and column and scrolls it into
+// view without taking keyboard focus away from the active native control.
+func (p *EditorPane) Reveal(line, column int) {
+	p.lastGoTo = [2]int{line, column}
+	_ = p.Bridge.SendApp("reveal", map[string]any{"line": line, "column": column, "focus": false})
+}
+
 // LastGoTo is the position the last GoTo asked for (smoke checks).
 func (p *EditorPane) LastGoTo() (line, column int) { return p.lastGoTo[0], p.lastGoTo[1] }
 
@@ -936,12 +951,13 @@ func (p *EditorPane) Diagnostics() (consoleErrors []string, bootError string) {
 }
 
 // onGutter records how many lines carry an error dot, how many syntax
-// errors the document has, and how many other markers.
+// errors the document has, how many other markers, and the active model URI.
 func (p *EditorPane) onGutter(params json.RawMessage) {
 	var g struct {
-		ErrorLines   int `json:"errorLines"`
-		SyntaxErrors int `json:"syntaxErrors"`
-		LintMarkers  int `json:"lintMarkers"`
+		URI          string `json:"uri"`
+		ErrorLines   int    `json:"errorLines"`
+		SyntaxErrors int    `json:"syntaxErrors"`
+		LintMarkers  int    `json:"lintMarkers"`
 	}
 
 	if json.Unmarshal(params, &g) != nil {
@@ -953,11 +969,28 @@ func (p *EditorPane) onGutter(params json.RawMessage) {
 	had := p.syntaxErrors > 0
 	p.syntaxErrors = g.SyntaxErrors
 	p.lintMarkers = g.LintMarkers
+	if g.URI != "" {
+		p.activeURI = g.URI
+	}
+	uri := p.activeURI
 	p.mu.Unlock()
 
 	if has := g.SyntaxErrors > 0; has != had && p.opts.OnSyntax != nil {
 		p.opts.OnSyntax(has)
 	}
+
+	if p.opts.OnMarkers != nil {
+		p.opts.OnMarkers(uri)
+	}
+}
+
+// ActiveURI returns the page's currently displayed model URI, or "" before
+// the first model report after SetDocument.
+func (p *EditorPane) ActiveURI() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	return p.activeURI
 }
 
 // SyntaxErrors is the number of syntax error markers in the open document

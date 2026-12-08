@@ -9,9 +9,9 @@ import (
 	"github.com/paulourio/bqui/internal/appkit"
 )
 
-// The ⌃⌘ digits follow the live switch: off, ⌃⌘4 runs Execution Details
-// and its menu shows ⌃⌘4; on, ⌃⌘4 runs Lineage, Execution Details moves
-// to ⌃⌘5 and ⌃⌘8 runs History.
+// The ⌃⌘ digits follow the live switch: off, ⌃⌘4 runs Diagnostics,
+// Execution Details shows ⌃⌘5, and ⌃⌘8 runs History; on, ⌃⌘4 runs Lineage,
+// ⌃⌘5 runs Diagnostics, Execution Details moves to ⌃⌘6, and ⌃⌘9 runs History.
 func TestLineageKeysFollowSwitch(t *testing.T) {
 	s := newReleaseShell(t)
 
@@ -37,11 +37,11 @@ func TestLineageKeysFollowSwitch(t *testing.T) {
 	}
 
 	for _, c := range []struct {
-		on                   bool
-		four, details, eight string
+		on                  bool
+		four, details, nine string
 	}{
-		{false, "bqui.showExecutionDetails", "4", ""},
-		{true, "bqui.showLineage", "5", "bqui.showHistory"},
+		{false, "bqui.showDiagnostics", "5", ""},
+		{true, "bqui.showLineage", "6", "bqui.showHistory"},
 	} {
 		flip(c.on)
 
@@ -50,8 +50,8 @@ func TestLineageKeysFollowSwitch(t *testing.T) {
 				t.Errorf("lineage %v: ctrl+cmd+4 runs %q, want %q", c.on, got, c.four)
 			}
 
-			if got := lookup("ctrl+cmd+8"); got != c.eight {
-				t.Errorf("lineage %v: ctrl+cmd+8 runs %q, want %q", c.on, got, c.eight)
+			if got := lookup("ctrl+cmd+9"); got != c.nine {
+				t.Errorf("lineage %v: ctrl+cmd+9 runs %q, want %q", c.on, got, c.nine)
 			}
 
 			if st, ok := appkit.MenuItemByID(s.NSApp, "bqui.showExecutionDetails"); !ok || st.Key != c.details {
@@ -64,6 +64,19 @@ func TestLineageKeysFollowSwitch(t *testing.T) {
 
 				if s.SelectedTab() != TabLineage {
 					t.Errorf("ctrl+cmd+4 with lineage on selected tab %d", s.SelectedTab())
+				}
+
+				s.runKey(t, "5")
+
+				if s.SelectedTab() != TabDiags {
+					t.Errorf("ctrl+cmd+5 with lineage on selected tab %d", s.SelectedTab())
+				}
+			} else {
+				s.ShowBottomTab(TabResults)
+				s.runKey(t, "4")
+
+				if s.SelectedTab() != TabDiags {
+					t.Errorf("ctrl+cmd+4 with lineage off selected tab %d", s.SelectedTab())
 				}
 			}
 		})

@@ -789,11 +789,11 @@
         cancelFocus();
         break;
       case 'reveal': {
-        // Move the cursor to a 1-based line/column, show it and focus.
+        // Move the cursor to a 1-based line/column, show it and optionally focus.
         var to = { lineNumber: p.line || 1, column: p.column || 1 };
         ed.setPosition(to);
         ed.revealPositionInCenterIfOutsideViewport(to);
-        takeFocus();
+        if (p.focus !== false) takeFocus();
         if (state.reportChange) state.reportChange();
         break;
       }
@@ -1586,7 +1586,7 @@
       stats.gutterUpdates++;
       stats.decorations += decorations.length;
       stats.gutterMs += performance.now() - t0;
-      app('gutter', { errorLines: errors, warningLines: warnings, syntaxErrors: syntax, lintMarkers: lint });
+      app('gutter', { uri: modelURI(model), errorLines: errors, warningLines: warnings, syntaxErrors: syntax, lintMarkers: lint });
     }
     monaco.editor.onDidChangeMarkers(function (uris) {
       var model = ed.getModel();

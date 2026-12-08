@@ -61,7 +61,7 @@ func (s *Shell) setLineageTab(on bool) {
 	s.lineage.setEnabled(on) // builds or drops the tab's pane
 
 	s.tabOrder = bottomTabOrder(on)
-	s.tabs.SetLabels(labelsOf(s.tabOrder, bottomTabLabels))
+	s.tabs.SetLabels(s.bottomLabels())
 	s.tabs.SetFont(bottomTabFontSize)
 	s.fitBottomTabs(true)
 

@@ -15,31 +15,35 @@ const (
 	TabJob
 	TabHistory
 	TabLineage
+	TabDiags
 
 	tabCount
 )
 
-// bottomTabLabels names the bottom tabs, by ID. A narrow pane switches
-// to compactTabLabels in fitBottomTabs.
+// bottomTabLabels names the bottom tabs, by ID, using concise labels across
+// wide and narrow panes; fitBottomTabs tightens segment padding on narrow panes.
 var (
 	bottomTabLabels = []string{
-		TabResults: "Results", TabJSON: "JSON", TabChart: "Chart", TabPlan: "Exec Details",
-		TabGraph: "Exec Graph", TabJob: "Job info", TabHistory: "History", TabLineage: "Lineage",
+		TabResults: "Results", TabJSON: "JSON", TabChart: "Chart", TabPlan: "Plan",
+		TabGraph: "Graph", TabJob: "Job", TabHistory: "History", TabLineage: "Lineage",
+		TabDiags: "Diags",
 	}
 	compactTabLabels = []string{
 		TabResults: "Results", TabJSON: "JSON", TabChart: "Chart", TabPlan: "Plan",
 		TabGraph: "Graph", TabJob: "Job", TabHistory: "History", TabLineage: "Lineage",
+		TabDiags: "Diags",
 	}
 	// bottomTabNames are the saved names (UIState.BottomTab), stable
 	// across releases, unlike the tab positions.
 	bottomTabNames = []string{
 		TabResults: "results", TabJSON: "json", TabChart: "chart", TabPlan: "plan",
 		TabGraph: "graph", TabJob: "job", TabHistory: "history", TabLineage: "lineage",
+		TabDiags: "diags",
 	}
 )
 
 // bottomTabOrder lists the tab IDs in segment order. Lineage, when it is
-// switched on, sits right after Chart.
+// switched on, sits right after Chart, followed by Diags before the run tabs.
 func bottomTabOrder(lineage bool) []int {
 	order := make([]int, 0, tabCount)
 	order = append(order, TabResults, TabJSON, TabChart)
@@ -48,7 +52,7 @@ func bottomTabOrder(lineage bool) []int {
 		order = append(order, TabLineage)
 	}
 
-	return append(order, TabPlan, TabGraph, TabJob, TabHistory)
+	return append(order, TabDiags, TabPlan, TabGraph, TabJob, TabHistory)
 }
 
 // tabAt is the ID of segment seg, or -1 when there is no such segment.

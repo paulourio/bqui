@@ -68,6 +68,7 @@ var Commands = []Command{
 	{"bqui.showJSON", "JSON"},
 	{"bqui.showChart", "Chart"},
 	{"bqui.showLineage", "Lineage"},
+	{"bqui.showDiagnostics", "Diagnostics"},
 	{"bqui.showExecutionDetails", "Execution Details"},
 	{"bqui.showExecutionGraph", "Execution Graph"},
 	{"bqui.showJobInfo", "Job Info"},
@@ -103,14 +104,15 @@ type Tabs struct {
 }
 
 // BottomTabCommands are the bottom tabs' commands in position order:
-// ⌃⌘1 runs the first. Lineage, when it exists, sits after Chart.
+// ⌃⌘1 runs the first. Lineage, when it exists, sits after Chart, followed
+// by Diagnostics.
 func BottomTabCommands(t Tabs) []string {
 	cmds := []string{"bqui.showResults", "bqui.showJSON", "bqui.showChart"}
 	if t.Lineage {
 		cmds = append(cmds, "bqui.showLineage")
 	}
 
-	return append(cmds, "bqui.showExecutionDetails", "bqui.showExecutionGraph", "bqui.showJobInfo", "bqui.showHistory")
+	return append(cmds, "bqui.showDiagnostics", "bqui.showExecutionDetails", "bqui.showExecutionGraph", "bqui.showJobInfo", "bqui.showHistory")
 }
 
 // defaultKey is one default binding, as a keybindings.json entry. fields

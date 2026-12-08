@@ -552,12 +552,18 @@ func (s *Shell) explorerObject(project, dataset, name string) (app.ObjectInfo, b
 
 // onDiagnostics hears that bqpls analysed a document (main thread).
 func (s *Shell) onDiagnostics(uri string) {
+	s.noteDiagnosticURI(uri)
+
 	if s.Workbooks != nil {
 		s.Workbooks.tables.loader.Analyzed(uri)
 	}
+
+	if s.uriMatchesOpenDoc(uri) {
+		s.refreshDiagnostics()
+	}
 }
 
-// followDocument points the table groups at the editor's document.
+// followDocument points the table groups and diagnostics at the editor's document.
 func (s *Shell) followDocument() {
 	if s.Workbooks != nil {
 		s.Workbooks.tables.loader.SetDocument(s.docPath)
@@ -566,6 +572,8 @@ func (s *Shell) followDocument() {
 	if s.lineage != nil {
 		s.lineage.follow(s.Workspace.DocKey())
 	}
+
+	s.refreshDiagnostics()
 }
 
 // docTablesVisible reports whether any surface displaying DocTablesLoader's
