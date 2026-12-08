@@ -7,6 +7,8 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/paulourio/bqui/internal/search"
 )
 
 // NodeKind classifies explorer tree nodes.
@@ -234,24 +236,81 @@ func (t *Tree) Len() int {
 	return len(t.nodes) - 1
 }
 
-// textVisible returns the nodes the text filter q (lower case) shows: those
-// whose title contains q, their ancestors, and the descendants of matching
-// containers. Placeholders never match. It walks the tree once under one
-// read lock.
-func (t *Tree) textVisible(q string) map[uint64]bool {
+// explorerGrammar is the explorer filter's grammar. tb: matches table names,
+// ds: the dataset a node sits in (a dataset is its own), and pj: the project.
+// A bare term matches a node's own name or detail text.
+var explorerGrammar = search.Schema{
+	Fields:  []string{"tb", "ds", "pj"},
+	Default: []string{"name", "detail"},
+}
+
+// treeRow is the explorer's view of one node for the filter grammar. ds and
+// pj are the names of the dataset and project the node sits in, or its own
+// when it is one. The walk reuses a single treeRow, so matching allocates
+// once per filter pass, not once per node.
+type treeRow struct {
+	node   *Node
+	ds, pj string
+}
+
+// Field implements search.Row.
+func (r *treeRow) Field(name string) (string, bool) {
+	switch name {
+	case "tb":
+		return r.node.lower, isTable(r.node.Kind)
+	case "ds":
+		return r.ds, r.ds != ""
+	case "pj":
+		return r.pj, r.pj != ""
+	case "name":
+		return r.node.lower, true
+	case "detail":
+		return r.node.Detail, true
+	}
+
+	return "", false
+}
+
+// isTable reports whether a node is a table-like object, which tb: matches.
+func isTable(k NodeKind) bool {
+	switch k {
+	case KindTable, KindView, KindMaterializedView, KindExternalTable, KindShardGroup, KindSnapshot:
+		return true
+	case KindRoot, KindSection, KindProject, KindDataset, KindRoutine, KindModel, KindPlaceholder:
+		return false
+	}
+
+	return false
+}
+
+// textVisible returns the nodes the filter query q shows: those it matches,
+// their ancestors, and the descendants of matching containers. Placeholders
+// never match. It walks the tree once under one read lock.
+func (t *Tree) textVisible(q search.Query) map[uint64]bool {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 
 	vis := make(map[uint64]bool)
+	row := &treeRow{}
 
-	var walk func(n *Node, ancestorMatch bool) bool
+	var walk func(n *Node, ancestorMatch bool, ds, pj string) bool
 
-	walk = func(n *Node, ancestorMatch bool) bool {
-		match := n.Kind != KindPlaceholder && strings.Contains(n.lower, q)
+	walk = func(n *Node, ancestorMatch bool, ds, pj string) bool {
+		if n.Kind == KindDataset {
+			ds = n.lower
+		}
+
+		if n.Kind == KindProject {
+			pj = n.lower
+		}
+
+		// Match before descending: the children reuse row.
+		row.node, row.ds, row.pj = n, ds, pj
+		match := n.Kind != KindPlaceholder && q.Match(row)
 		childVisible := false
 
 		for _, k := range n.Children {
-			if c, ok := t.nodes[k]; ok && walk(c, ancestorMatch || match) {
+			if c, ok := t.nodes[k]; ok && walk(c, ancestorMatch || match, ds, pj) {
 				childVisible = true
 			}
 		}
@@ -264,7 +323,7 @@ func (t *Tree) textVisible(q string) map[uint64]bool {
 		return visible
 	}
 
-	walk(t.nodes[RootID], false)
+	walk(t.nodes[RootID], false, "", "")
 
 	return vis
 }
