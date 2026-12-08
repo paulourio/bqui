@@ -10,7 +10,20 @@ func TestBriefBound(t *testing.T) {
 		t.Errorf("brief is %d bytes, over %d (4,000 tokens)", len(brief), MaxBriefBytes)
 	}
 
-	t.Logf("brief: %d bytes, about %d tokens at 4 bytes per token", len(brief), len(brief)/4)
+	withTools := BriefWithTools("", true)
+	if len(withTools) > MaxBriefBytes {
+		t.Errorf("brief with tools is %d bytes, over %d (4,000 tokens)", len(withTools), MaxBriefBytes)
+	}
+
+	if !strings.Contains(withTools, "describe_table") || !strings.Contains(withTools, "search_tables") {
+		t.Error("BriefWithTools(true) does not mention describe_table and search_tables")
+	}
+
+	if strings.Contains(withTools, "You have no tools") {
+		t.Error("BriefWithTools(true) still says You have no tools")
+	}
+
+	t.Logf("brief: %d bytes (with tools: %d bytes), about %d tokens at 4 bytes per token", len(brief), len(withTools), len(withTools)/4)
 }
 
 // The brief names every tag the parser knows and every marker the prompt

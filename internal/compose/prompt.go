@@ -402,6 +402,16 @@ func (p Prompt) RetryParse(parseErr string) string {
 		cutRunes(parseErr, MaxSummaryRunes), strings.Join((p.Scopes&^(1<<ScopeQuestions)).Tags(), ">, <"))
 }
 
+// FixDryRun renders a user-requested follow-up turn after BigQuery rejected
+// the edited statement during a dry run.
+func (p Prompt) FixDryRun(dryRunErr string) string {
+	return fmt.Sprintf("BigQuery rejected your previous answer during a dry run:\n%s\n\n"+
+		"Fix the error against the same query and markers as before. "+
+		"If the fix needs text outside the scope you used, answer with a wider tag.\nAllowed tags: <%s>.\n",
+		cutRunes(strings.TrimSpace(dryRunErr), MaxDryRunErrorRunes),
+		strings.Join((p.Scopes&^(1<<ScopeQuestions)).Tags(), ">, <"))
+}
+
 func clamp(v, hi int) int { return min(max(v, 0), hi) }
 
 func clampSpan(s Span, n int) Span {

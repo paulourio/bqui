@@ -22,6 +22,10 @@ import (
 const fakeEnv = "BQUI_FAKEACP"
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == MCPFlag {
+		os.Exit(RunMCP(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
+
 	if os.Getenv(fakeEnv) == "1" {
 		os.Exit(fakeacp.Run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}

@@ -40,6 +40,20 @@ type Host interface {
 	// a round, "state" reports a turn, "close" closes it. It must not
 	// block.
 	Window(msg Message)
+	// SearchTables searches tables already in bqpls's local catalog cache
+	// and datasets already loaded in the Explorer, without remote listing
+	// calls.
+	SearchTables(ctx context.Context, words string) []TableSearchHit
+	// DryRunEnabled reports whether BigQuery dry-run validation
+	// (bigquery_api_enabled) is active for this document.
+	DryRunEnabled(uri string) bool
+	// HasDryRunOK reports whether bqpls already holds a recent successful
+	// dry-run estimate for sql, avoiding a duplicate before dry-run.
+	HasDryRunOK(uri, sql string) bool
+	// DryRun dry-runs sql against BigQuery. It returns (rejection, nil)
+	// when BigQuery rejects the query, ("", nil) when accepted, and
+	// ("", err) on transport or cancellation errors.
+	DryRun(ctx context.Context, uri, sql string) (rejection string, err error)
 }
 
 // Message is one compose message to the page: Op names it and the other
@@ -49,17 +63,18 @@ type Message struct {
 	ID int    `json:"id"`
 
 	// state
-	Phase    string    `json:"phase,omitempty"` // ready, waiting, receiving, review, answer, stopped
-	Agent    string    `json:"agent,omitempty"` // profile key
-	Name     string    `json:"name,omitempty"`  // "Kiro"
-	Model    string    `json:"model,omitempty"`
-	Notice   string    `json:"notice,omitempty"`
-	Warning  string    `json:"warning,omitempty"`
-	Error    *BoxError `json:"error,omitempty"`
-	Label    string    `json:"label,omitempty"` // "Replacing statement"
-	Bytes    int       `json:"bytes,omitempty"`
-	Tail     string    `json:"tail,omitempty"`
-	ElapsedS float64   `json:"elapsed,omitempty"`
+	Phase      string    `json:"phase,omitempty"` // ready, waiting, receiving, review, answer, stopped
+	Agent      string    `json:"agent,omitempty"` // profile key
+	Name       string    `json:"name,omitempty"`  // "Kiro"
+	Model      string    `json:"model,omitempty"`
+	Notice     string    `json:"notice,omitempty"`
+	Warning    string    `json:"warning,omitempty"`
+	Error      *BoxError `json:"error,omitempty"`
+	Label      string    `json:"label,omitempty"`      // "Replacing statement"
+	ToolStatus string    `json:"toolStatus,omitempty"` // "Looking up shop.sales.orders…"
+	Bytes      int       `json:"bytes,omitempty"`
+	Tail       string    `json:"tail,omitempty"`
+	ElapsedS   float64   `json:"elapsed,omitempty"`
 
 	// ready: the box's model picker, filled when the session offers
 	// models; Effort is the level of a model with an effort option.
@@ -68,14 +83,16 @@ type Message struct {
 	Models  []ModelChoice `json:"models,omitempty"`
 
 	// answer and review
-	Text       string   `json:"text,omitempty"`
-	Summary    string   `json:"summary,omitempty"`
-	Changes    []Change `json:"changes,omitempty"`
-	Forced     []Change `json:"forced,omitempty"`
-	Conflict   string   `json:"conflict,omitempty"`
-	Deleted    bool     `json:"deleted,omitempty"`
-	ParseError string   `json:"parseError,omitempty"`
-	Formatted  bool     `json:"formatted,omitempty"`
+	Text          string   `json:"text,omitempty"`
+	Summary       string   `json:"summary,omitempty"`
+	Changes       []Change `json:"changes,omitempty"`
+	Forced        []Change `json:"forced,omitempty"`
+	Conflict      string   `json:"conflict,omitempty"`
+	Deleted       bool     `json:"deleted,omitempty"`
+	ParseError    string   `json:"parseError,omitempty"`
+	Formatted     bool     `json:"formatted,omitempty"`
+	DryRunPending bool     `json:"dryRunPending,omitempty"`
+	DryRunError   string   `json:"dryRunError,omitempty"`
 
 	// questions (Compose window): the box's query, the instruction that
 	// led to the questions, and every round so far, oldest first.
@@ -148,18 +165,19 @@ const (
 var retryOnReturn = map[string]bool{"auth": true, "nocli": true, "notfound": true}
 
 type boxState struct {
-	id       int
-	doc, uri string
-	agent    string // requested profile key, "" for the setting
-	opened   chan struct{}
-	box      *Box
-	openErr  error
-	cancel   context.CancelFunc
-	answer   Answer
-	checked  Checked
-	instr    string
-	retried  bool
-	started  time.Time
+	id        int
+	doc, uri  string
+	agent     string // requested profile key, "" for the setting
+	opened    chan struct{}
+	box       *Box
+	openErr   error
+	cancel    context.CancelFunc
+	dryCancel context.CancelFunc
+	answer    Answer
+	checked   Checked
+	instr     string
+	retried   bool
+	started   time.Time
 	// gen numbers the box's requests; a goroutine whose request was
 	// stopped or replaced sees a newer gen and sends nothing more.
 	gen int
@@ -234,6 +252,8 @@ func (c *Controller) Handle(raw json.RawMessage) {
 		c.send(r)
 	case "refine":
 		c.refine(r)
+	case "fix":
+		c.fix(r)
 	case "merge":
 		c.merge(r)
 	case "stop":
@@ -247,11 +267,22 @@ func (c *Controller) Handle(raw json.RawMessage) {
 		c.closeBox(r.ID)
 		c.open(r)
 	case "done": // accepted or discarded
+		var dryCancel context.CancelFunc
+
 		c.mu.Lock()
+		if st := c.boxes[r.ID]; st != nil {
+			dryCancel = st.dryCancel
+			st.dryCancel = nil
+		}
+
 		if c.active == r.ID {
 			c.active = 0
 		}
 		c.mu.Unlock()
+
+		if dryCancel != nil {
+			dryCancel()
+		}
 	case "close":
 		c.closeBox(r.ID)
 	case "show": // the box asks for the Compose window, with its frame
@@ -556,7 +587,10 @@ func (c *Controller) send(r request) {
 
 		c.sendIf(st, gen, Message{Op: "state", ID: st.id, Phase: "waiting", Name: box.Profile().Name, Model: box.Model()})
 
+		unbind := c.svc.BindTurn(ctx, st.uri, c.host)
 		a, err := box.Send(ctx, req, c.progress(st, gen))
+		unbind()
+
 		c.finish(ctx, st, gen, box, a, err)
 	}()
 }
@@ -583,7 +617,41 @@ func (c *Controller) refine(r request) {
 	go func() {
 		c.sendIf(st, gen, Message{Op: "state", ID: st.id, Phase: "waiting", Name: box.Profile().Name, Model: box.Model()})
 
+		unbind := c.svc.BindTurn(ctx, st.uri, c.host)
 		a, err := box.Refine(ctx, r.Instruction, c.progress(st, gen))
+		unbind()
+
+		c.finish(ctx, st, gen, box, a, err)
+	}()
+}
+
+// fix sends a user-triggered follow-up turn asking the agent to fix a
+// BigQuery dry-run rejection on the previous answer.
+func (c *Controller) fix(r request) {
+	st, ok := c.claim(r.ID)
+	if !ok {
+		return
+	}
+
+	c.mu.Lock()
+	box := st.box
+	c.mu.Unlock()
+
+	if box == nil {
+		c.release(st)
+
+		return
+	}
+
+	ctx, gen := c.begin(st, "Fix BigQuery error")
+
+	go func() {
+		c.sendIf(st, gen, Message{Op: "state", ID: st.id, Phase: "waiting", Name: box.Profile().Name, Model: box.Model()})
+
+		unbind := c.svc.BindTurn(ctx, st.uri, c.host)
+		a, err := box.FixDryRun(ctx, r.Instruction, c.progress(st, gen))
+		unbind()
+
 		c.finish(ctx, st, gen, box, a, err)
 	}()
 }
@@ -595,12 +663,19 @@ func (c *Controller) begin(st *boxState, instruction string) (context.Context, i
 	ctx, cancel := context.WithCancel(context.Background())
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
 
 	st.gen++
+	oldDry := st.dryCancel
+	st.dryCancel = nil
 	st.cancel, st.instr, st.retried, st.started = cancel, instruction, false, time.Now()
+	gen := st.gen
+	c.mu.Unlock()
 
-	return ctx, st.gen
+	if oldDry != nil {
+		oldDry()
+	}
+
+	return ctx, gen
 }
 
 // live reports whether gen is still the box's request and the box open.
@@ -816,17 +891,18 @@ func statementAt(spans []Span, cursor int, sel Span) (Span, int) {
 // progress throttles streaming updates to the page.
 func (c *Controller) progress(st *boxState, gen int) func(Progress) {
 	var (
-		mu   sync.Mutex
-		last time.Time
-		seen Scope
+		mu       sync.Mutex
+		last     time.Time
+		seen     Scope
+		lastTool string
 	)
 
 	return func(p Progress) {
 		mu.Lock()
 		now := time.Now()
-		due := now.Sub(last) >= progressEvery || p.Scope != seen
+		due := now.Sub(last) >= progressEvery || p.Scope != seen || p.ToolStatus != lastTool
 		if due {
-			last, seen = now, p.Scope
+			last, seen, lastTool = now, p.Scope, p.ToolStatus
 		}
 		mu.Unlock()
 
@@ -839,9 +915,14 @@ func (c *Controller) progress(st *boxState, gen int) func(Progress) {
 			tail = "" // markup, not SQL to preview
 		}
 
+		phase := "receiving"
+		if p.Scope == ScopeNone && p.BodyBytes == 0 && p.ToolStatus != "" {
+			phase = "waiting"
+		}
+
 		c.emit(st, gen, Message{
-			Op: "state", ID: st.id, Phase: "receiving", Label: p.Scope.Label(), Bytes: p.BodyBytes,
-			Tail: tail, ElapsedS: c.elapsed(st),
+			Op: "state", ID: st.id, Phase: phase, Label: p.Scope.Label(), ToolStatus: p.ToolStatus,
+			Bytes: p.BodyBytes, Tail: tail, ElapsedS: c.elapsed(st),
 		})
 	}
 }
@@ -889,7 +970,10 @@ func (c *Controller) finish(ctx context.Context, st *boxState, gen int, box *Box
 	if retry {
 		c.log.InfoContext(ctx, "compose: answer does not parse; retrying", "error", checked.ParseError)
 
+		unbind := c.svc.BindTurn(ctx, st.uri, c.host)
 		a2, err2 := box.RetryParse(ctx, checked.ParseError, c.progress(st, gen))
+		unbind()
+
 		if err2 == nil && a2.HasEdit {
 			c.finish(ctx, st, gen, box, a2, nil)
 
@@ -913,12 +997,14 @@ func (c *Controller) merge(r request) {
 	st := c.boxes[r.ID]
 
 	var (
-		a  Answer
-		ch Checked
+		a   Answer
+		ch  Checked
+		gen int
+		uri string
 	)
 
 	if st != nil {
-		a, ch = st.answer, st.checked
+		a, ch, gen, uri = st.answer, st.checked, st.gen, st.uri
 	}
 	c.mu.Unlock()
 
@@ -934,9 +1020,53 @@ func (c *Controller) merge(r request) {
 
 	if m.Conflict != 0 {
 		msg.Conflict, msg.Forced, msg.Deleted = m.Conflict.Message(), m.Forced, m.Conflict == ConflictDeleted
+		c.host.Send(msg)
+
+		return
+	}
+
+	pairs := CheckablePairs(ch.Pairs)
+	if ch.ParseError != "" || len(pairs) == 0 || !c.host.DryRunEnabled(uri) {
+		c.host.Send(msg)
+
+		return
+	}
+
+	dryCtx, dryCancel := context.WithCancel(context.Background())
+
+	var oldDry context.CancelFunc
+
+	c.mu.Lock()
+	live := c.boxes[r.ID] == st && st.gen == gen
+	if live {
+		oldDry = st.dryCancel
+		st.dryCancel = dryCancel
+		msg.DryRunPending = true
+	}
+	c.mu.Unlock()
+
+	if oldDry != nil {
+		oldDry()
 	}
 
 	c.host.Send(msg)
+
+	if !live {
+		dryCancel()
+
+		return
+	}
+
+	go func() {
+		defer dryCancel()
+
+		rej := CheckDryRun(dryCtx, c.host, uri, pairs)
+		if dryCtx.Err() != nil {
+			return
+		}
+
+		c.sendIf(st, gen, Message{Op: "dryRun", ID: r.ID, DryRunError: rej})
+	}()
 }
 
 func (c *Controller) elapsed(st *boxState) float64 {
@@ -990,6 +1120,8 @@ func (c *Controller) cancelRequest(st *boxState) {
 	c.mu.Lock()
 	st.gen++
 	cancel := st.cancel
+	dryCancel := st.dryCancel
+	st.dryCancel = nil
 	if c.active == st.id {
 		c.active = 0
 	}
@@ -1000,6 +1132,10 @@ func (c *Controller) cancelRequest(st *boxState) {
 
 	if cancel != nil {
 		cancel()
+	}
+
+	if dryCancel != nil {
+		dryCancel()
 	}
 
 	if asking {
@@ -1017,14 +1153,17 @@ func (c *Controller) closeBox(id int) {
 	}
 
 	var (
-		cancel context.CancelFunc
-		asking bool
+		cancel    context.CancelFunc
+		dryCancel context.CancelFunc
+		asking    bool
 	)
 
 	if st != nil {
 		st.gen++
 		cancel = st.cancel
 		st.cancel = nil
+		dryCancel = st.dryCancel
+		st.dryCancel = nil
 		asking = st.asking
 		st.asking, st.rounds = false, nil
 	}
@@ -1036,6 +1175,10 @@ func (c *Controller) closeBox(id int) {
 
 	if cancel != nil {
 		cancel()
+	}
+
+	if dryCancel != nil {
+		dryCancel()
 	}
 
 	if asking {

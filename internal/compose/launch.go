@@ -31,10 +31,16 @@ type Launch struct {
 }
 
 // Prepare lays out the profile's folder under dir (bqui's
-// os.UserCacheDir()/bqui/compose) and returns its launch. It recreates
+// os.UserCacheDir()/bqui/compose) and returns its launch without MCP tools.
+func Prepare(p Profile, path, dir, brief string) (Launch, error) {
+	return PrepareWithMCP(p, path, dir, brief, nil)
+}
+
+// PrepareWithMCP lays out the profile's folder under dir and configures the
+// session's optional bqui MCP server and tool permission policy. It recreates
 // what bqui writes there, so a cache purge does no harm; it never removes
 // anything outside dir. path is the binary Finder found.
-func Prepare(p Profile, path, dir, brief string) (Launch, error) {
+func PrepareWithMCP(p Profile, path, dir, brief string, mcp *acp.MCPServer) (Launch, error) {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) == string(filepath.Separator) {
 		return Launch{}, fmt.Errorf("compose folder %q is not an absolute folder", dir)
 	}
@@ -66,7 +72,7 @@ func Prepare(p Profile, path, dir, brief string) (Launch, error) {
 		}}
 	case KindKiro:
 		var err error
-		if l.Command, l.Session, err = prepareKiro(path, args, p.Path, dir, brief); err != nil {
+		if l.Command, l.Session, err = prepareKiro(path, args, p.Path, dir, brief, mcp != nil); err != nil {
 			return Launch{}, err
 		}
 
@@ -82,13 +88,18 @@ func Prepare(p Profile, path, dir, brief string) (Launch, error) {
 		l.BriefInPrompt = true
 	}
 
+	if mcp != nil {
+		l.Session.MCPServers = []acp.MCPServer{*mcp}
+		l.Session.AllowPermission = allowBquiTool
+	}
+
 	return l, nil
 }
 
 // prepareKiro runs Kiro with HOME in bqui's folder, which hides the user's
 // ~/.kiro and ~/.agents/skills, and links Kiro's real data folder there so
 // the login keeps working.
-func prepareKiro(path string, args, dirs []string, dir, brief string) (acp.Command, acp.SessionParams, error) {
+func prepareKiro(path string, args, dirs []string, dir, brief string, tools bool) (acp.Command, acp.SessionParams, error) {
 	home := filepath.Join(dir, "kiro-home")
 	ws := filepath.Join(dir, "kiro-ws")
 
@@ -112,7 +123,12 @@ func prepareKiro(path string, args, dirs []string, dir, brief string) (acp.Comma
 		return acp.Command{}, acp.SessionParams{}, err
 	}
 
-	agent := "---\nname: " + kiroAgent + "\ndescription: bqui Compose\ntools: []\n" +
+	toolsLine := "tools: []"
+	if tools {
+		toolsLine = `tools: ["@` + MCPServerName + `"]`
+	}
+
+	agent := "---\nname: " + kiroAgent + "\ndescription: bqui Compose\n" + toolsLine + "\n" +
 		"includeMcpJson: false\nincludePowers: false\n---\n" + brief
 	if err := os.WriteFile(filepath.Join(agents, kiroAgent+".md"), []byte(agent), 0o600); err != nil {
 		return acp.Command{}, acp.SessionParams{}, err
