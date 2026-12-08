@@ -136,14 +136,24 @@ func clickMiddle(view objc.ID, r Rect, clicks int, flags uint64) (tracked bool) 
 	return left == objc.Nil
 }
 
-// DragString is the text a drag of item out of outline o carries ("" when
-// the item is not draggable), asked of the data source as AppKit asks it
-// when a drag starts.
+// DragString is the plain text a drag of item out of outline o carries (""
+// when the item is not draggable or carries only a private pasteboard type),
+// asked of the data source as AppKit asks it when a drag starts.
 func DragString(o *Outline, item uint64) string {
 	w := objc.Msg(objc.Msg(o.View, "dataSource"), "outlineView:pasteboardWriterForItem:", o.View, objc.Number(item))
 	if w == objc.Nil {
 		return ""
 	}
 
-	return objc.GoString(w)
+	if objc.Send[bool](w, "isKindOfClass:", objc.Cls("NSString")) {
+		return objc.GoString(w)
+	}
+
+	if objc.Send[bool](w, "isKindOfClass:", objc.Cls("NSPasteboardItem")) {
+		if s := objc.Msg(w, "stringForType:", objc.StaticString("public.utf8-plain-text")); s != objc.Nil {
+			return objc.GoString(s)
+		}
+	}
+
+	return ""
 }

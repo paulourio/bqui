@@ -183,3 +183,29 @@ func TestOutlineDragAndSpringLoad(t *testing.T) {
 		t.Fatal("collapsed folder 1 did not spring-expand after 500 ms hover")
 	}
 }
+
+func TestOutlineDragStringHandlesPasteboardItem(t *testing.T) {
+	onMain(t, func() {
+		src := dragTestSource{kids: map[uint64][]uint64{0: {1, 2}}}
+		o := NewOutline(src, OutlineOptions{
+			DragText: func(id uint64) string {
+				if id == 1 {
+					return "`p.d.t`"
+				}
+
+				return ""
+			},
+			DragItem: func(id uint64) bool { return id == 2 },
+		})
+
+		o.Reload(0)
+
+		if got := DragString(o, 1); got != "`p.d.t`" {
+			t.Errorf("DragString(1) = %q, want `p.d.t`", got)
+		}
+
+		if got := DragString(o, 2); got != "" {
+			t.Errorf("DragString(2) = %q, want empty for private NSPasteboardItem drag", got)
+		}
+	})
+}
