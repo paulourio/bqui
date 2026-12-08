@@ -121,7 +121,7 @@ func TestSearchAcrossSources(t *testing.T) {
 }
 
 func TestHeapAndJobTieBreak(t *testing.T) {
-	r := newRanked(resultLimit)
+	r := newRanked()
 	for i := range resultLimit + 9 {
 		h := Hit{Key: Key{Source: Queries, Name: strconv.Itoa(i)}, Score: i}
 		r.offer(h)
@@ -134,7 +134,7 @@ func TestHeapAndJobTieBreak(t *testing.T) {
 
 	// Remote full-SQL job hit (RunID==0) replaces local truncated hit (RunID!=0)
 	// on equal score while preserving RunID.
-	jr := newRanked(resultLimit)
+	jr := newRanked()
 	jk := Key{Source: Jobs, Project: "p", Dataset: "US", Name: "job1"}
 	jr.offer(Hit{Key: jk, Title: "job1", Score: 2000, Field: SQLField, Excerpt: "local", RunID: 7})
 	jr.offer(Hit{Key: jk, Title: "job1", Score: 2000, Field: SQLField, Excerpt: "remote", RunID: 0})

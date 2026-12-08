@@ -19,6 +19,7 @@ import (
 type Options struct {
 	Workspace *app.Workspace
 	Catalog   *catalog.Store
+	Explorer  app.ExplorerSnapshot
 	Jobs      app.JobsBackend
 	Filter    bq.JobFilter
 	Loaded    []app.JobRow
@@ -93,20 +94,30 @@ type Session struct {
 	library libraryState
 	jobs    jobState
 	fields  fieldCache
+
+	priorityProjects map[string]struct{}
+	priorityDatasets map[catalog.DatasetRef]struct{}
+	liveDelay        time.Duration
 }
 
 // New starts a session. publish runs off the UI thread.
 func New(opts Options, publish func(Update)) *Session {
 	ctx, cancel := context.WithCancel(context.Background())
 	opts.Loaded = slices.Clone(opts.Loaded)
+	opts.Explorer.Objects = slices.Clone(opts.Explorer.Objects)
+	opts.Explorer.PriorityProjects = slices.Clone(opts.Explorer.PriorityProjects)
+	opts.Explorer.PriorityDatasets = slices.Clone(opts.Explorer.PriorityDatasets)
 	s := &Session{
-		opts:    opts,
-		ctx:     ctx,
-		cancel:  cancel,
-		pending: make(chan work, 1),
-		ready:   make(chan struct{}),
-		done:    make(chan struct{}),
-		publish: publish,
+		opts:             opts,
+		ctx:              ctx,
+		cancel:           cancel,
+		pending:          make(chan work, 1),
+		ready:            make(chan struct{}),
+		done:             make(chan struct{}),
+		publish:          publish,
+		priorityProjects: buildPriorityProjects(opts.Explorer.PriorityProjects),
+		priorityDatasets: buildPriorityDatasets(opts.Explorer.PriorityDatasets),
+		liveDelay:        catalogLiveDelay,
 		jobs: jobState{
 			remoteDone: make(chan struct{}),
 			loadedSQL:  jobTexts(opts.Loaded),
@@ -115,6 +126,33 @@ func New(opts Options, publish func(Update)) *Session {
 	s.fields.changed = make(chan struct{})
 	go s.loop()
 	return s
+}
+
+func buildPriorityProjects(projects []string) map[string]struct{} {
+	if len(projects) == 0 {
+		return nil
+	}
+	out := make(map[string]struct{}, len(projects))
+	for _, p := range projects {
+		if lp := strings.ToLower(strings.TrimSpace(p)); lp != "" {
+			out[lp] = struct{}{}
+		}
+	}
+	return out
+}
+
+func buildPriorityDatasets(datasets []catalog.DatasetRef) map[catalog.DatasetRef]struct{} {
+	if len(datasets) == 0 {
+		return nil
+	}
+	out := make(map[catalog.DatasetRef]struct{}, len(datasets))
+	for _, d := range datasets {
+		k := datasetKey(d.Project, d.Dataset)
+		if k.Project != "" && k.Dataset != "" {
+			out[k] = struct{}{}
+		}
+	}
+	return out
 }
 
 // Search supersedes the previous request and returns its generation.
@@ -266,8 +304,14 @@ func (s *Session) search(w work) {
 			out.flush(note)
 		})
 	}
-	if m.Sources&Catalog != 0 && m.Mode != SQL {
-		start(s.searchCatalog)
+	if m.Sources&Catalog != 0 && m.Mode != SQL && m.Prompt != "" {
+		if (m.Mode == All || m.Mode == Names) &&
+			(s.catalog != nil || s.opts.Explorer.CatalogSearch != nil || len(s.opts.Explorer.Objects) > 0) {
+			start(s.searchCatalogNames)
+		}
+		if (m.Mode == All || m.Mode == Metadata) && s.catalog != nil {
+			start(s.searchFields)
+		}
 	}
 	if m.Sources&(Queries|Snapshots) != 0 {
 		start(s.searchFiles)
@@ -280,7 +324,8 @@ func (s *Session) search(w work) {
 }
 
 func (s *Session) collect(w work, ch <-chan batch) {
-	rank := newRanked(resultLimit)
+	catalogRank := newRanked()
+	otherRank := newRanked()
 	notes := []string{}
 	if s.openNote != "" {
 		notes = append(notes, s.openNote)
@@ -290,7 +335,7 @@ func (s *Session) collect(w work, ch <-chan batch) {
 	dirty := false
 	publish := func(done bool) {
 		if w.ctx.Err() == nil {
-			s.publish(Update{w.generation, rank.sorted(), strings.Join(notes, " · "), done})
+			s.publish(Update{w.generation, mergeRanked(&catalogRank, &otherRank), strings.Join(notes, " · "), done})
 		}
 		dirty = false
 	}
@@ -301,9 +346,7 @@ func (s *Session) collect(w work, ch <-chan batch) {
 				publish(true)
 				return
 			}
-			for i := range b.hits {
-				rank.offerLimit(&b.hits[i], resultLimit)
-			}
+			offerBatch(&catalogRank, &otherRank, b.hits)
 			if b.note != "" && !slices.Contains(notes, b.note) {
 				notes = append(notes, b.note)
 			}
@@ -314,4 +357,37 @@ func (s *Session) collect(w work, ch <-chan batch) {
 			}
 		}
 	}
+}
+
+func offerBatch(catalogRank, otherRank *ranked, hits []Hit) {
+	for i := range hits {
+		if hits[i].Key.Source == Catalog {
+			catalogRank.offerLimit(&hits[i], resultLimit)
+		} else {
+			otherRank.offerLimit(&hits[i], resultLimit)
+		}
+	}
+}
+
+func mergeRanked(a, b *ranked) []Hit {
+	if len(b.hits) == 0 {
+		return a.sorted()
+	}
+	if len(a.hits) == 0 {
+		return b.sorted()
+	}
+	sa, sb := a.sorted(), b.sorted()
+	out := make([]Hit, 0, len(sa)+len(sb))
+	i, j := 0, 0
+	for i < len(sa) && j < len(sb) {
+		if better(&sa[i], &sb[j]) <= 0 {
+			out = append(out, sa[i])
+			i++
+		} else {
+			out = append(out, sb[j])
+			j++
+		}
+	}
+	out = append(out, sa[i:]...)
+	return append(out, sb[j:]...)
 }

@@ -285,6 +285,20 @@ func (ss *SharedStores) PutTableList(project, dataset string, tables []catalog.T
 	}
 }
 
+// PutRoutineList hands a dataset's routine list to the coordinator.
+func (ss *SharedStores) PutRoutineList(project, dataset string, routines []catalog.ObjectSummary) {
+	if st := ss.Current(); st != nil {
+		st.PutRoutineList(project, dataset, routines)
+	}
+}
+
+// PutModelList hands a dataset's model list to the coordinator.
+func (ss *SharedStores) PutModelList(project, dataset string, models []catalog.ObjectSummary) {
+	if st := ss.Current(); st != nil {
+		st.PutModelList(project, dataset, models)
+	}
+}
+
 // RecordDatasetHit tells the coordinator a dataset was used. It only
 // buffers; bqlang writes the hits on its own goroutine, so the main thread
 // may call it.

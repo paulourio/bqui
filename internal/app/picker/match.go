@@ -549,10 +549,10 @@ type ranked struct {
 	index map[Key]int
 }
 
-func newRanked(limit int) ranked {
+func newRanked() ranked {
 	return ranked{
-		hits:  make([]Hit, 0, limit),
-		index: make(map[Key]int, limit),
+		hits:  make([]Hit, 0, resultLimit),
+		index: make(map[Key]int, resultLimit),
 	}
 }
 

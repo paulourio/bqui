@@ -127,45 +127,10 @@ func writeFields(fields []catalog.ColumnMeta, parent string, depth int, write fu
 	return true
 }
 
-func (s *Session) searchCatalog(ctx context.Context, m *matcher, out *sendHits) error {
-	if s.catalog == nil {
-		return nil
-	}
-	if m.Prompt != "" && (m.Mode == All || m.Mode == Names) {
-		if err := s.searchCatalogNames(ctx, m, out); err != nil {
-			return err
-		}
-	}
-	if m.Prompt == "" || m.Mode == Names {
-		return nil
-	}
-	return s.searchFields(ctx, m, out)
-}
-
-func (s *Session) searchCatalogNames(ctx context.Context, m *matcher, out *sendHits) error {
-	nm := m
-	if cleaned := strings.ReplaceAll(m.Prompt, "`", ""); cleaned != m.Prompt {
-		if sub, err := compile(Request{Prompt: cleaned, Mode: Names}); err == nil {
-			nm = &sub
-		}
-	}
-	req := catalog.SearchRequest{Query: m.Prompt, Limit: resultLimit, LocalOnly: true}
-	if m.TableObjectsOnly {
-		req.Kinds = []catalog.SearchObjectKind{catalog.SearchKindTable, catalog.SearchKindShardGroup, catalog.SearchKindDataset, catalog.SearchKindModel}
-	}
-	res := s.catalog.Names(ctx, req)
-	for i, obj := range res.Hits {
-		h := catalogHit(obj)
-		h.Score = max(catalogNameScore(nm, obj), 3000-i)
-		out.add(h)
-	}
-	if res.Truncated {
-		out.flush("Catalog name matches limited")
-	}
-	return res.Err
-}
-
 func catalogNameScore(nm *matcher, obj catalog.SearchHit) int {
+	if nm == nil {
+		return 0
+	}
 	score := nm.nameScore(obj.Name)
 	if obj.Dataset != "" {
 		score = max(score, nm.nameScore(obj.Dataset+"."+obj.Name))

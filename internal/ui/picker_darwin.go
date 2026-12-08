@@ -179,7 +179,14 @@ func (s *Shell) openPicker() {
 	appkit.SetWindowCloseHandlers(w.window, appkit.WindowCloseHandlers{WillClose: w.closed})
 	objc.Msg(w.window, "setFrame:display:", rect, false)
 	w.focus()
-	opts := picker.Options{Workspace: s.Workspace, Catalog: s.stores.Current(), Jobs: s.opts.Jobs, Filter: bq.JobFilter{Project: cmp.Or(s.History.Model.Project(), s.BillingProject()), AllUsers: s.History.Model.AllUsers()}, Loaded: s.History.Model.Rows()}
+	opts := picker.Options{
+		Workspace: s.Workspace,
+		Catalog:   s.stores.Current(),
+		Explorer:  s.Explorer.Model.SearchSnapshot(),
+		Jobs:      s.opts.Jobs,
+		Filter:    bq.JobFilter{Project: cmp.Or(s.History.Model.Project(), s.BillingProject()), AllUsers: s.History.Model.AllUsers()},
+		Loaded:    s.History.Model.Rows(),
+	}
 	w.session = picker.New(opts, w.post)
 	go w.previewLoop(w.session)
 	w.search()

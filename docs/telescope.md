@@ -1,14 +1,14 @@
 # Telescope
 
-Press ⌘T (`bqui.searchEverywhere`) to open Telescope, a native AppKit search panel (`internal/ui/picker_darwin.go`) backed by a per-window `picker.Session` (`internal/app/picker`). Each session searches four sources concurrently under a per-request generation and cancellable context: catalog names and projected metadata (`bqlang/catalog` `PickerReader`), active library queries (`internal/store`), BigQuery jobs (loaded History rows, one remote page, and local run records), and saved snapshots (`internal/store`).
+Press ⌘T (`bqui.searchEverywhere`) to open Telescope, a native AppKit search panel (`internal/ui/picker_darwin.go`) backed by a per-window `picker.Session` (`internal/app/picker`). Each session searches four sources concurrently under a per-request generation and cancellable context: the catalog (the Explorer's loaded tree, `bqlang/catalog` `PickerReader` names and projected metadata, and Explorer's `CatalogSearch` live fills with pinned-project and starred-dataset priority), active library queries (`internal/store`), BigQuery jobs (loaded History rows, one remote page, and local run records), and saved snapshots (`internal/store`).
 
 ## Search and Ranking
 
 The panel opens in All. Its four scope buttons show their shortcuts above the search field. ⌘1 searches all sources, ⌘2 searches tables, datasets and models by name, ⌘3 searches saved queries by name and ⌘4 searches jobs by ID.
 
-Four modes run across the selected source checkboxes: **All**, **Find by Name** (substring and ordered abbreviation), **Grep SQL**, and **Grep Metadata**. Both grep modes match literal text by default and accept regular expressions. SQL and metadata hits record body-relative line numbers, byte excerpts, and UTF-16 editor columns.
+Four modes run across the selected source checkboxes: **All**, **Find by Name** (substring, ordered abbreviation, and the Explorer search grammar `tb:`, `ds:`, `pj:`, phrases, and `-negation`), **Grep SQL**, and **Grep Metadata**. Both grep modes match literal text by default and accept regular expressions. SQL and metadata hits record body-relative line numbers, byte excerpts, and UTF-16 editor columns.
 
-Hits merge into a bounded 100-entry min-heap keyed by object identity so stronger matches replace weaker ones for the same item before sorted snapshots paint the table. Selecting a row cancels any prior preview read and loads a bounded preview window (`Preview`). Pressing Return resolves an `OpenAction` (`ResolveOpen`) and dispatches to the existing shell action: inspecting the catalog object in the Explorer, opening the query at its matching line, opening or inspecting a job, or opening a snapshot copy in a new query.
+Catalog hits and non-catalog hits each merge into their own bounded 100-entry min-heap keyed by object identity so stronger matches replace weaker ones and queries, jobs, or snapshots cannot evict catalog matches before sorted snapshots paint the table. Selecting a row cancels any prior preview read and loads a bounded preview window (`Preview`). Pressing Return resolves an `OpenAction` (`ResolveOpen`) and dispatches to the existing shell action: inspecting the catalog object in the Explorer, opening the query at its matching line, opening or inspecting a job, or opening a snapshot copy in a new query.
 
 ## Results and preview
 

@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/paulourio/bqlang/catalog"
+	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/bq"
 )
@@ -14,6 +15,8 @@ import (
 type CatalogSeed interface {
 	PutDatasetList(project string, datasets []catalog.DatasetSummary)
 	PutTableList(project, dataset string, tables []catalog.TableSummary)
+	PutRoutineList(project, dataset string, routines []catalog.ObjectSummary)
+	PutModelList(project, dataset string, models []catalog.ObjectSummary)
 	RecordDatasetHit(project, dataset string)
 }
 
@@ -64,4 +67,52 @@ func seedTables(seed CatalogSeed, ds bq.DatasetRef, tables []bq.TableEntry) {
 	}
 
 	seed.PutTableList(ds.Project, ds.Dataset, out)
+}
+
+func seedDataset(seed CatalogSeed, ds bq.DatasetRef, l datasetListing, routinesErr, modelsErr error) {
+	seedTables(seed, ds, l.tables)
+	if routinesErr == nil {
+		seedRoutines(seed, ds, l.routines)
+	}
+	if modelsErr == nil {
+		seedModels(seed, ds, l.models)
+	}
+}
+
+func seedRoutines(seed CatalogSeed, ds bq.DatasetRef, routines []*bigquery.Routine) {
+	if seed == nil || len(routines) >= maxListedObjects {
+		return
+	}
+
+	out := make([]catalog.ObjectSummary, 0, len(routines))
+	for _, r := range routines {
+		if r == nil || r.RoutineReference == nil || r.RoutineReference.RoutineId == "" {
+			continue
+		}
+		out = append(out, catalog.ObjectSummary{
+			Name: r.RoutineReference.RoutineId,
+			Type: r.RoutineType,
+		})
+	}
+
+	seed.PutRoutineList(ds.Project, ds.Dataset, out)
+}
+
+func seedModels(seed CatalogSeed, ds bq.DatasetRef, models []*bigquery.Model) {
+	if seed == nil || len(models) >= maxListedObjects {
+		return
+	}
+
+	out := make([]catalog.ObjectSummary, 0, len(models))
+	for _, m := range models {
+		if m == nil || m.ModelReference == nil || m.ModelReference.ModelId == "" {
+			continue
+		}
+		out = append(out, catalog.ObjectSummary{
+			Name: m.ModelReference.ModelId,
+			Type: m.ModelType,
+		})
+	}
+
+	seed.PutModelList(ds.Project, ds.Dataset, out)
 }

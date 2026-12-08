@@ -125,3 +125,45 @@ func TestPickerPanelRectProportionalAndClamped(t *testing.T) {
 		t.Errorf("no-screen size = %vx%v, want 1176x720", noScreen.Size.Width, noScreen.Size.Height)
 	}
 }
+
+func TestPickerSearchesLoadedExplorerTree(t *testing.T) {
+	s := newReleaseShell(t)
+	_ = openExplorerFixture(t, s)
+
+	await := func(check func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			var done bool
+			onMain(t, func() { done = check() })
+			if done {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("picker explorer search timed out")
+	}
+
+	onMain(t, func() { s.openPicker() })
+	t.Cleanup(func() { onMain(t, func() { s.closePicker() }) })
+
+	for _, query := range []string{"shakespeare", "tb:shakes", "ds:samples shakes"} {
+		onMain(t, func() {
+			w := s.searchWin
+			w.request.Prompt = query
+			w.search()
+		})
+		await(func() bool {
+			w := s.searchWin
+			if w == nil {
+				return false
+			}
+			for _, row := range w.rows {
+				if row.Key.Source == picker.Catalog && row.Object.Name == "shakespeare" {
+					return true
+				}
+			}
+			return false
+		})
+	}
+}

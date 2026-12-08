@@ -16,6 +16,7 @@
 package search
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -38,14 +39,18 @@ type Row interface {
 // Query is an immutable parsed search.
 type Query struct {
 	defaults []string
-	terms    []term
+	terms    []Term
 }
 
-type term struct {
-	field   string // lower-case qualifier; empty for a bare term
-	text    string // lower-case needle
-	negated bool
+// Term is one parsed clause of a Query.
+type Term struct {
+	Field   string // lower-case qualifier; empty for a bare term
+	Text    string // lower-case needle
+	Negated bool
 }
+
+// Terms returns a copy of the parsed terms in input order.
+func (q Query) Terms() []Term { return slices.Clone(q.terms) }
 
 // Parse reads input under schema s. Parsing never fails: malformed input
 // (an unclosed quote, a stray colon) is read as text, so a query being typed
@@ -58,9 +63,9 @@ func Parse(input string, s Schema) Query {
 		if rest == "" {
 			return q
 		}
-		var t term
+		var t Term
 		t, rest = readTerm(rest, s.Fields)
-		if t.text != "" {
+		if t.Text != "" {
 			q.terms = append(q.terms, t)
 		}
 	}
@@ -72,19 +77,19 @@ func (q Query) Empty() bool { return len(q.terms) == 0 }
 // Match reports whether row satisfies every term of q.
 func (q Query) Match(row Row) bool {
 	for _, t := range q.terms {
-		if t.hit(row, q.defaults) == t.negated {
+		if t.hit(row, q.defaults) == t.Negated {
 			return false
 		}
 	}
 	return true
 }
 
-func (t term) hit(row Row, defaults []string) bool {
-	if t.field != "" {
-		return contains(row, t.field, t.text)
+func (t Term) hit(row Row, defaults []string) bool {
+	if t.Field != "" {
+		return contains(row, t.Field, t.Text)
 	}
 	for _, f := range defaults {
-		if contains(row, f, t.text) {
+		if contains(row, f, t.Text) {
 			return true
 		}
 	}
@@ -99,7 +104,7 @@ func contains(row Row, field, needle string) bool {
 // readTerm reads one term from the start of s, which has no leading space,
 // and returns the unread rest. It always consumes at least one byte. A term
 // that adds nothing (an empty qualifier value, an empty phrase) has empty text.
-func readTerm(s string, fields []string) (term, string) {
+func readTerm(s string, fields []string) (Term, string) {
 	var negated bool
 	if len(s) > 1 && s[0] == '-' && !startsWithSpace(s[1:]) {
 		negated = true
@@ -108,7 +113,7 @@ func readTerm(s string, fields []string) (term, string) {
 
 	if s[0] == '"' {
 		text, rest := readPhrase(s)
-		return term{text: strings.ToLower(text), negated: negated}, rest
+		return Term{Text: strings.ToLower(text), Negated: negated}, rest
 	}
 
 	if name, after, ok := strings.Cut(s, ":"); ok {
@@ -119,12 +124,12 @@ func readTerm(s string, fields []string) (term, string) {
 			} else {
 				text, rest = splitWord(after)
 			}
-			return term{field: field, text: strings.ToLower(text), negated: negated}, rest
+			return Term{Field: field, Text: strings.ToLower(text), Negated: negated}, rest
 		}
 	}
 
 	word, rest := splitWord(s)
-	return term{text: strings.ToLower(word), negated: negated}, rest
+	return Term{Text: strings.ToLower(word), Negated: negated}, rest
 }
 
 // readPhrase reads a double-quoted phrase at the start of s. An unclosed
