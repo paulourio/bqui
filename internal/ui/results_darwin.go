@@ -490,11 +490,7 @@ func (p *ResultsPane) EmptyView() objc.ID { return p.empty }
 // (main thread; stale runs are ignored).
 func (p *ResultsPane) Update(r *app.Run) {
 	if r != p.run {
-		if r != nil && r == p.sort.job {
-			p.jobUpdate(r)
-		} else if r != nil && r == p.derive.job {
-			p.deriveUpdate(r)
-		}
+		p.updateAuxRun(r)
 
 		return
 	}
@@ -552,6 +548,19 @@ func (p *ResultsPane) Update(r *app.Run) {
 	p.tick()
 	p.syncScales()
 	p.continueSort()
+}
+
+func (p *ResultsPane) updateAuxRun(r *app.Run) {
+	if r == nil {
+		return
+	}
+
+	switch r {
+	case p.sort.job:
+		p.jobUpdate(r)
+	case p.derive.job:
+		p.deriveUpdate(r)
+	}
 }
 
 // showNote shows a finished run's neutral note (a table without columns)
