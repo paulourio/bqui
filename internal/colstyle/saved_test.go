@@ -27,6 +27,7 @@ func TestEncodeGolden(t *testing.T) {
 
 	var s Styles
 	s = mustWith(t, s, "total", Style{Format: Format{Kind: FormatCurrency}, Align: AlignRight, Background: Background{Kind: BackgroundPercentiles}})
+	s = mustWith(t, s, "short_total", Style{Format: Format{Kind: FormatShortCurrency}})
 	s = mustWith(t, s, "created_at", Style{Format: Format{Kind: FormatBRDate, Zone: ZoneSaoPaulo}})
 	s = mustWith(t, s, "updated_at", Style{Format: Format{Zone: ZoneLocal}})
 	s = mustWith(t, s, "customer.name", Style{Align: AlignCenter})
@@ -38,6 +39,7 @@ func TestEncodeGolden(t *testing.T) {
 
 	const want = `{"v":1,"columns":[` +
 		`{"name":"total","format":{"kind":"currency"},"align":"right","background":{"kind":"percentiles"}},` +
+		`{"name":"short_total","format":{"kind":"shortcurrency"}},` +
 		`{"name":"created_at","format":{"kind":"brdate","zone":"America/Sao_Paulo"}},` +
 		`{"name":"updated_at","format":{"kind":"","zone":"local"}},` +
 		`{"name":"customer.name","align":"center"}]}`
@@ -298,32 +300,33 @@ func TestEnabled(t *testing.T) {
 		results.TypeDatetime, results.TypeTime,
 	}
 	want := map[FormatKind]string{
-		FormatBytes:      "IFNB......",
-		FormatCurrency:   "IFNB......",
-		FormatQuantity:   "IFNB......",
-		FormatPercent:    "IFNB......",
-		FormatSI:         "IFNB......",
-		FormatNumber:     "IFNB......",
-		FormatRatio2:     ".FNB......",
-		FormatRatio:      ".FNB......",
-		FormatRatio4:     ".FNB......",
-		FormatRatioFull:  ".FNB......",
-		FormatYesNo:      "I...b.....",
-		FormatDuration:   "IFNB......",
-		FormatDate:       "......T.X.",
-		FormatSeconds:    "......T.XC",
-		FormatMonth:      "......TDX.",
-		FormatMonthName:  "......TDX.",
-		FormatISO:        "......T.XC",
-		FormatMacStyle:   "......TDXC",
-		FormatMacDate:    "......T.X.",
-		FormatBrazilian:  "......TDX.",
-		FormatBRDate:     "......T.X.",
-		FormatBRExtended: "......TDX.",
-		FormatBRExtDate:  "......T.X.",
-		FormatBRMonth:    "......TDX.",
-		FormatRelative:   "......TD..",
-		FormatDefault:    "IFNBbSTDXC",
+		FormatBytes:         "IFNB......",
+		FormatCurrency:      "IFNB......",
+		FormatShortCurrency: "IFNB......",
+		FormatQuantity:      "IFNB......",
+		FormatPercent:       "IFNB......",
+		FormatSI:            "IFNB......",
+		FormatNumber:        "IFNB......",
+		FormatRatio2:        ".FNB......",
+		FormatRatio:         ".FNB......",
+		FormatRatio4:        ".FNB......",
+		FormatRatioFull:     ".FNB......",
+		FormatYesNo:         "I...b.....",
+		FormatDuration:      "IFNB......",
+		FormatDate:          "......T.X.",
+		FormatSeconds:       "......T.XC",
+		FormatMonth:         "......TDX.",
+		FormatMonthName:     "......TDX.",
+		FormatISO:           "......T.XC",
+		FormatMacStyle:      "......TDXC",
+		FormatMacDate:       "......T.X.",
+		FormatBrazilian:     "......TDX.",
+		FormatBRDate:        "......T.X.",
+		FormatBRExtended:    "......TDX.",
+		FormatBRExtDate:     "......T.X.",
+		FormatBRMonth:       "......TDX.",
+		FormatRelative:      "......TD..",
+		FormatDefault:       "IFNBbSTDXC",
 	}
 	marks := "IFNBbSTDXC"
 

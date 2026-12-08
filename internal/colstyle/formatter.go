@@ -82,14 +82,33 @@ func (fm Formatter) Symbol() string {
 	return fm.symbol
 }
 
-// Title is the menu title of format k, which for Currency names the
-// symbol: "Currency (R$)".
+// Title is the menu title of format k, which for Currency formats names
+// the symbol: "Currency (R$)", "Short Currency (R$)".
 func (fm Formatter) Title(k FormatKind) string {
-	if k == FormatCurrency {
+	if k == FormatCurrency || k == FormatShortCurrency {
 		return Title(k) + " (" + fm.Symbol() + ")"
 	}
 
 	return Title(k)
+}
+
+// NumberSpec is the number format of a numeric format kind using fm's
+// currency symbol; ok is false for FormatDefault, Yes/No, Date & Time
+// formats and unknown kinds.
+func (fm Formatter) NumberSpec(k FormatKind) (numfmt.Spec, bool) {
+	spec, ok := NumberSpec(k)
+	if !ok {
+		return numfmt.Spec{}, false
+	}
+
+	switch k {
+	case FormatCurrency:
+		return numfmt.Currency(fm.Symbol()), true
+	case FormatShortCurrency:
+		return numfmt.Currency(fm.Symbol()).WithShort(true), true
+	default:
+		return spec, true
+	}
 }
 
 // Text returns the text of v (a cell value of a column of type typ) in
@@ -116,7 +135,10 @@ func (fm Formatter) Text(f Format, typ string, v any) (string, bool) {
 		return fm.dateText(f, typ, v)
 	}
 
-	ki, _ := lookup(f.Kind)
+	spec, ok := fm.NumberSpec(f.Kind)
+	if !ok {
+		return "", false
+	}
 
 	n, ok := results.NumberValue(typ, v)
 	if !ok {
@@ -125,11 +147,6 @@ func (fm Formatter) Text(f Format, typ string, v any) (string, bool) {
 
 	if x, isFloat := v.(float64); isFloat && (math.IsNaN(x) || math.IsInf(x, 0)) {
 		return "", false
-	}
-
-	spec := ki.spec
-	if f.Kind == FormatCurrency {
-		spec = numfmt.Currency(fm.Symbol())
 	}
 
 	out, err := spec.FormatChecked(fm.loc, n)

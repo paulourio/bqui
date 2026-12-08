@@ -19,19 +19,20 @@ type FormatKind string
 
 // Formats, in menu order. FormatDefault shows the raw value.
 const (
-	FormatDefault   FormatKind = ""
-	FormatBytes     FormatKind = "bytes"
-	FormatCurrency  FormatKind = "currency"
-	FormatQuantity  FormatKind = "quantity"
-	FormatPercent   FormatKind = "percent"
-	FormatSI        FormatKind = "si"
-	FormatNumber    FormatKind = "number"
-	FormatRatio2    FormatKind = "ratio2"
-	FormatRatio     FormatKind = "ratio" // three decimals; the name predates the others
-	FormatRatio4    FormatKind = "ratio4"
-	FormatRatioFull FormatKind = "ratiofull"
-	FormatYesNo     FormatKind = "yesno"
-	FormatDuration  FormatKind = "duration"
+	FormatDefault       FormatKind = ""
+	FormatBytes         FormatKind = "bytes"
+	FormatCurrency      FormatKind = "currency"
+	FormatShortCurrency FormatKind = "shortcurrency"
+	FormatQuantity      FormatKind = "quantity"
+	FormatPercent       FormatKind = "percent"
+	FormatSI            FormatKind = "si"
+	FormatNumber        FormatKind = "number"
+	FormatRatio2        FormatKind = "ratio2"
+	FormatRatio         FormatKind = "ratio" // three decimals; the name predates the others
+	FormatRatio4        FormatKind = "ratio4"
+	FormatRatioFull     FormatKind = "ratiofull"
+	FormatYesNo         FormatKind = "yesno"
+	FormatDuration      FormatKind = "duration"
 )
 
 // Date & Time formats, in submenu order. Examples are for
@@ -193,6 +194,8 @@ var kinds = []kindInfo{
 	{FormatBytes, "Data Size", numeric, numfmt.Bytes(numfmt.IEC).WithTrimmedZeros(true), groupNumber},
 	// 1234.5 → "$1,234.50"; Formatter sets the symbol ([ui.usage] currency_symbol)
 	{FormatCurrency, "Currency", numeric, numfmt.Currency(DefaultCurrencySymbol), groupNumber},
+	// 1234567 → "$1.2M", 500.75 → "$501"; Formatter sets the symbol ([ui.usage] currency_symbol)
+	{FormatShortCurrency, "Short Currency", numeric, numfmt.Currency(DefaultCurrencySymbol).WithShort(true), groupNumber},
 	// 1234.56 → "1,235"
 	{FormatQuantity, "Quantity", numeric, numfmt.Number().WithDecimals(0), groupNumber},
 	// 0.125 → "12.5%", at most two decimals

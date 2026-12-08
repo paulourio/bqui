@@ -128,7 +128,7 @@ func TestResultsColumnStyles(t *testing.T) {
 
 		// The menu lists only what suits each column's type; a STRING
 		// column's Format is disabled.
-		numeric := []string{"Default", "Data Size", "Currency ($)", "Quantity", "Percentage", "Compact (SI)", "Number", "Duration (from ms)"}
+		numeric := []string{"Default", "Data Size", "Currency ($)", "Short Currency ($)", "Quantity", "Percentage", "Compact (SI)", "Number", "Duration (from ms)"}
 		dates := []string{
 			"Default", "Date", "Seconds", "Month", "Month (Name)", "ISO 8601", "Mac Style", "Mac Style (Date)",
 			"Brazilian", "Brazilian (Date)", "Brazilian (Extended)", "Brazilian (Extended, Date)", "Brazilian Month",
@@ -138,8 +138,8 @@ func TestResultsColumnStyles(t *testing.T) {
 			colName:  nil,
 			colAt:    dates,
 			colOK:    {"Default", "Yes/No"},
-			colSize:  append(slices.Clone(numeric[:7]), "Yes/No", "Duration (from ms)"),
-			colRatio: append(slices.Clone(numeric[:7]), "Ratio (2)", "Ratio (3)", "Ratio (4)", "Ratio (Full)", "Duration (from ms)"),
+			colSize:  append(slices.Clone(numeric[:8]), "Yes/No", "Duration (from ms)"),
+			colRatio: append(slices.Clone(numeric[:8]), "Ratio (2)", "Ratio (3)", "Ratio (4)", "Ratio (Full)", "Duration (from ms)"),
 		} {
 			if got := menuFormats(p, i); !slices.Equal(got, want) {
 				t.Errorf("column %d formats %v, want %v", i, got, want)
@@ -160,6 +160,19 @@ func TestResultsColumnStyles(t *testing.T) {
 
 		if p.Table.ColumnItalic(colKey(colSize)) {
 			t.Error("an unformatted title is italic")
+		}
+
+		if !p.RunHeaderMenuItem(colSize, "Format", "Short Currency (R$)") {
+			t.Fatal("Short Currency not offered")
+		}
+
+		wantShort, _ := fm.Text(colstyle.Format{Kind: colstyle.FormatShortCurrency}, results.TypeInt64, int64(1572864))
+		if got := p.Table.VisibleText(0, colKey(colSize)).Text; got != wantShort || wantShort != "R$1.6M" {
+			t.Errorf("short currency cell %q, want %q", got, wantShort)
+		}
+
+		if menu := p.HeaderMenuTitles(colSize); !slices.Contains(menu, "  ✓ Short Currency (R$)") {
+			t.Errorf("menu after Short Currency: %v", menu)
 		}
 
 		if !p.RunHeaderMenuItem(colSize, "Format", "Currency (R$)") {

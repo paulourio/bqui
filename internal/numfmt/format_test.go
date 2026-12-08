@@ -139,6 +139,7 @@ func TestSpecValidate(t *testing.T) {
 		Currency("\xff"),
 		Currency(strings.Repeat("$", MaxSymbolBytes+1)),
 		{kind: KindNumber, symbol: "$"},
+		Number().WithShort(true),
 		{kind: 200},
 		{neg: 9},
 	}

@@ -144,8 +144,9 @@ func (r *colStylesResult) symbolFlow(s *ui.Shell, dir string, total int) {
 
 	onMain(s.ApplyUserSettings)
 	onMain(func() {
+		titles := s.Results.HeaderMenuTitles(total)
 		r.SymbolText = cell(s.Results, total).Text
-		r.SymbolMenu = slices.Contains(s.Results.HeaderMenuTitles(total), "  ✓ Currency (R$)")
+		r.SymbolMenu = slices.Contains(titles, "  ✓ Currency (R$)") && slices.Contains(titles, "  Short Currency (R$)")
 		r.SymbolLSP = s.Editor.Configured().CostCurrencySymbol
 	})
 

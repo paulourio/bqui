@@ -40,6 +40,8 @@ func TestFormatInLocales(t *testing.T) {
 		{ptBR, Percent(), Float(0.125), "12,5%"},
 		{ptBR, Bytes(IEC), Int(1572864), "1,50 MiB"},
 		{ptBR, SI(), Int(1234567), "1,23M"},
+		{ptBR, Currency("R$").WithShort(true), Int(1234567), "R$1,2M"},
+		{ptBR, Currency("R$").WithShort(true), Int(1234560000000000), "R$1.234,6T"},
 		{ptBR, Number(), Float(1.5e-7), "1,5e-07"},
 		{ptBR, Number(), dec("1e41"), "1e+41"},
 		{ptBR, Duration(Seconds, Units), dec("4.25"), "4,25s"},

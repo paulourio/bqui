@@ -240,7 +240,7 @@ var coreUISettings = []Setting{
 		UserOnly: true, Max: new(float64(store.MaxSnapshotKeep)), convert: intRange(0, store.MaxSnapshotKeep),
 	},
 	uiKey("ui.usage.currency_symbol", "Currency Symbol",
-		"Symbol written with slot-time costs and by the Currency column format, such as $, R$, € or EUR. "+
+		"Symbol written with slot-time costs and by the Currency and Short Currency column formats, such as $, R$, € or EUR. "+
 			"Only the symbol changes: Price per Slot-Hour is read in this currency, and nothing is converted.",
 		bqconfig.KindString, colstyle.DefaultCurrencySymbol, nil, asCurrencySymbol),
 	{

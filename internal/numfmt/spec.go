@@ -48,9 +48,10 @@ type Spec struct {
 	symbol  string
 	bytes   ByteUnits
 	trim    bool // Bytes: drop trailing zeros of automatic decimals
+	short   bool // Currency: k/M/B/T suffixes, no cents (< 1,000), at most 1 decimal trimmed when scaled
 	unit    TimeUnit
 	style   DurStyle
-	pinned  bool // pin holds the prefix power (Bytes, SI) or ladder step (Compact); see ForTicks
+	pinned  bool // pin holds the prefix power (Bytes, SI, short Currency) or ladder step (Compact); see ForTicks
 	pin     int
 	// tickSci writes scientific notation rounded at 10^tickPlace (in
 	// display units); see ForTicks.
@@ -136,6 +137,19 @@ func (s Spec) WithTrimmedZeros(on bool) Spec {
 // TrimmedZeros reports whether WithTrimmedZeros is on.
 func (s Spec) TrimmedZeros() bool { return s.trim }
 
+// WithShort abbreviates a Currency amount with k, M, B or T suffixes:
+// amounts under 1,000 drop cents (0 decimals), and scaled amounts keep
+// at most one trimmed decimal ("$501", "$1k", "$1.2k", "$1.5M"). Only
+// Currency takes it; fixed decimals override the automatic precision.
+func (s Spec) WithShort(on bool) Spec {
+	s.short = on
+
+	return s
+}
+
+// Short reports whether WithShort is on.
+func (s Spec) Short() bool { return s.short }
+
 // ByteUnits returns the byte prefixes (meaningful for KindBytes).
 func (s Spec) ByteUnits() ByteUnits { return s.bytes }
 
@@ -155,6 +169,10 @@ func (s Spec) Validate() error {
 
 	if s.trim && s.kind != KindBytes {
 		return fmt.Errorf("%w: trimmed zeros on kind %d", ErrSpec, s.kind)
+	}
+
+	if s.short && s.kind != KindCurrency {
+		return fmt.Errorf("%w: short on kind %d", ErrSpec, s.kind)
 	}
 
 	if s.unit > Days || s.style > Compact || (s.kind != KindDuration && (s.unit != Millis || s.style != Units)) {
