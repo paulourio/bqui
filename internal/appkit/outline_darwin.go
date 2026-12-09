@@ -1947,6 +1947,42 @@ func (o *Outline) TitleItalic(item uint64) (italic, ok bool) {
 	return FontIsItalic(objc.Msg(tf, "font")), true
 }
 
+// ShownSymbol is the SF Symbol item's outline cell shows: the name its
+// image view holds, "" for a cell without one. ok is false when the item
+// has no row. It reads the cell view, not the source, so a row a missed
+// redraw left stale reads stale (tests and smoke checks).
+func (o *Outline) ShownSymbol(item uint64) (symbol string, ok bool) {
+	row := objc.Send[int64](o.View, "rowForItem:", objc.Number(item))
+	if row < 0 {
+		return "", false
+	}
+
+	col := objc.Send[int64](objc.Msg(o.View, "tableColumns"), "indexOfObject:", objc.Msg(o.View, "outlineTableColumn"))
+	cell := objc.Msg(o.View, "viewAtColumn:row:makeIfNecessary:", col, row, true)
+	if cell == objc.Nil {
+		return "", false
+	}
+
+	img := objc.Msg(cell, "imageView")
+	if img == objc.Nil || objc.Send[bool](img, "isHidden") {
+		return "", true
+	}
+
+	return symbolName(objc.Msg(img, "image")), true
+}
+
+// symbolName is the name SymbolImage cached img under ("" for another
+// image).
+func symbolName(img objc.ID) string {
+	for name, cached := range symbolImageCache {
+		if cached == img {
+			return name
+		}
+	}
+
+	return ""
+}
+
 // FontIsItalic reports whether font has the italic trait (smoke checks).
 func FontIsItalic(font objc.ID) bool {
 	fm := objc.Msg(objc.Cls("NSFontManager"), "sharedFontManager")
