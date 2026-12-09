@@ -3,6 +3,8 @@
 package ui
 
 import (
+	"log/slog"
+
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
@@ -162,8 +164,11 @@ func (s *Shell) runFocus() objc.ID {
 // JSON grid on those tabs, and stays unchanged on Chart (its canvas does
 // not accept first responder). A new run hides the Results and JSON grids
 // until rows arrive, and AppKit then moves the focus they held to the next
-// key view, so kept is given it again even when it was there before. A
-// hidden grid keeps the focus and shows the rows when they come.
+// key view, so kept is given it again even when it was there before. On
+// macOS 27 a hidden grid keeps the focus and shows the rows when they
+// come. macOS 26 moves the focus off the hidden grid at once, to the next
+// key view (a status bar button when keyboard navigation is on), so the
+// grid is held and restoreHeldFocus gives the focus back once it shows.
 func (s *Shell) focusAfterRun(kept objc.ID) {
 	tab := s.SelectedTab()
 	if tab != TabResults && tab != TabJSON && tab != TabChart {
@@ -178,9 +183,13 @@ func (s *Shell) focusAfterRun(kept objc.ID) {
 		case TabJSON:
 			kept = s.JSON.Table.View
 		case TabChart:
+			s.holdFocus(objc.Nil)
+
 			return
 		}
 	}
+
+	defer s.holdFocus(kept)
 
 	if objc.Msg(s.Window, "firstResponder") != kept {
 		if s.Editor != nil && s.Editor.isViewOrDescendant(kept) {
@@ -189,6 +198,62 @@ func (s *Shell) focusAfterRun(kept objc.ID) {
 
 		objc.Msg(s.Window, "makeFirstResponder:", kept)
 	}
+}
+
+// holdFocus notes kept, the view focusAfterRun focused, when it is a
+// hidden Results or JSON grid, for restoreHeldFocus. macOS 26 may have
+// refused it the focus, so the hold does not depend on where the focus
+// is. Any other view clears the hold.
+func (s *Shell) holdFocus(kept objc.ID) {
+	s.heldFocus, s.heldFocusRun = objc.Nil, nil
+
+	if (kept == s.Results.Table.View || kept == s.JSON.Table.View) && objc.Send[bool](kept, "isHiddenOrHasHiddenAncestor") {
+		s.heldFocus, s.heldFocusRun = kept, s.Results.Current()
+	}
+}
+
+// restoreHeldFocus gives the held grid the focus back once r, the run that
+// held it, shows the grid, if AppKit moved the focus meanwhile: to no view,
+// the window or a button, where macOS 26 puts it. A focus the user moved
+// elsewhere (the editor, a field, another list) stays. The hold ends when
+// the grid shows, when r fails or is cancelled, or on another run.
+func (s *Shell) restoreHeldFocus(r *app.Run) {
+	held := s.heldFocus
+	if held == objc.Nil || r != s.heldFocusRun {
+		return
+	}
+
+	if objc.Send[bool](held, "isHiddenOrHasHiddenAncestor") {
+		// A finished run's grid may show in a later update, so only a
+		// failed or cancelled run, which shows none, ends the hold.
+		if st := r.Snapshot().State; st == app.RunFailed || st == app.RunCancelled {
+			s.heldFocus, s.heldFocusRun = objc.Nil, nil
+		}
+
+		return
+	}
+
+	s.heldFocus, s.heldFocusRun = objc.Nil, nil
+
+	// The update that shows the grid also hides the status bar's run
+	// button, and macOS 26 then moves the focus once more: decide on the
+	// next main-loop turn, after the update settles.
+	objc.Main(func() {
+		if objc.Send[bool](held, "isHiddenOrHasHiddenAncestor") {
+			return
+		}
+
+		fr := objc.Msg(s.Window, "firstResponder")
+		if fr == held {
+			return
+		}
+
+		if fr == objc.Nil || fr == s.Window || objc.Send[bool](fr, "isKindOfClass:", objc.Cls("NSButton")) {
+			if !objc.Send[bool](s.Window, "makeFirstResponder:", held) {
+				slog.Debug("run focus: the grid refused the focus")
+			}
+		}
+	})
 }
 
 // dropOtherRun forgets the editor run when the results show another run

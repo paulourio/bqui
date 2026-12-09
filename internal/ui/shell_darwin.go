@@ -255,6 +255,10 @@ type Shell struct {
 	// focusChild is a statement's run whose grid takes the focus once it
 	// shows (View Results; nil: none).
 	focusChild *app.Run
+	// heldFocus is the Results or JSON grid that a run gave the focus while
+	// the grid was hidden, and heldFocusRun that run (see focusAfterRun).
+	heldFocus    objc.ID
+	heldFocusRun *app.Run
 	// tintGen drops a statement tint whose lookup a newer pick overtook;
 	// lineageGen and stmtRevealGen likewise for the lineage's selection and
 	// the editor's statement scroll.
@@ -1087,6 +1091,7 @@ func (s *Shell) scrollTabToVisible(i int) {
 // onRunUpdate routes runner updates to the panes.
 func (s *Shell) onRunUpdate(r *app.Run) {
 	shown, _ := s.follow(r)
+	s.restoreHeldFocus(r)
 	s.Inspector.PreviewPane().Update(r)
 	s.pick.update(r, shown)
 	s.followHeld(r)
