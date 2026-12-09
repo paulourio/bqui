@@ -96,6 +96,8 @@ func TestInferOrderBy(t *testing.T) {
 		{"nulls preserved when non-default", "SELECT order_id, total FROM t ORDER BY total NULLS LAST", cols, "total NULLS LAST"},
 		{"nulls omitted when default", "SELECT order_id, total FROM t ORDER BY total DESC NULLS LAST", cols, "total DESC"},
 		{"ordinal resolved", "SELECT order_id, total FROM t ORDER BY 2 DESC", cols, "total DESC"},
+		{"ordinal after unnamed expr", "SELECT COUNT(*), total FROM t GROUP BY total ORDER BY 2 DESC", cols, "total DESC"},
+		{"ordinal in pipe aggregate", "FROM t |> AGGREGATE SUM(total) AS total GROUP BY order_id |> ORDER BY 1, 2 DESC", cols, "order_id, total DESC"},
 		{"unprojected column excluded", "SELECT order_id, total FROM t ORDER BY hidden_col", cols, ""},
 		{"pipe order by", "FROM t |> EXTEND total * 2 AS t2 |> ORDER BY order_id DESC", append(cols, "t2"), "order_id DESC"},
 		{"pipe order dropped by extend", "FROM t |> ORDER BY order_id |> EXTEND total * 2 AS t2", append(cols, "t2"), ""},
