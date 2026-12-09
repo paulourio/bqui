@@ -4,6 +4,7 @@ package smoke
 
 import (
 	"fmt"
+	"math"
 	"path/filepath"
 	"strings"
 	"time"
@@ -227,7 +228,11 @@ func activeChecks(rep *Report, r activeResult) {
 		"explorer rows use the persistent fill: %v", r.ExplorerPersistent)
 	rep.check("workbooks-open-selected", r.Err == "" && r.Selected == r.Open,
 		"selected %q after reload (open %q) %s", r.Selected, r.Open, r.Err)
-	rep.check("workbooks-scroll-kept", r.Scrollable && r.ScrolledFrom == r.ScrolledTo,
+	// A rebuild may leave the document a fraction of a point shorter, which
+	// the clip view's clamp shows as a sub-point shift; a jump back to the
+	// open query moves many rows.
+	kept := math.Abs(r.ScrolledFrom.Origin.Y-r.ScrolledTo.Origin.Y) <= 1 && r.ScrolledFrom.Size == r.ScrolledTo.Size
+	rep.check("workbooks-scroll-kept", r.Scrollable && kept,
 		"scrollable %v; visible rect %+v before typing, %+v after", r.Scrollable, r.ScrolledFrom, r.ScrolledTo)
 	rep.check("workbooks-selection-returns", r.FolderSelected && r.Returned == r.Open && !strings.HasPrefix(r.Shot, "✕"),
 		"folder %d selected %v (after ⌘S: row %d, focused %v; later: row %d, focused %v), selected after blur %q (open %q), %s",
