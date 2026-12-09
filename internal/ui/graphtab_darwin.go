@@ -36,6 +36,8 @@ type graphTab struct {
 	restored bool    // the saved width was applied once the split had a size
 	moving   bool    // restore is moving the divider: not the user's width
 	splitW   float64 // the split's width at the last record
+	pending  bool    // a divider move restore posted has not run yet
+	misses   int     // restore's moves in a row that left the pane off its width
 }
 
 // Split view settings.
@@ -45,6 +47,12 @@ const (
 	graphHolding         = float32(250)
 	statementMinGraphW   = 200.0 // the graph keeps at least this much
 	statementStartHeight = 100.0
+	// maxRestoreMisses bounds restore's divider moves in a row that do
+	// not reach the width (a split too narrow for the pane's minimum, or
+	// a layout that resizes the split back each time the divider moves):
+	// past it restore stops moving the divider until the user moves it or
+	// unfolds the pane, instead of a move per layout pass forever.
+	maxRestoreMisses = 3
 )
 
 // newGraphTab builds the tab; post is the window's main-thread dispatch.
@@ -109,20 +117,42 @@ func (t *graphTab) restore() {
 
 	first := !t.restored
 
-	// Inside the layout pass that sized the split, AppKit would undo a
-	// new divider position: move it on the next main-loop turn.
-	at := t.fitWidth()
-	if !first && (t.folded || math.Abs(t.StatementWidth()-at) < 0.5) {
+	if !first && (t.folded || math.Abs(t.StatementWidth()-t.fitWidth()) < 0.5) {
+		t.splitW = w
+		t.misses = 0
+
+		return
+	}
+
+	// One move at a time, and none past maxRestoreMisses: each frame
+	// change would otherwise post another move, and a layout that keeps
+	// resizing the split flooded the main queue.
+	if t.pending || (!first && t.misses >= maxRestoreMisses) {
 		t.splitW = w
 
 		return
 	}
 
+	// Inside the layout pass that sized the split, AppKit would undo a
+	// new divider position: move it on the next main-loop turn, to the
+	// width the split has room for then.
+	t.pending = true
+
 	t.post(func() {
+		t.pending = false
+
 		if !t.folded {
+			at := t.fitWidth()
+
 			t.moving = true
 			objc.Msg(t.split, "setPosition:ofDividerAtIndex:", at, int64(0))
 			t.moving = false
+
+			if math.Abs(t.StatementWidth()-at) < 0.5 {
+				t.misses = 0
+			} else {
+				t.misses++
+			}
 		}
 
 		t.splitW = appkit.ViewBounds(t.split).Size.Width
@@ -157,6 +187,7 @@ func (t *graphTab) record() {
 	}
 
 	t.width = w
+	t.misses = 0
 	t.save()
 }
 
@@ -180,6 +211,7 @@ func (t *graphTab) setFolded(folded bool) {
 
 	if !folded {
 		// Back at the saved width, or what the split has room for.
+		t.misses = 0
 		t.moving = true
 		objc.Msg(t.split, "setPosition:ofDividerAtIndex:", t.fitWidth(), int64(0))
 		t.moving = false
