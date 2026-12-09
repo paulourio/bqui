@@ -412,10 +412,6 @@ func (u *UnifiedSidebar) onDoubleClick(id uint64) {
 		u.s.Explorer.onDoubleClick(node)
 	}
 
-	if tid, ok := u.tableID(n); ok {
-		u.s.Workbooks.tableActivate(tid)
-	}
-
 	if !expandsInPlace(n) {
 		return
 	}
@@ -709,8 +705,8 @@ func (u *UnifiedSidebar) validateDrop(dragged, target uint64, index int) (ok boo
 		return false, 0, 0
 	}
 
-	ok, wparent, child := u.s.Workbooks.validateDrop(wd, wt, index)
-	if !ok {
+	valid, wparent, child := u.s.Workbooks.validateDrop(wd, wt, index)
+	if !valid {
 		return false, 0, 0
 	}
 
