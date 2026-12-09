@@ -190,6 +190,7 @@ type EditorPane struct {
 	optsProbe  chan json.RawMessage
 	lspProbe   chan json.RawMessage
 	compProbe  chan json.RawMessage
+	tableProbe chan json.RawMessage
 	markProbe  chan json.RawMessage
 	undoProbe  chan json.RawMessage
 	keyProbe   chan json.RawMessage
@@ -257,7 +258,7 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 		opts.Post = objc.Main // no window: the probe and tests
 	}
 
-	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1), undoProbe: make(chan json.RawMessage, 1), keyProbe: make(chan json.RawMessage, 1), dropProbe: make(chan json.RawMessage, 1), syncProbe: make(chan json.RawMessage, 1), ruleProbe: make(chan json.RawMessage, 1), composeProbe: make(chan json.RawMessage, 1), alignProbe: make(chan json.RawMessage, 1), layoutSlots: make(chan struct{}, maxLayoutsInFlight)}
+	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), tableProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1), undoProbe: make(chan json.RawMessage, 1), keyProbe: make(chan json.RawMessage, 1), dropProbe: make(chan json.RawMessage, 1), syncProbe: make(chan json.RawMessage, 1), ruleProbe: make(chan json.RawMessage, 1), composeProbe: make(chan json.RawMessage, 1), alignProbe: make(chan json.RawMessage, 1), layoutSlots: make(chan struct{}, maxLayoutsInFlight)}
 
 	web, err := webkit.New(webkit.Options{
 		Scheme:      editorScheme,
@@ -961,6 +962,22 @@ func (p *EditorPane) ProbeCompletion(text string, timeout time.Duration) (json.R
 	}
 }
 
+// ProbeTableCompletion sets prefix in the editor, types each step key by key
+// and returns the suggestion labels shown after each step, then restores the
+// document (smoke checks). Call from a worker goroutine.
+func (p *EditorPane) ProbeTableCompletion(prefix string, steps []string, timeout time.Duration) (json.RawMessage, error) {
+	p.opts.Post(func() {
+		_ = p.Bridge.SendApp("tableCompletionProbe", map[string]any{"prefix": prefix, "steps": steps})
+	})
+
+	select {
+	case r := <-p.tableProbe:
+		return r, nil
+	case <-time.After(timeout):
+		return nil, errors.New("editor table completion probe timed out")
+	}
+}
+
 // CloseContextMenu dismisses the editor's context menu.
 func (p *EditorPane) CloseContextMenu() { p.Web.Eval("window.bqui.closeMenu()") }
 
@@ -1150,6 +1167,11 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 	case "completionProbe":
 		select {
 		case p.compProbe <- params:
+		default:
+		}
+	case "tableCompletionProbe":
+		select {
+		case p.tableProbe <- params:
 		default:
 		}
 	case "lspProbe":

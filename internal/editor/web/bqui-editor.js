@@ -233,7 +233,29 @@
     releaseHeldLsp('');
   }
 
+  // Completion requests bqls answered with isIncomplete, by request id.
+  // Monaco's LSP client drops the flag, so it would only filter its first
+  // (partial) list as the user types; the wrapped provider below sets it.
+  // Both maps hold at most LSP_COMPLETION_CAP entries.
+  var LSP_COMPLETION_CAP = 32;
+  var lspCompletion = { lastSent: null, sent: {}, incomplete: {} };
+
+  function boundedSet(map, key, value) {
+    var keys = Object.keys(map);
+    if (keys.length >= LSP_COMPLETION_CAP) delete map[keys[0]];
+    map[key] = value;
+  }
+
+  function noteCompletionReply(m) {
+    delete lspCompletion.sent[m.id];
+    boundedSet(lspCompletion.incomplete, m.id, !!(m.result && m.result.isIncomplete));
+  }
+
   function postLsp(msg) {
+    if (msg && msg.method === 'textDocument/completion' && msg.id != null) {
+      lspCompletion.lastSent = msg.id;
+      boundedSet(lspCompletion.sent, msg.id, true);
+    }
     var td = msg && msg.params && msg.params.textDocument;
     // Monaco's LSP client lowercases URIs in didOpen/didChange/didClose
     // but not in requests (for example "%3F" from "?" in a file name).
@@ -930,6 +952,9 @@
       case 'completionProbe':
         window.bqui.completionProbe(p.text);
         break;
+      case 'tableCompletionProbe':
+        window.bqui.tableCompletionProbe(p.prefix, p.steps || []);
+        break;
       case 'insertText': {
         // Its own undo step, not merged with the typing around it.
         var sel = ed.getSelection();
@@ -1101,6 +1126,7 @@
             state.ghost.reply(e.m.id, e.m.result);
             continue;
           }
+          if (e.m && e.m.id != null && lspCompletion.sent[e.m.id]) noteCompletionReply(e.m);
           if (lagTimer && e.m && e.m.method === 'textDocument/publishDiagnostics') {
             var spent = diagReceived(e.m);
             te += spent;
@@ -1364,6 +1390,38 @@
           }, 300);
         }, 2000);
       }, 500);
+    },
+    // tableCompletionProbe sets prefix, then types each step key by key as
+    // the user does (so the space trigger and quick suggestions run), and
+    // reports the suggestion labels shown after each step; the document is
+    // restored afterwards (smoke checks).
+    tableCompletionProbe: function (prefix, steps) {
+      var ed = state.editor;
+      var model = ed.getModel();
+      var saved = model.getValue(), pos = ed.getPosition();
+      var out = [];
+      ed.focus();
+      model.setValue(prefix);
+      ed.setPosition({ lineNumber: 1, column: prefix.length + 1 });
+      function shown() {
+        var rows = document.querySelectorAll('.suggest-widget.visible .monaco-list-row');
+        return Array.prototype.slice.call(rows, 0, 12).map(function (r) {
+          return (r.getAttribute('aria-label') || r.textContent || '').trim();
+        });
+      }
+      var i = 0;
+      (function next() {
+        if (i >= steps.length) {
+          ed.trigger('tableCompletionProbe', 'hideSuggestWidget', {});
+          model.setValue(saved);
+          if (pos) ed.setPosition(pos);
+          app('tableCompletionProbe', { steps: out });
+          return;
+        }
+        var text = steps[i++];
+        for (var k = 0; k < text.length; k++) ed.trigger('keyboard', 'type', { text: text.charAt(k) });
+        setTimeout(function () { out.push({ typed: text, labels: shown() }); next(); }, 2000);
+      })();
     },
     // lspProbe drives three bqpls features through Monaco's own LSP client
     // and reports what they did (smoke checks): accepting a completion
@@ -1642,6 +1700,10 @@
       padding: { top: 8 },
       renderLineHighlight: 'all',
       glyphMargin: true,
+      // Monaco's default ("offWhenInlineCompletions") makes each automatic
+      // list wait on the ghost-text provider and drops it when typing moved
+      // on; the list comes first, ghost text fills in when there is none.
+      quickSuggestions: { other: 'on', comments: 'off', strings: 'off' },
       // Drops are handled below (installDrop): Monaco's inserts its text
       // as a snippet, which the standalone editor leaves as a literal "$0".
       dropIntoEditor: { enabled: false },
@@ -1664,6 +1726,29 @@
 
     state.isDark = function () { return state.mode === 'dark' || (state.mode !== 'light' && dark.matches); };
     dark.addEventListener('change', function () { applyTheme(); });
+
+    // A completion list bqls marks incomplete (a partial first answer: no
+    // search for an empty prefix, prefix-only for one character, 50 hits at
+    // most) must be asked again as the user types. The LSP client registers
+    // its provider after initialize, so registration is wrapped for good; a
+    // list is marked only when an LSP completion request went out for it.
+    var registerCompletion = monaco.languages.registerCompletionItemProvider;
+    monaco.languages.registerCompletionItemProvider = function (selector, provider) {
+      if (!provider || typeof provider.provideCompletionItems !== 'function') {
+        return registerCompletion.apply(this, arguments);
+      }
+      var wrapped = Object.create(provider);
+      wrapped.provideCompletionItems = function (m, position, context, token) {
+        var before = lspCompletion.lastSent;
+        return Promise.resolve(provider.provideCompletionItems(m, position, context, token)).then(function (list) {
+          var id = lspCompletion.lastSent;
+          if (list && id !== before && lspCompletion.incomplete[id]) list.incomplete = true;
+          delete lspCompletion.incomplete[id];
+          return list;
+        });
+      };
+      return registerCompletion.call(this, selector, wrapped);
+    };
 
     // Monaco's own LSP client drives completion, hover, signature help,
     // diagnostics, semantic tokens, formatting, code lenses, symbols, ...
@@ -1919,6 +2004,18 @@
       var before = m.lines[0];
       runMarkLines(m);
       if (m.lines[0] !== before) placeRunError(m);
+    });
+    // A space is no completion trigger, so after FROM, JOIN, INTO, UPDATE or
+    // TABLE Monaco would wait for a letter; ask for the table list at once.
+    ed.onDidChangeModelContent(function (e) {
+      if (state.quiet || e.isFlush || e.changes.length !== 1 || e.changes[0].text !== ' ') return;
+      var r = e.changes[0].range;
+      var line = r.startLineNumber;
+      var end = r.startColumn + 1;
+      var before = ed.getModel().getValueInRange({ startLineNumber: line, startColumn: Math.max(1, end - 8), endLineNumber: line, endColumn: end });
+      if (/(^|[^A-Za-z0-9_])(from|join|into|update|table)\s$/i.test(before)) {
+        setTimeout(function () { ed.trigger('bqui', 'editor.action.triggerSuggest', {}); }, 0);
+      }
     });
     ed.onDidChangeCursorPosition(function (e) { if (!state.quiet && e.source !== 'api') changed(); });
     ed.onDidChangeCursorSelection(viewChanged);
