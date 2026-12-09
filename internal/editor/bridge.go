@@ -663,6 +663,11 @@ func (b *Bridge) route(body []byte) {
 		b.stats.serverFrame(len(body), msg.Method, msg.ID, true)
 
 		return // Monaco has no use for it
+	case "bqpls/catalogSearch":
+		b.stats.serverFrame(len(body), msg.Method, msg.ID, true)
+		b.catalogSearch(msg.Params)
+
+		return // Monaco has no use for it
 	case "textDocument/publishDiagnostics":
 		var p struct {
 			URI         string            `json:"uri"`
@@ -993,4 +998,36 @@ func readFrame(br *bufio.Reader) ([]byte, error) {
 	}
 
 	return body, nil
+}
+
+// catalogSearch has the page ask again for the table completion bqls
+// answered incomplete, once a live catalog search for it finished with hits
+// (a bqpls/catalogSearch notification; see catalogSearchDone).
+func (b *Bridge) catalogSearch(params json.RawMessage) {
+	uri, ok := catalogSearchDone(params)
+	if !ok {
+		return
+	}
+
+	if err := b.SendApp("catalogSearchDone", map[string]string{"uri": uri}); err != nil {
+		b.log.Warn("editor: catalog search done", slog.Any("error", err))
+	}
+}
+
+// catalogSearchDone reads a bqpls/catalogSearch notification and reports
+// the document whose live table search finished with hits: its "done"
+// phase with matches. Any other phase, no hits or a malformed payload
+// report false.
+func catalogSearchDone(params json.RawMessage) (string, bool) {
+	var p struct {
+		URI     string `json:"uri"`
+		Phase   string `json:"phase"`
+		Matches int    `json:"matches"`
+	}
+
+	if json.Unmarshal(params, &p) != nil || p.Phase != "done" || p.Matches <= 0 {
+		return "", false
+	}
+
+	return p.URI, true
 }

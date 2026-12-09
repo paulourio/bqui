@@ -237,8 +237,16 @@
   // Monaco's LSP client drops the flag, so it would only filter its first
   // (partial) list as the user types; the wrapped provider below sets it.
   // Both maps hold at most LSP_COMPLETION_CAP entries.
+  //
+  // A table completion bqls answers from its cache while a live catalog
+  // search runs is incomplete too. When bqpls/catalogSearch then reports the
+  // search done with hits (the app's catalogSearchDone), the list is asked
+  // again once, if the cursor is where the last request left it and the
+  // user has not pressed Escape since: the live tables show without another
+  // keystroke. lspCompletion.at holds each request's place (bounded the
+  // same way); retried is the place already asked again.
   var LSP_COMPLETION_CAP = 32;
-  var lspCompletion = { lastSent: null, sent: {}, incomplete: {} };
+  var lspCompletion = { lastSent: null, sent: {}, incomplete: {}, at: {}, dismissed: null, retried: '' };
 
   function boundedSet(map, key, value) {
     var keys = Object.keys(map);
@@ -246,15 +254,42 @@
     map[key] = value;
   }
 
+  // completionPlace is the editor's document, version and cursor offset, as
+  // one key (null without an editor).
+  function completionPlace() {
+    var ed = state.editor;
+    var model = ed && ed.getModel(), pos = ed && ed.getPosition();
+    if (!model || !pos) return null;
+    var uri = model.uri.toString(true).toLowerCase();
+    return { uri: uri, key: uri + '@' + model.getVersionId() + ':' + model.getOffsetAt(pos) };
+  }
+
   function noteCompletionReply(m) {
     delete lspCompletion.sent[m.id];
-    boundedSet(lspCompletion.incomplete, m.id, !!(m.result && m.result.isIncomplete));
+    var incomplete = !!(m.result && m.result.isIncomplete);
+    boundedSet(lspCompletion.incomplete, m.id, incomplete);
+    if (lspCompletion.at[m.id]) lspCompletion.at[m.id].incomplete = incomplete;
+  }
+
+  // catalogSearchDone asks again for the last table completion when a live
+  // catalog search for uri finished with hits (see lspCompletion).
+  function catalogSearchDone(uri) {
+    var ed = state.editor, id = lspCompletion.lastSent;
+    var asked = id != null ? lspCompletion.at[id] : null;
+    if (!ed || !asked || !asked.incomplete || lspCompletion.dismissed === id || !ed.hasTextFocus()) return;
+    var now = completionPlace();
+    if (!now || now.key !== asked.key || lspCompletion.retried === now.key) return;
+    if (uri && uri.toLowerCase() !== now.uri) return;
+    lspCompletion.retried = now.key;
+    ed.trigger('bqui', 'editor.action.triggerSuggest', {});
   }
 
   function postLsp(msg) {
     if (msg && msg.method === 'textDocument/completion' && msg.id != null) {
       lspCompletion.lastSent = msg.id;
       boundedSet(lspCompletion.sent, msg.id, true);
+      var place = completionPlace();
+      if (place) boundedSet(lspCompletion.at, msg.id, { key: place.key, incomplete: false });
     }
     var td = msg && msg.params && msg.params.textDocument;
     // Monaco's LSP client lowercases URIs in didOpen/didChange/didClose
@@ -948,6 +983,9 @@
         } catch (err) {
           console.warn('keybindings: ' + err);
         }
+        break;
+      case 'catalogSearchDone':
+        catalogSearchDone(p && p.uri);
         break;
       case 'completionProbe':
         window.bqui.completionProbe(p.text);
@@ -1782,6 +1820,12 @@
 
     nativeClipboardReads();
     markGutter(ed);
+
+    // Escape closes the completion list for good: a live catalog search
+    // that finishes later does not open it again (catalogSearchDone).
+    ed.onKeyDown(function (e) {
+      if (e.keyCode === monaco.KeyCode.Escape) lspCompletion.dismissed = lspCompletion.lastSent;
+    });
 
     // Compose: the inline AI edit box (bqui-compose.js). Query ▸ Compose…
     // and its key run this action through the app's keymap.
