@@ -15,6 +15,21 @@ func Bundled() bool {
 	return objc.Msg(objc.Msg(objc.Cls("NSBundle"), "mainBundle"), "bundleIdentifier") != objc.Nil
 }
 
+// SetAppIcon sets icns (the bytes of an .icns file) as app's Dock and
+// Command-Tab icon, whether or not the executable runs inside a bundle.
+// It reports whether AppKit could read icns.
+func SetAppIcon(app objc.ID, icns []byte) bool {
+	img := imageFromData(icns)
+	if img == objc.Nil {
+		return false
+	}
+
+	objc.Msg(app, "setApplicationIconImage:", img)
+	objc.Release(img) // NSApp keeps its own snapshot
+
+	return true
+}
+
 // SetIconOutsideBundle sets icns (the bytes of an .icns file) as app's
 // Dock and Command-Tab icon when the executable runs outside an app
 // bundle: there macOS finds no icon and shows a generic one. Inside a
@@ -26,15 +41,7 @@ func SetIconOutsideBundle(app objc.ID, icns []byte) bool {
 		return false
 	}
 
-	img := imageFromData(icns)
-	if img == objc.Nil {
-		return false
-	}
-
-	objc.Msg(app, "setApplicationIconImage:", img)
-	objc.Release(img) // NSApp keeps its own snapshot
-
-	return true
+	return SetAppIcon(app, icns)
 }
 
 // imageFromData returns a new (+1) NSImage read from b, or Nil when

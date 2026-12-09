@@ -43,4 +43,19 @@ func TestBundleHasAppIcon(t *testing.T) {
 	if !strings.Contains(string(plist), "<key>CFBundleIconFile</key><string>AppIcon</string>") {
 		t.Error("Info.plist does not name AppIcon as CFBundleIconFile")
 	}
+
+	xmasApp := filepath.Join(dir, "bqui-xmas.app")
+	xmasInfo := bundle.Info{Name: "bqui", Exe: "bqui", ID: "x.y", Version: "1.0.0", MinOS: "26.0", Icon: appicon.Christmas}
+	if err = bundle.Build(exe, xmasApp, "", xmasInfo); err != nil {
+		t.Fatal(err)
+	}
+
+	xmasICNS, err := os.ReadFile(filepath.Join(xmasApp, "Contents", "Resources", "AppIcon.icns"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want, _ := appicon.ICNSFor(appicon.Christmas); !bytes.Equal(xmasICNS, want) {
+		t.Error("Christmas AppIcon.icns differs from the packed Christmas icon")
+	}
 }

@@ -6,6 +6,7 @@ import (
 	"math"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appicon"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
 )
@@ -17,14 +18,17 @@ import (
 // through the theme (theme.Fonts.Editor and Grid), keeping each pane's zoom
 // offset. Warnings are logged by each window's applyUserSettings.
 
-// applyAppearance applies the user’s row colors and interface font size.
+// applyAppearance applies the user’s app icon, row colors and interface font size.
 func (a *App) applyAppearance() {
 	cfg, err := a.opts.Config.ConfigFor("", true)
 	if err != nil {
+		a.applyAppIcon(appicon.Auto)
+
 		return // the window reports the broken file
 	}
 
 	appearance, _ := app.ReadAppearance(cfg.UI)
+	a.applyAppIcon(appearance.Icon)
 	appkit.SetZebraRows(appearance.ZebraRows)
 
 	old := appkit.UIFontSize()

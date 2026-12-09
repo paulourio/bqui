@@ -49,9 +49,11 @@ const (
 	envSynced = "BQUI_SYNCED"
 )
 
-// Info describes the fields written into Contents/Info.plist.
+// Info describes the fields written into Contents/Info.plist and the
+// app icon variant written into Contents/Resources/AppIcon.icns.
 type Info struct {
 	Name, Exe, ID, Version, MinOS string
+	Icon                          appicon.Variant
 }
 
 // DefaultInfo returns Info populated with bqui's bundle defaults and version.
@@ -558,7 +560,7 @@ func writeMetadata(contents string, info Info, src *InstallSource, atomic bool) 
 		return err
 	}
 
-	icns, err := appicon.ICNS()
+	icns, err := appicon.ICNSFor(info.Icon)
 	if err != nil {
 		return err
 	}

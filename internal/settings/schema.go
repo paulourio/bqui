@@ -145,6 +145,9 @@ var coreUISettings = []Setting{
 	},
 	uiKey("ui.appearance.zebra_rows", "Zebra Rows", "Alternate row backgrounds in data tables, including query results and table previews.",
 		bqconfig.KindBool, true, nil, asBool),
+	uiKey("ui.appearance.icon", "App Icon",
+		"Application icon in the Dock and app switcher: switch to the Christmas capybara in December (auto), or keep the default or christmas icon.",
+		bqconfig.KindEnum, "auto", []string{"auto", "default", "christmas"}, oneOf("auto", "default", "christmas")),
 	fontFamilySetting(EditorFontFamily, "Editor Font Family",
 		"Font family of the query editor: the name of an installed family. The Settings list offers the monospaced ones. "+
 			"A family that is not installed falls back to Fira Code, with a warning.",

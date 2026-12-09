@@ -14,6 +14,7 @@ import (
 	"github.com/paulourio/bqlang/bqconfig"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appicon"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/colstyle"
 	"github.com/paulourio/bqui/internal/complete"
@@ -63,6 +64,7 @@ type App struct {
 	lineageNamesSet bool
 	warned          map[string]bool        // configuration warnings already logged
 	fonts           appFonts               // the user file's font families, resolved
+	appliedIcon     appicon.Variant        // Dock icon last applied at runtime ("" before any override)
 	billing         atomic.Pointer[string] // readable from any goroutine
 	all             []string               // the user's projects (picker)
 
@@ -139,7 +141,6 @@ func NewApp(opts Options) (*App, error) {
 	a.initUserUsage(opts.Usage != nil)
 
 	a.billing.Store(&opts.Settings.BillingProject)
-	setIconOutsideBundle(a.NSApp)
 
 	if a.State == nil {
 		st, err := app.OpenState(app.StateOptions{})
