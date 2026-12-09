@@ -7,14 +7,18 @@
 // O(series).
 package chartdata
 
-import "github.com/paulourio/bqui/internal/chart"
+import (
+	"github.com/paulourio/bqui/internal/chart"
+	"github.com/paulourio/bqui/internal/colstyle"
+)
 
 // Limits. Each one that cuts data adds a Note naming it.
 const (
-	MaxY          = 32                   // Y columns in picks
-	MaxPicksBytes = 16 << 10             // encoded picks
-	MaxNameBytes  = 1 << 10              // one column name in picks
-	MaxRows       = chart.MaxInputPoints // 1,048,576 rows read by one chart
+	MaxY          = 32                     // Y columns in picks
+	MaxPicksBytes = 16 << 10               // encoded picks
+	MaxNameBytes  = 1 << 10                // one column name in picks
+	MaxTitleBytes = colstyle.MaxTitleBytes // chart or legend title in picks
+	MaxRows       = chart.MaxInputPoints   // 1,048,576 rows read by one chart
 	// MaxChartBytes is the chart memory of the whole process: the tables,
 	// builds and built charts of every window share it, reserved before
 	// they allocate (see Table.Release and Chart.Release). One chart alone

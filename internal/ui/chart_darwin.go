@@ -637,7 +637,7 @@ func (p *ChartPane) swap(r app.ChartResult) {
 		p.resolved.Picks.Heat, p.resolved.Picks.HideValues = p.picks.Heat, p.picks.HideValues
 	}
 
-	p.resolved.Picks.Legend = p.chosenPicks().Legend
+	p.resolved.Picks = p.resolved.Picks.WithDisplay(p.chosenPicks())
 
 	if r.Chart == nil || r.Chart.Kind != chartdata.Heatmap { // the image and its chart go
 		p.heatImg.release()
@@ -805,12 +805,12 @@ func (p *ChartPane) effective() (chartdata.Picks, []results.Column) {
 	if !p.resolved.Auto {
 		auto, _ = chartdata.Automatic(cols)
 	}
-	auto.Legend = q.Legend
+	auto = auto.WithDisplay(q)
 	return auto, cols
 }
 
 // chosenPicks represents an automatic chart independently of the current
-// result's inferred columns, so moving a legend cannot pin them.
+// result's inferred columns, so changing titles or legend cannot pin them.
 func (p *ChartPane) chosenPicks() chartdata.Picks {
 	if p.picks != nil {
 		return *p.picks
@@ -832,7 +832,7 @@ func (p *ChartPane) setPicks(np chartdata.Picks) {
 
 	p.refused = ""
 
-	allAutomatic := np.AutoColumns && np.Legend == chartdata.LegendAutomatic
+	allAutomatic := np.AutoColumns && np.IsDefaultDisplay()
 	if cp := p.store(); cp != nil && p.src.FileID != "" {
 		if allAutomatic {
 			cp.Forget(p.src.FileID)
@@ -842,9 +842,7 @@ func (p *ChartPane) setPicks(np chartdata.Picks) {
 	}
 
 	old := p.chosenPicks()
-	oldPos := old.Legend
-	old.Legend = np.Legend
-	legendOnly := np.Legend != oldPos && old.Equal(np)
+	displayOnly := !old.SameDisplay(np) && old.WithDisplay(np).Equal(np)
 	recolour := p.recolourOnly(np)
 	p.picks = &np
 	if allAutomatic {
@@ -853,8 +851,8 @@ func (p *ChartPane) setPicks(np chartdata.Picks) {
 	p.loads++ // a load still in flight would overwrite the change
 	p.loadingPicks = false
 
-	if legendOnly {
-		p.updateLegend(np.Legend)
+	if displayOnly {
+		p.updateDisplay(np)
 		p.sync()
 		return
 	}
@@ -871,9 +869,10 @@ func (p *ChartPane) setPicks(np chartdata.Picks) {
 	p.sync()
 }
 
-// updateLegend moves the key and repicks the hover at the resting pointer.
-func (p *ChartPane) updateLegend(pos chartdata.LegendPosition) {
-	p.resolved.Picks.Legend = pos
+// updateDisplay applies title and legend options without rebuilding data,
+// relaying out and repicking the hover at the resting pointer.
+func (p *ChartPane) updateDisplay(q chartdata.Picks) {
+	p.resolved.Picks = p.resolved.Picks.WithDisplay(q)
 	p.layout = p.layoutFor(p.shown, appkit.ViewBounds(p.Canvas))
 	p.rehover()
 }
@@ -992,9 +991,9 @@ func (p *ChartPane) picksLoaded(gen int, fileID string, data []byte, ok bool, er
 	old := p.chosenPicks()
 	p.picks = picks
 	next := p.chosenPicks()
-	if old.Legend != next.Legend {
-		p.updateLegend(next.Legend)
-		old.Legend = next.Legend
+	if !old.SameDisplay(next) {
+		p.updateDisplay(next)
+		old = old.WithDisplay(next)
 	}
 	changed := !old.Equal(next)
 	p.apply(p.life.PicksLoaded(changed, time.Now()))
@@ -1074,6 +1073,24 @@ func (p *ChartPane) AxisTitles() (x, y string, legend []string) {
 	}
 
 	return p.layout.titles.X, p.layout.titles.Y, legend
+}
+
+// ChartTitle is the drawn chart title ("" when none or omitted).
+func (p *ChartPane) ChartTitle() string {
+	if !p.layout.ok {
+		return ""
+	}
+
+	return p.layout.chartTitleText
+}
+
+// LegendTitle is the drawn legend title ("" when none or omitted).
+func (p *ChartPane) LegendTitle() string {
+	if !p.layout.ok {
+		return ""
+	}
+
+	return p.layout.legendTitle
 }
 
 // HeatLegend is the drawn heatmap's legend text ("" for none).

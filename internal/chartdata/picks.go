@@ -154,18 +154,22 @@ func (r RowOrder) String() string   { return enumName(r, rowNames) }
 // column names (results.Column.Name, dotted for STRUCT leaves). A run
 // never changes picks; only the user does.
 type Picks struct {
-	// AutoColumns keeps automatic chart selection when only a legend was picked.
-	AutoColumns bool
-	Legend      LegendPosition
-	Kind        Kind
-	X           string
-	Y           []string // at most MaxY, no repeats
-	Breakdown   string   // "" for none
-	Scale       Scale
-	Order       Order
-	Agg         Agg
-	Heat        HeatColors
-	Rows        RowOrder // Heatmap only
+	// AutoColumns keeps automatic chart selection when only display
+	// options (title or legend) were picked.
+	AutoColumns     bool
+	Title           string // optional chart title; "" draws none
+	Legend          LegendPosition
+	LegendTitle     string // custom legend title; "" uses the field's default
+	HideLegendTitle bool   // omits the legend title even with a default field
+	Kind            Kind
+	X               string
+	Y               []string // at most MaxY, no repeats
+	Breakdown       string   // "" for none
+	Scale           Scale
+	Order           Order
+	Agg             Agg
+	Heat            HeatColors
+	Rows            RowOrder // Heatmap only
 	// Format is the number format of every drawn value (axis, hover,
 	// cells, legend): a numeric colstyle format (colstyle.NumberSpec), or
 	// "" for each Y column's own (Options.Format).
@@ -174,14 +178,66 @@ type Picks struct {
 	HideValues bool
 }
 
+// IsDefaultDisplay reports whether p keeps the default title and legend options.
+func (p Picks) IsDefaultDisplay() bool {
+	return p.Title == "" && p.Legend == LegendAutomatic && p.LegendTitle == "" && !p.HideLegendTitle
+}
+
+// SameDisplay reports whether p and q have the same title and legend options.
+func (p Picks) SameDisplay(q Picks) bool {
+	return p.Title == q.Title && p.Legend == q.Legend && p.LegendTitle == q.LegendTitle && p.HideLegendTitle == q.HideLegendTitle
+}
+
+// WithDisplay copies q's title and legend options onto p.
+func (p Picks) WithDisplay(q Picks) Picks {
+	p.Title = q.Title
+	p.Legend = q.Legend
+	p.LegendTitle = q.LegendTitle
+	p.HideLegendTitle = q.HideLegendTitle
+
+	return p
+}
+
+// EffectiveLegendTitle is the legend title to draw given the chart's
+// default field title: "" when hidden, else LegendTitle if set, else
+// defaultTitle.
+func (p Picks) EffectiveLegendTitle(defaultTitle string) string {
+	if p.HideLegendTitle {
+		return ""
+	}
+
+	if p.LegendTitle != "" {
+		return p.LegendTitle
+	}
+
+	return defaultTitle
+}
+
 // Errors of picks and their stored form.
 var (
 	ErrTooManyY      = errors.New("chartdata: a chart takes at most 32 Y columns")
 	ErrPicksTooLarge = errors.New("chartdata: chart picks keep at most 16 KiB")
 	ErrNameTooLong   = errors.New("chartdata: a column name in chart picks is over 1 KiB")
+	ErrTitleTooLong  = errors.New("chartdata: a title in chart picks is over 256 bytes")
 	ErrBadPicks      = errors.New("chartdata: unreadable chart picks")
 	ErrPicksVersion  = errors.New("chartdata: chart picks of an unknown version")
 )
+
+// CleanTitle normalizes a chart or legend title to one trimmed line
+// (control characters and Unicode line separators become spaces),
+// capped at MaxTitleBytes (ErrTitleTooLong beyond).
+func CleanTitle(title string) (string, error) {
+	cleaned, err := colstyle.CleanTitle("", title)
+	if err != nil {
+		if errors.Is(err, colstyle.ErrTooLarge) {
+			return "", ErrTitleTooLong
+		}
+
+		return "", err
+	}
+
+	return cleaned, nil
+}
 
 // picksVersion is the version of the stored form.
 const picksVersion = 1
@@ -196,6 +252,12 @@ func (p Picks) Validate() error {
 	for _, n := range append([]string{p.X, p.Breakdown}, p.Y...) {
 		if len(n) > MaxNameBytes {
 			return fmt.Errorf("%w: %d bytes", ErrNameTooLong, len(n))
+		}
+	}
+
+	for _, t := range []string{p.Title, p.LegendTitle} {
+		if len(t) > MaxTitleBytes {
+			return fmt.Errorf("%w: %d bytes", ErrTitleTooLong, len(t))
 		}
 	}
 
@@ -220,20 +282,23 @@ func (p Picks) Validate() error {
 // picksJSON is the stored form (version 1). Keys added after the first
 // release are left out at their default, so older picks read the same.
 type picksJSON struct {
-	Legend      string   `json:"legend,omitempty"`
-	AutoColumns bool     `json:"auto_columns,omitempty"`
-	V           int      `json:"v"`
-	Type        string   `json:"type"`
-	X           string   `json:"x"`
-	Y           []string `json:"y"`
-	Breakdown   string   `json:"breakdown,omitempty"`
-	Scale       string   `json:"scale"`
-	Order       string   `json:"order"`
-	Agg         string   `json:"agg"`
-	Heat        string   `json:"heat"`
-	Rows        string   `json:"rows,omitempty"`
-	Format      string   `json:"format,omitempty"`
-	Hide        bool     `json:"hide_values,omitempty"`
+	Title           string   `json:"title,omitempty"`
+	Legend          string   `json:"legend,omitempty"`
+	LegendTitle     string   `json:"legend_title,omitempty"`
+	HideLegendTitle bool     `json:"hide_legend_title,omitempty"`
+	AutoColumns     bool     `json:"auto_columns,omitempty"`
+	V               int      `json:"v"`
+	Type            string   `json:"type"`
+	X               string   `json:"x"`
+	Y               []string `json:"y"`
+	Breakdown       string   `json:"breakdown,omitempty"`
+	Scale           string   `json:"scale"`
+	Order           string   `json:"order"`
+	Agg             string   `json:"agg"`
+	Heat            string   `json:"heat"`
+	Rows            string   `json:"rows,omitempty"`
+	Format          string   `json:"format,omitempty"`
+	Hide            bool     `json:"hide_values,omitempty"`
 }
 
 // Encode validates p and returns its stored form, JSON of at most
@@ -244,6 +309,7 @@ func (p Picks) Encode() ([]byte, error) {
 	}
 
 	w := picksJSON{
+		Title: p.Title, LegendTitle: p.LegendTitle, HideLegendTitle: p.HideLegendTitle,
 		AutoColumns: p.AutoColumns, V: picksVersion, Type: p.Kind.String(), X: p.X, Y: append([]string{}, p.Y...),
 		Breakdown: p.Breakdown, Scale: p.Scale.String(), Order: p.Order.String(),
 		Agg: p.Agg.String(), Heat: p.Heat.String(), Format: string(p.Format), Hide: p.HideValues,
@@ -300,8 +366,19 @@ func Decode(b []byte) (Picks, error) {
 		return Picks{}, fmt.Errorf("%w: %w", ErrBadPicks, err)
 	}
 
+	title, err := CleanTitle(w.Title)
+	if err != nil {
+		return Picks{}, err
+	}
+
+	legendTitle, err := CleanTitle(w.LegendTitle)
+	if err != nil {
+		return Picks{}, err
+	}
+
 	p := Picks{
-		AutoColumns: w.AutoColumns, Legend: parseEnum[LegendPosition](w.Legend, legendNames),
+		AutoColumns: w.AutoColumns, Title: title,
+		Legend: parseEnum[LegendPosition](w.Legend, legendNames), LegendTitle: legendTitle, HideLegendTitle: w.HideLegendTitle,
 		Kind: parseEnum[Kind](w.Type, kindNames), X: w.X, Y: w.Y, Breakdown: w.Breakdown,
 		Scale: parseEnum[Scale](w.Scale, scaleNames), Order: parseEnum[Order](w.Order, orderNames),
 		Agg: parseEnum[Agg](w.Agg, aggNames), Heat: parseEnum[HeatColors](w.Heat, heatNames),
@@ -322,7 +399,7 @@ func Decode(b []byte) (Picks, error) {
 // Equal reports whether p and q pick the same (a nil and an empty Y are
 // equal).
 func (p Picks) Equal(q Picks) bool {
-	return p.Legend == q.Legend && p.AutoColumns == q.AutoColumns && p.Kind == q.Kind && p.X == q.X && slices.Equal(p.Y, q.Y) && p.Breakdown == q.Breakdown &&
+	return p.SameDisplay(q) && p.AutoColumns == q.AutoColumns && p.Kind == q.Kind && p.X == q.X && slices.Equal(p.Y, q.Y) && p.Breakdown == q.Breakdown &&
 		p.Scale == q.Scale && p.Order == q.Order && p.Agg == q.Agg && p.Heat == q.Heat &&
 		p.Rows == q.Rows && p.Format == q.Format && p.HideValues == q.HideValues
 }

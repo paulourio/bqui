@@ -28,6 +28,10 @@ const (
 	chartTitleSize  = 11.0
 	chartTitleGap   = 8.0
 	chartTitleInset = 6.0
+	// Optional chart title above the chart.
+	chartHeadingSize  = 13.0
+	chartHeadingGap   = 2.0
+	chartHeadingInset = 12.0
 	// chartTitlePlot is the plot height (X title) or width (Y title) an
 	// axis title leaves at least; on a smaller canvas it is left out.
 	chartTitlePlot = 120.0
@@ -42,7 +46,7 @@ type chartLook struct {
 	grid, axis, label, secondary    objc.ID
 	guide, band, boxFill, boxBorder objc.ID
 	background                      objc.ID
-	font, bold, title               objc.ID
+	font, bold, title, heading      objc.ID
 	dark                            bool
 	palette                         colorscale.Palette
 	// legendRow and hoverRow are chartLegendRow and hoverRow at the
@@ -141,6 +145,7 @@ func (p *ChartPane) setLook(dark bool) {
 	l.bold = objc.Retain(appkit.UIFont(chartFontSize, appkit.WeightSemibold, false))
 	l.legendRow, l.hoverRow = math.Ceil(appkit.UISize(chartLegendRow)), math.Ceil(appkit.UISize(hoverRow))
 	l.title = objc.Retain(appkit.UIFont(chartTitleSize, appkit.WeightMedium, false))
+	l.heading = objc.Retain(appkit.UIFont(chartHeadingSize, appkit.WeightSemibold, false))
 	p.look = l
 	p.layout = chartLayout{}
 }
@@ -155,7 +160,7 @@ func (l *chartLook) release() {
 }
 
 func (l *chartLook) retained() []objc.ID {
-	out := []objc.ID{l.grid, l.axis, l.label, l.secondary, l.guide, l.band, l.boxFill, l.boxBorder, l.background, l.font, l.bold, l.title}
+	out := []objc.ID{l.grid, l.axis, l.label, l.secondary, l.guide, l.band, l.boxFill, l.boxBorder, l.background, l.font, l.bold, l.title, l.heading}
 	out = append(out, l.fill[:]...)
 	out = append(out, l.edge[:]...)
 
@@ -188,23 +193,28 @@ func paletteNote(pal colorscale.Palette, series int) string {
 
 // chartLayout is where a chart's parts go in a canvas of some size.
 type chartLayout struct {
-	ok        bool
-	chart     *chartdata.Chart // the chart it was made for
-	bounds    appkit.Rect
-	body      appkit.Rect // plot and axes, excluding outside legends
-	legendBox appkit.Rect
-	position  chartdata.LegendPosition // resolved for these bounds
-	complete  int                      // full labels in this layout
-	plot      appkit.Rect
-	y         chart.Axis
-	x         chart.Axis      // Continuous X
-	bands     chartdata.Bands // Band X
-	stride    int             // Band X: every stride-th label shows
-	legend    []legendEntry
-	// titles name the axes and series in the user's column names; xTitle
-	// and yTitle are where the axis titles go (empty: none).
+	ok            bool
+	chart         *chartdata.Chart // the chart it was made for
+	bounds        appkit.Rect
+	body          appkit.Rect // plot and axes, excluding outside legends
+	legendBox     appkit.Rect
+	position      chartdata.LegendPosition // resolved for these bounds
+	complete      int                      // full labels in this layout
+	plot          appkit.Rect
+	y             chart.Axis
+	x             chart.Axis      // Continuous X
+	bands         chartdata.Bands // Band X
+	stride        int             // Band X: every stride-th label shows
+	legend        []legendEntry
+	legendTitle   string
+	legendTitleAt chartdata.Rect
+	// titles name the axes, legend field and series in the user's column
+	// names; xTitle, yTitle and chartTitle are where the titles go
+	// (empty: none).
 	titles         chartdata.Titles
 	xTitle, yTitle appkit.Rect
+	chartTitleText string
+	chartTitle     appkit.Rect
 
 	// Heatmap: the rows shown (heatRowsShown), a row's height, every
 	// rowStride-th row label shows, and the colour legend's anchors.
@@ -237,7 +247,24 @@ func (p *ChartPane) Frame() ChartFrame { return p.frame }
 
 func (p *ChartPane) textW(s string) float64 { return appkit.TextSize(s, p.look.font).Width }
 
+func (p *ChartPane) boldW(s string) float64 {
+	if s == "" {
+		return 0
+	}
+
+	return math.Ceil(appkit.TextSize(s, p.look.bold).Width)
+}
+
 func (p *ChartPane) textH(s string) float64 { return appkit.TextSize(s, p.look.font).Height }
+
+// headingH is the chart title's line height ("" has none).
+func (p *ChartPane) headingH(s string) float64 {
+	if s == "" {
+		return 0
+	}
+
+	return appkit.TextSize(s, p.look.heading).Height
+}
 
 // titleH is an axis title's line height ("" has none).
 func (p *ChartPane) titleH(s string) float64 {
@@ -310,8 +337,13 @@ func (p *ChartPane) placeTitles(l *chartLayout, lineH float64) {
 	}
 }
 
-// drawTitles draws the axis titles placed by placeTitles.
+// drawTitles draws the chart title and axis titles.
 func (p *ChartPane) drawTitles(l chartLayout) {
+	if l.chartTitleText != "" && l.chartTitle.Size.Width > 0 {
+		appkit.DrawTextAligned(l.chartTitleText, l.chartTitle, p.look.heading, p.look.label, appkit.AlignCenter)
+		p.frame.Labels++
+	}
+
 	if l.xTitle.Size.Width > 0 {
 		appkit.DrawTextAligned(l.titles.X, l.xTitle, p.look.title, p.look.label, appkit.AlignCenter)
 		p.frame.Labels++
