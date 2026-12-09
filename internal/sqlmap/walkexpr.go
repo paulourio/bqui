@@ -20,12 +20,19 @@ func (w *walker) expr(n node, b int32, cl Clause) {
 		w.ref(x, b, cl)
 	case *googlesql.ASTFunctionCall:
 		w.call(x, b, cl, nil)
+	case *googlesql.ASTExtractExpression:
+		// Its first child is a date part, possibly WEEK(weekday).
+		for i, arg := range sqlorder.Children(x) {
+			if i > 0 {
+				w.expr(arg, b, cl)
+			}
+		}
 	case *googlesql.ASTCastExpression:
 		w.cast(x, b, cl)
 	case *googlesql.ASTAnalyticFunctionCall:
 		w.analytic(x, b, cl)
 	case *googlesql.ASTQuery:
-		w.query(x, b, false)
+		w.query(x, b, b, false)
 	case *googlesql.ASTDotStar, *googlesql.ASTLambda, *googlesql.ASTStar, *googlesql.ASTIdentifier:
 		// No column references of their own (a lambda's names are its
 		// arguments).
@@ -69,7 +76,7 @@ func (w *walker) ref(pe *googlesql.ASTPathExpression, b int32, cl Clause) {
 		return
 	}
 
-	r := Ref{Block: b, Src: -1, Span: w.span(pe), Clause: cl}
+	r := Ref{scope: w.scopeSize(b), Block: b, Src: -1, Span: w.span(pe), Clause: cl}
 
 	if len(names) > 1 {
 		if s, ok := w.rangeVar(names[0], b); ok {
@@ -102,12 +109,16 @@ var aggregates = map[string]bool{
 	"VAR_POP": true, "VAR_SAMP": true,
 }
 
-// dateParts are the date-part names some functions take as a bare word
-// (DATE_TRUNC(d, MONTH)); they are not columns.
-var dateParts = map[string]bool{
-	"MICROSECOND": true, "MILLISECOND": true, "SECOND": true, "MINUTE": true, "HOUR": true,
-	"DAY": true, "DAYOFWEEK": true, "DAYOFYEAR": true, "WEEK": true, "ISOWEEK": true,
-	"MONTH": true, "QUARTER": true, "YEAR": true, "ISOYEAR": true,
+// datePartArg returns the zero-based position of a built-in's date part.
+func datePartArg(name string) int {
+	switch name {
+	case "DATE_TRUNC", "DATETIME_TRUNC", "TIME_TRUNC", "TIMESTAMP_TRUNC", "LAST_DAY":
+		return 1
+	case "DATE_DIFF", "DATETIME_DIFF", "TIME_DIFF", "TIMESTAMP_DIFF":
+		return 2
+	}
+
+	return -1
 }
 
 // call records a function call and returns its index in Doc.Calls. win
@@ -120,18 +131,27 @@ func (w *walker) call(fc *googlesql.ASTFunctionCall, b int32, cl Clause, win *Wi
 
 	c := Call{Block: b, Span: w.span(fc), PlainArgs: true}
 
+	part := -1
+
 	if pe, ok := kids[0].(*googlesql.ASTPathExpression); ok {
 		names := w.names(pe)
 		c.Name = strings.ToUpper(names[len(names)-1])
 		c.Safe = len(names) == 2 && strings.EqualFold(names[0], "SAFE")
-		c.Agg = win == nil && (len(names) == 1 || c.Safe) && aggregates[c.Name]
+		if len(names) == 1 || c.Safe {
+			c.Agg = win == nil && aggregates[c.Name]
+			part = datePartArg(c.Name)
+		}
 	}
 
 	c.Distinct, _ = fc.Distinct()
 
 	w.push()
 
-	for _, k := range kids[1:] {
+	for i, k := range kids[1:] {
+		if i == part {
+			continue
+		}
+
 		w.callArg(&c, k, b, cl)
 	}
 
@@ -205,10 +225,6 @@ func (w *walker) callArg(c *Call, k node, b int32, cl Clause) {
 			}
 		}
 	case *googlesql.ASTPathExpression:
-		if names := w.names(x); len(names) == 1 && dateParts[strings.ToUpper(names[0])] && strings.Contains(c.Name, "_") {
-			return // DATE_TRUNC(d, MONTH), DATE_DIFF(a, b, DAY)
-		}
-
 		w.ref(x, b, cl)
 	case *googlesql.ASTHint:
 	default:

@@ -14,9 +14,11 @@ type matcher struct {
 	p *plan.Plan
 	r *plan.Resolver
 	t *tracer
+	// readPaths caches the literal-or-copy decision for each plan table name.
+	readPaths map[string]readTablePath
 	// known holds, per table source, the columns any READ of that table
 	// lists anywhere in the plan.
-	known map[int32][]string
+	known map[int32]columnSet
 	aggs  map[varKey]aggPick
 	owns  map[int32][]int // owned's memo
 	res   map[int]resolved
@@ -97,7 +99,7 @@ func (m *matcher) fitsTables(s Span, block int32, tables []string) bool {
 		}
 
 		path := m.d.Sources[src].Path
-		if !slices.ContainsFunc(tables, func(t string) bool { return pathSuffix(path, strings.Split(t, ".")) }) {
+		if !slices.ContainsFunc(tables, func(t string) bool { return m.readPath(t).matches(path) }) {
 			return false
 		}
 	}
@@ -116,7 +118,9 @@ type aggPick struct {
 func newMatcher(d *Doc, p *plan.Plan) *matcher {
 	r := plan.NewResolver(p)
 	m := &matcher{
-		d: d, p: p, r: r, known: make(map[int32][]string), aggs: make(map[varKey]aggPick),
+		readPaths: make(map[string]readTablePath),
+
+		d: d, p: p, r: r, known: make(map[int32]columnSet), aggs: make(map[varKey]aggPick),
 		owns: make(map[int32][]int), res: make(map[int]resolved), foreign: make(map[int64]bool),
 		readSrc: make(map[readRef]int32), omitted: make(map[int64]bool),
 		knowing: make(map[int32]bool),
@@ -136,7 +140,10 @@ func newMatcher(d *Doc, p *plan.Plan) *matcher {
 
 			cols := readCols(sv, rd.Step)
 			for _, src := range m.tableCands(rd.Source) {
-				m.known[src] = sortUnique(append(m.known[src], cols...))
+				known := m.known[src]
+				known.names = sortUnique(append(known.names, cols.names...))
+				known.partial = known.partial || cols.partial
+				m.known[src] = known
 			}
 		}
 	}
@@ -171,17 +178,36 @@ func (m *matcher) sane() bool {
 	return !reads
 }
 
+// BigQuery displays at most the first sixteen columns of a READ.
+const maxDisplayedReadColumns = 16
+
+type columnSet struct {
+	names   []string // nil when unknown
+	partial bool     // a missing name cannot exclude this source
+}
+
 // readCols are the column names a READ step lists.
-func readCols(sv *plan.StageVars, step int) []string {
-	var cols []string
+func readCols(sv *plan.StageVars, step int) columnSet {
+	cols := columnSet{partial: sv.Cut.Defs > 0}
+	count := 0
 
 	for _, d := range sv.Defs {
-		if d.Step == step && d.Kind == plan.DefColumn && d.Column != "" {
-			cols = append(cols, strings.ToLower(d.Column))
+		if d.Step != step || d.Kind != plan.DefColumn {
+			continue
+		}
+
+		count++
+		if d.Column == "" {
+			cols.partial = true
+		} else {
+			cols.names = append(cols.names, strings.ToLower(d.Column))
 		}
 	}
 
-	return sortUnique(cols)
+	cols.names = sortUnique(cols.names)
+	cols.partial = cols.partial || count >= maxDisplayedReadColumns
+
+	return cols
 }
 
 // stepDefs are the definitions a step makes, in variable order.

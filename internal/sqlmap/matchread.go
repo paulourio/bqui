@@ -19,18 +19,48 @@ var readCopy = regexp.MustCompile(`__\d+_$`)
 // script's temporary "t" for "proj._script….t"). A path ending in "*"
 // matches names with that prefix.
 func (m *matcher) tableCands(source string) []int32 {
-	parts := strings.Split(strings.ReplaceAll(source, "`", ""), ".")
-	parts[len(parts)-1] = readCopy.ReplaceAllString(parts[len(parts)-1], "")
+	path := m.readPath(source)
 
 	var out []int32
 
 	for i, s := range m.d.Sources {
-		if s.Kind == SrcTable && pathSuffix(s.Path, parts) {
+		if s.Kind == SrcTable && path.matches(s.Path) {
 			out = append(out, int32(i))
 		}
 	}
 
 	return out
+}
+
+// readPath prefers a table literally named with a copy suffix. Only when
+// no such source exists can the suffix identify another read of a table.
+func (m *matcher) readPath(source string) readTablePath {
+	if path, ok := m.readPaths[source]; ok {
+		return path
+	}
+
+	path := readTablePath{parts: strings.Split(strings.ReplaceAll(source, "`", ""), ".")}
+	last := len(path.parts) - 1
+	if suffix := readCopy.FindStringIndex(path.parts[last]); suffix != nil {
+		path.literal = true
+		if !slices.ContainsFunc(m.d.Sources, func(s Source) bool { return s.Kind == SrcTable && path.matches(s.Path) }) {
+			path.literal = false
+			path.parts[last] = path.parts[last][:suffix[0]]
+		}
+	}
+
+	m.readPaths[source] = path
+
+	return path
+}
+
+type readTablePath struct {
+	parts   []string
+	literal bool // a named table takes precedence over wildcard sources
+}
+
+func (p readTablePath) matches(path []string) bool {
+	return pathSuffix(path, p.parts) && (!p.literal || !strings.HasSuffix(path[len(path)-1], "*"))
 }
 
 func pathSuffix(path, parts []string) bool {
@@ -78,7 +108,7 @@ func (st *stageMatch) read(i int, step plan.Step) {
 		return
 	}
 
-	cols := readCols(st.sv, i)
+	cols := readCols(st.sv, i).names
 	all := m.tableCands(rd.Source)
 	cands := slices.Clone(all)
 
@@ -294,57 +324,60 @@ func (m *matcher) resolve(i int) resolved {
 	return res
 }
 
-// unqualifiedOwner is the only source of an unqualified reference's block
-// that can hold its name; -1 when none or several can, when a source's
-// columns are unknown, in a pipe query, for a select-list name and for a
-// USING column. With alias, a select-list name counts too: its column
-// is a source's all the same when only that source holds it.
+// unqualifiedOwner checks visible scopes from nearest to farthest. A
+// missing name can refer outward only when all local sources exclude it.
+// Pipe queries, USING columns, and select aliases (unless requested)
+// have no single owner.
 func (m *matcher) unqualifiedOwner(i int, alias bool) int32 {
 	r := m.d.Refs[i]
 	if r.Block < 0 || (r.Alias && !alias) {
 		return -1
 	}
 
-	blk := m.d.Blocks[r.Block]
-	if blk.Pipe {
-		return -1
-	}
-
-	for _, j := range m.d.Joins {
-		if j.Block == r.Block && slices.Contains(j.Using, r.Col) {
+	scope := r.scope
+	for block := r.Block; block >= 0; block = m.d.Blocks[block].outer {
+		blk := &m.d.Blocks[block]
+		if blk.Pipe || slices.Contains(blk.using[:scope.using], r.Col) {
 			return -1
 		}
-	}
 
-	// UNNEST(x) cannot read its own elements.
-	var srcs []int32
-
-	for _, s := range blk.Sources {
-		if m.d.Sources[s].Elem != int32(i) { //nolint:gosec // bounded by MaxIndexNodes
-			srcs = append(srcs, s)
+		// Without an outer scope, a sole local source owns a bare name
+		// even when no plan READ lists its columns.
+		localOnly := block == r.Block && blk.outer < 0
+		owner, excluded := m.scopeOwner(blk.Sources[:scope.sources], r.Col, localOnly)
+		if !excluded {
+			return owner
 		}
+
+		scope = blk.outerScope
 	}
 
-	if len(srcs) == 1 {
-		return srcs[0]
+	return -1
+}
+
+// scopeOwner returns a unique owner, or -1 on ambiguity or missing
+// evidence. excluded is true only when every source excludes the name.
+func (m *matcher) scopeOwner(srcs []int32, name string, localOnly bool) (int32, bool) {
+	if localOnly && len(srcs) == 1 {
+		return srcs[0], false
 	}
 
 	owner := int32(-1)
-
 	for _, s := range srcs {
-		k := m.knownCols(s)
-
+		cols := m.knownCols(s)
 		switch {
-		case k == nil:
-			return -1
-		case readsPath(k, r.Col) && owner >= 0:
-			return -1
-		case readsPath(k, r.Col):
+		case readsPath(cols.names, name):
+			if owner >= 0 {
+				return -1, false
+			}
+
 			owner = s
+		case cols.names == nil || cols.partial:
+			return -1, false
 		}
 	}
 
-	return owner
+	return owner, owner < 0
 }
 
 // owned are the references that read src's columns.
@@ -366,9 +399,9 @@ func (m *matcher) owned(src int32) []int {
 	return o
 }
 
-// knownCols are a source's column names; nil when unknown. A table knows
-// the columns its READs list; UNNEST(t.arr) the fields of arr they list.
-func (m *matcher) knownCols(src int32) []string {
+// knownCols gathers a table's READ columns or an array's fields.
+// Unnesting a partially listed array preserves the parent's uncertainty.
+func (m *matcher) knownCols(src int32) columnSet {
 	s := m.d.Sources[src]
 
 	switch {
@@ -379,7 +412,7 @@ func (m *matcher) knownCols(src int32) []string {
 		// a source reached again while its columns are being computed is
 		// unknown, as resolve treats a cycle.
 		if m.knowing[src] {
-			return nil
+			return columnSet{}
 		}
 
 		m.knowing[src] = true
@@ -387,24 +420,24 @@ func (m *matcher) knownCols(src int32) []string {
 
 		e := m.resolve(int(s.Elem))
 		if e.src < 0 {
-			return nil
+			return columnSet{}
 		}
 
 		parent := m.knownCols(e.src)
-		if parent == nil {
-			return nil
+		if parent.names == nil {
+			return columnSet{}
 		}
 
 		var out []string
 
-		for _, c := range parent {
+		for _, c := range parent.names {
 			if f, ok := strings.CutPrefix(c, e.path+"."); ok {
 				out = append(out, f)
 			}
 		}
 
-		return out
+		return columnSet{names: out, partial: parent.partial}
 	}
 
-	return s.Cols
+	return columnSet{names: s.Cols}
 }

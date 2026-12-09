@@ -33,7 +33,7 @@ func (w *walker) dml(n node) {
 				w.d.Sources[target].Alias, _ = x.GetAsString()
 			}
 		case *googlesql.ASTQuery:
-			w.query(x, b, true)
+			w.query(x, b, -1, true)
 		case *googlesql.ASTFromClause:
 			w.from(x, b)
 		case *googlesql.ASTTablePathExpression, *googlesql.ASTTableSubquery, *googlesql.ASTJoin:

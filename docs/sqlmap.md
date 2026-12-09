@@ -31,7 +31,7 @@ Each step kind has one rule:
 | LIMIT | the query-level `LIMIT` with the same number |
 | WRITE to a table | the statement's target |
 
-A reference resolves to a source and a column path. It belongs to the source its qualifier names, or, when it is unqualified, to the only source of its block that can hold the name. A table's known columns are the names its READ steps list; a CTE's are its output names; `UNNEST(t.arr)` knows the fields of `arr` that t's READ lists, and a reference through its alias resolves to t with the path `arr.field`. A source with unknown columns (`SELECT *`) leaves the block's unqualified names unowned, and so does a `USING` column.
+A qualified reference follows its named source. A bare column belongs to the single source in scope that can provide it. For a bare column in a correlated subquery, the matcher checks the inner sources first. It can follow the column to an outer source when the inner sources are known to exclude it. A table gets its known columns from its READ steps and a CTE from its output names. Both `UNNEST(t.arr) AS e` and the shorthand `t.arr AS e` map `e.field` to `arr.field` on `t`. An unknown projection, an ambiguous match or a shared `USING` column leaves the reference unowned. BigQuery lists at most 16 columns per READ. Once a READ reaches that limit, a missing column could still belong to that source. [BigQuery query plan](https://docs.cloud.google.com/bigquery/docs/query-plan-explanation#step_overview)
 
 ## Ambiguity
 

@@ -19,6 +19,7 @@ type walker struct {
 	depth int  // recursion depth, for MaxIndexDepth
 	stop  bool // a bound was crossed: every visit returns at once
 
+	outer int32            // nearest visible outer query block
 	ctes  []map[string]cte // WITH scopes, innermost last
 	colls []*[]string      // column collectors open in the current query
 }
@@ -29,7 +30,7 @@ type cte struct {
 	cols []string
 }
 
-func newWalker(d *Doc) *walker { return &walker{d: d} }
+func newWalker(d *Doc) *walker { return &walker{d: d, outer: -1} }
 
 // finish records the walk's totals.
 func (w *walker) finish() { w.d.Nodes = w.nodes }
@@ -106,7 +107,7 @@ func (w *walker) statement(n node) {
 	if _, ok := n.(*googlesql.ASTQueryStatement); ok {
 		for _, c := range sqlorder.Children(n) {
 			if q, ok := c.(*googlesql.ASTQuery); ok {
-				w.query(q, -1, true)
+				w.query(q, -1, -1, true)
 			}
 		}
 
@@ -118,9 +119,18 @@ func (w *walker) statement(n node) {
 
 // newBlock opens a block and returns its index.
 func (w *walker) newBlock(parent int32, s Span, pipe bool) int32 {
-	w.d.Blocks = append(w.d.Blocks, Block{Parent: parent, Span: s, Pipe: pipe, Group: -1})
+	w.d.Blocks = append(w.d.Blocks, Block{Parent: parent, outer: w.outer, outerScope: w.scopeSize(w.outer), Span: s, Pipe: pipe, Group: -1})
 
 	return int32(len(w.d.Blocks) - 1) //nolint:gosec // bounded by MaxIndexNodes
+}
+
+func (w *walker) scopeSize(b int32) scopeSize {
+	if b < 0 {
+		return scopeSize{}
+	}
+
+	blk := &w.d.Blocks[b]
+	return scopeSize{sources: len(blk.Sources), using: len(blk.using)}
 }
 
 // push opens a column collector; pop closes it and returns its names,
@@ -162,7 +172,7 @@ func (w *walker) rangeVar(name string, b int32) (int32, bool) {
 			}
 		}
 
-		b = blk.Parent
+		b = blk.outer
 	}
 
 	return -1, false

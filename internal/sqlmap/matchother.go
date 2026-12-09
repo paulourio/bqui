@@ -228,7 +228,7 @@ func (m *matcher) stageReadsCol(sv *plan.StageVars, p Pred, col string) bool {
 			continue
 		}
 
-		if m.t.named(d.Source) && m.fitsTables(p.Span, p.Block, []string{tableName(d.Source)}) {
+		if m.t.named(d.Source) && m.fitsTables(p.Span, p.Block, []string{d.Source}) {
 			return true
 		}
 	}

@@ -40,7 +40,7 @@ type Trace struct {
 	Distinct bool
 	Keyed    bool // the value passed through a GROUP BY key
 	// Tables are the READ tables the columns come from, as the plan names
-	// them (copy suffix dropped), sorted and unique.
+	// them, sorted and unique.
 	Tables []string
 	// Reads are the (stage, step) READs that produced the columns,
 	// sorted and unique.
@@ -158,11 +158,10 @@ func (t *tracer) explain(stage int64, v int) Trace {
 	switch last.Def.Kind {
 	case plan.DefColumn:
 		if c := strings.ToLower(last.Def.Column); c != "" {
-			src := tableName(last.Def.Source)
 			tr = Trace{
 				Cols:     []string{c},
 				Complete: true,
-				Tables:   []string{src},
+				Tables:   []string{last.Def.Source},
 				Reads:    []readRef{{stage: last.Stage, step: last.Def.Step}},
 				Foreign:  !t.named(last.Def.Source),
 			}
@@ -377,12 +376,6 @@ func (t *tracer) traceWindowItems(stage int64, xs []*Expr) (cols [][]string, tab
 	}
 
 	return cols, sortUnique(tables), traced, foreign
-}
-
-// tableName is a READ source without backticks or the copy suffix a
-// plan gives a table read twice in a stage.
-func tableName(source string) string {
-	return readCopy.ReplaceAllString(strings.ReplaceAll(source, "`", ""), "")
 }
 
 // flagWrapper recognizes if(equal($g, <int>), x, NULL) where $g traces to
