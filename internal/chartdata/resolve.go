@@ -186,7 +186,7 @@ func Resolve(p *Picks, cols []results.Column) Resolved {
 		auto, ok, cut := automatic(cols)
 		r.Auto, r.Picks = true, auto
 		if p != nil {
-			r.Picks.Legend = p.Legend
+			r.Picks = r.Picks.WithDisplay(*p)
 		}
 
 		if !ok {

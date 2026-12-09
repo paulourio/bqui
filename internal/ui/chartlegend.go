@@ -23,32 +23,90 @@ type legendEntry struct {
 }
 
 type legendKey struct {
+	title         string
+	titleAt       chartdata.Rect // empty when no title is drawn
 	entries       []legendEntry
 	width, height float64
-	complete      int // fully readable labels
+	complete      int // fully readable entry labels
 }
 
-// packLegend places measured keys relative to their box. Input is bounded by
-// MaxSeries (three labels for a heatmap). Keep room for an exact overflow count.
-func packLegend(names []string, widths []float64, w, h, rowH float64, horizontal bool, textW func(string) float64) legendKey {
-	rows := int(math.Floor(h / rowH))
-	if horizontal {
-		rows = min(rows, chartLegendRows)
+// packLegend places an optional title and measured keys relative to
+// their box. Input is bounded by MaxSeries (three labels for a heatmap).
+// Keep room for an exact overflow count. In vertical legends the title
+// takes the first row; in horizontal legends it sits inline on the left
+// of the first row. If including the title leaves no room for readable
+// entries that would otherwise fit, the title is omitted.
+func packLegend(title string, titleW float64, names []string, widths []float64, w, h, rowH float64, horizontal bool, textW func(string) float64) legendKey {
+	if len(names) == 0 {
+		return legendKey{}
 	}
+
+	if title != "" {
+		withTitle := packLegendBody(title, titleW, names, widths, w, h, rowH, horizontal, textW)
+		if len(withTitle.entries) > 0 && (withTitle.complete > 0 || !horizontal) {
+			return withTitle
+		}
+
+		plain := packLegendBody("", 0, names, widths, w, h, rowH, horizontal, textW)
+		if len(withTitle.entries) == 0 || plain.complete > withTitle.complete {
+			return plain
+		}
+
+		return withTitle
+	}
+
+	return packLegendBody("", 0, names, widths, w, h, rowH, horizontal, textW)
+}
+
+func packLegendBody(title string, titleW float64, names []string, widths []float64, w, h, rowH float64, horizontal bool, textW func(string) float64) legendKey {
+	rows := legendRowLimit(h, rowH, horizontal)
 	if rows <= 0 || w < legendTextInset+textW("…") {
 		return legendKey{}
 	}
 
+	title, titleAt, ok := placeLegendTitle(title, titleW, w, rowH, rows, horizontal)
+	if !ok {
+		return legendKey{}
+	}
+
+	entries := placeLegendEntries(titleAt, names, widths, w, rowH, rows, horizontal, textW)
+	if len(entries) == 0 {
+		return legendKey{}
+	}
+
+	return measureLegend(title, titleAt, entries, widths)
+}
+
+func legendRowLimit(h, rowH float64, horizontal bool) int {
+	rows := int(math.Floor(h / rowH))
+	if horizontal {
+		return min(rows, chartLegendRows)
+	}
+
+	return rows
+}
+
+func placeLegendTitle(title string, titleW, w, rowH float64, rows int, horizontal bool) (string, chartdata.Rect, bool) {
+	if title == "" {
+		return "", chartdata.Rect{}, true
+	}
+
+	if !horizontal && rows < 2 {
+		return "", chartdata.Rect{}, false
+	}
+
+	tw := min(min(titleW, chartLegendName), w)
+	if tw <= 0 {
+		return "", chartdata.Rect{}, true
+	}
+
+	return title, chartdata.Rect{X: 0, Y: 0, W: tw, H: rowH}, true
+}
+
+func placeLegendEntries(titleAt chartdata.Rect, names []string, widths []float64, w, rowH float64, rows int, horizontal bool, textW func(string) float64) []legendEntry {
 	var entries []legendEntry
 	next := func(width float64) (chartdata.Rect, bool) {
-		x, y := 0.0, 0.0
-		if n := len(entries); n > 0 {
-			last := entries[n-1].at
-			x, y = last.X+last.W+chartLegendGap, last.Y
-			if !horizontal || x+width > w {
-				x, y = 0, y+rowH
-			}
-		}
+		x, y := nextLegendPos(entries, titleAt, width, w, rowH, horizontal)
 		return chartdata.Rect{X: x, Y: y, W: width, H: rowH}, y+rowH <= float64(rows)*rowH && width <= w
 	}
 
@@ -72,11 +130,42 @@ func packLegend(names []string, widths []float64, w, h, rowH float64, horizontal
 		entries = entries[:len(entries)-1]
 	}
 
-	return measureLegend(entries, widths)
+	return entries
 }
 
-func measureLegend(entries []legendEntry, widths []float64) legendKey {
-	key := legendKey{entries: entries}
+func nextLegendPos(entries []legendEntry, titleAt chartdata.Rect, width, w, rowH float64, horizontal bool) (x, y float64) {
+	if len(entries) > 0 {
+		last := entries[len(entries)-1].at
+		x, y = last.X+last.W+chartLegendGap, last.Y
+		if !horizontal || x+width > w {
+			return 0, y + rowH
+		}
+
+		return x, y
+	}
+
+	if titleAt.W == 0 {
+		return 0, 0
+	}
+
+	if !horizontal {
+		return 0, rowH
+	}
+
+	x = titleAt.W + chartLegendGap
+	if x+width > w {
+		return 0, rowH
+	}
+
+	return x, 0
+}
+
+func measureLegend(title string, titleAt chartdata.Rect, entries []legendEntry, widths []float64) legendKey {
+	key := legendKey{title: title, titleAt: titleAt, entries: entries}
+	if title != "" && titleAt.W > 0 {
+		key.width = max(key.width, titleAt.X+titleAt.W)
+		key.height = max(key.height, titleAt.Y+titleAt.H)
+	}
 	for _, e := range entries {
 		key.width = max(key.width, e.at.X+e.at.W)
 		key.height = max(key.height, e.at.Y+e.at.H)

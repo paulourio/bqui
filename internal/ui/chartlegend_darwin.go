@@ -19,49 +19,94 @@ func (p *ChartPane) layoutFor(c *chartdata.Chart, bounds appkit.Rect) chartLayou
 	}
 
 	l.titles = c.Titles(p.columnTitle())
-	rowLabelW := chartMinLeft
-	if c.Kind == chartdata.Heatmap {
-		for _, name := range l.titles.Series {
-			rowLabelW = max(rowLabelW, min(p.textW(name), heatLabelMax)+chartLabelGap+8)
-		}
-	}
+	area := p.reserveChartTitle(&l, bounds)
+	rowLabelW := p.rowLabelWidth(c, l.titles.Series)
 
-	base := p.plotIn(l, bounds, rowLabelW)
+	base := p.plotIn(l, area, rowLabelW)
 	if !base.ok {
 		return base
 	}
 
-	pos := p.resolved.Picks.Legend
-	base.position = pos
-	if pos != chartdata.LegendHidden {
-		names := l.titles.Series
-		if c.Kind == chartdata.Heatmap {
-			names = nil
-			if a, ok := p.heatAnchors(); ok {
-				names = p.heatLegendLabels(c, a)
-			}
-		}
-		widths := make([]float64, len(names))
-		for i, name := range names {
-			widths[i] = p.textW(name)
-		}
-
-		candidate := func(pos chartdata.LegendPosition) chartLayout {
-			return p.withLegend(l, base, pos, names, widths, rowLabelW)
-		}
-		if pos == chartdata.LegendAutomatic {
-			right, bottom := candidate(chartdata.LegendRight), candidate(chartdata.LegendBottom)
-			base = right
-			if bottom.betterLegend(right) {
-				base = bottom
-			}
-		} else {
-			base = candidate(pos)
-		}
-	}
+	base = p.placeLegend(l, base, area, rowLabelW)
 	p.layoutXAxis(&base)
 
 	return base
+}
+
+func (p *ChartPane) reserveChartTitle(l *chartLayout, bounds appkit.Rect) appkit.Rect {
+	title := p.resolved.Picks.Title
+	h := p.headingH(title)
+	if h <= 0 {
+		return bounds
+	}
+
+	need := chartTop + h + chartHeadingGap
+	minBody := chartMinPlot + p.textH("0") + chartLabelGap + chartTop + 6
+	if bounds.Size.Height-need < minBody {
+		return bounds
+	}
+
+	l.chartTitleText = title
+	l.chartTitle = appkit.MakeRect(
+		bounds.Origin.X+chartHeadingInset,
+		bounds.Origin.Y+chartTop,
+		max(bounds.Size.Width-2*chartHeadingInset, 0),
+		h,
+	)
+
+	return appkit.MakeRect(bounds.Origin.X, bounds.Origin.Y+need, bounds.Size.Width, bounds.Size.Height-need)
+}
+
+func (p *ChartPane) rowLabelWidth(c *chartdata.Chart, series []string) float64 {
+	w := chartMinLeft
+	if c.Kind != chartdata.Heatmap {
+		return w
+	}
+
+	for _, name := range series {
+		w = max(w, min(p.textW(name), heatLabelMax)+chartLabelGap+8)
+	}
+
+	return w
+}
+
+func (p *ChartPane) placeLegend(l, base chartLayout, area appkit.Rect, rowLabelW float64) chartLayout {
+	pos := p.resolved.Picks.Legend
+	base.position = pos
+	if pos == chartdata.LegendHidden {
+		return base
+	}
+
+	names := l.titles.Series
+	if l.chart.Kind == chartdata.Heatmap {
+		names = nil
+		if a, ok := p.heatAnchors(); ok {
+			names = p.heatLegendLabels(l.chart, a)
+		}
+	}
+
+	widths := make([]float64, len(names))
+	for i, name := range names {
+		widths[i] = p.textW(name)
+	}
+
+	legTitle := p.resolved.Picks.EffectiveLegendTitle(l.titles.Legend)
+	legTitleW := p.boldW(legTitle)
+
+	candidate := func(pos chartdata.LegendPosition) chartLayout {
+		return p.withLegend(l, base, area, pos, legTitle, legTitleW, names, widths, rowLabelW)
+	}
+
+	if pos != chartdata.LegendAutomatic {
+		return candidate(pos)
+	}
+
+	right, bottom := candidate(chartdata.LegendRight), candidate(chartdata.LegendBottom)
+	if bottom.betterLegend(right) {
+		return bottom
+	}
+
+	return right
 }
 
 // betterLegend breaks a tie in complete entries by the remaining plot area.
@@ -128,7 +173,7 @@ func (p *ChartPane) layoutXAxis(l *chartLayout) {
 	}
 }
 
-func (p *ChartPane) withLegend(l, base chartLayout, pos chartdata.LegendPosition, names []string, widths []float64, left float64) chartLayout {
+func (p *ChartPane) withLegend(l, base chartLayout, area appkit.Rect, pos chartdata.LegendPosition, title string, titleW float64, names []string, widths []float64, left float64) chartLayout {
 	base.position = pos
 	body := base.body
 	horizontal := pos == chartdata.LegendTop || pos == chartdata.LegendBottom
@@ -139,7 +184,7 @@ func (p *ChartPane) withLegend(l, base chartLayout, pos chartdata.LegendPosition
 	case !pos.Inside():
 		w -= chartMinPlot
 	}
-	key := packLegend(names, widths, w-2*legendPadding, h-2*legendPadding, p.look.legendH(), horizontal, p.textW)
+	key := packLegend(title, titleW, names, widths, w-2*legendPadding, h-2*legendPadding, p.look.legendH(), horizontal, p.textW)
 	if len(key.entries) == 0 {
 		return base
 	}
@@ -165,7 +210,8 @@ func (p *ChartPane) withLegend(l, base chartLayout, pos chartdata.LegendPosition
 		base = fitted
 	}
 	base.position, base.complete, base.legend = pos, key.complete, key.entries
-	base.legendBox = legendBox(pos, base.bounds, base.plot, boxW, boxH)
+	base.legendTitle, base.legendTitleAt = key.title, key.titleAt
+	base.legendBox = legendBox(pos, area, base.plot, boxW, boxH)
 
 	return base
 }
@@ -206,6 +252,14 @@ func (p *ChartPane) drawLegend(l chartLayout) {
 	}
 
 	h := p.textH("0")
+	if l.legendTitle != "" && l.legendTitleAt.W > 0 {
+		x := l.legendBox.Origin.X + legendPadding + l.legendTitleAt.X
+		cy := l.legendBox.Origin.Y + legendPadding + l.legendTitleAt.Y + l.legendTitleAt.H/2
+		th := appkit.TextSize("0", p.look.bold).Height
+		appkit.DrawText(l.legendTitle, appkit.MakeRect(x, cy-th/2, l.legendTitleAt.W, th), p.look.bold, p.look.label)
+		p.frame.Labels++
+	}
+
 	for _, e := range l.legend {
 		x := l.legendBox.Origin.X + legendPadding + e.at.X
 		cy := l.legendBox.Origin.Y + legendPadding + e.at.Y + e.at.H/2

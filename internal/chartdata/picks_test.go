@@ -287,3 +287,97 @@ func TestLegendPicks(t *testing.T) {
 		}
 	}
 }
+
+func TestTitlePicks(t *testing.T) {
+	// Round-trip chart title, legend title and hide flag (both explicit and auto columns).
+	for _, p := range []Picks{
+		{Title: "Revenue by Tier", LegendTitle: "Tier", X: "day", Y: []string{"total"}},
+		{Title: "Revenue", HideLegendTitle: true, X: "day", Y: []string{"total"}},
+		{Title: "Auto Chart", LegendTitle: "Group", Legend: LegendTop, AutoColumns: true},
+		{HideLegendTitle: true, AutoColumns: true},
+	} {
+		roundTrip(t, p)
+	}
+
+	// Display options keep AutoColumns from pinning columns across different schemas.
+	pk := Picks{Title: "Overview", LegendTitle: "Segment", HideLegendTitle: false, Legend: LegendBottom, AutoColumns: true}
+	for _, name := range []string{"month", "year"} {
+		r := Resolve(&pk, columns(name+":DATE", "count:INT64"))
+		if !r.Auto || r.Picks.AutoColumns || r.Picks.X != name || !r.Picks.SameDisplay(pk) {
+			t.Fatalf("automatic columns with titles: %+v", r)
+		}
+	}
+
+	// EffectiveLegendTitle precedence: hidden > custom > default.
+	if got := (Picks{}).EffectiveLegendTitle("Country"); got != "Country" {
+		t.Errorf("default legend title = %q", got)
+	}
+
+	if got := (Picks{LegendTitle: "Market"}).EffectiveLegendTitle("Country"); got != "Market" {
+		t.Errorf("custom legend title = %q", got)
+	}
+
+	if got := (Picks{LegendTitle: "Market", HideLegendTitle: true}).EffectiveLegendTitle("Country"); got != "" {
+		t.Errorf("hidden legend title = %q", got)
+	}
+
+	// CleanTitle normalization and byte cap (control at MaxTitleBytes, refused at MaxTitleBytes+1).
+	if got, err := CleanTitle("  Revenue\nby\tTier\u2028 "); err != nil || got != "Revenue by Tier" {
+		t.Fatalf("CleanTitle normalized = %q, %v", got, err)
+	}
+
+	if got, err := CleanTitle("   \t\n  "); err != nil || got != "" {
+		t.Fatalf("CleanTitle blank = %q, %v", got, err)
+	}
+
+	atCap := strings.Repeat("é", MaxTitleBytes/2) // two bytes per rune, exact MaxTitleBytes
+	if got, err := CleanTitle("  " + atCap + "  "); err != nil || got != atCap {
+		t.Fatalf("CleanTitle at cap = %q, %v", got, err)
+	}
+
+	overCap := atCap + "x"
+	if _, err := CleanTitle(overCap); !errors.Is(err, ErrTitleTooLong) {
+		t.Fatalf("CleanTitle over cap = %v, want %v", err, ErrTitleTooLong)
+	}
+
+	for _, p := range []Picks{{Title: atCap}, {LegendTitle: atCap}} {
+		roundTrip(t, p)
+	}
+
+	for _, p := range []Picks{{Title: overCap}, {LegendTitle: overCap}} {
+		if _, err := p.Encode(); !errors.Is(err, ErrTitleTooLong) {
+			t.Errorf("Encode over-long title = %v, want %v", err, ErrTitleTooLong)
+		}
+	}
+
+	for _, raw := range []string{
+		`{"v":1,"title":"` + overCap + `"}`,
+		`{"v":1,"legend_title":"` + overCap + `"}`,
+	} {
+		if _, err := Decode([]byte(raw)); !errors.Is(err, ErrTitleTooLong) {
+			t.Errorf("Decode over-long title = %v, want %v", err, ErrTitleTooLong)
+		}
+	}
+
+	// Decode normalizes whitespace/control characters in stored titles.
+	got, err := Decode([]byte(`{"v":1,"title":"  Hello\nWorld ","legend_title":"\tTier\t"}`))
+	if err != nil || got.Title != "Hello World" || got.LegendTitle != "Tier" {
+		t.Fatalf("Decode normalized titles = %+v, %v", got, err)
+	}
+
+	// Equal distinguishes each display field.
+	base := Picks{X: "x", Y: []string{"y"}}
+	for _, diff := range []Picks{
+		{X: "x", Y: []string{"y"}, Title: "T"},
+		{X: "x", Y: []string{"y"}, LegendTitle: "L"},
+		{X: "x", Y: []string{"y"}, HideLegendTitle: true},
+	} {
+		if base.Equal(diff) || base.SameDisplay(diff) || diff.IsDefaultDisplay() {
+			t.Errorf("base vs %+v should differ", diff)
+		}
+	}
+
+	if !base.IsDefaultDisplay() {
+		t.Error("base should have default display")
+	}
+}

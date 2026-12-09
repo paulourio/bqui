@@ -314,7 +314,7 @@ func (t *chartToolbar) sync() {
 	appkit.SetIconEnabled(t.Copy, p.CanCopyImage())
 
 	picks, cols := p.effective()
-	picks.Legend = chartdata.LegendAutomatic // the canvas menu owns this setting
+	picks = picks.WithDisplay(chartdata.Picks{}) // the canvas menu owns these settings
 	key := toolbarKey{
 		ncols: len(cols), picks: fmt.Sprintf("%+v", picks), order: p.resolved.Picks.Order,
 		category: p.shown != nil && p.shown.X.Category, noChart: p.resolved.NoChart != "",
@@ -645,13 +645,21 @@ func (t *chartToolbar) change(edit func(*chartdata.Picks)) {
 	t.p.setPicks(q)
 }
 
+// Menu titles for chart and legend title editing.
+const (
+	chartTitleMenu       = "Chart Title…"
+	chartLegendShowTitle = "Show Title"
+	chartLegendRename    = "Rename Title…"
+)
+
 // Menu implements appkit.CanvasMenuHandler: the chart's context menu,
-// with the query's number format, a heatmap's Show Values and the
-// app-wide series palette.
+// with the chart title, legend, number format, a heatmap's Show Values
+// and the app-wide series palette.
 func (p *ChartPane) Menu(appkit.Point) []appkit.MenuItem {
 	items := []appkit.MenuItem{
 		{Title: chartCopyTitle, Symbol: copyIcon.Symbol, Run: p.CopyImage, Enabled: p.CanCopyImage},
 		{},
+		{Title: chartTitleMenu, Symbol: "textformat", Run: p.promptChartTitle, Enabled: p.canEditDisplay},
 		{Title: "Legend", Symbol: "list.bullet.rectangle", Submenu: &appkit.Menu{Title: "Legend", Items: p.legendItems()}},
 		{Title: "Number Format", Symbol: "textformat.123", Submenu: &appkit.Menu{Title: "Number Format", Items: p.formatItems()}},
 	}
@@ -673,6 +681,12 @@ func (p *ChartPane) Menu(appkit.Point) []appkit.MenuItem {
 	return items
 }
 
+// canEditDisplay reports whether canvas display options (chart title,
+// legend position and legend title) can be edited safely now.
+func (p *ChartPane) canEditDisplay() bool {
+	return p.CanCopyImage() && !p.loadingPicks && !p.src.AwaitJob
+}
+
 // legendItems reads the saved choice, even when Automatic resolved to an edge.
 func (p *ChartPane) legendItems() []appkit.MenuItem {
 	titles := [...]string{
@@ -691,7 +705,7 @@ func (p *ChartPane) legendItems() []appkit.MenuItem {
 		items = append(items, appkit.MenuItem{
 			Title:   title,
 			Checked: func() bool { return p.chosenPicks().Legend == pos },
-			Enabled: func() bool { return p.CanCopyImage() && !p.loadingPicks && !p.src.AwaitJob },
+			Enabled: p.canEditDisplay,
 			Run: func() {
 				q := p.chosenPicks()
 				if q.Legend != pos {
@@ -701,7 +715,119 @@ func (p *ChartPane) legendItems() []appkit.MenuItem {
 			},
 		})
 	}
+
+	legendVisible := func() bool {
+		return p.canEditDisplay() && p.chosenPicks().Legend != chartdata.LegendHidden
+	}
+	hasTitleSource := func() bool {
+		return legendVisible() && (p.chosenPicks().LegendTitle != "" || p.defaultLegendTitle() != "")
+	}
+
+	items = append(items,
+		appkit.MenuItem{},
+		appkit.MenuItem{
+			Title:   chartLegendShowTitle,
+			Checked: func() bool { return !p.chosenPicks().HideLegendTitle },
+			Enabled: hasTitleSource,
+			Run: func() {
+				q := p.chosenPicks()
+				q.HideLegendTitle = !q.HideLegendTitle
+				p.setPicks(q)
+			},
+		},
+		appkit.MenuItem{
+			Title:   chartLegendRename,
+			Enabled: legendVisible,
+			Run:     p.promptLegendTitle,
+		},
+	)
+
 	return items
+}
+
+// defaultLegendTitle is the shown chart's default legend field title
+// ("" without a chart or without a single backing field).
+func (p *ChartPane) defaultLegendTitle() string {
+	if p.shown == nil {
+		return ""
+	}
+
+	return p.shown.Titles(p.columnTitle()).Legend
+}
+
+// promptChartTitle asks for the optional chart title (empty clears it).
+func (p *ChartPane) promptChartTitle() {
+	ask := p.prompt
+	if ask == nil {
+		ask = appkit.Prompt
+	}
+
+	val, ok := ask("Chart Title", "Shown above the chart. Leave it empty to show none.", p.chosenPicks().Title)
+	if !ok {
+		return
+	}
+
+	title, err := chartdata.CleanTitle(val)
+	if err != nil {
+		p.refused = "Not changed: " + strings.TrimPrefix(err.Error(), "chartdata: ")
+		p.sync()
+
+		return
+	}
+
+	q := p.chosenPicks()
+	if q.Title != title {
+		q.Title = title
+		p.setPicks(q)
+	}
+}
+
+// promptLegendTitle asks for a custom legend title (empty or matching
+// the field default reverts to the default; entering text also unhides).
+func (p *ChartPane) promptLegendTitle() {
+	ask := p.prompt
+	if ask == nil {
+		ask = appkit.Prompt
+	}
+
+	def := p.defaultLegendTitle()
+	cur := p.chosenPicks().LegendTitle
+	if cur == "" {
+		cur = def
+	}
+
+	info := "Shown on the chart legend. Leave it empty to show none."
+	if def != "" {
+		info = "Shown on the chart legend. Leave it empty to show “" + def + "”."
+	}
+
+	val, ok := ask("Legend Title", info, cur)
+	if !ok {
+		return
+	}
+
+	cleaned, err := chartdata.CleanTitle(val)
+	if err != nil {
+		p.refused = "Not changed: " + strings.TrimPrefix(err.Error(), "chartdata: ")
+		p.sync()
+
+		return
+	}
+
+	q := p.chosenPicks()
+	unhide := cleaned != ""
+	if cleaned == def {
+		cleaned = ""
+	}
+
+	if unhide {
+		q.HideLegendTitle = false
+	}
+
+	q.LegendTitle = cleaned
+	if !q.Equal(p.chosenPicks()) {
+		p.setPicks(q)
+	}
 }
 
 // chartRenameTitle is the context menu's submenu that renames the
