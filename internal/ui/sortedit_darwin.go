@@ -23,9 +23,11 @@ import (
 
 // sortEdits is the Shell's state for these edits (main thread).
 type sortEdits struct {
-	mode string // app.SortEditsQuery
-	busy bool   // an edit is being planned or applied
-	next func() // the latest sort that waits for it
+	mode    string // app.SortEditsQuery
+	busy    bool   // an edit is being planned or applied
+	next    func() // the latest sort that waits for it
+	bindID  int    // restored/past run awaiting its job SQL to bind editorRun
+	bindDoc string // document key bindID belongs to
 }
 
 // editQueryForSort writes a ▲ or ▼ sort of col into the query that
@@ -100,6 +102,7 @@ func (s *Shell) editQueryForSort(col results.Column, desc, onServer bool) {
 
 	s.sortEdits.busy = true
 	path := strings.Split(col.Name, ".")
+	ordinal := columnOrdinal(col)
 
 	dir := ""
 	if desc {
@@ -109,10 +112,20 @@ func (s *Shell) editQueryForSort(col results.Column, desc, onServer bool) {
 	msg := "Added ORDER BY " + strings.Join(path, ".") + dir + " to the query"
 
 	go func() {
-		plans, err := planSortEdits(spans, path, desc)
+		plans, err := planSortEdits(spans, path, ordinal, desc)
 
 		s.main(func() { s.applyQueryEdits(er, plans, err, msg) })
 	}()
+}
+
+// columnOrdinal returns col's 1-based top-level output position, or 0 for a
+// struct leaf or a column without a field path.
+func columnOrdinal(col results.Column) int {
+	if len(col.Path) == 1 {
+		return col.Path[0] + 1
+	}
+
+	return 0
 }
 
 // editQueryForExtend rewrites the editor query to append |> EXTEND and |> ORDER BY
@@ -306,10 +319,11 @@ type sortPlan struct {
 
 // planSortEdits plans an ORDER BY edit on each text's span (off the main
 // thread), in the whole text's offsets; the error is the newest text's
-// when none can be edited.
-func planSortEdits(spans []textSpan, path []string, desc bool) ([]sortPlan, error) {
+// when none can be edited. ordinal is the clicked column's 1-based
+// top-level position (0 when unknown or a struct leaf).
+func planSortEdits(spans []textSpan, path []string, ordinal int, desc bool) ([]sortPlan, error) {
 	return planQueryEdits(spans, func(t, indent string) ([]sqlorder.Edit, error) {
-		return sqlorder.PlanAt(t, indent, path, desc)
+		return sqlorder.PlanAtOrdinal(t, indent, path, ordinal, desc)
 	})
 }
 
@@ -412,6 +426,86 @@ func (s *Shell) sortEditDone() {
 // SetSortEditsMode overrides [ui.results] sort_edits_query until the next
 // settings reload (smoke checks).
 func (s *Shell) SetSortEditsMode(mode string) { s.sortEdits.mode = mode }
+
+// bindRestoredRun watches a reopened or past run that belongs to the open
+// query file so that, once its job SQL arrives and matches the open
+// document, sorting its results can edit the query just like a fresh run.
+func (s *Shell) bindRestoredRun(run *app.Run) {
+	if run == nil {
+		return
+	}
+
+	snap := run.Snapshot()
+	s.sortEdits.bindID = snap.ID
+	s.sortEdits.bindDoc = s.Workspace.DocKey()
+	s.tryBindRestoredRun(snap)
+}
+
+// tryBindRestoredRun binds editorRun for a watched restored/past run once
+// its job SQL is available and occurs uniquely in the open document.
+func (s *Shell) tryBindRestoredRun(snap app.RunSnapshot) {
+	if s.sortEdits.bindID == 0 || s.sortEdits.bindID != snap.ID || s.editorRun != nil {
+		return
+	}
+
+	docKey := s.Workspace.DocKey()
+	if s.sortEdits.bindDoc != docKey {
+		s.sortEdits.bindID, s.sortEdits.bindDoc = 0, ""
+
+		return
+	}
+
+	sql := runSQL(snap)
+	if sql == "" {
+		return
+	}
+
+	s.sortEdits.bindID, s.sortEdits.bindDoc = 0, ""
+
+	trimmed, _ := app.TrimRun(sql, app.RunOrigin{})
+	if trimmed == "" || app.IsResort(trimmed) || app.IsDerive(trimmed) {
+		return
+	}
+
+	docText := s.Workspace.Tab().SQL
+	runID := snap.ID
+
+	go func() {
+		origin, ok := app.FindRunOrigin(docText, trimmed)
+		if !ok {
+			return
+		}
+
+		indent := lineIndent(docText, origin)
+
+		s.main(func() {
+			if s.editorRun != nil || s.Workspace.DocKey() != docKey || !s.showingOrHolding(runID) {
+				return
+			}
+
+			s.editorRun = &editorRun{
+				id:       runID,
+				doc:      docKey,
+				sql:      trimmed,
+				origin:   origin,
+				indent:   indent,
+				placed:   true,
+				finished: true,
+				cleared:  true,
+			}
+		})
+	}()
+}
+
+// showingOrHolding reports whether runID is the run currently shown in
+// Results or the script run held while one of its statements shows.
+func (s *Shell) showingOrHolding(runID int) bool {
+	if cur := s.Results.Current(); cur != nil && cur.Snapshot().ID == runID {
+		return true
+	}
+
+	return s.pick != nil && s.pick.held != nil && s.pick.held.run.Snapshot().ID == runID
+}
 
 // lineIndent is the text before o on its line of doc when it is only
 // blanks ("" otherwise): a run's first-line indentation.

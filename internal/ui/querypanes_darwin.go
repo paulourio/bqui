@@ -29,11 +29,12 @@ import (
 // ownership of the run (release, the creator's: app.Run.Release); a
 // results window sharing the run keeps it alive past the slot.
 type parked struct {
-	run      *app.Run
-	release  func()
-	chart    chartSource
-	styleKey string
-	fileID   string
+	run       *app.Run
+	release   func()
+	chart     chartSource
+	styleKey  string
+	fileID    string
+	editorRun *editorRun
 }
 
 // runGoing reports whether r has not finished: parking never closes it.
@@ -43,8 +44,10 @@ func parkedGoing(p *parked) bool { return runGoing(p.run) }
 
 // followPanes switches the bottom panes to the document now open, if it
 // changed. The first call (the window's launch) only notes the document:
-// restoreLayout then shows the saved results and tab.
-func (s *Shell) followPanes() {
+// restoreLayout then shows the saved results and tab. prevRun is the
+// outgoing document's editorRun (captured before clearEditorRun) so it can
+// be parked with its run and restored on return.
+func (s *Shell) followPanes(prevRun *editorRun) {
 	key := s.Workspace.DocKey()
 	if s.panesFollowed && key == s.panesDoc {
 		return
@@ -61,14 +64,14 @@ func (s *Shell) followPanes() {
 		return
 	}
 
-	s.parkPanes(prev)
+	s.parkPanes(prev, prevRun)
 	s.restorePanes(key)
 }
 
 // parkPanes stores the panes' run and tab under key, leaving the run
 // going, and gives up the runs the store lets go: each closes unless a
 // results window still shares it.
-func (s *Shell) parkPanes(key string) {
+func (s *Shell) parkPanes(key string, prevRun *editorRun) {
 	if key == "" {
 		return
 	}
@@ -78,6 +81,12 @@ func (s *Shell) parkPanes(key string) {
 	e := app.PanesEntry[*parked]{Tab: s.SelectedTab()}
 	if p := s.detachShown(); p != nil {
 		p.run.ParkCache()
+
+		if prevRun != nil && prevRun.doc == key && prevRun.ownsRun(p.run.Snapshot().ID) {
+			prevRun.cleared = true // leaving the document cleared Monaco's run mark
+			p.editorRun = prevRun
+		}
+
 		e.Run = p
 	}
 
@@ -445,6 +454,9 @@ func (s *Shell) restorePanes(key string) {
 
 	if p := e.Run; p != nil {
 		s.pick.drop(p.run)
+		if p.editorRun != nil && p.editorRun.doc == key && p.editorRun.ownsRun(p.run.Snapshot().ID) {
+			s.editorRun = p.editorRun
+		}
 		s.dropOtherRun(p.run)
 		s.showHeld(p)
 		s.pick.followOnScript(p.run)
@@ -566,6 +578,9 @@ func (s *Shell) openPastJob(ref bq.JobRef, fileID string) {
 
 	if fileID != "" {
 		s.noteResultsFile(run, fileID) // the query file's column styles
+		if fileID == s.Workspace.FileID() {
+			s.bindRestoredRun(run)
+		}
 	}
 
 	s.SelectTab(TabResults)

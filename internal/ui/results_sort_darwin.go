@@ -29,11 +29,12 @@ type resultSort struct {
 	// want is the order asked for and not shown yet: it waits for the
 	// remaining rows (TierFetchThenLocal), the table's size (TierProbe),
 	// or a worker or sort job.
-	want    results.SortKey
-	waiting bool
-	server  bool               // want sorts on the server
-	cancel  context.CancelFunc // the running worker's or dry run's (nil: none)
-	gen     int                // bumped per request; stale results are dropped
+	want     results.SortKey
+	waiting  bool
+	server   bool               // want sorts on the server
+	editSent bool               // OnSortEdit was sent for want
+	cancel   context.CancelFunc // the running worker's or dry run's (nil: none)
+	gen      int                // bumped per request; stale results are dropped
 
 	// The server tier (results_sortserver_darwin.go).
 	probe   tableProbe
@@ -209,11 +210,12 @@ func (p *ResultsPane) requestSort(key results.SortKey) {
 		return
 	}
 
-	p.sort.want, p.sort.waiting = key, true
+	p.sort.want, p.sort.waiting, p.sort.editSent = key, true, false
 
 	// A sort on this Mac goes ahead now; a server sort once its job
 	// starts (resortReady).
 	if t := p.sortTier(key.Col).Kind; (t == app.TierLocal || t == app.TierFetchThenLocal) && p.OnSortEdit != nil {
+		p.sort.editSent = true
 		p.OnSortEdit(p.cols[key.Col], key.Desc, false)
 	}
 
@@ -237,6 +239,11 @@ func (p *ResultsPane) continueSort() {
 	case app.TierLocal, app.TierFetchThenLocal:
 		p.sort.server = false
 		p.closeJob()
+
+		if !p.sort.editSent && p.OnSortEdit != nil {
+			p.sort.editSent = true
+			p.OnSortEdit(p.cols[key.Col], key.Desc, false)
+		}
 
 		if !p.allLoaded() {
 			p.requestMore()
@@ -284,7 +291,7 @@ func (p *ResultsPane) sortDone(gen int, g *results.Grid, key results.SortKey, v 
 		return
 	}
 
-	p.sort.cancel, p.sort.waiting = nil, false
+	p.sort.cancel, p.sort.waiting, p.sort.editSent = nil, false, false
 
 	switch {
 	case errors.Is(err, context.Canceled):
@@ -323,7 +330,7 @@ func (p *ResultsPane) stopSort() {
 	}
 
 	p.sort.gen++
-	p.sort.cancel, p.sort.waiting, p.sort.server = nil, false, false
+	p.sort.cancel, p.sort.waiting, p.sort.server, p.sort.editSent = nil, false, false, false
 }
 
 // dropSort forgets the sort for a new run or none (Show, Reset); the

@@ -15,8 +15,9 @@ import (
 // Queries the sort edits start from: no ORDER BY, and a LIMIT (which gets
 // a pipe step so it keeps its rows).
 const (
-	sortEditSQL     = "SELECT order_id, total FROM orders"
-	sortEditPipeSQL = "SELECT order_id, total FROM orders LIMIT 50"
+	sortEditSQL        = "SELECT order_id, total FROM orders"
+	sortEditOrdinalSQL = "SELECT order_id, total FROM orders ORDER BY 1, 2"
+	sortEditPipeSQL    = "SELECT order_id, total FROM orders LIMIT 50"
 )
 
 // sortEditResult captures sorts writing their order into the query.
@@ -25,6 +26,9 @@ type sortEditResult struct {
 	Edited, Undone       bool
 	AfterUndo            bool // a sort right after the undo edits again
 	Text, Status         string
+	OrdinalFirst         bool
+	OrdinalTwice         bool
+	OrdinalText          string
 	PipeFirst, PipeTwice bool
 	PipeText             string
 	Stale                bool
@@ -84,6 +88,19 @@ func sortEditFlow(s *ui.Shell) sortEditResult {
 	sortBy("total", "Sort Ascending")
 	r.AfterUndo = waitMain(loadTimeout, sqlIs(sortEditSQL+" ORDER BY total"))
 
+	// An ORDER BY with positional indexes: clicking replaces the matched
+	// ordinal and keeps the others, then clicking the remaining column
+	// replaces its ordinal too.
+	if !run(sortEditOrdinalSQL) {
+		return r
+	}
+
+	sortBy("total", "Sort Descending")
+	r.OrdinalFirst = waitMain(loadTimeout, sqlIs(sortEditSQL+" ORDER BY total DESC, 1"))
+	sortBy("order_id", "Sort Ascending")
+	r.OrdinalTwice = waitMain(loadTimeout, sqlIs(sortEditSQL+" ORDER BY order_id, total DESC"))
+	onMain(func() { r.OrdinalText = s.Workspace.Tab().SQL })
+
 	// A LIMIT query: a pipe step, which the next sort of the same result
 	// rewrites (the run's baseline moved with the first edit).
 	if !run(sortEditPipeSQL) {
@@ -142,6 +159,8 @@ func sortEditChecks(rep *Report, r sortEditResult) {
 		"err %q, text %q, status %q", r.Err, r.Text, r.Status)
 	rep.check("results-sort-edit-undo", r.Undone && r.AfterUndo,
 		"one undo gave back the query %v; a sort after it edited again %v", r.Undone, r.AfterUndo)
+	rep.check("results-sort-edit-ordinal", r.OrdinalFirst && r.OrdinalTwice,
+		"first %v, second %v, text %q", r.OrdinalFirst, r.OrdinalTwice, r.OrdinalText)
 	rep.check("results-sort-edit-pipe", r.PipeFirst && r.PipeTwice, "first %v, second %v, text %q", r.PipeFirst, r.PipeTwice, r.PipeText)
 	rep.check("results-sort-edit-stale", r.Stale && r.StaleText == " "+sortEditSQL,
 		"message %q, text %q", r.StaleMsg, r.StaleText)

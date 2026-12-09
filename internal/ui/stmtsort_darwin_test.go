@@ -25,7 +25,7 @@ func TestStatementSortSpans(t *testing.T) {
 	}
 
 	for _, desc := range []bool{false, true} {
-		plans, err := planSortEdits(sortSpans(er, &st2), []string{"total"}, desc)
+		plans, err := planSortEdits(sortSpans(er, &st2), []string{"total"}, 2, desc)
 		if err != nil || len(plans) == 0 {
 			t.Fatalf("plan: %v", err)
 		}
