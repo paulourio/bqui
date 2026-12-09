@@ -28,8 +28,8 @@ func TestDefaultSidebar(t *testing.T) {
 
 		// The switch lines up with the Filter field below it.
 		objc.Msg(objc.Msg(s.Window, "contentView"), "layoutSubtreeIfNeeded")
-		side := objc.Msg(s.sideTabs.View, "superview")
-		sw := appkit.ViewFrameIn(s.sideTabs.View, side)
+		side := objc.Msg(s.SidebarHead(), "superview")
+		sw := appkit.ViewFrameIn(s.SidebarHead(), side)
 
 		if field := appkit.ViewFrameIn(s.Explorer.search, side); math.Abs(sw.Origin.X-field.Origin.X) > 1 {
 			t.Errorf("switch starts at x=%.1f, the Filter field at x=%.1f", sw.Origin.X, field.Origin.X)
@@ -46,7 +46,7 @@ func TestDefaultSidebar(t *testing.T) {
 			appkit.WindowResize(s.Window, defaultWidth, defaultHeight)
 
 			w := appkit.ViewBounds(side).Size.Width
-			if sw = appkit.ViewFrameIn(s.sideTabs.View, side); math.Abs(w-pos) > 0.5 || sw.Origin.X < -0.5 || sw.Origin.X+sw.Size.Width > w+0.5 {
+			if sw = appkit.ViewFrameIn(s.SidebarHead(), side); math.Abs(w-pos) > 0.5 || sw.Origin.X < -0.5 || sw.Origin.X+sw.Size.Width > w+0.5 {
 				t.Errorf("sidebar set to %.0f pt: %.1f pt wide, switch %+v", pos, w, sw)
 			}
 		}
@@ -65,7 +65,7 @@ func TestDefaultSidebar(t *testing.T) {
 
 		// At the minimum the switch slides toward the edge, uncut.
 		w := appkit.ViewBounds(side).Size.Width
-		if sw = appkit.ViewFrameIn(s.sideTabs.View, side); sw.Origin.X < -0.5 || sw.Origin.X+sw.Size.Width > w+0.5 {
+		if sw = appkit.ViewFrameIn(s.SidebarHead(), side); sw.Origin.X < -0.5 || sw.Origin.X+sw.Size.Width > w+0.5 {
 			t.Errorf("%d pt window: switch %+v outside the %.1f pt sidebar", windowMinWidth, sw, w)
 		}
 
@@ -96,8 +96,8 @@ func TestDefaultSidebarLargeFont(t *testing.T) {
 		objc.Msg(objc.Msg(s.Window, "contentView"), "layoutSubtreeIfNeeded")
 
 		w, _, _ := s.SidebarWidth()
-		side := objc.Msg(s.sideTabs.View, "superview")
-		sw := appkit.ViewFrameIn(s.sideTabs.View, side)
+		side := objc.Msg(s.SidebarHead(), "superview")
+		sw := appkit.ViewFrameIn(s.SidebarHead(), side)
 		outer := objc.ArrayItems(objc.Msg(objc.Msg(s.Split, "splitView"), "arrangedSubviews"))
 		content := appkit.ViewBounds(outer[contentItem]).Size.Width
 

@@ -273,7 +273,10 @@ func (p *ExplorerPane) changed(id uint64) {
 	for _, k := range p.Model.PendingExpansions(id) {
 		p.Model.Expand(k)
 		p.Outline.Expand(k, false)
+		p.s.unifiedOpen(k)
 	}
+
+	p.s.refreshUnified()
 
 	p.LastReload = time.Since(start)
 	p.MaxReload = max(p.MaxReload, p.LastReload)

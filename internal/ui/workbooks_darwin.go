@@ -322,6 +322,7 @@ func (p *WorkbooksPane) applyTree(tree store.Tree) {
 
 	p.show()
 	p.dropLeftStatuses()
+	p.s.refreshUnified()
 }
 
 // show rebuilds the outline from the last scanned tree, through the filter; it

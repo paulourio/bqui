@@ -412,7 +412,7 @@ func restorePanes(s *ui.Shell, rep *Report, _ restoreExpect) {
 	var side, tab int
 
 	waitMain(loadTimeout, func() bool { return s.Workbooks.Outline.Rows() > 0 })
-	onMain(func() { side, tab = s.SideTabs().Selected(), s.SelectedTab() })
+	onMain(func() { side, tab = s.SidebarSection(), s.SelectedTab() })
 
 	rep.check("restore-sidebar", side == ui.SidebarWorkbooks, "sidebar section %d", side)
 	rep.check("restore-bottom-tab", tab == ui.TabJSON, "bottom tab %d", tab)

@@ -61,8 +61,8 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.insertReference` | Edit > Insert Reference | ⌘I |
 | `bqui.copyReference` | Edit > Copy SQL Reference | none |
 | `bqui.toggleContent` | View > Show/Hide Editor and Results | ⌃⌘E |
-| `bqui.showExplorer` | View > Sidebar > Explorer | ⌥⌘0 |
-| `bqui.showWorkbooks` | View > Sidebar > Queries | ⌥⌘1 |
+| `bqui.showExplorer` | View > Sidebar > Explorer (reveals the Explorer section) | ⌥⌘0 |
+| `bqui.showWorkbooks` | View > Sidebar > Queries (reveals the Queries section) | ⌥⌘1 |
 | `bqui.showResults` | View > Bottom Pane > Results | ⌃⌘1 |
 | `bqui.showJSON` | View > Bottom Pane > JSON | ⌃⌘2 |
 | `bqui.showChart` | View > Bottom Pane > Chart | ⌃⌘3 |
@@ -97,7 +97,7 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 
 In Telescope, ⌘1 searches all sources, ⌘2 searches tables, datasets and models by name, ⌘3 searches saved queries by name and ⌘4 searches jobs by ID. Switching scopes keeps the search text.
 
-In the main window, ⌘1 to ⌘9 open the first nine queries of the folder that holds the open query, in the order the Queries tree lists them, and put the focus in the editor. Dragging sibling queries in the Queries tree updates that same slot order. Those keys work while the Explorer shows, and a filter in the Queries tree does not change them. A slot with no query disables its menu item and its key beeps. While the Queries tree itself has focus, Return or F2 renames the selected query or folder, and ⌘⌫ moves it to the Trash.
+In the main window, ⌘1 to ⌘9 open the first nine queries of the folder that holds the open query, in the order the Queries tree lists them, and put the focus in the editor. Dragging sibling queries in the Queries tree updates that same slot order. Those keys work whichever sidebar section is open, and a filter does not change them. A slot with no query disables its menu item and its key beeps. While the Queries tree itself has focus, Return or F2 renames the selected query or folder, and ⌘⌫ moves it to the Trash.
 
 The bottom pane and inspector commands number their tabs by position, as Xcode does: ⌃⌘1 to ⌃⌘9 for the bottom pane and ⌃⌥⌘1 to ⌃⌥⌘3 for the inspector. The Lineage tab sits fourth, so `[ui.lineage] enabled = false` removes it and its key, and the five tabs after it take ⌃⌘4 to ⌃⌘8 again. A binding in keybindings.json names a command, not a position, so it keeps its command either way. In the sidebar, Workbooks keeps its earlier ⌥⌘1, and Explorer takes ⌥⌘0. A command for a collapsed pane shows the pane first, and the focus stays where it was. A tab that is disabled, such as Execution Details without a job or Preview for a view, disables its command, and its key beeps.
 

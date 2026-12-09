@@ -67,9 +67,7 @@ func (s *Shell) libraryActivated() {
 
 	lib.Invalidate()
 
-	if s.sideTabs.Selected() == SidebarWorkbooks {
-		s.Workbooks.refreshAsync()
-	}
+	s.Workbooks.refreshAsync()
 }
 
 // rebuildWorkbooksSoon rebuilds the Queries tree on the next turn of the main

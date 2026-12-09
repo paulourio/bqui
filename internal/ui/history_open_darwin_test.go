@@ -60,7 +60,7 @@ func TestHistoryDoubleClickOpensJob(t *testing.T) {
 
 		d, ok := s.Workspace.Draft()
 		name, text, draft = d.Name, s.Workspace.Tab().SQL, ok
-		side = s.sideTabs.Selected()
+		side = s.SidebarSection()
 	})
 
 	if side != SidebarExplorer {

@@ -218,10 +218,10 @@ func zoomFlow(s *ui.Shell) zoomResult {
 		r.SidebarReset, _, _ = s.SidebarWidth()
 
 		layoutWindow(s.Window)
-		search, _ := s.Explorer.HeaderViews()
-		side := objc.Msg(s.SideTabs().View, "superview")
-		r.SwitchX = appkit.ViewFrameIn(s.SideTabs().View, side).Origin.X
-		r.FilterX = appkit.ViewFrameIn(search, side).Origin.X
+		head := s.SidebarHead()
+		side := objc.Msg(head, "superview")
+		r.SwitchX = appkit.ViewFrameIn(head, side).Origin.X
+		r.FilterX = r.SwitchX
 		r.ResetZoom = s.Zoom()
 		r.InspectedAfter, r.SegAfter, r.RunAfter = s.Inspector.Current().FullID(), s.Inspector.Segment(), runID()
 

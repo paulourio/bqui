@@ -43,7 +43,7 @@ func TestNewQuerySidebar(t *testing.T) {
 			c.run()
 
 			q, _ := s.Workspace.CurrentQuery()
-			name, sql, side = q.Name, strings.TrimSpace(s.Workspace.Tab().SQL), s.sideTabs.Selected()
+			name, sql, side = q.Name, strings.TrimSpace(s.Workspace.Tab().SQL), s.SidebarSection()
 		})
 
 		if side != c.wantSide {

@@ -42,8 +42,8 @@ func TestFocusAfterRun(t *testing.T) {
 		{"results", TabResults, func() objc.ID { return s.Results.Table.View }, TabResults, func() objc.ID { return s.Results.Table.View }},
 		{"json", TabJSON, func() objc.ID { return s.JSON.Table.View }, TabJSON, func() objc.ID { return s.JSON.Table.View }},
 		{"history", TabHistory, func() objc.ID { return s.History.Table.View }, TabResults, func() objc.ID { return s.Results.Table.View }},
-		{"explorer on json", TabJSON, func() objc.ID { return s.Explorer.Outline.View }, TabJSON, func() objc.ID { return s.JSON.Table.View }},
-		{"explorer on chart", TabChart, func() objc.ID { return s.Explorer.Outline.View }, TabChart, func() objc.ID { return s.Explorer.Outline.View }},
+		{"explorer on json", TabJSON, func() objc.ID { return s.unified.Outline.View }, TabJSON, func() objc.ID { return s.JSON.Table.View }},
+		{"explorer on chart", TabChart, func() objc.ID { return s.unified.Outline.View }, TabChart, func() objc.ID { return s.unified.Outline.View }},
 	}
 
 	for _, c := range cases {

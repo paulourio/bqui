@@ -204,8 +204,7 @@ type Shell struct {
 	sqlErrorBar  objc.ID // holds SQLErrors with its margin
 	tabsCompact  bool
 	fittingTabs  bool
-	sideTabs     *appkit.Segmented
-	sideViews    []objc.ID
+	unified      *UnifiedSidebar
 	recorded     map[int]bool         // run IDs already recorded
 	runFiles     map[int]string       // file ID a run started from, by run ID
 	resultsFile  shownFile            // file ID of the run the results show
@@ -885,9 +884,6 @@ func (s *Shell) ShowRun(r *app.Run) { s.showRun(r) }
 
 // Tabs returns the bottom tab segmented control (smoke checks).
 func (s *Shell) Tabs() *appkit.Segmented { return s.tabs }
-
-// SideTabs returns the sidebar segmented control (smoke checks).
-func (s *Shell) SideTabs() *appkit.Segmented { return s.sideTabs }
 
 // bottomPane stacks the bottom tabs' panes under a segmented switcher.
 func (s *Shell) bottomPane() objc.ID {

@@ -1,0 +1,660 @@
+//go:build darwin
+
+package ui
+
+import (
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/search"
+	"github.com/paulourio/bqui/internal/sidebar"
+)
+
+// sectionPrefix starts the key of each section header ("section:queries").
+const sectionPrefix = "section:"
+
+// UnifiedSidebar shows the saved queries and the BigQuery catalog in one
+// outline. sidebar.Build decides the rows for the filter and sidebar.Outline
+// their shape; this type only maps them to outline items and back to the
+// Queries and Explorer actions.
+type UnifiedSidebar struct {
+	View    objc.ID
+	Outline *appkit.Outline
+	Filter  objc.ID // the filter field
+	star    objc.ID // starred-only toggle
+
+	s     *Shell
+	query search.Query // the parsed filter; empty shows everything
+	// ids maps a row key to its outline item, assigned once so expansion
+	// and selection survive a filter change.
+	ids  map[string]uint64
+	next uint64
+	// nodes and roots describe the rows shown now.
+	nodes map[uint64]sidebarNode
+	roots []uint64
+	// section is the section ShowSection last opened.
+	section int
+	// open holds the containers the user expanded outside a filter; a
+	// filter opens what it needs without changing this.
+	open map[uint64]bool
+	// rebuilding is set while show reloads and expands the outline, whose
+	// notifications are not the user's. quiet is set until the selection
+	// show restores has been delivered, which is not a click either.
+	rebuilding, quiet bool
+	unbind            func()
+}
+
+// sidebarNode is one row shown in the outline.
+type sidebarNode struct {
+	key    string
+	title  string
+	detail string
+	kind   app.ItemKind
+	header bool
+	kids   []uint64
+}
+
+func newUnifiedSidebar(s *Shell) *UnifiedSidebar {
+	u := &UnifiedSidebar{
+		s: s, ids: map[string]uint64{}, nodes: map[uint64]sidebarNode{}, open: map[uint64]bool{},
+	}
+
+	u.Outline = appkit.NewOutline(unifiedSource{u}, appkit.OutlineOptions{
+		OnSelect:            u.onSelect,
+		OnExpand:            u.onExpand,
+		OnCollapse:          u.onCollapse,
+		OnDoubleClick:       u.onDoubleClick,
+		PersistentSelection: true,
+		Menu:                u.menu,
+		OnKey:               u.onKey,
+		Copy:                u.copyText,
+		DragText:            u.copyText,
+		DragItem:            u.canDragItem,
+		SpringLoad:          u.canSpringLoad,
+		ValidateDrop:        u.validateDrop,
+		AcceptDrop:          u.acceptDrop,
+		OnCommandClick:      u.commandClick,
+	})
+
+	u.Filter = appkit.NewSearchField("Filter", u.SetFilter)
+	u.unbind = appkit.SearchNavigation(u.Filter, u.onSearchKey)
+
+	star := objc.NewTarget(func(objc.ID) { u.toggleStar() })
+	u.star = objc.Msg(objc.Cls("NSButton"), "buttonWithImage:target:action:",
+		appkit.SymbolImage("star", "Starred only"), star, objc.Sel(objc.ActionSelector))
+	objc.Own(u.star, star)
+	objc.Msg(u.star, "setBordered:", false)
+	objc.Msg(u.star, "setToolTip:", objc.String("Show only starred datasets"))
+	u.showStar(u.s.Explorer.Model.StarredOnly())
+
+	u.View = appkit.NewView()
+	appkit.UseAutoLayout(u.Filter)
+	appkit.UseAutoLayout(u.star)
+	appkit.UseAutoLayout(u.Outline.Scroll)
+	objc.Msg(u.View, "addSubview:", u.Filter)
+	objc.Msg(u.View, "addSubview:", u.star)
+	objc.Msg(u.View, "addSubview:", u.Outline.Scroll)
+
+	safeTop := objc.Msg(objc.Msg(u.View, "safeAreaLayoutGuide"), "topAnchor")
+	appkit.Activate(
+		appkit.Equal(appkit.Anchor(u.Filter, "topAnchor"), safeTop, sidebarInset),
+		appkit.Equal(appkit.Anchor(u.Filter, "leadingAnchor"), appkit.Anchor(u.View, "leadingAnchor"), sidebarInset),
+		appkit.Equal(appkit.Anchor(u.star, "trailingAnchor"), appkit.Anchor(u.View, "trailingAnchor"), -sidebarInset),
+		appkit.Equal(appkit.Anchor(u.star, "centerYAnchor"), appkit.Anchor(u.Filter, "centerYAnchor"), 0),
+		appkit.Equal(appkit.Anchor(u.Filter, "trailingAnchor"), appkit.Anchor(u.star, "leadingAnchor"), -sidebarInset/2),
+		appkit.Equal(appkit.Anchor(u.Outline.Scroll, "topAnchor"), appkit.Anchor(u.Filter, "bottomAnchor"), sidebarInset/2),
+		appkit.Equal(appkit.Anchor(u.Outline.Scroll, "leadingAnchor"), appkit.Anchor(u.View, "leadingAnchor"), 0),
+		appkit.Equal(appkit.Anchor(u.Outline.Scroll, "trailingAnchor"), appkit.Anchor(u.View, "trailingAnchor"), 0),
+		appkit.Equal(appkit.Anchor(u.Outline.Scroll, "bottomAnchor"), appkit.Anchor(u.View, "bottomAnchor"), 0),
+	)
+
+	return u
+}
+
+// Close removes the filter field's key handling. The view is left alone.
+func (u *UnifiedSidebar) Close() {
+	if u.unbind != nil {
+		u.unbind()
+	}
+}
+
+// Refresh rebuilds the rows from the Queries tree and the explorer's tree.
+// The owner calls it when either changes.
+func (u *UnifiedSidebar) Refresh() { u.show() }
+
+// SetFilter shows the rows text matches under the search grammar. An empty
+// text shows the tree as it was before filtering.
+func (u *UnifiedSidebar) SetFilter(text string) {
+	u.query = sidebar.Parse(text)
+	// The Explorer's own filter drives catalog search, so it sees the same text.
+	if u.s.Explorer != nil {
+		u.s.Explorer.SetFilter(text)
+	}
+	u.show()
+}
+
+// ShowSection opens section i (SidebarExplorer or SidebarWorkbooks), so its
+// rows are shown under the sidebar's tree.
+func (u *UnifiedSidebar) ShowSection(i int) {
+	key := sectionPrefix + "explorer"
+	if i == SidebarWorkbooks {
+		key = sectionPrefix + "queries"
+	}
+
+	u.section = i
+	u.open[u.idOf(key)] = true
+	u.show()
+}
+
+// SidebarSection is the section the sidebar last showed, SidebarExplorer or
+// SidebarWorkbooks (smoke checks).
+func (s *Shell) SidebarSection() int { return s.unified.section }
+
+// SidebarHead is the filter field that heads the unified sidebar (smoke checks).
+func (s *Shell) SidebarHead() objc.ID { return s.unified.Filter }
+
+// refreshUnified rebuilds the unified sidebar after either tree changed. It is
+// a no-op before the sidebar exists.
+func (s *Shell) refreshUnified() {
+	if s.unified != nil {
+		s.unified.Refresh()
+	}
+}
+
+// onSearchKey clears the filter on Escape.
+func (u *UnifiedSidebar) onSearchKey(cmd string) bool {
+	if cmd != "close" || u.query.Empty() {
+		return false
+	}
+
+	objc.Msg(u.Filter, "setStringValue:", objc.String(""))
+	u.SetFilter("")
+
+	return true
+}
+
+func (u *UnifiedSidebar) filtering() bool { return !u.query.Empty() }
+
+// sections is the sidebar's tree: the saved queries, then the catalog.
+func (u *UnifiedSidebar) sections() []sidebar.Item[app.ItemKind] {
+	var queries, explorer []sidebar.Item[app.ItemKind]
+
+	if u.s.Workbooks != nil {
+		queries = app.QueryItems(u.s.Workbooks.tree)
+	}
+
+	if u.s.Explorer != nil {
+		explorer = app.ExplorerItems(u.s.Explorer.Model.Tree(), app.RootID)
+	}
+
+	return []sidebar.Item[app.ItemKind]{
+		{Key: sectionPrefix + "queries", Title: "Queries", Unmatched: true, Children: queries},
+		{Key: sectionPrefix + "explorer", Title: "Explorer", Unmatched: true, Children: explorer},
+	}
+}
+
+// show rebuilds the rows through the filter, reloads the outline and
+// restores its expansion and selection.
+func (u *UnifiedSidebar) show() {
+	rows := sidebar.Build(u.sections(), u.query)
+	roots, kids := sidebar.Outline(rows)
+
+	ids := make([]uint64, len(rows))
+	for i, r := range rows {
+		ids[i] = u.idOf(r.Key)
+	}
+
+	nodes := make(map[uint64]sidebarNode, len(rows))
+	for i, r := range rows {
+		if wid, ok := u.queriesID(sidebarNode{key: r.Key, kind: r.Kind, header: strings.HasPrefix(r.Key, sectionPrefix)}); ok {
+			if wn, ok := u.s.Workbooks.nodes[wid]; ok && u.s.Workbooks.isFolderNodeExpanded(wn) {
+				u.open[ids[i]] = true
+			}
+		}
+
+		nodes[ids[i]] = sidebarNode{
+			key: r.Key, title: r.Title, detail: r.Detail, kind: r.Kind,
+			header: strings.HasPrefix(r.Key, sectionPrefix),
+			kids:   pick(ids, kids[i]),
+		}
+	}
+
+	u.nodes, u.roots = nodes, pick(ids, roots)
+
+	selected := u.Outline.Selected()
+	u.quiet, u.rebuilding = true, true
+	u.Outline.Reload(0)
+
+	// Rows come parent first, so each container opens before its children.
+	for i := range rows {
+		if len(kids[i]) > 0 && (u.filtering() || u.open[ids[i]]) {
+			u.Outline.Expand(ids[i], false)
+		}
+	}
+
+	if _, ok := nodes[selected]; ok {
+		u.Outline.Select(selected)
+	}
+
+	u.rebuilding = false
+	u.s.main(func() { u.quiet = false })
+}
+
+// idOf returns the outline item of a row key, assigning one the first time.
+// Item 0 is the invisible root, so the first item is 1.
+func (u *UnifiedSidebar) idOf(key string) uint64 {
+	if id, ok := u.ids[key]; ok {
+		return id
+	}
+
+	u.next++
+	u.ids[key] = u.next
+
+	return u.next
+}
+
+// pick maps row indices to their outline items.
+func pick(ids []uint64, idx []int) []uint64 {
+	out := make([]uint64, len(idx))
+	for j, i := range idx {
+		out[j] = ids[i]
+	}
+
+	return out
+}
+
+// onExpand records the user's expansion and loads an explorer container the
+// way the Explorer pane does: deferred, since loading reloads the outline.
+func (u *UnifiedSidebar) onExpand(id uint64) {
+	if u.rebuilding {
+		return
+	}
+
+	n := u.nodes[id]
+	if !u.filtering() {
+		u.open[id] = true
+	}
+	u.recordRow(id, true)
+
+	if node, ok := explorerNode(n); ok {
+		u.s.main(func() { u.s.Explorer.Model.Expand(node) })
+	}
+}
+
+func (u *UnifiedSidebar) onCollapse(id uint64) {
+	if u.rebuilding || u.filtering() {
+		return
+	}
+
+	delete(u.open, id)
+	u.recordRow(id, false)
+}
+
+// recordRow saves a row the user opened or folded in the pane that owns it. A
+// filter's expansion is not saved.
+func (u *UnifiedSidebar) recordRow(id uint64, open bool) {
+	if u.filtering() {
+		return
+	}
+
+	n := u.nodes[id]
+	if node, ok := explorerNode(n); ok {
+		u.s.Explorer.recordExpansion(node, open)
+	}
+
+	if wid, ok := u.queriesID(n); ok {
+		u.s.Workbooks.setExpanded(wid, open)
+	}
+}
+
+// noteOpen opens an explorer node that its listing restored as expanded.
+func (u *UnifiedSidebar) noteOpen(node uint64) {
+	u.open[u.idOf("node:"+strconv.FormatUint(node, 10))] = true
+}
+
+// collapseExplorer folds the explorer rows, as the Explorer's Collapse All does.
+func (u *UnifiedSidebar) collapseExplorer() {
+	u.s.Explorer.CollapseAll()
+
+	for key, id := range u.ids {
+		if strings.HasPrefix(key, "node:") {
+			delete(u.open, id)
+		}
+	}
+
+	u.show()
+}
+
+// onSelect opens a saved query, or shows an explorer object as the Explorer
+// pane does. Clicking a project or dataset also expands it here.
+func (u *UnifiedSidebar) onSelect(id uint64) {
+	n, ok := u.nodes[id]
+	if !ok || n.header || u.quiet {
+		return
+	}
+
+	if node, ok := explorerNode(n); ok {
+		u.s.Explorer.onSelect(node)
+
+		if expandsInPlace(n) && !u.Outline.IsExpanded(id) {
+			u.Outline.Expand(id, false)
+		}
+
+		return
+	}
+
+	if path, ok := savedQueryPath(n); ok && path != u.s.Workspace.Tab().File {
+		u.s.OpenLibraryQuery(path)
+	}
+}
+
+// onDoubleClick hands an explorer row to the Explorer pane and toggles a
+// folder or container here.
+func (u *UnifiedSidebar) onDoubleClick(id uint64) {
+	n, ok := u.nodes[id]
+	if !ok || n.header {
+		return
+	}
+
+	if node, ok := explorerNode(n); ok {
+		u.s.Explorer.onDoubleClick(node)
+	}
+
+	if !expandsInPlace(n) {
+		return
+	}
+
+	if u.Outline.IsExpanded(id) {
+		u.Outline.Collapse(id, false)
+	} else {
+		u.Outline.Expand(id, false)
+	}
+}
+
+// explorerNode is the explorer handle behind an explorer row.
+func explorerNode(n sidebarNode) (uint64, bool) {
+	if n.header || n.kind.Source != app.SourceExplorer {
+		return 0, false
+	}
+
+	id, err := strconv.ParseUint(strings.TrimPrefix(n.key, "node:"), 10, 64)
+
+	return id, err == nil
+}
+
+// savedQueryPath is the file of a saved-query row.
+func savedQueryPath(n sidebarNode) (string, bool) {
+	if n.header || n.kind.Source != app.SourceQueries || n.kind.Query != app.QuerySaved {
+		return "", false
+	}
+
+	return strings.TrimPrefix(n.key, "query:"), true
+}
+
+// expandsInPlace reports a row a double-click or click opens: a query folder
+// or an explorer project, dataset or shard group.
+func expandsInPlace(n sidebarNode) bool {
+	if n.kind.Source == app.SourceQueries {
+		return n.kind.Query == app.QueryFolder
+	}
+
+	switch n.kind.Node {
+	case app.KindProject, app.KindDataset, app.KindShardGroup:
+		return true
+	default:
+		return false
+	}
+}
+
+// unifiedSource feeds the outline from the rows show built.
+type unifiedSource struct{ u *UnifiedSidebar }
+
+func (s unifiedSource) Children(parent uint64) []uint64 {
+	if parent == 0 {
+		return s.u.roots
+	}
+
+	return s.u.nodes[parent].kids
+}
+
+func (s unifiedSource) Expandable(id uint64) bool {
+	n, ok := s.u.nodes[id]
+	if !ok {
+		return false
+	}
+
+	if len(n.kids) > 0 {
+		return true
+	}
+
+	node, ok := explorerNode(n)
+
+	return ok && s.u.s.Explorer.Model.Expandable(node)
+}
+
+func (s unifiedSource) Cell(id uint64) appkit.OutlineCell {
+	n, ok := s.u.nodes[id]
+
+	switch {
+	case !ok:
+		return appkit.OutlineCell{}
+	case n.header:
+		return appkit.OutlineCell{Title: n.title, Group: true}
+	case n.kind.Source == app.SourceQueries && n.kind.Query == app.QueryFolder:
+		return appkit.OutlineCell{Title: n.title, Symbol: "folder", ToolTip: n.detail}
+	case n.kind.Source == app.SourceQueries:
+		return appkit.OutlineCell{Title: n.title, Symbol: "doc.text", ToolTip: n.detail}
+	}
+
+	return appkit.OutlineCell{
+		Title:     n.title,
+		Symbol:    kindSymbol(n.kind.Node),
+		ToolTip:   n.detail,
+		Secondary: n.kind.Node == app.KindPlaceholder,
+	}
+}
+
+// queriesID is the Queries pane's outline item of a folder or saved-query row.
+func (u *UnifiedSidebar) queriesID(n sidebarNode) (uint64, bool) {
+	if n.header || n.kind.Source != app.SourceQueries {
+		return 0, false
+	}
+
+	var path string
+	switch {
+	case strings.HasPrefix(n.key, "query:"):
+		path = strings.TrimPrefix(n.key, "query:")
+	case strings.HasPrefix(n.key, "dir:"):
+		path = filepath.Join(u.s.Workbooks.tree.Root, strings.TrimPrefix(n.key, "dir:"))
+	default:
+		return 0, false
+	}
+
+	return u.s.Workbooks.ID(path)
+}
+
+// menu is the context menu of a row, the menu of the pane that owns it.
+func (u *UnifiedSidebar) menu(id uint64) []appkit.MenuItem {
+	n, ok := u.nodes[id]
+	if !ok || n.header {
+		return nil
+	}
+
+	if node, ok := explorerNode(n); ok {
+		items := u.s.Explorer.menu(node)
+		for i := range items {
+			if items[i].Title == "Collapse All" {
+				items[i].Run = u.collapseExplorer
+			}
+		}
+
+		return items
+	}
+
+	if wid, ok := u.queriesID(n); ok {
+		return u.s.Workbooks.menu(wid)
+	}
+
+	return nil
+}
+
+// onKey hands a key press on a Queries row to the Queries pane, which renames,
+// trashes and discards there.
+func (u *UnifiedSidebar) onKey(id uint64, key appkit.Key) bool {
+	n, ok := u.nodes[id]
+	if !ok {
+		return false
+	}
+
+	wid, ok := u.queriesID(n)
+	if !ok {
+		return false
+	}
+
+	return u.s.Workbooks.onKey(wid, key)
+}
+
+// copyText is the text a row copies or drags: an explorer object's reference.
+func (u *UnifiedSidebar) copyText(id uint64) string {
+	n, ok := u.nodes[id]
+	if !ok {
+		return ""
+	}
+
+	if node, ok := explorerNode(n); ok {
+		return u.s.Explorer.copyText(node)
+	}
+
+	return ""
+}
+
+// commandClick queries an explorer object in a new query, as the Explorer does.
+func (u *UnifiedSidebar) commandClick(id uint64) bool {
+	n, ok := u.nodes[id]
+	if !ok {
+		return false
+	}
+
+	node, ok := explorerNode(n)
+	if !ok {
+		return false
+	}
+
+	info, ok := u.s.Explorer.Model.Info(node)
+
+	return ok && u.s.commandClickQuery(info)
+}
+
+// unifiedOpen opens an explorer node in the unified sidebar; a no-op before the
+// sidebar exists.
+func (s *Shell) unifiedOpen(node uint64) {
+	if s.unified != nil {
+		s.unified.noteOpen(node)
+	}
+}
+
+// toggleStar turns starred-only on or off in the explorer and opens the starred
+// projects in the sidebar, as the Explorer's own button does.
+func (u *UnifiedSidebar) toggleStar() {
+	on := !u.s.Explorer.Model.StarredOnly()
+	u.s.Explorer.SetStarredOnly(on)
+	u.showStar(on)
+
+	if on {
+		for _, id := range u.s.Explorer.Model.StarredProjects() {
+			u.noteOpen(id)
+		}
+	}
+
+	u.show()
+}
+
+// showStar draws the starred-only button in its on or off state.
+func (u *UnifiedSidebar) showStar(on bool) {
+	symbol, tint := "star", objc.Nil
+	if on {
+		symbol, tint = "star.fill", appkit.SystemColor("systemYellowColor")
+	}
+
+	objc.Msg(u.star, "setContentTintColor:", tint)
+	objc.Msg(u.star, "setImage:", appkit.SymbolImage(symbol, "Starred only"))
+}
+
+// queriesItem is the Queries pane's item for a unified row. The Queries section
+// header is the Queries root (0); the Explorer's rows have none.
+func (u *UnifiedSidebar) queriesItem(id uint64) (uint64, bool) {
+	n, ok := u.nodes[id]
+	if !ok {
+		return 0, false
+	}
+
+	if n.header {
+		return 0, n.key == sectionPrefix+"queries"
+	}
+
+	return u.queriesID(n)
+}
+
+// rowOfQueries is the unified row for a Queries item, the inverse of queriesItem.
+func (u *UnifiedSidebar) rowOfQueries(wid uint64) (uint64, bool) {
+	if wid == 0 {
+		return u.idOf(sectionPrefix + "queries"), true
+	}
+
+	for id := range u.nodes {
+		if w, ok := u.queriesItem(id); ok && w == wid {
+			return id, true
+		}
+	}
+
+	return 0, false
+}
+
+// canDragItem lets a Queries row be dragged. Drops need the Queries tree's own
+// child order, so nothing moves while a filter shows a part of it.
+func (u *UnifiedSidebar) canDragItem(id uint64) bool {
+	wid, ok := u.queriesItem(id)
+	if !ok || wid == 0 || u.filtering() {
+		return false
+	}
+
+	return u.s.Workbooks.canDragItem(wid)
+}
+
+func (u *UnifiedSidebar) canSpringLoad(dragged, target uint64) bool {
+	wd, ok1 := u.queriesItem(dragged)
+	wt, ok2 := u.queriesItem(target)
+
+	return ok1 && ok2 && !u.filtering() && u.s.Workbooks.canSpringLoad(wd, wt)
+}
+
+func (u *UnifiedSidebar) validateDrop(dragged, target uint64, index int) (ok bool, parent uint64, childIndex int) {
+	wd, ok1 := u.queriesItem(dragged)
+	wt, ok2 := u.queriesItem(target)
+	if !ok1 || !ok2 || u.filtering() {
+		return false, 0, 0
+	}
+
+	ok, wparent, child := u.s.Workbooks.validateDrop(wd, wt, index)
+	if !ok {
+		return false, 0, 0
+	}
+
+	row, found := u.rowOfQueries(wparent)
+
+	return found, row, child
+}
+
+func (u *UnifiedSidebar) acceptDrop(dragged, target uint64, index int) bool {
+	wd, ok1 := u.queriesItem(dragged)
+	wt, ok2 := u.queriesItem(target)
+	if !ok1 || !ok2 || u.filtering() {
+		return false
+	}
+
+	return u.s.Workbooks.acceptDrop(wd, wt, index)
+}

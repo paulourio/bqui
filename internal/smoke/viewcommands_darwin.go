@@ -59,7 +59,7 @@ func viewCommandsFlow(s *ui.Shell) viewCommandsResult {
 		waitMain(viewKeyWait, done)
 	}
 
-	onMain(func() { seg0, side0 = s.Inspector.Segment(), s.SidebarTab() })
+	onMain(func() { seg0, side0 = s.Inspector.Segment(), s.SidebarSection() })
 
 	ctrlCmd := uint64(nsControlKey | nsCommandKey)
 
@@ -68,10 +68,10 @@ func viewCommandsFlow(s *ui.Shell) viewCommandsResult {
 	press("1", ctrlCmd, func() bool { return s.SelectedTab() == ui.TabResults })
 	onMain(func() { r.ResultsTab = s.SelectedTab() })
 
-	press("1", nsOptionKey|nsCommandKey, func() bool { return s.SidebarTab() == ui.SidebarWorkbooks })
-	onMain(func() { r.Workbooks = s.SidebarTab() })
-	press("0", nsOptionKey|nsCommandKey, func() bool { return s.SidebarTab() == ui.SidebarExplorer })
-	onMain(func() { r.Explorer = s.SidebarTab() })
+	press("1", nsOptionKey|nsCommandKey, func() bool { return s.SidebarSection() == ui.SidebarWorkbooks })
+	onMain(func() { r.Workbooks = s.SidebarSection() })
+	press("0", nsOptionKey|nsCommandKey, func() bool { return s.SidebarSection() == ui.SidebarExplorer })
+	onMain(func() { r.Explorer = s.SidebarSection() })
 
 	allMods := uint64(nsControlKey | nsOptionKey | nsCommandKey)
 	press("2", allMods, func() bool { return s.Inspector.Segment() == 1 })

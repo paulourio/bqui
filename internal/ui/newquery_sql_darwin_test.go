@@ -38,7 +38,7 @@ func TestDetailsOpenInEditorNewQuery(t *testing.T) {
 
 		q, _ := s.Workspace.CurrentQuery()
 		name, text = q.Name, strings.TrimSpace(s.Workspace.Tab().SQL)
-		side = s.sideTabs.Selected()
+		side = s.SidebarSection()
 	})
 
 	// The sidebar stays on Explorer (⌘N would switch to Workbooks).

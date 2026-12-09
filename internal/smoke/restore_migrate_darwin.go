@@ -73,7 +73,7 @@ func restoreMigrateCheck(s *ui.Shell, dir string, rep *Report) {
 	)
 
 	onMain(func() {
-		side, tab = s.SideTabs().Selected(), s.SelectedTab()
+		side, tab = s.SidebarSection(), s.SelectedTab()
 		frame = objc.Send[appkit.Rect](s.Window, "frame")
 		sidebar, sideCollapsed, inspCollapse = s.SidebarWidth()
 		editor, _ = s.SplitPositions()

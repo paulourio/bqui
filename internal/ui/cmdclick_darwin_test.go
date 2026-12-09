@@ -92,8 +92,8 @@ func TestCommandClickExplorerTable(t *testing.T) {
 	}
 
 	onMain(t, func() {
-		if objc.Send[bool](s.Explorer.View, "isHidden") {
-			t.Error("⌘-click switched the sidebar away from the explorer")
+		if objc.Send[bool](s.unified.View, "isHidden") {
+			t.Error("⌘-click hid the unified sidebar")
 		}
 	})
 }

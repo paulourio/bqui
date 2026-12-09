@@ -583,15 +583,11 @@ func (s *Shell) docTablesVisible() bool {
 		return true
 	}
 
-	if s.Workbooks == nil || s.sideTabs == nil {
+	if s.Workbooks == nil || s.unified == nil {
 		return false
 	}
 
 	if s.Split != objc.Nil && s.paneCollapsed(sidebarItem) {
-		return false
-	}
-
-	if s.sideTabs.Selected() != SidebarWorkbooks {
 		return false
 	}
 

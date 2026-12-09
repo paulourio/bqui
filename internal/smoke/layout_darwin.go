@@ -1224,15 +1224,12 @@ func verifyNarrowLayout(s *ui.Shell) []string {
 	return errs
 }
 
-// checkSidebarHead verifies the Explorer/Workbooks switcher heads the
-// sidebar, above the Explorer's search field, with no billing project
-// picker (the status bar has it): the sidebar holds only the switcher
-// and the panes' container.
+// checkSidebarHead verifies the unified sidebar's filter field heads the
+// sidebar, with no billing project picker (the status bar has it): the
+// sidebar holds only the filter field and the outline.
 func checkSidebarHead(s *ui.Shell) (ok bool, detail string) {
-	tabs := s.SideTabs().View
-	search, _ := s.Explorer.HeaderViews()
+	tabs := s.SidebarHead()
 	t := appkit.ViewFrameIn(tabs, objc.Nil)
-	f := appkit.ViewFrameIn(search, objc.Nil)
 	subviews := objc.ArrayItems(objc.Msg(objc.Msg(tabs, "superview"), "subviews"))
 
 	popups := 0
@@ -1243,12 +1240,10 @@ func checkSidebarHead(s *ui.Shell) (ok bool, detail string) {
 		}
 	}
 
-	// Window coordinates grow upward.
-	above := t.Origin.Y >= f.Origin.Y+f.Size.Height
-	ok = appkit.IsVisible(tabs) && above && len(subviews) == 2 && popups == 0
+	ok = appkit.IsVisible(tabs) && t.Size.Height > 0 && len(subviews) == 2 && popups == 0
 
-	return ok, fmt.Sprintf("switcher visible %v frame %+v, above search %v; sidebar subviews %d, pop-ups %d",
-		appkit.IsVisible(tabs), t, above, len(subviews), popups)
+	return ok, fmt.Sprintf("filter visible %v frame %+v; sidebar subviews %d, pop-ups %d",
+		appkit.IsVisible(tabs), t, len(subviews), popups)
 }
 
 func checkDiagsHeader(s *ui.Shell) (bool, string) {

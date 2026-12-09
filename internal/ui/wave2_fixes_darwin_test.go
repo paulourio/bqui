@@ -184,8 +184,10 @@ func TestDocTablesVisibilityGating(t *testing.T) {
 		s.SelectSidebar(SidebarExplorer)
 		s.SelectTab(TabResults)
 
-		if s.docTablesVisible() {
-			t.Error("docTablesVisible = true with Explorer sidebar and Results tab")
+		// The Queries section is always shown in the unified sidebar, so its
+		// table groups are visible whichever section is open.
+		if !s.docTablesVisible() {
+			t.Error("docTablesVisible = false with the unified sidebar and Results tab")
 		}
 
 		s.SelectSidebar(SidebarWorkbooks)

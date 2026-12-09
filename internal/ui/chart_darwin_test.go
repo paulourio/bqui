@@ -223,7 +223,7 @@ func TestChartPaletteMenu(t *testing.T) {
 		}
 
 		pal := menuAt(items, "Palette")
-		if !slices.Equal(titles, []string{chartCopyTitle, "", "Legend", "Number Format", "Palette"}) || items[0].Enabled() ||
+		if !slices.Equal(titles, []string{chartCopyTitle, "", "Chart Title…", "Legend", "Number Format", "Palette"}) || items[0].Enabled() ||
 			pal.Submenu == nil || len(pal.Submenu.Items) != 3 {
 			t.Errorf("menu %q", titles)
 

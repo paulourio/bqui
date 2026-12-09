@@ -28,7 +28,7 @@ example, the 12-point grid text becomes about 13.8 points. A theme's
 as an offset: an editor zoomed by +2 stays 2 points above the new size. Menus,
 the window title and toolbar buttons follow macOS and keep the system size, and
 the execution graph keeps its own. The sidebar's minimum width grows with the
-size, so its Explorer and Queries switch always shows both titles.
+size, so its filter field always shows in full.
 
 ## `[ui.editor]`
 

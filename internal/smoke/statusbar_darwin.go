@@ -265,7 +265,7 @@ func billingFlow(s *ui.Shell) billingResult {
 	_ = s.ApplyPreferences(store.PreferenceText{}) // as the prefs flow left it
 	r.TitleBack = title()
 
-	prev, old := s.SideTabs().Selected(), s.BillingProject()
+	prev, old := s.SidebarSection(), s.BillingProject()
 	s.AddProject(smokeBarProject) // pins it: now a choice
 	pick(smokeBarProject)
 	r.Picked = s.BillingProject()

@@ -73,10 +73,6 @@ func (s *Shell) ShowSidebarTab(i int) {
 	s.SelectSidebar(i)
 }
 
-// SidebarTab is the sidebar's tab, SidebarExplorer or SidebarWorkbooks
-// (smoke checks).
-func (s *Shell) SidebarTab() int { return s.sideTabs.Selected() }
-
 // bottomTabItem makes it the View ▸ Bottom Pane item of tab i. The
 // caller passes the title, symbol and ID as a literal, where the symbol
 // test finds the symbol name.

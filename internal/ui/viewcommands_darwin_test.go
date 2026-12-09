@@ -66,8 +66,8 @@ func TestViewTabCommands(t *testing.T) {
 		s.setPaneCollapsed(sidebarItem, true)
 		run("bqui.showExplorer")
 
-		if s.paneCollapsed(sidebarItem) || s.sideTabs.Selected() != SidebarExplorer {
-			t.Errorf("showExplorer: collapsed %v, tab %d", s.paneCollapsed(sidebarItem), s.sideTabs.Selected())
+		if s.paneCollapsed(sidebarItem) || s.SidebarSection() != SidebarExplorer {
+			t.Errorf("showExplorer: collapsed %v, tab %d", s.paneCollapsed(sidebarItem), s.SidebarSection())
 		}
 	})
 }

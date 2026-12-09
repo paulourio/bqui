@@ -238,7 +238,7 @@ func docTablesCommandClick(s *ui.Shell, r *docTablesResult, path string) {
 		q, _ := s.Workspace.CurrentQuery()
 		r.CmdClickSQL = strings.TrimSpace(s.Workspace.Tab().SQL)
 		r.CmdClickNew = q.Path != path && filepath.Dir(q.Path) == filepath.Dir(path)
-		r.CmdClickSidebar = s.SideTabs().Selected()
+		r.CmdClickSidebar = s.SidebarSection()
 	})
 }
 
@@ -291,7 +291,7 @@ func docTablesInspect(s *ui.Shell, r *docTablesResult, shakes uint64) {
 	})
 	r.RevealSelected = waitMain(loadTimeout, func() bool { return node != 0 && s.Explorer.Outline.Selected() == node })
 	onMain(func() {
-		r.RevealSidebar = s.SideTabs().Selected()
+		r.RevealSidebar = s.SidebarSection()
 		s.SelectSidebar(ui.SidebarWorkbooks)
 	})
 }

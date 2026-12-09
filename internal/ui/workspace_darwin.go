@@ -15,96 +15,61 @@ import (
 	"github.com/paulourio/bqui/internal/store"
 )
 
-// Sidebar sections.
+// Sidebar sections, shown one under the other in the unified sidebar.
 const (
 	SidebarExplorer = iota
 	SidebarWorkbooks
 )
 
-// sidebar stacks the Explorer and Queries panes under a switcher.
+// sidebar hosts the unified sidebar: the saved queries and the Explorer in one
+// tree. The Explorer model is created before this runs.
 func (s *Shell) sidebar() objc.ID {
 	s.Workbooks = newWorkbooksPane(s)
-	s.sideTabs = appkit.NewSegmented([]string{"Explorer", "Queries"}, s.SelectSidebar)
-	s.sideViews = []objc.ID{s.Explorer.View, s.Workbooks.View}
+	s.unified = newUnifiedSidebar(s)
 
 	v := appkit.NewView()
+	appkit.AddFilling(v, s.unified.View, 0)
 
-	appkit.UseAutoLayout(s.sideTabs.View)
-	objc.Msg(v, "addSubview:", s.sideTabs.View)
-
-	content := appkit.NewView()
-	appkit.UseAutoLayout(content)
-	objc.Msg(v, "addSubview:", content)
-
-	for _, sv := range s.sideViews {
-		appkit.AddFilling(content, sv, 0)
+	// The Explorer and Queries panes keep their outlines, hidden: the unified
+	// sidebar shows their rows. Their views stay in the hierarchy so AppKit
+	// keeps them alive.
+	for _, pane := range []objc.ID{s.Explorer.View, s.Workbooks.View} {
+		appkit.SetHidden(pane, true)
+		objc.Msg(v, "addSubview:", pane)
 	}
 
-	// The switch starts at the Filter field's inset; a sidebar narrower
-	// than the switch plus the inset slides it flush instead of cutting it.
-	// The inset never sets the sidebar's width (sidebarSwitchInsetPrio).
-	safeTop := objc.Msg(objc.Msg(v, "safeAreaLayoutGuide"), "topAnchor")
-	inset := appkit.Equal(appkit.Anchor(s.sideTabs.View, "leadingAnchor"), appkit.Anchor(v, "leadingAnchor"), sidebarInset)
-	objc.Msg(inset, "setPriority:", sidebarSwitchInsetPrio)
-	appkit.Activate(
-		appkit.Equal(appkit.Anchor(s.sideTabs.View, "topAnchor"), safeTop, sidebarInset),
-		inset,
-		appkit.GreaterOrEqual(appkit.Anchor(s.sideTabs.View, "leadingAnchor"), appkit.Anchor(v, "leadingAnchor"), 0),
-		appkit.LessOrEqual(appkit.Anchor(s.sideTabs.View, "trailingAnchor"), appkit.Anchor(v, "trailingAnchor"), 0),
-		appkit.Equal(appkit.Anchor(content, "topAnchor"), appkit.Anchor(s.sideTabs.View, "bottomAnchor"), 0),
-		appkit.Equal(appkit.Anchor(content, "leadingAnchor"), appkit.Anchor(v, "leadingAnchor"), 0),
-		appkit.Equal(appkit.Anchor(content, "trailingAnchor"), appkit.Anchor(v, "trailingAnchor"), 0),
-		appkit.Equal(appkit.Anchor(content, "bottomAnchor"), appkit.Anchor(v, "bottomAnchor"), 0),
-	)
-
-	s.SelectSidebar(SidebarExplorer)
+	s.unified.Refresh()
 
 	return v
 }
 
-// sidebarSwitchInsetPrio is below every split item's holding priority
-// (the content's is 250), so the switch's inset never widens a saved or
-// dragged sidebar, nor holds the window wider than its minimum.
-const sidebarSwitchInsetPrio = appkit.PriorityDefaultLow - 1
-
-// fitSidebarMin keeps the sidebar at least as wide as its Explorer and
-// Workbooks switch. The switch's segments grow with the interface font
-// size; at large sizes a sidebar held at sidebarMin cut both titles. No
-// inset is added: at the default size the switch is about 176 pt, and the
-// window's 900 pt minimum leaves the sidebar little more than that beside
-// the content's and the inspector's minimums, so at the minimum the switch
-// gives up its leading inset instead.
+// fitSidebarMin keeps the sidebar at least as wide as its filter field and
+// its rows need.
 func (s *Shell) fitSidebarMin() {
 	items := objc.ArrayItems(objc.Msg(s.Split, "splitViewItems"))
-	if len(items) <= sidebarItem || s.sideTabs == nil {
+	if len(items) <= sidebarItem || s.unified == nil {
 		return
 	}
 
-	s.sideTabs.ResetWidths()
-	need := math.Ceil(objc.Send[appkit.Size](s.sideTabs.View, "fittingSize").Width)
-	minW := max(sidebarMin, need)
-	objc.Msg(items[sidebarItem], "setMinimumThickness:", minW)
+	need := math.Ceil(objc.Send[appkit.Size](s.unified.View, "fittingSize").Width)
+	objc.Msg(items[sidebarItem], "setMinimumThickness:", max(sidebarMin, need))
 }
 
-// SidebarFit returns the sidebar's minimum width and the width of its
-// Explorer and Workbooks switch (smoke checks).
-func (s *Shell) SidebarFit() (minWidth, switchWidth float64) {
+// SidebarFit returns the sidebar's minimum width and the width of its view
+// (smoke checks).
+func (s *Shell) SidebarFit() (minWidth, width float64) {
 	items := objc.ArrayItems(objc.Msg(s.Split, "splitViewItems"))
 	if len(items) > sidebarItem {
 		minWidth = objc.Send[float64](items[sidebarItem], "minimumThickness")
 	}
 
-	return minWidth, appkit.ViewBounds(s.sideTabs.View).Size.Width
+	return minWidth, appkit.ViewBounds(s.unified.View).Size.Width
 }
 
-// SelectSidebar switches between Explorer and Workbooks.
+// SelectSidebar opens section i (SidebarExplorer or SidebarWorkbooks) of the
+// unified sidebar and records it.
 func (s *Shell) SelectSidebar(i int) {
-	s.sideTabs.Select(i)
-
-	for j, sv := range s.sideViews {
-		appkit.SetHidden(sv, j != i)
-	}
-
+	s.unified.ShowSection(i)
 	s.recordSidebar(i)
 	s.syncDocTablesVisible()
 
@@ -321,9 +286,7 @@ func (s *Shell) saved(path string, err error) bool {
 	s.updateTitle()
 	s.status("Saved " + filepath.Base(path) + ".")
 
-	if s.sideTabs.Selected() == SidebarWorkbooks {
-		s.Workbooks.rebuild()
-	}
+	s.Workbooks.rebuild()
 
 	return true
 }
