@@ -139,7 +139,8 @@ func composeModelFlow(s *ui.Shell, d composeDriver, user string) {
 				r.More.SegModels = append(r.More.SegModels, it.Title)
 			}
 
-			if len(it.Items) > 0 {
+			// A model's effort levels; Ghost Text's modes are not levels.
+			if len(it.Items) > 0 && it.Items[0].Action == compose.MenuModel {
 				r.More.SegLevels = append(r.More.SegLevels, it.Title)
 			}
 		}

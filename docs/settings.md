@@ -58,7 +58,7 @@ Removing a key returns the editor to its default.
 | Key | Values | Default | Description |
 |---|---|---|---|
 | `bqpls` | `"automatic"`, `"off"` | `"automatic"` | Show suggestions from the local SQL language server while typing. |
-| `ai` | `"on_request"`, `"automatic"`, `"off"` | `"on_request"` | Ask Kiro with ⌥\, after a typing pause, or never. |
+| `ai` | `"off"`, `"on_request"`, `"automatic"` | `"off"` | Ask Kiro with ⌥\, after a typing pause, or never. |
 | `bqpls_delay` | string | `"150ms"` | Typing pause before asking for a suggestion (0s to 2s). |
 | `ai_delay` | string | `"300ms"` | Typing pause before asking for a suggestion (100ms to 5s). |
 <!-- end generated -->

@@ -190,7 +190,7 @@ var coreUISettings = []Setting{
 	uiKey("ui.completion.bqpls", "Local Ghost Text", "Show suggestions from the local SQL language server while typing.",
 		bqconfig.KindEnum, "automatic", []string{"automatic", "off"}, oneOf("automatic", "off")),
 	uiKey("ui.completion.ai", "AI Ghost Text", "Ask Kiro with ⌥\\, after a typing pause, or never.",
-		bqconfig.KindEnum, "on_request", []string{"on_request", "automatic", "off"}, oneOf("on_request", "automatic", "off")),
+		bqconfig.KindEnum, "off", []string{"off", "on_request", "automatic"}, oneOf("off", "on_request", "automatic")),
 	completionDelay("bqpls_delay", "Local Completion Delay", "150ms", 0, 2*time.Second),
 	completionDelay("ai_delay", "AI Completion Delay", "300ms", 100*time.Millisecond, 5*time.Second),
 	fontFamilySetting(ResultsFontFamily, "Results Font Family",

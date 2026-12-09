@@ -2,7 +2,7 @@
 window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
   'use strict';
 
-  var config = { bqpls: 'automatic', ai: 'on_request', bqpls_delay: 150, ai_delay: 300 };
+  var config = { bqpls: 'automatic', ai: 'off', bqpls_delay: 150, ai_delay: 300 };
   var pending = null, sequence = 0;
   var asking = false;
   var empty = { items: [] };

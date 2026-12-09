@@ -140,7 +140,6 @@ type Shell struct {
 	composeDocs []composeDoc
 	composeIdx  *composeDocIndex
 	composeBar  *composeSegment
-	ghostBar    objc.ID
 	usageBar    *usageSegment
 	healthBar   *healthSegment
 	// composeWin is the Compose window, while an agent asks (nil
@@ -339,7 +338,6 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	a.last = s
 	s.RebuildMenus()
 	s.newCompose(opts.Config)
-	s.newGhostSegment()
 	s.newUsageSegment()
 	s.newHealthSegment()
 	s.Editor.opts.OnRunMarkCleared = s.onRunMarkCleared // before the page loads

@@ -7,6 +7,8 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
+const composeTip = "Compose agent and model. Choose another model or agent, or when ghost text asks the AI, here."
+
 // composeSegment is the status bar's Compose pull-down: the agent and
 // model in use, with a menu to change them (compose.Service.StatusMenu).
 type composeSegment struct {
@@ -17,7 +19,8 @@ type composeSegment struct {
 	items []compose.MenuItem // the menu's entries and submenu entries, by tag-1
 }
 
-// newComposeSegment builds the pull-down and puts it right before the
+// newComposeSegment builds the pull-down, whose Ghost Text submenu also
+// sets when AI ghost text runs, and puts it right before the
 // billing project pull-down.
 func (s *Shell) newComposeSegment() {
 	// The status bar keeps the pull-down; the window's close frees it.
@@ -27,7 +30,7 @@ func (s *Shell) newComposeSegment() {
 	objc.Msg(p, "setControlSize:", controlSizeSmall)
 	objc.Msg(p, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", appkit.UISize(statusFontSize)))
 	objc.Msg(p, "setAutoenablesItems:", false)
-	objc.Msg(p, "setToolTip:", objc.String("Compose agent and model. Choose another model or agent here."))
+	objc.Msg(p, "setToolTip:", objc.String(composeTip))
 	appkit.SetAccessibilityLabel(p, "Compose agent and model")
 	// The pull-down owns both targets, so they go with the window.
 	objc.Msg(p, "setTarget:", objc.TargetFor(p, func(objc.ID) { s.onComposeMenu() }))
@@ -46,7 +49,7 @@ func (s *Shell) refreshComposeSegment() {
 		return
 	}
 
-	m := s.compose.StatusMenu()
+	m := s.compose.StatusMenu().WithGhost(compose.GhostMenu(s.ghost.mode, s.ghost.unavailable))
 	title, items := m.Title, m.Items
 	p := s.composeBar.popup
 
@@ -98,6 +101,12 @@ func (s *Shell) refreshComposeSegment() {
 		objc.Msg(sub, "setAutoenablesItems:", false)
 
 		for _, si := range it.Items {
+			if si.Separator {
+				objc.Msg(sub, "addItem:", objc.Msg(objc.Cls("NSMenuItem"), "separatorItem"))
+
+				continue
+			}
+
 			add(sub, si, s.composeBar.sub)
 		}
 
@@ -109,7 +118,7 @@ func (s *Shell) refreshComposeSegment() {
 
 	// While the agent cannot start, the tooltip says why; otherwise it
 	// explains the segment.
-	tip := "Compose agent and model. Choose another model or agent here."
+	tip := composeTip
 	if m.Blocked != "" {
 		tip = "Compose cannot start: " + m.Blocked
 	}
@@ -140,6 +149,8 @@ func (s *Shell) runComposeItem(tag int) {
 		s.StopComposeAgents()
 	case compose.MenuSettings:
 		s.ShowPreferences()
+	case compose.MenuGhostMode:
+		s.setGhostMode(it.Value)
 	case compose.MenuNone:
 	}
 }

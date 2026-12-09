@@ -6,16 +6,84 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/compose"
 	"github.com/paulourio/bqui/internal/editor"
 	"github.com/paulourio/bqui/internal/kiroapi"
 	"github.com/paulourio/bqui/internal/objc"
 )
+
+// Ghost Text lives in the Compose pull-down, Off by default. A mode chosen
+// there is written to [ui.completion] ai, and Query ▸ Ghost Text, built
+// from the same list, checks it too.
+func TestGhostTextMenu(t *testing.T) {
+	s := newReleaseShell(t)
+
+	modes := func() (string, int) {
+		_, items := s.ComposeSegmentState()
+
+		var (
+			got       []string
+			automatic int
+		)
+
+		for i, it := range items {
+			if it.Action != compose.MenuGhostMode {
+				continue
+			}
+
+			if it.Value == compose.GhostAutomatic {
+				automatic = i + 1
+			}
+
+			if it.Checked {
+				got = append(got, "✓"+it.Title)
+			} else {
+				got = append(got, it.Title)
+			}
+		}
+
+		return strings.Join(got, "|"), automatic
+	}
+
+	onMain(t, func() {
+		got, automatic := modes()
+		if got != "✓Off|On Request|Automatic" {
+			t.Fatalf("fresh config: %q", got)
+		}
+
+		s.runComposeItem(automatic)
+
+		if got, _ = modes(); got != "Off|On Request|✓Automatic" || s.ghost.mode != compose.GhostAutomatic {
+			t.Fatalf("after choosing Automatic: %q, mode %q", got, s.ghost.mode)
+		}
+
+		var query []string
+
+		for _, it := range s.ghostMenu().Submenu.Items {
+			if it.Checked() {
+				query = append(query, "✓"+it.Title)
+			} else {
+				query = append(query, it.Title)
+			}
+		}
+
+		if strings.Join(query, "|") != got {
+			t.Errorf("Query ▸ Ghost Text %q, pull-down %q", query, got)
+		}
+	})
+
+	b, err := os.ReadFile(s.opts.Config.UserConfigPath())
+	if err != nil || !strings.Contains(string(b), `ai = "automatic"`) {
+		t.Fatalf("user file: %v\n%s", err, b)
+	}
+}
 
 func TestGhostTablesAtCursor(t *testing.T) {
 	const first = "demo-project.sample_data.first_table"

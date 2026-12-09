@@ -12,7 +12,6 @@ import (
 	"github.com/paulourio/bqui/internal/compose"
 	"github.com/paulourio/bqui/internal/editor"
 	"github.com/paulourio/bqui/internal/kiroapi"
-	"github.com/paulourio/bqui/internal/objc"
 )
 
 // ghostSession is shared by every editor in a launch. Only the main thread
@@ -90,10 +89,7 @@ func (s *Shell) onGhost(method string, q ghostRequest) {
 		s.main(func() {
 			if reason != "" {
 				g.unavailable = reason
-				for _, w := range s.windows {
-					w.refreshGhostSegment()
-				}
-				s.refreshAllHealth()
+				s.refreshGhostMenus()
 			}
 			if g.owner != s || g.id != q.ID {
 				return
@@ -147,11 +143,9 @@ func (s *Shell) applyGhostOptions(opts map[string]any) {
 			s.ghost.owner.stopGhost()
 		}
 		s.ghost.mode = mode
-		s.refreshGhostSegment()
+		s.refreshGhostMenus()
 	}
 }
-
-var ghostModes = []struct{ value, title string }{{"on_request", "On Request"}, {"automatic", "Automatic"}, {"off", "Off"}}
 
 func (s *Shell) setGhostMode(mode string) {
 	path := s.opts.Config.UserConfigPath()
@@ -167,43 +161,26 @@ func (s *Shell) setGhostMode(mode string) {
 	s.ApplyUserSettings()
 }
 
+// ghostMenu is Query ▸ Ghost Text: the AI modes of the Compose
+// pull-down's Ghost Text submenu, from the same list.
 func (s *Shell) ghostMenu() appkit.MenuItem {
 	var items []appkit.MenuItem
-	for _, m := range ghostModes {
-		items = append(items, appkit.MenuItem{Title: m.title, Run: func() { s.setGhostMode(m.value) }, Checked: func() bool { return s.ghost.mode == m.value }})
-	}
-	return appkit.MenuItem{Title: "AI Completion", Symbol: "sparkles", Submenu: &appkit.Menu{Title: "AI Completion", Items: items}}
-}
 
-func (s *Shell) newGhostSegment() {
-	s.ghostBar = appkit.Button("✦ on request", func() {
-		for i, m := range ghostModes {
-			if m.value == s.ghost.mode {
-				s.setGhostMode(ghostModes[(i+1)%len(ghostModes)].value)
-				return
-			}
+	for _, it := range compose.GhostMenu("", "").Items {
+		if it.Action == compose.MenuGhostMode {
+			items = append(items, appkit.MenuItem{
+				Title: it.Title, Run: func() { s.setGhostMode(it.Value) }, Checked: func() bool { return s.ghost.mode == it.Value },
+			})
 		}
-	})
-	objc.Msg(s.ghostBar, "setBordered:", false)
-	objc.Msg(s.ghostBar, "setControlSize:", controlSizeSmall)
-	s.Bar.insertNextTo(s.ghostBar, s.Bar.billing, false)
-	s.refreshGhostSegment()
+	}
+
+	return appkit.MenuItem{Title: "Ghost Text", Symbol: "sparkles", Submenu: &appkit.Menu{Title: "Ghost Text", Items: items}}
 }
 
-func (s *Shell) refreshGhostSegment() {
-	if s.ghostBar == objc.Nil || s.closed {
-		return
+// refreshGhostMenus rebuilds every window's Compose pull-down, whose
+// Ghost Text submenu shows the mode and why AI ghost text is unavailable.
+func (s *Shell) refreshGhostMenus() {
+	for _, w := range s.windows {
+		w.refreshComposeSegment()
 	}
-	title, tip := "on request", "Change AI completion mode"
-	switch s.ghost.mode {
-	case "off":
-		title = "off"
-	case "automatic":
-		title = "auto"
-	}
-	if s.ghost.mode != "off" && s.ghost.unavailable != "" {
-		title, tip = "unavailable", s.ghost.unavailable
-	}
-	objc.Msg(s.ghostBar, "setTitle:", objc.String("✦ "+title))
-	objc.Msg(s.ghostBar, "setToolTip:", objc.String(tip))
 }

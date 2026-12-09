@@ -193,3 +193,24 @@ func TestStatusMenuAuto(t *testing.T) {
 		t.Errorf("auto after Kiro: %q", title)
 	}
 }
+
+// Ghost Text sits after the agent choices, Off first, and names why AI
+// ghost text is unavailable.
+func TestStatusMenuGhost(t *testing.T) {
+	svc, _ := fakeService(t, "local", fakeacp.Script{}, "")
+
+	_, items := titleItems(svc.StatusMenu().WithGhost(GhostMenu(GhostOff, "Kiro isn't logged in")))
+	if got := strings.Join(menuTitles(items), "|"); !strings.HasSuffix(got,
+		"|Off|---|Ghost Text▸[✓Off|On Request|Automatic]|---|Stop Agents Now|Compose Settings…") {
+		t.Errorf("menu %q", got)
+	}
+
+	g := GhostMenu(GhostAutomatic, "Kiro isn't logged in")
+	if got := strings.Join(menuTitles(g.Items), "|"); got != "Unavailable: Kiro isn't logged in|---|Off|On Request|✓Automatic" {
+		t.Errorf("unavailable %q", got)
+	}
+
+	if it := g.Items[3]; it.Action != MenuGhostMode || it.Value != GhostOnRequest || !it.Enabled {
+		t.Errorf("mode item %+v", it)
+	}
+}
