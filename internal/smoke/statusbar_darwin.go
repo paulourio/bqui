@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
@@ -424,14 +425,23 @@ func toggleSidePanes(s *ui.Shell) (toggled, restored bool, detail string) {
 			return func() { sent[n] = objc.Send[bool](from, "tryToPerform:with:", objc.Sel(step.action), objc.Nil) }
 		}
 
-		onMain(send(s.Editor.Web.View, 0))
-		shut := waitMain(loadTimeout, func() bool { return collapsed(step.item) })
-		onMain(send(s.Bar.MessageView(), 1))
-		open := waitMain(loadTimeout, func() bool {
-			w := appkit.ViewBounds(objc.Msg(objc.Msg(step.item, "viewController"), "view")).Size.Width
+		paneW := func() float64 {
+			return appkit.ViewBounds(objc.Msg(objc.Msg(step.item, "viewController"), "view")).Size.Width
+		}
+		isOpen := func() bool { return !collapsed(step.item) && math.Abs(paneW()-width[i]) <= 1 }
 
-			return !collapsed(step.item) && math.Abs(w-width[i]) <= 1
+		// isCollapsed turns true when the collapse animation starts. A
+		// reopen sent before it ends can be undone by it (seen on macOS
+		// 26), so the pane must be fully shut first: hidden or narrowed
+		// to nothing. Reopened, it must stay open.
+		onMain(send(s.Editor.Web.View, 0))
+		shut := waitMain(loadTimeout, func() bool {
+			v := objc.Msg(objc.Msg(step.item, "viewController"), "view")
+
+			return collapsed(step.item) && (objc.Send[bool](v, "isHiddenOrHasHiddenAncestor") || paneW() <= 1)
 		})
+		onMain(send(s.Bar.MessageView(), 1))
+		open := waitMain(loadTimeout, isOpen) && stillOpen(isOpen)
 
 		toggled = toggled && sent[0] && shut
 		restored = restored && sent[1] && open
@@ -490,4 +500,22 @@ func statusBarChecks(rep *Report, r statusBarResult) {
 		"offline bound warned %v, jump %v %q, partition %v %q, cleared %v", cw.PendingWarn, cw.JumpWarn, cw.JumpText, cw.PartWarn, cw.PartText, cw.ClearedWarn)
 	rep.check("status-cost-empty-hidden", !cw.EmptyShown && !slices.Contains(cw.EmptyTexts, "—") && cw.ShownAfter && cw.AXShown,
 		"without an estimate shown %v, segment texts %q; with one shown %v, in the accessibility tree %v", cw.EmptyShown, cw.EmptyTexts, cw.ShownAfter, cw.AXShown)
+}
+
+// stillOpen reports whether isOpen keeps holding for half a second, after
+// any animation of the pane has had time to end.
+func stillOpen(isOpen func() bool) bool {
+	for range 10 {
+		time.Sleep(50 * time.Millisecond)
+
+		var ok bool
+
+		onMain(func() { ok = isOpen() })
+
+		if !ok {
+			return false
+		}
+	}
+
+	return true
 }
