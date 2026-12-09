@@ -26,6 +26,8 @@ type matcher struct {
 	readSrc map[readRef]int32
 	// omitted memoizes stageHasOmitted.
 	omitted map[int64]bool
+	// knowing marks the UNNEST sources whose knownCols is in progress.
+	knowing map[int32]bool
 }
 
 // foreignStage reports a stage whose data comes only from tables the SQL
@@ -117,6 +119,7 @@ func newMatcher(d *Doc, p *plan.Plan) *matcher {
 		d: d, p: p, r: r, known: make(map[int32][]string), aggs: make(map[varKey]aggPick),
 		owns: make(map[int32][]int), res: make(map[int]resolved), foreign: make(map[int64]bool),
 		readSrc: make(map[readRef]int32), omitted: make(map[int64]bool),
+		knowing: make(map[int32]bool),
 	}
 	m.t = newTracer(r, func(source string) bool { return !plan.IsTable(source) || len(m.tableCands(source)) > 0 })
 

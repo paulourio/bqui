@@ -375,14 +375,29 @@ func (m *matcher) knownCols(src int32) []string {
 	case s.Kind == SrcTable:
 		return m.known[src]
 	case s.Kind == SrcUnnest && s.Elem >= 0:
+		// UNNEST sources whose elements resolve to each other form a cycle;
+		// a source reached again while its columns are being computed is
+		// unknown, as resolve treats a cycle.
+		if m.knowing[src] {
+			return nil
+		}
+
+		m.knowing[src] = true
+		defer delete(m.knowing, src)
+
 		e := m.resolve(int(s.Elem))
-		if e.src < 0 || m.knownCols(e.src) == nil {
+		if e.src < 0 {
+			return nil
+		}
+
+		parent := m.knownCols(e.src)
+		if parent == nil {
 			return nil
 		}
 
 		var out []string
 
-		for _, c := range m.knownCols(e.src) {
+		for _, c := range parent {
 			if f, ok := strings.CutPrefix(c, e.path+"."); ok {
 				out = append(out, f)
 			}
