@@ -2,11 +2,16 @@
 
 package ui
 
-import "github.com/paulourio/bqui/internal/app"
+import (
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/store"
+)
 
-// The Workbooks tree shows each query's latest editor run on its row: the
-// running icon while it goes, then how it ended until the query is
-// opened, when the row's own doc.text comes back. The status is the
+// The sidebar's Folders section (and the hidden Workbooks tree) shows
+// each query's latest editor run on its row: the running icon while it
+// goes, then how it ended until the query is opened, when the row's own
+// doc.text comes back. The status is the
 // App's (every window shows it); runs that are not the editor's
 // (previews, reopened jobs) leave it alone.
 
@@ -123,8 +128,8 @@ func queryStateSymbol(st app.QueryState) string {
 	return "doc.text"
 }
 
-// queryStatusChanged redraws path's row in every window, once per turn of
-// the main loop for each.
+// queryStatusChanged redraws path's row in every window's sidebar, once
+// per turn of the main loop for each.
 func (a *App) queryStatusChanged(path string) {
 	for _, w := range a.windows {
 		if p := w.Workbooks; p != nil {
@@ -133,7 +138,8 @@ func (a *App) queryStatusChanged(path string) {
 	}
 }
 
-// statusChanged marks path's row for a redraw on the next turn.
+// statusChanged marks path's row, here and in the window's unified
+// sidebar, for a redraw on the next turn.
 func (p *WorkbooksPane) statusChanged(path string) {
 	if p.statusDirty == nil {
 		p.statusDirty = map[string]bool{}
@@ -153,10 +159,41 @@ func (p *WorkbooksPane) statusChanged(path string) {
 			if id, ok := p.ID(path); ok {
 				p.Outline.RedrawItem(id)
 			}
+
+			p.s.unified.redrawQuery(path)
 		}
 
 		clear(p.statusDirty)
 	})
+}
+
+// queryCell is a saved query's row in the unified sidebar: the icon and
+// tooltip line of its run status, as queryStatusCell gives them.
+func (u *UnifiedSidebar) queryCell(n sidebarNode) appkit.OutlineCell {
+	sym, tip := "doc.text", ""
+	if path, ok := savedQueryPath(n); ok {
+		sym, tip = u.s.queryStatusCell(path)
+	}
+
+	return appkit.OutlineCell{Title: n.title, Symbol: sym, ToolTip: n.detail + tip}
+}
+
+// redrawQuery redraws the row of the saved query at path when the
+// sidebar shows it; a no-op before the sidebar exists.
+func (u *UnifiedSidebar) redrawQuery(path string) {
+	if u == nil {
+		return
+	}
+
+	for _, p := range []string{path, store.CanonicalPath(path)} {
+		if id, ok := u.ids["query:"+p]; ok {
+			if _, shown := u.nodes[id]; shown {
+				u.Outline.RedrawItem(id)
+
+				return
+			}
+		}
+	}
 }
 
 // dropLeftStatuses forgets the finished statuses of queries the tree no

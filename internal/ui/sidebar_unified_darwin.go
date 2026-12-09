@@ -535,7 +535,7 @@ func (s unifiedSource) Cell(id uint64) appkit.OutlineCell {
 	case n.kind.Source == app.SourceQueries && n.kind.Query == app.QueryDraft:
 		return appkit.OutlineCell{Title: n.title, Symbol: "doc.text", ToolTip: n.detail, Italic: true}
 	case n.kind.Source == app.SourceQueries:
-		return appkit.OutlineCell{Title: n.title, Symbol: "doc.text", ToolTip: n.detail}
+		return s.u.queryCell(n)
 	case n.kind.Source == app.SourceCurrentQuery && n.kind.Node == app.KindSection:
 		return appkit.OutlineCell{Title: n.title, ToolTip: n.detail}
 	}
