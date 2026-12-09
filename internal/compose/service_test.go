@@ -297,8 +297,12 @@ func TestServiceKiro(t *testing.T) {
 	waitFor(t, func() bool { return len(params(t, record, "session/delete")) == 1 })
 
 	agent := filepath.Join(svc.dir, "kiro-ws", ".kiro", "agents", "bqui-compose.md")
-	if b, err := os.ReadFile(agent); err != nil || !strings.Contains(string(b), "# GoogleSQL practice") {
-		t.Errorf("agent file: %v", err)
+	b, err := os.ReadFile(agent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasSuffix(string(b), BriefWithTools("", len(box.launch.Session.MCPServers) > 0)) {
+		t.Error("Kiro agent file does not contain the complete Compose brief")
 	}
 }
 
