@@ -23,6 +23,10 @@ func TestBriefBound(t *testing.T) {
 		t.Error("BriefWithTools(true) still says You have no tools")
 	}
 
+	if n := len(CompleteBrief("")); n > MaxBriefBytes {
+		t.Errorf("completion brief is %d bytes, over %d (4,000 tokens)", n, MaxBriefBytes)
+	}
+
 	t.Logf("brief: %d bytes (with tools: %d bytes), about %d tokens at 4 bytes per token", len(brief), len(withTools), len(withTools)/4)
 }
 
@@ -57,5 +61,30 @@ func TestBriefRules(t *testing.T) {
 	got := Brief("Always alias tables with two letters.\n")
 	if !strings.HasPrefix(got, brief) || !strings.HasSuffix(got, "Always alias tables with two letters.\n") {
 		t.Errorf("rules not appended:\n%s", got[len(brief):])
+	}
+}
+
+// Both briefs carry the one GoogleSQL guide; the completion brief has its
+// own contract and none of Compose's tags.
+func TestCompleteBriefSharesGuide(t *testing.T) {
+	got := CompleteBrief("")
+	if !strings.HasSuffix(brief, guide) || !strings.HasSuffix(got, guide) || !strings.Contains(guide, "# GoogleSQL practice") {
+		t.Fatal("the briefs do not end with the shared guide")
+	}
+
+	for _, want := range []string{"<" + ghostTag + ">", "</" + ghostTag + ">", markCursor, "<tables>", "<" + ghostTempsTag + ">", "<query>"} {
+		if !strings.Contains(completeContract, want) {
+			t.Errorf("completion contract does not mention %s", want)
+		}
+	}
+
+	for s := ScopeInsert; s <= ScopeQuestions; s++ {
+		if strings.Contains(completeContract, "<"+s.Tag()+">") {
+			t.Errorf("completion contract mentions Compose's <%s>", s.Tag())
+		}
+	}
+
+	if r := CompleteBrief("Alias tables with two letters."); !strings.HasPrefix(r, got) || !strings.HasSuffix(r, "Alias tables with two letters.\n") {
+		t.Error("rules not appended to the completion brief")
 	}
 }

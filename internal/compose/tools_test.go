@@ -80,7 +80,7 @@ func TestPrepareWithMCPKiro(t *testing.T) {
 	dir := t.TempDir()
 	kiro := *builtin("kiro")
 
-	lOff, err := PrepareWithMCP(kiro, "/usr/bin/kiro-cli", dir, "BRIEF", nil)
+	lOff, err := PrepareWithMCP(kiro, "/usr/bin/kiro-cli", dir, Briefs{Compose: "BRIEF"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestPrepareWithMCPKiro(t *testing.T) {
 	}
 
 	srv := acp.MCPServer{Name: MCPServerName, Command: "/bin/bqui", Args: []string{MCPFlag}}
-	lOn, err := PrepareWithMCP(kiro, "/usr/bin/kiro-cli", dir, "BRIEF", &srv)
+	lOn, err := PrepareWithMCP(kiro, "/usr/bin/kiro-cli", dir, Briefs{Compose: "BRIEF"}, &srv)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,6 +107,12 @@ func TestPrepareWithMCPKiro(t *testing.T) {
 	b, err = os.ReadFile(filepath.Join(dir, "kiro-ws", ".kiro", "agents", "bqui-compose.md"))
 	if err != nil || !strings.Contains(string(b), `tools: ["@bqui"]`) {
 		t.Fatalf("tools on agent file: %v\n%s", err, b)
+	}
+
+	// Ghost text never gets the tools.
+	b, err = os.ReadFile(filepath.Join(dir, "kiro-ws", ".kiro", "agents", "bqui-complete.md"))
+	if err != nil || !strings.Contains(string(b), "\ntools: []\n") || len(lOn.Complete.MCPServers) != 0 || lOn.Complete.AllowPermission != nil {
+		t.Fatalf("ghost text with tools on: %v\n%s", err, b)
 	}
 }
 

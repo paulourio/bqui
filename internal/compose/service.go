@@ -52,6 +52,9 @@ type Service struct {
 	current  map[string]Pick // the model each profile's last session used
 	lastKey  string
 	onChange func()
+	// gen counts settings changes, resets and stops: a ghost-text session
+	// or failure from an older generation is dropped.
+	gen int
 }
 
 // running is a prepared profile and its supervisor.
@@ -109,6 +112,7 @@ func (s *Service) Configure(set Settings, rules string) {
 	off := set.Agent == AgentOff && s.settings.Agent != AgentOff
 	restart := rules != s.rules || !reflect.DeepEqual(withoutModels(set), withoutModels(s.settings))
 	s.settings, s.rules = set, rules
+	s.gen++
 
 	var (
 		old      map[string]*running
@@ -214,6 +218,7 @@ func (s *Service) StopAgents() {
 	s.mu.Lock()
 	old := s.running
 	s.running = map[string]*running{}
+	s.gen++
 	s.mu.Unlock()
 
 	for _, r := range old {
@@ -221,6 +226,22 @@ func (s *Service) StopAgents() {
 	}
 
 	go debug.FreeOSMemory()
+}
+
+// rulesText is the user's rules file's text.
+func (s *Service) rulesText() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.rules
+}
+
+// generation is the count of settings changes, resets and stops.
+func (s *Service) generation() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.gen
 }
 
 // Settings returns the settings in use.
@@ -237,6 +258,7 @@ func (s *Service) Reset() {
 	s.mu.Lock()
 	old := s.running
 	s.running = map[string]*running{}
+	s.gen++
 	s.mu.Unlock()
 
 	s.finder.Reset()
@@ -421,50 +443,13 @@ func failureText(p Profile, err error) string {
 }
 
 func (s *Service) open(ctx context.Context, key string) (*Box, Profile, error) {
-	p, path, err := s.Resolve(ctx, key)
+	sess, l, warning, err := s.openSession(ctx, key, func(l Launch) acp.SessionParams { return l.Session })
 	if err != nil {
-		return nil, p, err
+		return nil, l.Profile, err
 	}
 
-	r, err := s.prepared(p, path)
-	if err != nil {
-		return nil, p, err
-	}
-
-	sess, err := r.sup.Open(ctx, r.launch.Session)
-	if err != nil {
-		return nil, p, err
-	}
-
-	b := &Box{svc: s, launch: r.launch, sess: sess}
-
-	// The config options go first: Kiro 3.8.0 lists its models only in
-	// their replies, and the model is chosen from that list.
-	for _, kv := range r.launch.Config {
-		if err := sess.SetConfigOption(ctx, kv[0], kv[1]); err != nil {
-			s.log.WarnContext(ctx, "compose: config option", "agent", p.Key, "option", kv[0], "error", err)
-		}
-	}
-
-	if p.Model != "" {
-		models := sess.Models()
-		if _, ok := ResolveModel(models, p.Model, p.Effort); !ok && len(models) <= 1 {
-			// Kiro lists only its current model until its catalog loads,
-			// then sends the catalog as a config update.
-			models = sess.WaitModels(ctx, catalogWait)
-		}
-
-		if err := selectPick(ctx, sess, profileModel(models, p)); err != nil {
-			var ae *acp.Error
-			if !errors.As(err, &ae) || ae.Kind != acp.KindModel {
-				b.Close()
-
-				return nil, p, err
-			}
-
-			b.Warning = ae.Error()
-		}
-	}
+	b := &Box{svc: s, launch: l, sess: sess, Warning: warning}
+	p := l.Profile
 
 	s.mu.Lock()
 	if s.models == nil {
@@ -486,6 +471,70 @@ func (s *Service) open(ctx context.Context, key string) (*Box, Profile, error) {
 	}
 
 	return b, p, nil
+}
+
+// openSession resolves the profile, starts its CLI if needed, and opens a
+// session with the params pick chooses from the launch, its config options
+// set and the profile's model selected. A model the agent does not offer
+// is a warning, not an error. The launch's profile is set on failure too,
+// once resolved.
+func (s *Service) openSession(ctx context.Context, key string, pick func(Launch) acp.SessionParams) (*acp.Session, Launch, string, error) {
+	p, path, err := s.Resolve(ctx, key)
+	if err != nil {
+		return nil, Launch{Profile: p}, "", err
+	}
+
+	r, err := s.prepared(p, path)
+	if err != nil {
+		return nil, Launch{Profile: p}, "", err
+	}
+
+	sess, err := r.sup.Open(ctx, pick(r.launch))
+	if err != nil {
+		return nil, r.launch, "", err
+	}
+
+	// The config options go first: Kiro 3.8.0 lists its models only in
+	// their replies, and the model is chosen from that list.
+	for _, kv := range r.launch.Config {
+		if err := sess.SetConfigOption(ctx, kv[0], kv[1]); err != nil {
+			s.log.WarnContext(ctx, "compose: config option", "agent", p.Key, "option", kv[0], "error", err)
+		}
+	}
+
+	var warning string
+
+	if p.Model != "" {
+		models := sess.Models()
+		if _, ok := ResolveModel(models, p.Model, p.Effort); !ok && len(models) <= 1 {
+			// Kiro lists only its current model until its catalog loads,
+			// then sends the catalog as a config update.
+			models = sess.WaitModels(ctx, catalogWait)
+		}
+
+		if err := selectPick(ctx, sess, profileModel(models, p)); err != nil {
+			var ae *acp.Error
+			if !errors.As(err, &ae) || ae.Kind != acp.KindModel {
+				closeSession(sess)
+
+				return nil, r.launch, "", err
+			}
+
+			warning = ae.Error()
+		}
+	}
+
+	return sess, r.launch, warning, nil
+}
+
+// closeSession deletes a session in the background; the CLI stays warm.
+func closeSession(sess *acp.Session) {
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
+		defer cancel()
+
+		sess.Close(ctx)
+	}()
 }
 
 // maxModels bounds the models remembered per profile for the menu.
@@ -519,7 +568,7 @@ func (s *Service) prepared(p Profile, path string) (*running, error) {
 
 	mcpSrv := s.ensureToolsLocked()
 
-	l, err := PrepareWithMCP(p, path, s.dir, BriefWithTools(s.rules, mcpSrv != nil), mcpSrv)
+	l, err := PrepareWithMCP(p, path, s.dir, Briefs{Compose: BriefWithTools(s.rules, mcpSrv != nil), Complete: CompleteBrief(s.rules)}, mcpSrv)
 	if err != nil {
 		s.mu.Unlock()
 
@@ -834,12 +883,7 @@ func (b *Box) Close() {
 	b.closed = true
 	b.mu.Unlock()
 
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), closeTimeout)
-		defer cancel()
-
-		b.sess.Close(ctx)
-	}()
+	closeSession(b.sess)
 }
 
 // tail returns at most n last bytes of the body, cut at a rune start.

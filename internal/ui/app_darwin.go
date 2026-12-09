@@ -157,13 +157,15 @@ func NewApp(opts Options) (*App, error) {
 	a.lineageOn = a.readLineageOn()
 	a.keys.keymap = app.DefaultKeymap(app.Tabs{Lineage: a.lineageOn})
 	a.gateMenuItems()
-	a.ghost.mode = "on_request"
+	a.ghost.mode, a.ghost.source = compose.GhostOff, ghostSourceAgent
+	a.newAppCompose()
 	if opts.Live {
 		a.ghost.complete = complete.New().Complete
+		a.ghost.agent = compose.NewGhost(a.compose).Complete
 	} else {
 		a.ghost.unavailable = "AI completion is offline in demo mode"
+		a.ghost.agentUnavailable = a.ghost.unavailable
 	}
-	a.newAppCompose()
 	a.applyCatalogIndex() // before the first window: its editor shares the coordinator
 	a.watchCatalogIndex()
 

@@ -236,6 +236,11 @@ func cleanBody(s string) string {
 	s = strings.TrimPrefix(s, "\n")
 	s = strings.TrimSuffix(s, "\n")
 
+	return unfence(s)
+}
+
+// unfence is the content of s when s is one Markdown code fence, else s.
+func unfence(s string) string {
 	t := strings.TrimSpace(s)
 	if strings.HasPrefix(t, "```") && strings.HasSuffix(t, "```") && len(t) > 6 {
 		if nl := strings.IndexByte(t, '\n'); nl >= 0 && nl < len(t)-3 {

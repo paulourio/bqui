@@ -1,17 +1,23 @@
 package compose
 
-import "github.com/paulourio/bqui/internal/acp"
+import (
+	"slices"
+
+	"github.com/paulourio/bqui/internal/acp"
+)
 
 // MenuAction is what an entry of the status bar's Compose menu does.
 type MenuAction int
 
 // Menu actions.
 const (
-	MenuNone     MenuAction = iota // a header or a note
-	MenuModel                      // select Value as the model of Agent
-	MenuAgent                      // set the agent setting to Value
-	MenuStop                       // stop the agent CLIs now
-	MenuSettings                   // open the Settings window
+	MenuNone        MenuAction = iota // a header or a note
+	MenuModel                         // select Value as the model of Agent
+	MenuAgent                         // set the agent setting to Value
+	MenuStop                          // stop the agent CLIs now
+	MenuSettings                      // open the Settings window
+	MenuGhostMode                     // set [ui.completion] ai to Value
+	MenuGhostSource                   // set [ui.completion] ai_source to Value
 )
 
 // MenuItem is one entry of the status bar's Compose menu.
@@ -177,6 +183,61 @@ func (s *Service) StatusMenu() StatusMenu {
 		MenuItem{Title: "Stop Agents Now", Action: MenuStop, Enabled: s.Running()},
 		MenuItem{Title: "Compose Settings…", Action: MenuSettings, Enabled: true},
 	)}
+}
+
+// Ghost text's AI modes, the values of [ui.completion] ai.
+const (
+	GhostOff       = "off"
+	GhostOnRequest = "on_request"
+	GhostAutomatic = "automatic"
+)
+
+// ghostModes are the modes in menu order: Off, the default, first.
+var ghostModes = []Choice{{GhostOff, "Off"}, {GhostOnRequest, "On Request"}, {GhostAutomatic, "Automatic"}}
+
+// ghostSources are the values of [ui.completion] ai_source: the Compose
+// agent, the default, and Kiro's autocomplete API.
+var ghostSources = []Choice{{"compose", "Compose Agent"}, {"kiro_api", "Kiro Autocomplete API"}}
+
+// GhostMenu is the Ghost Text submenu that the Compose pull-down and
+// Query ▸ Ghost Text share, with mode and source checked. A reason AI
+// ghost text is unavailable leads it as a note.
+func GhostMenu(mode, source, unavailable string) MenuItem {
+	m := MenuItem{Title: "Ghost Text", Enabled: true}
+
+	if unavailable != "" && mode != GhostOff {
+		m.Items = append(m.Items, MenuItem{Title: "Unavailable: " + unavailable}, MenuItem{Separator: true})
+	}
+
+	for _, c := range ghostModes {
+		m.Items = append(m.Items, MenuItem{Title: c.Title, Action: MenuGhostMode, Value: c.Value, Checked: c.Value == mode, Enabled: true})
+	}
+
+	m.Items = append(m.Items, MenuItem{Separator: true}, MenuItem{Title: "Source"})
+
+	for _, c := range ghostSources {
+		m.Items = append(m.Items, MenuItem{Title: c.Title, Action: MenuGhostSource, Value: c.Value, Checked: c.Value == source, Enabled: true})
+	}
+
+	return m
+}
+
+// WithGhost puts the Ghost Text submenu g after the agent choices, before
+// Stop Agents Now.
+func (m StatusMenu) WithGhost(g MenuItem) StatusMenu {
+	at := len(m.Items)
+
+	for i, it := range slices.Backward(m.Items) {
+		if it.Separator {
+			at = i
+
+			break
+		}
+	}
+
+	m.Items = slices.Insert(slices.Clone(m.Items), at, MenuItem{Separator: true}, g)
+
+	return m
 }
 
 // modelItems are the menu's models of the agent profile key, with cur

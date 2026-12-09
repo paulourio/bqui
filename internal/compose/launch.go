@@ -12,9 +12,18 @@ import (
 	"github.com/paulourio/bqui/internal/acp"
 )
 
-// Kiro's agent for Compose, written into the workspace and selected with
-// _meta.kiro.modeId.
-const kiroAgent = "bqui-compose"
+// Kiro's agents for Compose and for ghost text, written into the
+// workspace and selected with _meta.kiro.modeId.
+const (
+	kiroAgent         = "bqui-compose"
+	kiroCompleteAgent = "bqui-complete"
+)
+
+// Briefs are the instructions of the two kinds of session: Compose boxes
+// (BriefWithTools) and ghost-text completions (CompleteBrief).
+type Briefs struct {
+	Compose, Complete string
+}
 
 // Launch is everything needed to start one profile's CLI and open a
 // session on it.
@@ -22,25 +31,29 @@ type Launch struct {
 	Profile Profile
 	Command acp.Command
 	Session acp.SessionParams
+	// Complete opens a ghost-text session: the completion brief, no MCP
+	// server, every tool request refused.
+	Complete acp.SessionParams
 	// Config lists session config options to set, in order, such as
 	// Kiro's autopilot = off.
 	Config [][2]string
 	// BriefInPrompt is set when the CLI has no way to take the brief, so
-	// it goes before the first prompt of each session.
+	// it goes before the first prompt of each session, Compose's or ghost
+	// text's.
 	BriefInPrompt bool
 }
 
 // Prepare lays out the profile's folder under dir (bqui's
 // os.UserCacheDir()/bqui/compose) and returns its launch without MCP tools.
-func Prepare(p Profile, path, dir, brief string) (Launch, error) {
-	return PrepareWithMCP(p, path, dir, brief, nil)
+func Prepare(p Profile, path, dir string, b Briefs) (Launch, error) {
+	return PrepareWithMCP(p, path, dir, b, nil)
 }
 
 // PrepareWithMCP lays out the profile's folder under dir and configures the
 // session's optional bqui MCP server and tool permission policy. It recreates
 // what bqui writes there, so a cache purge does no harm; it never removes
 // anything outside dir. path is the binary Finder found.
-func PrepareWithMCP(p Profile, path, dir, brief string, mcp *acp.MCPServer) (Launch, error) {
+func PrepareWithMCP(p Profile, path, dir string, b Briefs, mcp *acp.MCPServer) (Launch, error) {
 	if !filepath.IsAbs(dir) || filepath.Clean(dir) == string(filepath.Separator) {
 		return Launch{}, fmt.Errorf("compose folder %q is not an absolute folder", dir)
 	}
@@ -67,14 +80,15 @@ func PrepareWithMCP(p Profile, path, dir, brief string, mcp *acp.MCPServer) (Lau
 		}
 
 		l.Command = acp.Command{Path: path, Args: args, Dir: ws, Env: agentEnv(nil, searchPath(path, p.Path))}
-		l.Session = acp.SessionParams{Cwd: ws, Meta: map[string]any{
-			"antigravity": map[string]any{"systemPrompt": map[string]any{"append": brief}},
-		}}
+		l.Session = acp.SessionParams{Cwd: ws, Meta: agyMeta(b.Compose)}
+		l.Complete = acp.SessionParams{Cwd: ws, Meta: agyMeta(b.Complete)}
 	case KindKiro:
 		var err error
-		if l.Command, l.Session, err = prepareKiro(path, args, p.Path, dir, brief, mcp != nil); err != nil {
+		if l.Command, l.Session, err = prepareKiro(path, args, p.Path, dir, b, mcp != nil); err != nil {
 			return Launch{}, err
 		}
+
+		l.Complete = acp.SessionParams{Cwd: l.Session.Cwd, Meta: map[string]any{"kiro": map[string]any{"modeId": kiroCompleteAgent}}}
 
 		l.Config = [][2]string{{"autopilot", "off"}}
 	default:
@@ -85,6 +99,7 @@ func PrepareWithMCP(p Profile, path, dir, brief string, mcp *acp.MCPServer) (Lau
 
 		l.Command = acp.Command{Path: path, Args: args, Dir: ws, Env: agentEnv(nil, searchPath(path, p.Path))}
 		l.Session = acp.SessionParams{Cwd: ws}
+		l.Complete = acp.SessionParams{Cwd: ws}
 		l.BriefInPrompt = true
 	}
 
@@ -96,10 +111,15 @@ func PrepareWithMCP(p Profile, path, dir, brief string, mcp *acp.MCPServer) (Lau
 	return l, nil
 }
 
+// agyMeta adds brief to Antigravity's system prompt.
+func agyMeta(brief string) map[string]any {
+	return map[string]any{"antigravity": map[string]any{"systemPrompt": map[string]any{"append": brief}}}
+}
+
 // prepareKiro runs Kiro with HOME in bqui's folder, which hides the user's
 // ~/.kiro and ~/.agents/skills, and links Kiro's real data folder there so
 // the login keeps working.
-func prepareKiro(path string, args, dirs []string, dir, brief string, tools bool) (acp.Command, acp.SessionParams, error) {
+func prepareKiro(path string, args, dirs []string, dir string, b Briefs, tools bool) (acp.Command, acp.SessionParams, error) {
 	home := filepath.Join(dir, "kiro-home")
 	ws := filepath.Join(dir, "kiro-ws")
 
@@ -128,10 +148,15 @@ func prepareKiro(path string, args, dirs []string, dir, brief string, tools bool
 		toolsLine = `tools: ["@` + MCPServerName + `"]`
 	}
 
-	agent := "---\nname: " + kiroAgent + "\ndescription: bqui Compose\n" + toolsLine + "\n" +
-		"includeMcpJson: false\nincludePowers: false\n---\n" + brief
-	if err := os.WriteFile(filepath.Join(agents, kiroAgent+".md"), []byte(agent), 0o600); err != nil {
-		return acp.Command{}, acp.SessionParams{}, err
+	for _, a := range []struct{ name, desc, tools, brief string }{
+		{kiroAgent, "bqui Compose", toolsLine, b.Compose},
+		{kiroCompleteAgent, "bqui ghost text", "tools: []", b.Complete},
+	} {
+		agent := "---\nname: " + a.name + "\ndescription: " + a.desc + "\n" + a.tools + "\n" +
+			"includeMcpJson: false\nincludePowers: false\n---\n" + a.brief
+		if err := os.WriteFile(filepath.Join(agents, a.name+".md"), []byte(agent), 0o600); err != nil {
+			return acp.Command{}, acp.SessionParams{}, err
+		}
 	}
 
 	// The macOS kiro-cli is a launcher that starts kiro-cli-chat from

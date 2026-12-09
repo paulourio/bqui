@@ -189,10 +189,16 @@ var coreUISettings = []Setting{
 		bqconfig.KindBool, true, nil, asBool),
 	uiKey("ui.completion.bqpls", "Local Ghost Text", "Show suggestions from the local SQL language server while typing.",
 		bqconfig.KindEnum, "automatic", []string{"automatic", "off"}, oneOf("automatic", "off")),
-	uiKey("ui.completion.ai", "AI Ghost Text", "Ask Kiro with ⌥\\, after a typing pause, or never.",
-		bqconfig.KindEnum, "on_request", []string{"on_request", "automatic", "off"}, oneOf("on_request", "automatic", "off")),
-	completionDelay("bqpls_delay", "Local Completion Delay", "150ms", 0, 2*time.Second),
-	completionDelay("ai_delay", "AI Completion Delay", "300ms", 100*time.Millisecond, 5*time.Second),
+	uiKey("ui.completion.ai", "AI Ghost Text", "Ask the AI source with ⌥\\, also after a typing pause when local ghost text has nothing, or never.",
+		bqconfig.KindEnum, "off", []string{"off", "on_request", "automatic"}, oneOf("off", "on_request", "automatic")),
+	uiKey("ui.completion.ai_source", "AI Source",
+		"Who writes AI ghost text: the Compose agent, with the GoogleSQL guide and multi-line answers (compose), or Kiro's autocomplete API, "+
+			"faster but with 10,240 characters of context (kiro_api).",
+		bqconfig.KindEnum, "compose", []string{"compose", "kiro_api"}, oneOf("compose", "kiro_api")),
+	completionDelay("bqpls_delay", "Local Completion Delay", "asking the local language server", "150ms", 0, 2*time.Second),
+	completionDelay("ai_delay", "AI Completion Delay", "asking Kiro's autocomplete API in automatic mode", "300ms", 100*time.Millisecond, 5*time.Second),
+	completionDelay("agent_delay", "Agent Completion Delay",
+		"asking the Compose agent in automatic mode, longer since each request spends agent credits", "1s", 500*time.Millisecond, 10*time.Second),
 	fontFamilySetting(ResultsFontFamily, "Results Font Family",
 		"Font family of query data: the results grid, the JSON view, table previews and the inspector's row values. "+
 			"The Settings list offers the families whose digits have one width, so numbers line up. "+
@@ -352,8 +358,8 @@ func uiKey(path, title, desc string, kind bqconfig.SettingKind, def any, enum []
 	}
 }
 
-func completionDelay(key, title, def string, low, high time.Duration) Setting {
-	return uiKey("ui.completion."+key, title, fmt.Sprintf("Typing pause before asking for a suggestion (%s to %s).", low, high),
+func completionDelay(key, title, what, def string, low, high time.Duration) Setting {
+	return uiKey("ui.completion."+key, title, fmt.Sprintf("Typing pause before %s (%s to %s).", what, low, high),
 		bqconfig.KindString, def, nil, func(v any) (any, error) {
 			raw, _ := v.(string)
 			d, err := time.ParseDuration(raw)
