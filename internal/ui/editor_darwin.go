@@ -197,6 +197,9 @@ type EditorPane struct {
 	markProbe  chan json.RawMessage
 	undoProbe  chan json.RawMessage
 	keyProbe   chan json.RawMessage
+	// searchDone hears what the page did on a finished live catalog
+	// search (catalogSearchDone).
+	searchDone chan json.RawMessage
 	dropProbe  chan json.RawMessage
 	syncProbe  chan json.RawMessage
 	ruleProbe  chan json.RawMessage
@@ -261,7 +264,7 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 		opts.Post = objc.Main // no window: the probe and tests
 	}
 
-	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), tableProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1), undoProbe: make(chan json.RawMessage, 1), keyProbe: make(chan json.RawMessage, 1), dropProbe: make(chan json.RawMessage, 1), syncProbe: make(chan json.RawMessage, 1), ruleProbe: make(chan json.RawMessage, 1), composeProbe: make(chan json.RawMessage, 1), alignProbe: make(chan json.RawMessage, 1), layoutSlots: make(chan struct{}, maxLayoutsInFlight)}
+	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), tableProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1), undoProbe: make(chan json.RawMessage, 1), keyProbe: make(chan json.RawMessage, 1), searchDone: make(chan json.RawMessage, 1), dropProbe: make(chan json.RawMessage, 1), syncProbe: make(chan json.RawMessage, 1), ruleProbe: make(chan json.RawMessage, 1), composeProbe: make(chan json.RawMessage, 1), alignProbe: make(chan json.RawMessage, 1), layoutSlots: make(chan struct{}, maxLayoutsInFlight)}
 
 	web, err := webkit.New(webkit.Options{
 		Scheme:      editorScheme,
@@ -1181,6 +1184,9 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		deliverProbe(p.undoProbe, params)
 	case "keyProbe":
 		deliverProbe(p.keyProbe, params)
+	case "catalogSearchDone":
+		slog.Debug("editor: live catalog search done", "page", string(params))
+		deliverProbe(p.searchDone, params)
 	case "focusRuleProbe":
 		deliverProbe(p.ruleProbe, params)
 	case "syncProbe":
@@ -1439,6 +1445,19 @@ func (p *EditorPane) probe(method string, params any, ch chan json.RawMessage, t
 	case <-time.After(timeout):
 		return nil, errors.New("editor " + method + " timed out")
 	}
+}
+
+// ProbeCatalogSearchDone tells the page a live catalog search for the open
+// document finished with hits, as the bridge does for bqpls/catalogSearch,
+// and reports what the page did: {"asked": bool, "why": string}. Call from
+// a worker goroutine.
+func (p *EditorPane) ProbeCatalogSearchDone(timeout time.Duration) (json.RawMessage, error) {
+	select { // a reply to the bridge's own notice is not this probe's
+	case <-p.searchDone:
+	default:
+	}
+
+	return p.probe("catalogSearchDone", map[string]string{"uri": p.ActiveURI()}, p.searchDone, timeout)
 }
 
 // Edit runs an Edit menu command ("undo" or "redo") in the page.

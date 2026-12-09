@@ -272,16 +272,35 @@
   }
 
   // catalogSearchDone asks again for the last table completion when a live
-  // catalog search for uri finished with hits (see lspCompletion).
+  // catalog search for uri finished with hits (see lspCompletion), and
+  // tells the app what it did and why.
   function catalogSearchDone(uri) {
+    var why = catalogSearchSkip(uri);
+    if (!why) {
+      var ed = state.editor;
+      lspCompletion.retried = completionPlace().key;
+      // A trigger while the list is open keeps the list it has: close it,
+      // then ask anew on the next turn.
+      ed.trigger('bqui', 'hideSuggestWidget', {});
+      setTimeout(function () { ed.trigger('bqui', 'editor.action.triggerSuggest', {}); }, 0);
+    }
+    app('catalogSearchDone', { asked: !why, why: why || 'asked again' });
+  }
+
+  // catalogSearchSkip says why a finished live search for uri does not ask
+  // for the completion again ('' when it does).
+  function catalogSearchSkip(uri) {
     var ed = state.editor, id = lspCompletion.lastSent;
     var asked = id != null ? lspCompletion.at[id] : null;
-    if (!ed || !asked || !asked.incomplete || lspCompletion.dismissed === id || !ed.hasTextFocus()) return;
+    if (!ed || !asked) return 'no completion request';
+    if (!asked.incomplete) return 'the last completion was complete';
+    if (lspCompletion.dismissed === id) return 'dismissed with Escape';
+    if (!ed.hasTextFocus()) return 'the editor has no focus';
     var now = completionPlace();
-    if (!now || now.key !== asked.key || lspCompletion.retried === now.key) return;
-    if (uri && uri.toLowerCase() !== now.uri) return;
-    lspCompletion.retried = now.key;
-    ed.trigger('bqui', 'editor.action.triggerSuggest', {});
+    if (!now || now.key !== asked.key) return 'the cursor or text moved';
+    if (lspCompletion.retried === now.key) return 'already asked again here';
+    if (uri && uri.toLowerCase() !== now.uri) return 'another document';
+    return '';
   }
 
   function postLsp(msg) {

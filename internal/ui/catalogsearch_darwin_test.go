@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -11,10 +12,10 @@ import (
 
 // TestCatalogSearchDoneAsksAgain drives the shipped page: a table completion
 // after "FROM " (an empty prefix, which bqls answers incomplete) and then a
-// finished live catalog search (the app's catalogSearchDone, as the bridge
-// sends it for bqpls/catalogSearch) has the page ask bqls once more. A
-// second notice for the same place asks nothing, nor does one after the
-// text changed (the controls).
+// finished live catalog search (catalogSearchDone, as the bridge sends it
+// for bqpls/catalogSearch) has the page ask bqls once more. A second notice
+// for the same place asks nothing, nor does one after the text changed (the
+// controls).
 func TestCatalogSearchDoneAsksAgain(t *testing.T) {
 	s, _, queries := newLibraryShell(t, "")
 	if !s.Editor.WaitReady(20*time.Second) || !waitFor(5*time.Second, func() bool {
@@ -27,23 +28,33 @@ func TestCatalogSearchDoneAsksAgain(t *testing.T) {
 	replies := func() int64 {
 		return s.Editor.Bridge.Stats().ServerByMethod["response:textDocument/completion"].N
 	}
-	done := func() {
-		if err := s.Editor.Bridge.SendApp("catalogSearchDone", map[string]string{"uri": s.Editor.ActiveURI()}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	// settled waits for every completion request to have its reply, then a
+	// settled waits until every completion request has its reply, then a
 	// little longer for the page to note it.
 	settled := func() int64 {
-		var n int64
-
-		if !waitFor(10*time.Second, func() bool { n = requests(); return n > 0 && replies() >= n }) {
+		if !waitFor(10*time.Second, func() bool { n := requests(); return n > 0 && replies() >= n }) {
 			t.Fatalf("completion: %d requests, %d replies", requests(), replies())
 		}
 
 		time.Sleep(300 * time.Millisecond)
 
 		return requests()
+	}
+	done := func() (asked bool, why string) {
+		raw, err := s.Editor.ProbeCatalogSearchDone(5 * time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var r struct {
+			Asked bool   `json:"asked"`
+			Why   string `json:"why"`
+		}
+
+		if err := json.Unmarshal(raw, &r); err != nil {
+			t.Fatal(err)
+		}
+
+		return r.Asked, r.Why
 	}
 
 	if err := s.Editor.Bridge.SendApp("insertText", map[string]string{"text": "SELECT 1 FROM "}); err != nil {
@@ -54,19 +65,18 @@ func TestCatalogSearchDoneAsksAgain(t *testing.T) {
 
 	before := settled()
 
-	done()
-
-	if !waitFor(5*time.Second, func() bool { return requests() > before }) {
-		t.Fatalf("a finished live search asked nothing again (%d requests)", requests())
+	if asked, why := done(); !asked {
+		t.Fatalf("a finished live search did not ask again: %s", why)
 	}
 
-	again := settled()
+	if !waitFor(5*time.Second, func() bool { return requests() > before }) {
+		t.Fatalf("the page said it asked again, but bqls got no request (%d)", requests())
+	}
 
-	done()
-	time.Sleep(time.Second)
+	settled()
 
-	if n := requests(); n != again {
-		t.Errorf("a second notice for the same place asked again: %d requests, want %d", n, again)
+	if asked, why := done(); asked || why != "already asked again here" {
+		t.Errorf("a second notice for the same place: asked %v (%s)", asked, why)
 	}
 
 	// The text changes after the last request: its place is gone.
@@ -76,12 +86,12 @@ func TestCatalogSearchDoneAsksAgain(t *testing.T) {
 
 	time.Sleep(500 * time.Millisecond)
 
-	moved := requests()
-
-	done()
-	time.Sleep(time.Second)
-
-	if n := requests(); n != moved {
-		t.Errorf("a notice after the text changed asked again: %d requests, want %d", n, moved)
+	if asked, why := done(); asked || why != "the cursor or text moved" {
+		t.Errorf("a notice after the text changed: asked %v (%s)", asked, why)
 	}
+
+	// Close the list and let every request finish before the window
+	// closes, so its web view is freed.
+	s.Editor.Action("hideSuggestWidget")
+	settled()
 }
