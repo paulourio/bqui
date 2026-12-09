@@ -374,7 +374,7 @@ func TestPrepareAntigravity(t *testing.T) {
 	old := filepath.Join(dir, "agy-home", "conversations", "x.json")
 	writeExec(t, old)
 
-	l, err := Prepare(*builtin("agy"), "/usr/bin/agy", dir, "BRIEF")
+	l, err := Prepare(*builtin("agy"), "/usr/bin/agy", dir, Briefs{Compose: "BRIEF"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,7 +395,7 @@ func TestPrepareAntigravity(t *testing.T) {
 	p0 := *builtin("agy")
 	p0.Path = []string{"/opt/agy/bin"}
 
-	if l, err = Prepare(p0, "/usr/bin/agy", dir, "BRIEF"); err != nil {
+	if l, err = Prepare(p0, "/usr/bin/agy", dir, Briefs{Compose: "BRIEF"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -413,11 +413,20 @@ func TestPrepareAntigravity(t *testing.T) {
 		t.Errorf("brief delivery %v, in prompt %v", sp, l.BriefInPrompt)
 	}
 
+	if l, err = Prepare(p0, "/usr/bin/agy", dir, Briefs{Compose: "BRIEF", Complete: "GHOST"}); err != nil {
+		t.Fatal(err)
+	}
+
+	sp = l.Complete.Meta["antigravity"].(map[string]any)["systemPrompt"].(map[string]any)["append"]
+	if sp != "GHOST" || l.Complete.Cwd != l.Session.Cwd || len(l.Complete.MCPServers) != 0 {
+		t.Errorf("ghost-text session %+v", l.Complete)
+	}
+
 	// A command that already names --gemini-dir keeps it.
 	p := *builtin("agy")
 	p.Command = []string{"agy", "acp", "--gemini-dir", "/elsewhere"}
 
-	if l, _ = Prepare(p, "/usr/bin/agy", dir, ""); len(l.Command.Args) != 3 {
+	if l, _ = Prepare(p, "/usr/bin/agy", dir, Briefs{}); len(l.Command.Args) != 3 {
 		t.Errorf("args %q", l.Command.Args)
 	}
 }
@@ -435,7 +444,7 @@ func TestPrepareKiro(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", data)
 
 	// Without Kiro's data folder there is no link.
-	if _, err := Prepare(*builtin("kiro"), "/usr/bin/kiro-cli", dir, "BRIEF"); err != nil {
+	if _, err := Prepare(*builtin("kiro"), "/usr/bin/kiro-cli", dir, Briefs{Compose: "BRIEF"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -449,7 +458,7 @@ func TestPrepareKiro(t *testing.T) {
 	session := filepath.Join(dir, "kiro-home", ".kiro", "sessions", "s.json")
 	writeExec(t, session)
 
-	l, err := Prepare(*builtin("kiro"), "/usr/bin/kiro-cli", dir, "BRIEF")
+	l, err := Prepare(*builtin("kiro"), "/usr/bin/kiro-cli", dir, Briefs{Compose: "BRIEF"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -494,7 +503,7 @@ func TestPrepareKiro(t *testing.T) {
 	p := *builtin("kiro")
 	p.Path = []string{"/opt/kiro/bin"}
 
-	if l, err = Prepare(p, "/usr/bin/kiro-cli", dir, "BRIEF"); err != nil {
+	if l, err = Prepare(p, "/usr/bin/kiro-cli", dir, Briefs{Compose: "BRIEF"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -511,12 +520,17 @@ func TestPrepareKiro(t *testing.T) {
 		t.Errorf("session %+v, config %v", l.Session, l.Config)
 	}
 
+	if l.Complete.Meta["kiro"].(map[string]any)["modeId"] != "bqui-complete" || l.Complete.Cwd != l.Session.Cwd ||
+		l.Complete.AllowPermission != nil || len(l.Complete.MCPServers) != 0 {
+		t.Errorf("ghost-text session %+v", l.Complete)
+	}
+
 	// The data folder moved: the link follows; the real folder is intact.
 	data2 := filepath.Join(realHome, "data2")
 	writeExec(t, filepath.Join(data2, "kiro-cli", "data.sqlite3"))
 	t.Setenv("XDG_DATA_HOME", data2)
 
-	if _, err = Prepare(*builtin("kiro"), "/usr/bin/kiro-cli", dir, "BRIEF"); err != nil {
+	if _, err = Prepare(*builtin("kiro"), "/usr/bin/kiro-cli", dir, Briefs{Compose: "BRIEF"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -526,7 +540,7 @@ func TestPrepareKiro(t *testing.T) {
 
 	writeExec(t, filepath.Join(bin, "kiro-cli-chat"))
 
-	if _, err = Prepare(*builtin("kiro"), "/usr/bin/kiro-cli", dir, "BRIEF"); err != nil {
+	if _, err = Prepare(*builtin("kiro"), "/usr/bin/kiro-cli", dir, Briefs{Compose: "BRIEF"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -542,16 +556,16 @@ func TestPrepareKiro(t *testing.T) {
 func TestPrepareOther(t *testing.T) {
 	dir := t.TempDir()
 
-	l, err := Prepare(Profile{Key: "my/agent", Kind: KindOther, Command: []string{"x", "--acp"}}, "/bin/x", dir, "B")
+	l, err := Prepare(Profile{Key: "my/agent", Kind: KindOther, Command: []string{"x", "--acp"}}, "/bin/x", dir, Briefs{Compose: "B"})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	if !l.BriefInPrompt || l.Session.Cwd != filepath.Join(dir, "my_agent-ws") || l.Session.Meta != nil {
+	if !l.BriefInPrompt || l.Session.Cwd != filepath.Join(dir, "my_agent-ws") || l.Session.Meta != nil || l.Complete.Cwd != l.Session.Cwd {
 		t.Errorf("launch %+v", l)
 	}
 
-	if _, err := Prepare(Profile{Kind: KindOther, Command: []string{"x"}}, "/bin/x", "relative", ""); err == nil {
+	if _, err := Prepare(Profile{Kind: KindOther, Command: []string{"x"}}, "/bin/x", "relative", Briefs{}); err == nil {
 		t.Error("a relative folder was accepted")
 	}
 }

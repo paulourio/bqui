@@ -5,21 +5,26 @@ import (
 	"strings"
 )
 
-// The brief is bqui's instructions to the agent, edited in this
-// repository; builds never fetch it. guide is the GoogleSQL practice,
-// curated by hand from the core rules of the bigquery-googlesql skill, and
-// composeContract is Compose's role and reply contract.
+// The briefs are bqui's instructions to the agent, edited in this
+// repository; builds never fetch them. guide is the GoogleSQL practice
+// both briefs share, curated by hand from the core rules of the
+// bigquery-googlesql skill. composeContract is Compose's role and reply
+// contract, completeContract ghost text's.
 var (
 	//go:embed brief/guide.md
 	guide string
 	//go:embed brief/compose.md
 	composeContract string
+	//go:embed brief/complete.md
+	completeContract string
 
 	// brief is Compose's brief without the user's rules.
 	brief = composeContract + guide
+	// completeBrief is ghost text's brief without the user's rules.
+	completeBrief = completeContract + "\n" + guide
 )
 
-// MaxBriefBytes bounds the embedded brief: 4,000 tokens at a conservative
+// MaxBriefBytes bounds each embedded brief: 4,000 tokens at a conservative
 // three bytes per token. A unit test fails past it.
 const MaxBriefBytes = 4000 * 3
 
@@ -46,6 +51,13 @@ func BriefWithTools(rules string, tools bool) string {
 	}
 
 	return withRules(base, rules)
+}
+
+// CompleteBrief returns the instructions of a ghost-text session: the
+// shared GoogleSQL guide under the completion contract, and the user's
+// own rules after it.
+func CompleteBrief(rules string) string {
+	return withRules(completeBrief, rules)
 }
 
 func withRules(base, rules string) string {
