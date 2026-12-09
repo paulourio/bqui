@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync/atomic"
 	"time"
@@ -276,6 +277,14 @@ func (a *App) lspOptions() *bqconfig.LSPOptions {
 	o.DefaultProject = a.settings.BillingProject
 	o.BigQueryAPIEnabled = a.opts.Live && o.DefaultProject != ""
 	o.DefaultDataset = a.settings.Prefs.DefaultDataset
+
+	// A fake session keeps its own catalog cache, so its listings never reach
+	// the real index and a demo never reads real tables from it.
+	if !a.opts.Live {
+		if dir, err := os.UserCacheDir(); err == nil {
+			o.CacheDir = filepath.Join(dir, "bqui", "fake-bqlang")
+		}
+	}
 
 	if o.GcloudPath == "" && a.opts.ChildPath != nil {
 		if p, ok := lookPathIn(a.opts.ChildPath(), "gcloud"); ok {

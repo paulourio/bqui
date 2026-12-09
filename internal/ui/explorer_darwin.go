@@ -54,10 +54,13 @@ type ExplorerPane struct {
 func newExplorerPane(s *Shell, be app.Backend) *ExplorerPane {
 	p := &ExplorerPane{s: s}
 	p.Model = app.NewExplorer(be, p.s.main, p.changed)
-	// Live sessions only: bqlang's cache is shared with real sessions, so
-	// fake listings must not seed it, and a demo must not search it.
+	// Listings seed the catalog index bqls completes from. A fake session's
+	// bqls has its own cache (App.lspOptions), so its listings stay there.
+	p.Model.SetCatalogSeed(s.stores)
+
+	// Catalog search stays live-only: a demo's explorer filter shows its
+	// listings alone.
 	if s.opts.Live {
-		p.Model.SetCatalogSeed(s.stores) // listings seed the catalog index
 		p.UseCatalogSearch(s.stores)
 	}
 
