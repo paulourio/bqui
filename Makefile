@@ -354,7 +354,7 @@ VMTEST_BUILD = rm -rf -- '$(VMTEST)' && mkdir -p '$(VMTEST)' && \
 	for p in $$pkgs; do \
 		b=$$(echo $$p | tr / _).test; \
 		GOOS=darwin GOARCH=$(VM_ARCH) go test -c $(PUREGO) -o '$(VMTEST)'/$$b $$p || exit 1; \
-		d=$$(go list -f '{{.Dir}}' $$p) || exit 1; \
+		d=$$(GOOS=darwin go list -f '{{.Dir}}' $$p) || exit 1; \
 		for x in testdata fixtures; do \
 			if [ -d "$$d/$$x" ]; then mkdir -p '$(VMTEST)'/$$b.d && cp -R -- "$$d/$$x" '$(VMTEST)'/$$b.d/ || exit 1; fi; \
 		done; \
