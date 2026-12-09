@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -212,4 +213,122 @@ func TestUnifiedSidebarStarredOnlyFilters(t *testing.T) {
 			t.Error("google_analytics_sample did not come back with starred-only off")
 		}
 	})
+}
+
+// rootStyleFaults lists the sidebar rows whose row view is in the wrong
+// style: a section head that is not a group row (AppKit's grey header text),
+// or any other row that is. It reads the row views the outline has, without
+// making any; with drawn set, a section head without one is a fault too.
+func rootStyleFaults(u *UnifiedSidebar, when string, drawn bool) []string {
+	ov := u.Outline.View
+
+	var out []string
+
+	for row := range u.Outline.Rows() {
+		n := u.nodes[objc.Uint64(objc.Msg(ov, "itemAtRow:", row))]
+
+		rv := objc.Msg(ov, "rowViewAtRow:makeIfNecessary:", row, false)
+		if rv == objc.Nil {
+			if drawn && n.header {
+				out = append(out, fmt.Sprintf("%s: %q has no row view", when, n.title))
+			}
+
+			continue
+		}
+
+		if group := objc.Send[bool](rv, "isGroupRowStyle"); group != n.header {
+			out = append(out, fmt.Sprintf("%s: %q group style %v, want %v", when, n.title, group, n.header))
+		}
+	}
+
+	return out
+}
+
+// TestUnifiedSidebarRootRowsKeepGroupStyle checks that the section heads
+// (Folders, Current Query, Explorer) keep the group-row style through every
+// action that changes the outline, in light and dark mode, and that no other
+// row takes it. It reads the row views in the turn of the action, once the
+// window has drawn them, and on the next turn. Rebuilds used to make the head
+// rows while expanding the sections, when the outline answered that no row
+// was a group, so the window drew them as plain rows until a later pass.
+func TestUnifiedSidebarRootRowsKeepGroupStyle(t *testing.T) {
+	s, lib, _ := newLibraryShell(t, "SELECT 1")
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	fillWorkbook(t, lib, "reports", 1)
+	f := openExplorerFixture(t, s)
+
+	u := s.unified
+	// row runs on the main thread: a missing row is an error, and the click
+	// on item 0 does nothing.
+	row := func(key string) uint64 {
+		id, ok := rowByKey(u, key)
+		if !ok {
+			t.Errorf("the sidebar has no row %s", key)
+		}
+
+		return id
+	}
+
+	var explorer uint64
+
+	onMain(t, func() { explorer = u.idOf(sectionPrefix + "explorer") })
+
+	demo := "node:" + strconv.FormatUint(f.demo, 10)
+	actions := []struct {
+		name string
+		run  func()
+		pick string // the row the action selects, if any
+	}{
+		{"star on", u.toggleStar, ""},
+		{"star off", u.toggleStar, ""},
+		{"search set", func() { u.SetFilter("reports") }, ""},
+		{"search cleared", func() { u.SetFilter("") }, ""},
+		// A click selects; appkit.ClickItem cannot click these rows (they drag).
+		{"click a project", func() { u.Outline.Select(row(demo)) }, demo},
+		{"click a folder", func() { u.Outline.Select(row("dir:reports")) }, "dir:reports"},
+		{"collapse a section", func() { u.Outline.Collapse(explorer, false) }, ""},
+		{"expand a section", func() { u.Outline.Expand(explorer, false) }, ""},
+		{"refresh", u.Refresh, ""},
+	}
+
+	for _, look := range []string{"NSAppearanceNameAqua", "NSAppearanceNameDarkAqua"} {
+		onMain(t, func() {
+			objc.Msg(s.Window, "setAppearance:", objc.Msg(objc.Cls("NSAppearance"), "appearanceNamed:", objc.String(look)))
+			s.SelectSidebar(SidebarWorkbooks)
+			s.Workbooks.rebuild()
+			u.Refresh()
+		})
+		pumpMain(t)
+
+		for _, a := range actions {
+			var faults []string
+
+			// check reads the rows before and after the window draws them.
+			check := func(when string) {
+				faults = append(faults, rootStyleFaults(u, when, false)...)
+
+				objc.Msg(s.Window, "displayIfNeeded")
+				faults = append(faults, rootStyleFaults(u, when+", drawn", true)...)
+			}
+
+			onMain(t, func() {
+				a.run()
+				check("same turn")
+			})
+			// Selections, loads and refreshes land on later turns.
+			onMain(t, func() { check("next turn") })
+			onMain(t, func() {
+				check("turn after")
+
+				if a.pick != "" && u.nodes[u.Outline.Selected()].key != a.pick {
+					faults = append(faults, fmt.Sprintf("selected %q, want %s", u.nodes[u.Outline.Selected()].key, a.pick))
+				}
+			})
+
+			for _, fault := range faults {
+				t.Errorf("%s, after %s: %s", look, a.name, fault)
+			}
+		}
+	}
 }
