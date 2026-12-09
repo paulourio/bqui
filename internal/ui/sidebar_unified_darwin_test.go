@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/objc"
 )
 
@@ -137,6 +138,46 @@ func TestUnifiedSidebarStarToggle(t *testing.T) {
 		s.unified.toggleStar()
 		if got := s.Explorer.Model.StarredOnly(); got != before {
 			t.Errorf("starred-only is %v after a second press, want %v", got, before)
+		}
+	})
+}
+
+// TestUnifiedSidebarSectionsAndKeyContext checks the three sections in the
+// design's order, and that a folder row takes the Folders key context.
+func TestUnifiedSidebarSectionsAndKeyContext(t *testing.T) {
+	s, lib, _ := newLibraryShell(t, "SELECT 1")
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	fillWorkbook(t, lib, "reports", 1)
+
+	onMain(t, func() {
+		s.Workbooks.rebuild()
+		s.unified.Refresh()
+
+		u := s.unified
+		var titles []string
+		for _, id := range u.roots {
+			titles = append(titles, u.nodes[id].title)
+		}
+
+		if want := []string{"Folders", "Current Query", "Explorer"}; !slices.Equal(titles, want) {
+			t.Errorf("sections = %q, want %q", titles, want)
+		}
+
+		for _, name := range []string{"queries", "current", "explorer"} {
+			if !u.sectionOpen(name) {
+				t.Errorf("section %s starts folded, want open", name)
+			}
+		}
+
+		folder, ok := rowByKey(u, "dir:reports")
+		if !ok {
+			t.Fatal("unified sidebar has no row for the reports folder")
+		}
+
+		u.Outline.Select(folder)
+		if got := u.keyContext(); got != app.CtxWorkbooks {
+			t.Errorf("key context on a folder = %v, want workbooksFocus", got)
 		}
 	})
 }

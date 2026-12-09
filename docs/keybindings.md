@@ -62,7 +62,7 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.copyReference` | Edit > Copy SQL Reference | none |
 | `bqui.toggleContent` | View > Show/Hide Editor and Results | ⌃⌘E |
 | `bqui.showExplorer` | View > Sidebar > Explorer (reveals the Explorer section) | ⌥⌘0 |
-| `bqui.showWorkbooks` | View > Sidebar > Queries (reveals the Queries section) | ⌥⌘1 |
+| `bqui.showWorkbooks` | View > Sidebar > Folders (reveals the Folders section) | ⌥⌘1 |
 | `bqui.showResults` | View > Bottom Pane > Results | ⌃⌘1 |
 | `bqui.showJSON` | View > Bottom Pane > JSON | ⌃⌘2 |
 | `bqui.showChart` | View > Bottom Pane > Chart | ⌃⌘3 |
@@ -97,7 +97,7 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 
 In Telescope, ⌘1 searches all sources, ⌘2 searches tables, datasets and models by name, ⌘3 searches saved queries by name and ⌘4 searches jobs by ID. Switching scopes keeps the search text.
 
-In the main window, ⌘1 to ⌘9 open the first nine queries of the folder that holds the open query, in the order the Queries tree lists them, and put the focus in the editor. Dragging sibling queries in the Queries tree updates that same slot order. Those keys work whichever sidebar section is open, and a filter does not change them. A slot with no query disables its menu item and its key beeps. While the Queries tree itself has focus, Return or F2 renames the selected query or folder, and ⌘⌫ moves it to the Trash.
+In the main window, ⌘1 to ⌘9 open the first nine queries of the folder that holds the open query, in the order the Folders section lists them, and put the focus in the editor. Dragging sibling queries in the Folders section updates that same slot order. Those keys work whichever sidebar section is open, and a filter does not change them. A slot with no query disables its menu item and its key beeps. While the sidebar has focus on a query or folder, Return or F2 renames the selected query or folder, and ⌘⌫ moves it to the Trash.
 
 The bottom pane and inspector commands number their tabs by position, as Xcode does: ⌃⌘1 to ⌃⌘9 for the bottom pane and ⌃⌥⌘1 to ⌃⌥⌘3 for the inspector. The Lineage tab sits fourth, so `[ui.lineage] enabled = false` removes it and its key, and the five tabs after it take ⌃⌘4 to ⌃⌘8 again. A binding in keybindings.json names a command, not a position, so it keeps its command either way. In the sidebar, Workbooks keeps its earlier ⌥⌘1, and Explorer takes ⌥⌘0. A command for a collapsed pane shows the pane first, and the focus stays where it was. A tab that is disabled, such as Execution Details without a job or Preview for a view, disables its command, and its key beeps.
 
@@ -124,8 +124,8 @@ A `when` clause on a `bqui.*` binding joins up to 8 conditions with `&&`, each o
 | `editorFocus` (or `editorTextFocus`) | the SQL editor has focus |
 | `textInputFocus` | the SQL editor or a text field has focus |
 | `listFocus` | any tree, list or table has focus |
-| `explorerFocus` | the explorer tree has focus |
-| `workbooksFocus` | the Queries tree has focus |
+| `explorerFocus` | the sidebar has focus on an Explorer row |
+| `workbooksFocus` | the sidebar has focus on a Folders or Current Query row |
 | `resultsFocus` | the results grid has focus |
 
 Other operators (`||`, `==`, parentheses) and unknown conditions skip the entry with a warning. Editor commands pass their `when` to Monaco unchanged, which evaluates its own context keys.

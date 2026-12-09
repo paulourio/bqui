@@ -1226,7 +1226,7 @@ func verifyNarrowLayout(s *ui.Shell) []string {
 
 // checkSidebarHead verifies the unified sidebar's filter field heads the
 // sidebar, with no billing project picker (the status bar has it): the
-// sidebar holds only the filter field and the outline.
+// sidebar holds only the Search field, the star button and the outline.
 func checkSidebarHead(s *ui.Shell) (ok bool, detail string) {
 	tabs := s.SidebarHead()
 	t := appkit.ViewFrameIn(tabs, objc.Nil)
@@ -1240,7 +1240,7 @@ func checkSidebarHead(s *ui.Shell) (ok bool, detail string) {
 		}
 	}
 
-	ok = appkit.IsVisible(tabs) && t.Size.Height > 0 && len(subviews) == 2 && popups == 0
+	ok = appkit.IsVisible(tabs) && t.Size.Height > 0 && appkit.IsVisible(s.SidebarStar()) && len(subviews) == 3 && popups == 0
 
 	return ok, fmt.Sprintf("filter visible %v frame %+v; sidebar subviews %d, pop-ups %d",
 		appkit.IsVisible(tabs), t, len(subviews), popups)

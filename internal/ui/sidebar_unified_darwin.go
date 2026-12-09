@@ -4,6 +4,7 @@ package ui
 
 import (
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -45,7 +46,10 @@ type UnifiedSidebar struct {
 	// notifications are not the user's. quiet is set until the selection
 	// show restores has been delivered, which is not a click either.
 	rebuilding, quiet bool
-	unbind            func()
+	// pending is set while a coalesced refresh waits for the next turn of the
+	// main loop.
+	pending bool
+	unbind  func()
 }
 
 // sidebarNode is one row shown in the outline.
@@ -61,6 +65,11 @@ type sidebarNode struct {
 func newUnifiedSidebar(s *Shell) *UnifiedSidebar {
 	u := &UnifiedSidebar{
 		s: s, ids: map[string]uint64{}, nodes: map[uint64]sidebarNode{}, open: map[uint64]bool{},
+	}
+
+	// The three sections start open; folding one lasts for the session.
+	for _, name := range []string{"queries", "current", "explorer"} {
+		u.open[u.idOf(sectionPrefix+name)] = true
 	}
 
 	u.Outline = appkit.NewOutline(unifiedSource{u}, appkit.OutlineOptions{
@@ -80,7 +89,7 @@ func newUnifiedSidebar(s *Shell) *UnifiedSidebar {
 		OnCommandClick:      u.commandClick,
 	})
 
-	u.Filter = appkit.NewSearchField("Filter", u.SetFilter)
+	u.Filter = appkit.NewSearchField("Search", u.SetFilter)
 	u.unbind = appkit.SearchNavigation(u.Filter, u.onSearchKey)
 
 	star := objc.NewTarget(func(objc.ID) { u.toggleStar() })
@@ -160,9 +169,18 @@ func (s *Shell) SidebarHead() objc.ID { return s.unified.Filter }
 // refreshUnified rebuilds the unified sidebar after either tree changed. It is
 // a no-op before the sidebar exists.
 func (s *Shell) refreshUnified() {
-	if s.unified != nil {
-		s.unified.Refresh()
+	u := s.unified
+	if u == nil || u.pending {
+		return
 	}
+
+	// A catalog load or search changes the explorer in bursts; one rebuild per
+	// turn of the main loop serves all of them.
+	u.pending = true
+	s.main(func() {
+		u.pending = false
+		u.Refresh()
+	})
 }
 
 // onSearchKey clears the filter on Escape.
@@ -181,10 +199,11 @@ func (u *UnifiedSidebar) filtering() bool { return !u.query.Empty() }
 
 // sections is the sidebar's tree: the saved queries, then the catalog.
 func (u *UnifiedSidebar) sections() []sidebar.Item[app.ItemKind] {
-	var queries, explorer []sidebar.Item[app.ItemKind]
+	var queries, current, explorer []sidebar.Item[app.ItemKind]
 
 	if u.s.Workbooks != nil {
 		queries = app.QueryItems(u.s.Workbooks.tree)
+		current = app.CurrentQueryItems(u.s.Workbooks.tables.groups)
 	}
 
 	if u.s.Explorer != nil {
@@ -192,7 +211,8 @@ func (u *UnifiedSidebar) sections() []sidebar.Item[app.ItemKind] {
 	}
 
 	return []sidebar.Item[app.ItemKind]{
-		{Key: sectionPrefix + "queries", Title: "Queries", Unmatched: true, Children: queries},
+		{Key: sectionPrefix + "queries", Title: "Folders", Unmatched: true, Children: queries},
+		{Key: sectionPrefix + "current", Title: "Current Query", Unmatched: true, Children: current},
 		{Key: sectionPrefix + "explorer", Title: "Explorer", Unmatched: true, Children: explorer},
 	}
 }
@@ -210,10 +230,12 @@ func (u *UnifiedSidebar) show() {
 
 	nodes := make(map[uint64]sidebarNode, len(rows))
 	for i, r := range rows {
-		if wid, ok := u.queriesID(sidebarNode{key: r.Key, kind: r.Kind, header: strings.HasPrefix(r.Key, sectionPrefix)}); ok {
-			if wn, ok := u.s.Workbooks.nodes[wid]; ok && u.s.Workbooks.isFolderNodeExpanded(wn) {
-				u.open[ids[i]] = true
-			}
+		if open, ok := u.tableOpen(r.Key); ok {
+			u.open[ids[i]] = open
+		}
+
+		if rel, ok := strings.CutPrefix(r.Key, "dir:"); ok {
+			u.open[ids[i]] = slices.Contains(u.s.Workbooks.expanded, rel)
 		}
 
 		nodes[ids[i]] = sidebarNode{
@@ -224,6 +246,10 @@ func (u *UnifiedSidebar) show() {
 	}
 
 	u.nodes, u.roots = nodes, pick(ids, roots)
+
+	if len(u.ids) > 2*len(rows)+sidebarIDSlack {
+		u.pruneIDs(rows)
+	}
 
 	selected := u.Outline.Selected()
 	u.quiet, u.rebuilding = true, true
@@ -280,6 +306,10 @@ func (u *UnifiedSidebar) onExpand(id uint64) {
 	}
 	u.recordRow(id, true)
 
+	if n.header {
+		u.s.syncDocTablesVisible()
+	}
+
 	if node, ok := explorerNode(n); ok {
 		u.s.main(func() { u.s.Explorer.Model.Expand(node) })
 	}
@@ -292,6 +322,10 @@ func (u *UnifiedSidebar) onCollapse(id uint64) {
 
 	delete(u.open, id)
 	u.recordRow(id, false)
+
+	if u.nodes[id].header {
+		u.s.syncDocTablesVisible()
+	}
 }
 
 // recordRow saves a row the user opened or folded in the pane that owns it. A
@@ -308,6 +342,10 @@ func (u *UnifiedSidebar) recordRow(id uint64, open bool) {
 
 	if wid, ok := u.queriesID(n); ok {
 		u.s.Workbooks.setExpanded(wid, open)
+	}
+
+	if tid, ok := u.tableID(n); ok {
+		u.s.Workbooks.setTableFolded(tid, !open)
 	}
 }
 
@@ -347,6 +385,16 @@ func (u *UnifiedSidebar) onSelect(id uint64) {
 		return
 	}
 
+	if tid, ok := u.tableID(n); ok {
+		u.s.Workbooks.tableSelect(tid)
+
+		if expandsInPlace(n) && !u.Outline.IsExpanded(id) {
+			u.Outline.Expand(id, false)
+		}
+
+		return
+	}
+
 	if path, ok := savedQueryPath(n); ok && path != u.s.Workspace.Tab().File {
 		u.s.OpenLibraryQuery(path)
 	}
@@ -362,6 +410,10 @@ func (u *UnifiedSidebar) onDoubleClick(id uint64) {
 
 	if node, ok := explorerNode(n); ok {
 		u.s.Explorer.onDoubleClick(node)
+	}
+
+	if tid, ok := u.tableID(n); ok {
+		u.s.Workbooks.tableActivate(tid)
 	}
 
 	if !expandsInPlace(n) {
@@ -405,6 +457,8 @@ func expandsInPlace(n sidebarNode) bool {
 	switch n.kind.Node {
 	case app.KindProject, app.KindDataset, app.KindShardGroup:
 		return true
+	case app.KindSection:
+		return n.kind.Source == app.SourceCurrentQuery
 	default:
 		return false
 	}
@@ -448,6 +502,8 @@ func (s unifiedSource) Cell(id uint64) appkit.OutlineCell {
 		return appkit.OutlineCell{Title: n.title, Symbol: "folder", ToolTip: n.detail}
 	case n.kind.Source == app.SourceQueries:
 		return appkit.OutlineCell{Title: n.title, Symbol: "doc.text", ToolTip: n.detail}
+	case n.kind.Source == app.SourceCurrentQuery && n.kind.Node == app.KindSection:
+		return appkit.OutlineCell{Title: n.title, ToolTip: n.detail}
 	}
 
 	return appkit.OutlineCell{
@@ -499,6 +555,12 @@ func (u *UnifiedSidebar) menu(id uint64) []appkit.MenuItem {
 		return u.s.Workbooks.menu(wid)
 	}
 
+	if tid, ok := u.tableID(n); ok {
+		items, _ := u.s.Workbooks.tableMenu(tid)
+
+		return items
+	}
+
 	return nil
 }
 
@@ -529,6 +591,10 @@ func (u *UnifiedSidebar) copyText(id uint64) string {
 		return u.s.Explorer.copyText(node)
 	}
 
+	if tid, ok := u.tableID(n); ok {
+		return u.s.Workbooks.copyText(tid)
+	}
+
 	return ""
 }
 
@@ -537,6 +603,10 @@ func (u *UnifiedSidebar) commandClick(id uint64) bool {
 	n, ok := u.nodes[id]
 	if !ok {
 		return false
+	}
+
+	if tid, ok := u.tableID(n); ok {
+		return u.s.Workbooks.tableCommandClick(tid)
 	}
 
 	node, ok := explorerNode(n)
@@ -657,4 +727,103 @@ func (u *UnifiedSidebar) acceptDrop(dragged, target uint64, index int) bool {
 	}
 
 	return u.s.Workbooks.acceptDrop(wd, wt, index)
+}
+
+// tableID is the Queries pane's item for a Current Query row: a group's fixed
+// item, or the item of a project, dataset or table under it.
+func (u *UnifiedSidebar) tableID(n sidebarNode) (uint64, bool) {
+	if n.header || n.kind.Source != app.SourceCurrentQuery {
+		return 0, false
+	}
+
+	if rest, ok := strings.CutPrefix(n.key, "tablegroup:"); ok {
+		role, err := strconv.Atoi(rest)
+		if err != nil || role < 0 || role >= len(tableGroupIDs) {
+			return 0, false
+		}
+
+		return tableGroupIDs[role], true
+	}
+
+	id, ok := u.s.Workbooks.tables.keyIDs[strings.TrimPrefix(n.key, "table:")]
+
+	return id, ok
+}
+
+// tableOpen reports whether a Current Query row is open, from the folds the
+// Queries pane saves; ok is false for rows of other sections.
+func (u *UnifiedSidebar) tableOpen(key string) (open, ok bool) {
+	t := &u.s.Workbooks.tables
+
+	if rest, found := strings.CutPrefix(key, "tablegroup:"); found {
+		role, err := strconv.Atoi(rest)
+		if err != nil || role < 0 || role >= len(t.groupsFolded) {
+			return false, false
+		}
+
+		return !t.groupsFolded[role], true
+	}
+
+	if rest, found := strings.CutPrefix(key, "table:"); found {
+		return !slices.Contains(t.folded, rest), true
+	}
+
+	return false, false
+}
+
+// sidebarIDSlack is how far the ID map may outgrow the rows shown before
+// pruneIDs rebuilds it.
+const sidebarIDSlack = 4096
+
+// pruneIDs keeps the IDs of the rows shown and of open containers, so the map
+// stays bounded by the tree, not by every row a session ever showed.
+func (u *UnifiedSidebar) pruneIDs(rows []sidebar.Row[app.ItemKind]) {
+	keep := make(map[string]uint64, len(rows))
+	for _, r := range rows {
+		keep[r.Key] = u.ids[r.Key]
+	}
+
+	kept := make(map[uint64]bool, len(keep))
+	for key, id := range u.ids {
+		if u.open[id] {
+			keep[key] = id
+		}
+	}
+
+	for _, id := range keep {
+		kept[id] = true
+	}
+
+	for id := range u.open {
+		if !kept[id] {
+			delete(u.open, id)
+		}
+	}
+
+	u.ids = keep
+}
+
+// sectionOpen reports whether section name ("queries", "current" or
+// "explorer") is unfolded.
+func (u *UnifiedSidebar) sectionOpen(name string) bool {
+	return u.open[u.idOf(sectionPrefix+name)]
+}
+
+// SidebarStar is the starred-only button beside the Search field (smoke checks).
+func (s *Shell) SidebarStar() objc.ID { return s.unified.star }
+
+// keyContext is the "when" context of the selected row, named after the pane
+// its rows came from: an Explorer row is explorerFocus, a Folders or Current
+// Query row workbooksFocus. A section header has none.
+func (u *UnifiedSidebar) keyContext() app.Context {
+	n, ok := u.nodes[u.Outline.Selected()]
+	if !ok || n.header {
+		return 0
+	}
+
+	if n.kind.Source == app.SourceExplorer {
+		return app.CtxExplorer
+	}
+
+	return app.CtxWorkbooks
 }

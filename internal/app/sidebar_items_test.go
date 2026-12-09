@@ -56,3 +56,38 @@ func TestQueryItemsFilterKeepsPath(t *testing.T) {
 		t.Errorf("rows = %v, want %v", titles, want)
 	}
 }
+
+// A group takes its role's key and never matches by its own title; its tables
+// are its children and keep their names for the filter.
+func TestCurrentQueryItems(t *testing.T) {
+	var groups [3]TableTreeNode
+	groups[0] = TableTreeNode{Key: "dst", Kind: KindSection, Title: "Destination (1)", Children: []TableTreeNode{
+		{Key: "dst\x1fp", Kind: KindProject, Title: "p", Children: []TableTreeNode{
+			{Key: "dst\x1fp\x1fd", Kind: KindDataset, Title: "d", Children: []TableTreeNode{
+				{Key: "dst\x1fp\x1fd\x1ft", Kind: KindTable, Title: "orders", Detail: "table"},
+			}},
+		}},
+	}}
+	groups[1] = TableTreeNode{Key: "ref", Kind: KindSection, Title: "Referenced (0)"}
+	groups[2] = TableTreeNode{Key: "tmp", Kind: KindSection, Title: "Temp Tables (0)"}
+
+	items := CurrentQueryItems(groups)
+
+	if len(items) != 3 || items[0].Key != CurrentQueryKey(0) || items[2].Key != CurrentQueryKey(2) {
+		t.Fatalf("items = %+v, want one group per role with its role key", items)
+	}
+
+	if !items[0].Unmatched || items[0].Title != "Destination (1)" {
+		t.Errorf("group = %+v, want an unmatched Destination (1) group", items[0])
+	}
+
+	table := items[0].Children[0].Children[0].Children[0]
+	if !table.Table || table.Title != "orders" || table.Kind.Source != SourceCurrentQuery {
+		t.Errorf("table = %+v, want a current-query table named orders", table)
+	}
+
+	rows := sidebar.Build(items, sidebar.Parse("orders"))
+	if len(rows) != 4 || rows[0].Title != "Destination (1)" || rows[3].Title != "orders" {
+		t.Errorf("filter rows = %+v, want Destination > p > d > orders", rows)
+	}
+}

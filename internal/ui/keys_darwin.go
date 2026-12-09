@@ -287,6 +287,10 @@ func (s *Shell) keyContext() app.Context {
 		ctx = app.CtxEditor | app.CtxTextInput
 	}
 
+	if s.unified != nil && fr == s.unified.Outline.View {
+		ctx |= s.unified.keyContext()
+	}
+
 	switch fr {
 	case s.Explorer.Outline.View:
 		ctx |= app.CtxExplorer

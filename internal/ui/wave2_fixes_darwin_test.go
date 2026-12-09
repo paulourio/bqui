@@ -184,11 +184,21 @@ func TestDocTablesVisibilityGating(t *testing.T) {
 		s.SelectSidebar(SidebarExplorer)
 		s.SelectTab(TabResults)
 
-		// The Queries section is always shown in the unified sidebar, so its
-		// table groups are visible whichever section is open.
+		// The table groups live in the Current Query section: visible while
+		// it is open, whichever section was revealed last, and not once it
+		// is folded.
 		if !s.docTablesVisible() {
-			t.Error("docTablesVisible = false with the unified sidebar and Results tab")
+			t.Error("docTablesVisible = false with Current Query open and the Results tab")
 		}
+
+		current := s.unified.idOf(sectionPrefix + "current")
+		s.unified.onCollapse(current)
+
+		if s.docTablesVisible() {
+			t.Error("docTablesVisible = true with Current Query folded")
+		}
+
+		s.unified.onExpand(current)
 
 		s.SelectSidebar(SidebarWorkbooks)
 

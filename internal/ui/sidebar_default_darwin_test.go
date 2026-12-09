@@ -26,13 +26,18 @@ func TestDefaultSidebar(t *testing.T) {
 			t.Errorf("new layout: sidebar %.1f pt, want %.1f", w, want)
 		}
 
-		// The switch lines up with the Filter field below it.
+		// The Search field heads the sidebar at its inset, and the star
+		// button follows it inside the sidebar.
 		objc.Msg(objc.Msg(s.Window, "contentView"), "layoutSubtreeIfNeeded")
 		side := objc.Msg(s.SidebarHead(), "superview")
 		sw := appkit.ViewFrameIn(s.SidebarHead(), side)
+		star := appkit.ViewFrameIn(s.SidebarStar(), side)
+		width := appkit.ViewBounds(side).Size.Width
 
-		if field := appkit.ViewFrameIn(s.Explorer.search, side); math.Abs(sw.Origin.X-field.Origin.X) > 1 {
-			t.Errorf("switch starts at x=%.1f, the Filter field at x=%.1f", sw.Origin.X, field.Origin.X)
+		if math.Abs(sw.Origin.X-sidebarInset) > 1 || star.Origin.X < sw.Origin.X+sw.Size.Width-0.5 ||
+			star.Origin.X+star.Size.Width > width+0.5 {
+			t.Errorf("search %+v and star %+v in a %.1f pt sidebar, want the search at x=%.0f before the star",
+				sw, star, width, float64(sidebarInset))
 		}
 
 		// A saved or dragged width just above the minimum keeps: the

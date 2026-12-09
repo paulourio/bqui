@@ -218,6 +218,8 @@ func (p *WorkbooksPane) setTableGroups(groups [3]app.TableTreeNode) {
 	}
 
 	p.tables.keyIDs = live
+
+	p.s.refreshUnified()
 }
 
 // expandTableGroup expands a group and its projects and datasets, except
@@ -583,7 +585,7 @@ func (s *Shell) docTablesVisible() bool {
 		return true
 	}
 
-	if s.Workbooks == nil || s.unified == nil {
+	if s.Workbooks == nil || s.unified == nil || !s.unified.sectionOpen("current") {
 		return false
 	}
 

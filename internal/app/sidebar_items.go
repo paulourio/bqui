@@ -15,6 +15,9 @@ const (
 	SourceQueries SidebarSource = iota
 	// SourceExplorer is the BigQuery catalog tree.
 	SourceExplorer
+	// SourceCurrentQuery is the open query's table groups: Destination,
+	// Referenced and Temp Tables, with the tables under each.
+	SourceCurrentQuery
 )
 
 // QueryKind is the kind of a saved-query tree item.
@@ -124,4 +127,49 @@ func queryItem(q store.Query) sidebar.Item[ItemKind] {
 		Title:  q.DisplayTitle(),
 		Detail: q.Name,
 	}
+}
+
+// CurrentQueryKey is the key of the Current Query group for role i (0
+// Destination, 1 Referenced, 2 Temp Tables); the Queries pane owns the group.
+func CurrentQueryKey(role int) string { return "tablegroup:" + strconv.Itoa(role) }
+
+// CurrentQueryItems converts the open query's three table groups into sidebar
+// items. Each group's title carries its count; its tables are its children,
+// as the Queries pane lists them. A group and its status rows never match a
+// term themselves.
+func CurrentQueryItems(groups [3]TableTreeNode) []sidebar.Item[ItemKind] {
+	out := make([]sidebar.Item[ItemKind], 0, len(groups))
+
+	for role, g := range groups {
+		it := tableItem(g)
+		it.Key = CurrentQueryKey(role)
+		it.Unmatched = true
+		out = append(out, it)
+	}
+
+	return out
+}
+
+func tableItem(n TableTreeNode) sidebar.Item[ItemKind] {
+	it := sidebar.Item[ItemKind]{
+		Key:       "table:" + n.Key,
+		Kind:      ItemKind{Source: SourceCurrentQuery, Node: n.Kind},
+		Title:     n.Title,
+		Detail:    n.Detail,
+		Table:     isTable(n.Kind),
+		Unmatched: n.Kind == KindPlaceholder || n.Secondary,
+	}
+
+	switch n.Kind {
+	case KindProject:
+		it.Project = n.Title
+	case KindDataset:
+		it.Dataset = n.Title
+	}
+
+	for _, c := range n.Children {
+		it.Children = append(it.Children, tableItem(c))
+	}
+
+	return it
 }
