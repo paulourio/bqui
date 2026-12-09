@@ -66,6 +66,7 @@ var reservedKeys = map[string]string{
 	"alt+cmd+]":         "Unfold",
 	"cmd+shift+o":       "Go to Symbol",
 	"ctrl+g":            "Go to Line",
+	"ctrl+j":            "Join Lines",
 	"cmd+shift+space":   "Trigger Parameter Hints",
 	"ctrl+space":        "Trigger Suggest",
 	"alt+cmd+up":        "Add Cursor Above",
@@ -93,6 +94,7 @@ var allowedReserved = map[string]string{
 	"cmd+enter":       "Run, the usual SQL editor key",
 	"cmd+shift+enter": "Run Statement at Cursor",
 	"f12":             "Go to Definition runs Monaco's own action",
+	"ctrl+j":          "Show Hover; Join Lines stays in the F1 palette",
 }
 
 // TestDefaultKeysAvoidReserved keeps bqui's defaults off the keys of
