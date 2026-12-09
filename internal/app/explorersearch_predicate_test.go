@@ -23,7 +23,7 @@ func TestCatalogPredicateStatesFilter(t *testing.T) {
 			Leaf:    catalog.TextFilter{Must: []string{"orders"}},
 			Dataset: catalog.TextFilter{MustNot: []string{"staging"}},
 		}},
-		{"pj:proj -sales -daily", catalog.SearchPredicate{
+		{"p:proj -sales -daily", catalog.SearchPredicate{
 			Project: catalog.TextFilter{Must: []string{"proj"}},
 			Any:     catalog.TextFilter{MustNot: []string{"sales", "daily"}},
 		}},

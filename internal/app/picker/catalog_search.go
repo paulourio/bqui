@@ -127,7 +127,7 @@ func bestScoringTerm(terms []search.Term) string {
 			bestBare = longer(bestBare, t.Text)
 		case "ds":
 			bestDS = longer(bestDS, t.Text)
-		case "pj":
+		case "p":
 			bestPJ = longer(bestPJ, t.Text)
 		}
 	}
@@ -205,7 +205,7 @@ func catalogGrammarQueries(terms []search.Term) []string {
 			continue
 		}
 		switch t.Field {
-		case "pj":
+		case "p":
 			pjTerms = appendUnique(pjTerms, t.Text)
 		case "ds":
 			dsTerms = appendUnique(dsTerms, t.Text)
@@ -430,7 +430,7 @@ func (r *catalogSearchRow) Field(name string) (string, bool) {
 		return display, isCatalogTableKind(r.kind)
 	case "ds":
 		return r.ds, r.ds != ""
-	case "pj":
+	case "p":
 		return r.proj, r.proj != ""
 	case "name":
 		return display, true
@@ -440,8 +440,10 @@ func (r *catalogSearchRow) Field(name string) (string, bool) {
 	return "", false
 }
 
+// isCatalogTableKind reports whether tb: matches a hit: every dataset leaf,
+// which is what bqlang's SearchKindsLeaf lists.
 func isCatalogTableKind(k catalog.SearchObjectKind) bool {
-	return k == catalog.SearchKindTable || k == catalog.SearchKindShardGroup
+	return slices.Contains(catalog.SearchKindsLeaf(), k)
 }
 
 func allowsCatalogKind(k catalog.SearchObjectKind, tableObjectsOnly bool) bool {
@@ -515,7 +517,7 @@ func matchCatalogTerm(t search.Term, row *catalogSearchRow) bool {
 	return rowFieldContains(row, "name", t.Text) ||
 		rowFieldContains(row, "detail", t.Text) ||
 		rowFieldContains(row, "ds", t.Text) ||
-		rowFieldContains(row, "pj", t.Text)
+		rowFieldContains(row, "p", t.Text)
 }
 
 func violatesNegatedTerms(terms []search.Term, row *catalogSearchRow) bool {
@@ -600,7 +602,7 @@ func explorerEntryScore(direct bool, nameScore int, row *catalogSearchRow, terms
 		return nameScore
 	}
 	for _, t := range terms {
-		if !t.Negated && (rowFieldContains(row, "name", t.Text) || rowFieldContains(row, "ds", t.Text) || rowFieldContains(row, "pj", t.Text)) {
+		if !t.Negated && (rowFieldContains(row, "name", t.Text) || rowFieldContains(row, "ds", t.Text) || rowFieldContains(row, "p", t.Text)) {
 			return 3000
 		}
 	}

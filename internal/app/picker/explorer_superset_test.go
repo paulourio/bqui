@@ -314,7 +314,7 @@ func TestTelescopeSupersetOfExplorerLoadedTree(t *testing.T) {
 			mustExclude: []string{"proj-alpha.marketing", "proj-alpha.marketing.campaigns"},
 		},
 		{
-			prompt: "pj:proj-alpha orders",
+			prompt: "p:proj-alpha orders",
 			mustInclude: []string{
 				"proj-alpha.sales.daily_orders",
 				"proj-alpha.sales.daily_orders_v",

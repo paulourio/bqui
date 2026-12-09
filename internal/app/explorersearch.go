@@ -102,7 +102,7 @@ func (e *Explorer) NoteSelected(id uint64) {
 }
 
 // catalogPredicate states the explorer filter for the catalog search. tb: is
-// the table-like name, ds: the dataset and pj: the project; a bare term matches
+// the table-like name, ds: the dataset and p: the project; a bare term matches
 // a project, dataset or object name. Negated terms exclude. The catalog holds no
 // detail text, so a bare term does not match it there.
 func catalogPredicate(q search.Query) catalog.SearchPredicate {
@@ -116,7 +116,7 @@ func catalogPredicate(q search.Query) catalog.SearchPredicate {
 			f = &p.Leaf
 		case "ds":
 			f = &p.Dataset
-		case "pj":
+		case "p":
 			f = &p.Project
 		}
 

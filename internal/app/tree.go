@@ -238,9 +238,9 @@ func (t *Tree) Len() int {
 
 // ExplorerGrammar is the explorer filter's grammar (shared with Telescope).
 // tb: matches table names, ds: the dataset a node sits in (a dataset is its
-// own), and pj: the project. A bare term matches a node's own name or detail.
+// own), and p: the project. A bare term matches a node's own name or detail.
 var ExplorerGrammar = search.Schema{
-	Fields:  []string{"tb", "ds", "pj"},
+	Fields:  []string{"tb", "ds", "p"},
 	Default: []string{"name", "detail"},
 }
 
@@ -262,7 +262,7 @@ func (r *treeRow) Field(name string) (string, bool) {
 		return r.node.lower, isTable(r.node.Kind)
 	case "ds":
 		return r.ds, r.ds != ""
-	case "pj":
+	case "p":
 		return r.pj, r.pj != ""
 	case "name":
 		return r.node.lower, true
@@ -276,9 +276,10 @@ func (r *treeRow) Field(name string) (string, bool) {
 // isTable reports whether a node is a table-like object, which tb: matches.
 func isTable(k NodeKind) bool {
 	switch k {
-	case KindTable, KindView, KindMaterializedView, KindExternalTable, KindShardGroup, KindSnapshot:
+	case KindTable, KindView, KindMaterializedView, KindExternalTable, KindShardGroup, KindSnapshot,
+		KindRoutine, KindModel:
 		return true
-	case KindRoot, KindSection, KindProject, KindDataset, KindRoutine, KindModel, KindPlaceholder:
+	case KindRoot, KindSection, KindProject, KindDataset, KindPlaceholder:
 		return false
 	}
 
