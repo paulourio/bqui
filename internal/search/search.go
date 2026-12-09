@@ -13,7 +13,9 @@
 // Matching ignores case and Unicode accents (diacritics). A qualifier the
 // surface does not declare is bare text, so "a:b" still finds "a:b". A
 // qualifier with no value ("tb:") adds no term, so a list keeps every row
-// while the query is being typed.
+// while the query is being typed. A surface may declare synonyms of its
+// qualifiers (Schema.Aliases), and may take some terms out of the input
+// before parsing the rest (Extract), such as time windows it applies itself.
 package search
 
 import (
@@ -26,8 +28,13 @@ import (
 // Schema names the qualifiers a surface accepts and the fields a bare term
 // searches. Names are lower case. Default need not be a subset of Fields: a
 // surface may search a field a bare term can reach but no qualifier names.
+// Aliases maps a synonym to the field it stands for ("job" to "j"): Parse
+// writes the field's name in Term.Field, so callers match one name only. An
+// alias whose field is not in Fields stays bare text, as any undeclared
+// qualifier does.
 type Schema struct {
 	Fields  []string
+	Aliases map[string]string
 	Default []string
 }
 
@@ -67,7 +74,7 @@ func Parse(input string, s Schema) Query {
 			return q
 		}
 		var t Term
-		t, rest = readTerm(rest, s.Fields)
+		t, rest = readTerm(rest, s)
 		if t.Text != "" {
 			q.terms = append(q.terms, t)
 			q.folded = append(q.folded, Fold(t.Text))
@@ -135,7 +142,7 @@ func containsTerm(row Row, field, raw, folded string, rawASCII bool) bool {
 // readTerm reads one term from the start of s, which has no leading space,
 // and returns the unread rest. It always consumes at least one byte. A term
 // that adds nothing (an empty qualifier value, an empty phrase) has empty text.
-func readTerm(s string, fields []string) (Term, string) {
+func readTerm(s string, schema Schema) (Term, string) {
 	var negated bool
 	if len(s) > 1 && s[0] == '-' && !startsWithSpace(s[1:]) {
 		negated = true
@@ -148,7 +155,7 @@ func readTerm(s string, fields []string) (Term, string) {
 	}
 
 	if name, after, ok := strings.Cut(s, ":"); ok {
-		if field, known := lookup(fields, name); known {
+		if field, known := lookup(schema, name); known {
 			var text, rest string
 			if after != "" && after[0] == '"' {
 				text, rest = readPhrase(after)
@@ -187,12 +194,46 @@ func startsWithSpace(s string) bool {
 	return unicode.IsSpace(r)
 }
 
-func lookup(fields []string, name string) (string, bool) {
+func lookup(s Schema, name string) (string, bool) {
 	name = strings.ToLower(name)
-	for _, f := range fields {
+	if field, ok := s.Aliases[name]; ok {
+		name = field
+	}
+	for _, f := range s.Fields {
 		if f == name {
 			return f, true
 		}
 	}
 	return "", false
+}
+
+// Extract removes from input the terms take accepts and returns the rest of
+// the input, with its other terms as typed (case, quotes and spacing kept),
+// and the removed terms in input order. take also sees terms with an empty
+// value ("-j:", "past:"), which Parse drops: a surface reads them as
+// commands, such as excluding a kind of result. Parse(rest, s) yields the
+// terms take did not accept.
+func Extract(input string, s Schema, take func(Term) bool) (rest string, taken []Term) {
+	var b strings.Builder
+	cur := input
+	for {
+		trimmed := strings.TrimLeftFunc(cur, unicode.IsSpace)
+		b.WriteString(cur[:len(cur)-len(trimmed)])
+		if trimmed == "" {
+			if len(taken) == 0 {
+				return input, nil
+			}
+			return b.String(), taken
+		}
+		t, after := readTerm(trimmed, s)
+		if take(t) {
+			taken = append(taken, t)
+			// A space keeps the neighbors apart, so a phrase before the
+			// removed term never runs into the term after it.
+			b.WriteByte(' ')
+		} else {
+			b.WriteString(trimmed[:len(trimmed)-len(after)])
+		}
+		cur = after
+	}
 }

@@ -127,3 +127,91 @@ func FuzzParseMatch(f *testing.F) {
 		q.Match(mapRow{})
 	})
 }
+
+var aliasSchema = Schema{
+	Fields:  []string{"j", "u", "q"},
+	Aliases: map[string]string{"job": "j", "user": "u", "id": "missing"},
+	Default: []string{"j", "u", "q"},
+}
+
+func TestParseAliases(t *testing.T) {
+	tests := []struct {
+		in   string
+		want []Term
+	}{
+		{"j:abc", []Term{{Field: "j", Text: "abc"}}},
+		{"job:abc", []Term{{Field: "j", Text: "abc"}}},
+		{"JOB:Abc", []Term{{Field: "j", Text: "abc"}}},
+		{"-user:ann", []Term{{Field: "u", Text: "ann", Negated: true}}},
+		{`user:"ann b"`, []Term{{Field: "u", Text: "ann b"}}},
+		// An alias of an undeclared field, and a dropped name, stay bare text.
+		{"id:abc", []Term{{Text: "id:abc"}}},
+		{"sql:abc", []Term{{Text: "sql:abc"}}},
+		{"job:", nil},
+	}
+	for _, tc := range tests {
+		got := Parse(tc.in, aliasSchema).Terms()
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("Parse(%q) terms = %+v, want %+v", tc.in, got, tc.want)
+		}
+	}
+	row := mapRow{"j": "bqui_9F2", "u": "ann@example.com", "q": "SELECT 1"}
+	for _, in := range []string{"job:9f2", "j:9f2", "user:ann", "-user:bob"} {
+		if !Parse(in, aliasSchema).Match(row) {
+			t.Errorf("%q does not match %v", in, row)
+		}
+	}
+}
+
+func TestExtract(t *testing.T) {
+	isJob := func(t Term) bool { return t.Field == "j" }
+	tests := []struct {
+		in, rest string
+		taken    []Term
+	}{
+		{"", "", nil},
+		{"Orders  -X", "Orders  -X", nil},
+		{"j:abc Orders", "  Orders", []Term{{Field: "j", Text: "abc"}}},
+		{"Orders JOB:ABC", "Orders  ", []Term{{Field: "j", Text: "abc"}}},
+		{"-j: Orders", "  Orders", []Term{{Field: "j", Negated: true}}},
+		{"j:", " ", []Term{{Field: "j"}}},
+		{`"A b"j:x"C d"`, `"A b"  d"`, []Term{{Field: "j", Text: "x\"c"}}},
+		{`"A b"j:"x"C`, `"A b" C`, []Term{{Field: "j", Text: "x"}}},
+		{`u:Ann j:1 q:"Sel ect" j:2`, `u:Ann   q:"Sel ect"  `, []Term{{Field: "j", Text: "1"}, {Field: "j", Text: "2"}}},
+	}
+	for _, tc := range tests {
+		rest, taken := Extract(tc.in, aliasSchema, isJob)
+		if rest != tc.rest || !slices.Equal(taken, tc.taken) {
+			t.Errorf("Extract(%q) = %q %+v, want %q %+v", tc.in, rest, taken, tc.rest, tc.taken)
+		}
+		// The rest parses to the terms Extract left.
+		var want []Term
+		for _, term := range Parse(tc.in, aliasSchema).Terms() {
+			if !isJob(term) {
+				want = append(want, term)
+			}
+		}
+		if got := Parse(rest, aliasSchema).Terms(); !slices.Equal(got, want) {
+			t.Errorf("Parse(rest of %q) = %+v, want %+v", tc.in, got, want)
+		}
+	}
+}
+
+func FuzzExtract(f *testing.F) {
+	for _, seed := range []string{"", `"`, `-j:`, "j:a b", `"a"j:"b"c`, "-", "job:x -user:y"} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, in string) {
+		isJob := func(t Term) bool { return t.Field == "j" }
+		rest, _ := Extract(in, aliasSchema, isJob)
+		var want []Term
+		for _, term := range Parse(in, aliasSchema).Terms() {
+			if !isJob(term) {
+				want = append(want, term)
+			}
+		}
+		if got := Parse(rest, aliasSchema).Terms(); !slices.Equal(got, want) {
+			t.Fatalf("Parse(rest %q of %q) = %+v, want %+v", rest, in, got, want)
+		}
+	})
+}
