@@ -124,9 +124,17 @@ func TestGhostTablesAtCursor(t *testing.T) {
 	})
 	for line, wantFirst := range []string{first, second} {
 		q.Position.Line = line
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-		block := s.Editor.ghostTables(ctx, q)
-		cancel()
+		// bqpls lists the tables once it has analyzed the document, which
+		// takes longer than one request's 2 s on a busy test Mac: ask until
+		// both tables appear, then check their order.
+		var block string
+		waitFor(15*time.Second, func() bool {
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			block = s.Editor.ghostTables(ctx, q)
+
+			return strings.Contains(block, first) && strings.Contains(block, second)
+		})
 		i, j := strings.Index(block, first), strings.Index(block, second)
 		if i < 0 || j < 0 || (i < j) != (wantFirst == first) {
 			t.Fatalf("cursor on line %d: expected %s first, got %q", line, wantFirst, block)
