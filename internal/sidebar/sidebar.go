@@ -55,6 +55,9 @@ var Grammar = search.Schema{
 // Parse reads a search box entry under Grammar.
 func Parse(input string) search.Query { return search.Parse(input, Grammar) }
 
+// Help is the sidebar Search field's syntax help, generated from Grammar.
+func Help() string { return search.Help(Grammar) }
+
 // Build returns the rows to show for q, sections in the order given and each
 // item's children in their order.
 //

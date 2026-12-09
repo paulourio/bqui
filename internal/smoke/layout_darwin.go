@@ -1105,7 +1105,9 @@ func checkHistoryHeader(s *ui.Shell) (bool, string) {
 		}
 	}
 
-	return checkNoOverlap(s.History.View, []objc.ID{scope.View, refresh, count, search}, []string{"scope", "refresh", "count", "search"})
+	help, _ := s.History.HelpButton()
+
+	return checkNoOverlap(s.History.View, []objc.ID{scope.View, refresh, count, search, help}, []string{"scope", "refresh", "count", "search", "help"})
 }
 
 func runNarrowWindowChecks(s *ui.Shell, origFrame appkit.Rect, r *layoutResult) {
@@ -1240,10 +1242,12 @@ func checkSidebarHead(s *ui.Shell) (ok bool, detail string) {
 		}
 	}
 
-	ok = appkit.IsVisible(tabs) && t.Size.Height > 0 && appkit.IsVisible(s.SidebarStar()) && len(subviews) == 3 && popups == 0
+	// The Search field, its "?" button, the star and the outline.
+	help, _ := s.SidebarHelp()
+	ok = appkit.IsVisible(tabs) && t.Size.Height > 0 && appkit.IsVisible(s.SidebarStar()) && appkit.IsVisible(help) && len(subviews) == 4 && popups == 0
 
-	return ok, fmt.Sprintf("filter visible %v frame %+v; sidebar subviews %d, pop-ups %d",
-		appkit.IsVisible(tabs), t, len(subviews), popups)
+	return ok, fmt.Sprintf("filter visible %v frame %+v; help visible %v; sidebar subviews %d, pop-ups %d",
+		appkit.IsVisible(tabs), t, appkit.IsVisible(help), len(subviews), popups)
 }
 
 func checkDiagsHeader(s *ui.Shell) (bool, string) {
@@ -1389,7 +1393,8 @@ func checkNarrowExplorer(s *ui.Shell) []string {
 	}
 
 	search, star := s.SidebarHead(), s.SidebarStar()
-	if ok, d := checkNoOverlap(objc.Msg(search, "superview"), []objc.ID{search, star}, []string{"sidebar.search", "sidebar.star"}); !ok {
+	help, _ := s.SidebarHelp()
+	if ok, d := checkNoOverlap(objc.Msg(search, "superview"), []objc.ID{search, help, star}, []string{"sidebar.search", "sidebar.help", "sidebar.star"}); !ok {
 		errs = append(errs, "sidebar.header@900x600: "+d)
 	}
 

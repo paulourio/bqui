@@ -3,7 +3,10 @@ package sidebar
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/paulourio/bqui/internal/search"
 )
 
 // fixture is the sidebar as the Queries and Explorer sources would build it:
@@ -218,5 +221,24 @@ func TestBuildKeepsOrderOfSectionsWhileFiltering(t *testing.T) {
 
 	if folders < 0 || folders >= current || current >= explorer {
 		t.Fatalf("sections out of order: %v", got)
+	}
+}
+
+func TestHelpDescribesGrammar(t *testing.T) {
+	if missing := search.Undocumented(Grammar); len(missing) > 0 {
+		t.Errorf("undocumented sidebar prefixes: %v", missing)
+	}
+
+	help := Help()
+	for _, want := range []string{"p:", "ds:", "tb:", "-word hides"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("sidebar help lacks %q:\n%s", want, help)
+		}
+	}
+
+	for _, absent := range []string{"past:", "job:", "w:"} {
+		if strings.Contains(help, absent) {
+			t.Errorf("sidebar help names %q, which the sidebar does not accept:\n%s", absent, help)
+		}
 	}
 }
