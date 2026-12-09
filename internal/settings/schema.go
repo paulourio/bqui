@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -241,6 +242,10 @@ var coreUISettings = []Setting{
 		"Also load the tables of a whole region with one INFORMATION_SCHEMA.TABLES query, in the billing project, when many datasets there need refreshing. "+
 			"Each query bills at least 10 MB on demand, or uses slots, and stops at 100 MiB billed.",
 		bqconfig.KindBool, false, nil, asBool),
+	uiKey("ui.catalog.information_schema_locations", "INFORMATION_SCHEMA Locations",
+		"The locations whose INFORMATION_SCHEMA the refresh from INFORMATION_SCHEMA reads, such as [\"US\"] or [\"europe-west2\"]. "+
+			"Empty: the locations of the datasets you have listed. The refresh bills at least 10 MB per location, and stops at 100 MiB billed per query.",
+		bqconfig.KindGlobs, nil, nil, asLocations),
 	uiKey("ui.catalog.exclude_projects", "Projects Not Indexed",
 		"Projects the index skips, as patterns such as *-dev or *-sandbox. A project you open in the explorer still loads.",
 		bqconfig.KindGlobs, nil, nil, asProjectGlobs),
@@ -492,6 +497,56 @@ func asProjectGlobs(v any) (any, error) {
 		}
 
 		out = append(out, p)
+	}
+
+	return out, nil
+}
+
+// maxLocations bounds [ui.catalog] information_schema_locations.
+const maxLocations = 16
+
+// locationName matches a BigQuery multi-region (US, EU) or region
+// (us-central1, europe-west2), in either case.
+var locationName = regexp.MustCompile(`(?i)^(us|eu|[a-z]+(-[a-z0-9]+)+)$`)
+
+// asLocations reads a list of BigQuery locations: multi-regions and
+// regions by name. Duplicates (in any case) are dropped.
+func asLocations(v any) (any, error) {
+	var list []any
+
+	switch l := v.(type) {
+	case []any:
+		list = l
+	case []string:
+		for _, s := range l {
+			list = append(list, s)
+		}
+	default:
+		return nil, fmt.Errorf("use a list of locations such as [\"US\"], not %v", v)
+	}
+
+	if len(list) > maxLocations {
+		return nil, fmt.Errorf("%d locations: use at most %d", len(list), maxLocations)
+	}
+
+	out := make([]string, 0, len(list))
+	seen := make(map[string]bool, len(list))
+
+	for _, item := range list {
+		s, ok := item.(string)
+		s = strings.TrimSpace(s)
+
+		if !ok || s == "" || !locationName.MatchString(s) {
+			return nil, fmt.Errorf("location %v: use a multi-region such as \"US\" or a region such as \"europe-west2\"", item)
+		}
+
+		key := strings.ToLower(s)
+		if seen[key] {
+			continue
+		}
+
+		seen[key] = true
+		out = append(out, s)
 	}
 
 	return out, nil

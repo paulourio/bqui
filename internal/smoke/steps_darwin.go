@@ -101,6 +101,7 @@ func smokeSteps(ctl *controlsResult) []step {
 		flowStep("config", quick, configFlow, configChecks),
 		flowStep("settings", slow, settingsFlow, settingsChecks),
 		flowStep("refresh", quick, shellOnly(refreshFlow), refreshChecks),
+		flowStep("info-schema-refresh", quick, shellOnly(infoSchemaRefreshFlow), infoSchemaRefreshChecks),
 		flowStep("snippets", quick, shellOnly(snippetsFlow), snippetsChecks),
 		flowStep("run-again", slow, shellOnly(runAgainFlow), runAgainChecks),
 		flowStep("keys", slow, shellOnly(keysFlow), keysChecks),

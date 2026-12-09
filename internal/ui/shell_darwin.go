@@ -319,16 +319,17 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		OnOpenObject: func(ref string) {
 			s.RevealObject(ref)
 		},
-		OnSyntax:          s.onSyntax,
-		OnDiagnostics:     s.onDiagnostics,
-		OnMarkers:         func(uri string) { s.noteDiagnosticURI(uri); s.refreshDiagnostics() },
-		OnPartitionFilter: s.onPartitionFilter,
-		OnState:           func(editor.ServerState, string) { s.refreshAllHealth() },
-		OnGhost:           s.onGhost,
-		OnComposeOpen:     s.onComposeOpen,
-		OnComposeStatus:   s.onComposeStatus,
-		OnComposeModel:    s.onComposeModel,
-		OnComposeWindow:   s.onComposeWindow,
+		OnRefreshInformationSchema: s.RefreshInformationSchema,
+		OnSyntax:                   s.onSyntax,
+		OnDiagnostics:              s.onDiagnostics,
+		OnMarkers:                  func(uri string) { s.noteDiagnosticURI(uri); s.refreshDiagnostics() },
+		OnPartitionFilter:          s.onPartitionFilter,
+		OnState:                    func(editor.ServerState, string) { s.refreshAllHealth() },
+		OnGhost:                    s.onGhost,
+		OnComposeOpen:              s.onComposeOpen,
+		OnComposeStatus:            s.onComposeStatus,
+		OnComposeModel:             s.onComposeModel,
+		OnComposeWindow:            s.onComposeWindow,
 		OnConsole: func(level, msg string) {
 			if level == "error" || level == "warn" {
 				fmt.Fprintf(os.Stderr, "bqui editor [%s] %s\n", level, msg)

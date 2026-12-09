@@ -134,6 +134,9 @@ type EditorOptions struct {
 	// (Go to Definition); OnOpenObject reveals "project.dataset.name".
 	ObjectAt     func(text string, line, character int) (app.ObjectAt, bool)
 	OnOpenObject func(ref string)
+	// OnRefreshInformationSchema runs the F1 palette's "Refresh Metadata
+	// from INFORMATION_SCHEMA" (main thread).
+	OnRefreshInformationSchema func()
 	// OnSyntax reports when the open document gains or loses its last
 	// syntax error (bqpls diagnostic code "syntax"; main thread).
 	OnSyntax func(hasError bool)
@@ -1129,6 +1132,10 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 
 		if json.Unmarshal(params, &o) == nil && p.opts.OnOpenObject != nil {
 			p.opts.OnOpenObject(o.Ref)
+		}
+	case "refreshInformationSchema":
+		if p.opts.OnRefreshInformationSchema != nil {
+			p.opts.OnRefreshInformationSchema()
 		}
 	case "themeApplied":
 		var t struct {

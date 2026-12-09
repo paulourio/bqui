@@ -14,6 +14,7 @@ import (
 type CatalogIndex struct {
 	On                bool     // index
 	InformationSchema bool     // information_schema
+	Locations         []string // information_schema_locations: the INFORMATION_SCHEMA refresh's locations ("" list: the datasets' own)
 	ExcludeProjects   []string // exclude_projects
 }
 
@@ -27,6 +28,7 @@ func CatalogIndexSettings(ui map[string]any) (CatalogIndex, []string) {
 	var c CatalogIndex
 	c.On, _ = values["index"].(bool)
 	c.InformationSchema, _ = values["information_schema"].(bool)
+	c.Locations, _ = values["information_schema_locations"].([]string)
 	c.ExcludeProjects, _ = values["exclude_projects"].([]string)
 
 	return c, warnings
