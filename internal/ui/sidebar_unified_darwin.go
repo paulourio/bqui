@@ -601,7 +601,7 @@ func (u *UnifiedSidebar) commandClick(id uint64) bool {
 		return false
 	}
 
-	if tid, ok := u.tableID(n); ok {
+	if tid, isTable := u.tableID(n); isTable {
 		return u.s.Workbooks.tableCommandClick(tid)
 	}
 
