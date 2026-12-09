@@ -92,6 +92,7 @@ func (k Key) Job() bq.JobRef {
 
 type matcher struct {
 	Request
+	g          grammar // the terms Telescope applies itself (grammar.go)
 	pattern    *regexp.Regexp
 	needle     []rune
 	literal    []rune
@@ -108,7 +109,7 @@ type matcher struct {
 
 func compile(r Request) (matcher, error) {
 	m := matcher{Request: r}
-	if len(r.Prompt) > 1024 {
+	if len(r.Prompt) > maxPromptBytes {
 		return m, errors.New("Search text exceeds 1,024 bytes")
 	}
 	if r.Prompt == "" {
@@ -173,6 +174,9 @@ func anchorByte(upper byte) (lo byte, caseless bool) {
 }
 
 const matchChunk = 64 << 10
+
+// maxPromptBytes caps a search's text.
+const maxPromptBytes = 1024
 
 // lineMatch returns the first byte range. Literal searches use the
 // compiled prefix table and retain no scratch space proportional to a line.

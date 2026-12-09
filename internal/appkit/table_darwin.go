@@ -186,6 +186,7 @@ const (
 	autoresizeMaxY     = uint64(1 << 5)
 	columnNoAutoSize   = uint64(0)
 	italicFontMask     = uint64(1)
+	boldFontMask       = uint64(2)
 	alignUnknown       = int64(-1)
 	// cellInset is the text field's leading and trailing inset in a cell.
 	cellInset = 2.0
@@ -274,6 +275,9 @@ var (
 	// spanAttrs caches retained {font, label color} dictionaries per font.
 	spanAttrs   = map[objc.ID]objc.ID{}
 	heightLabel objc.ID
+	// boldFonts caches the retained bold version of a span font, released
+	// with spanAttrs.
+	boldFonts = map[objc.ID]objc.ID{}
 
 	// fontSets holds the cell fonts per family and size (bounded by
 	// maxFontSets).
@@ -360,6 +364,12 @@ func releaseFontSets() {
 	}
 
 	clear(spanAttrs)
+
+	for _, f := range boldFonts {
+		objc.Release(f)
+	}
+
+	clear(boldFonts)
 }
 
 // attributed builds an attributed string from colored spans in one pass:
@@ -375,7 +385,7 @@ func attributed(spans []Span, font objc.ID) objc.ID {
 
 	s := objc.String(text)
 	if s == objc.Nil || objc.Send[uint64](s, "length") != length {
-		return attributedPerSpan(spans, font)
+		return withBold(attributedPerSpan(spans, font), spans, font)
 	}
 
 	out := objc.MsgIDs(objc.Msg(objc.Cls("NSMutableAttributedString"), "alloc"),
@@ -386,7 +396,64 @@ func attributed(spans []Span, font objc.ID) objc.ID {
 		objc.Msg(out, "addAttribute:value:range:", colorKey, r.color, r.rng)
 	}
 
-	return objc.Msg(out, "autorelease")
+	return withBold(objc.Msg(out, "autorelease"), spans, font)
+}
+
+// withBold sets the bold version of font on the spans marked Bold in the
+// mutable attributed string s, at the offsets spanRuns gives the spans. A
+// range past the end of s (the per-span fallback may count differently)
+// is skipped.
+func withBold(s objc.ID, spans []Span, font objc.ID) objc.ID {
+	if s == objc.Nil {
+		return s
+	}
+
+	var (
+		at, length uint64
+		bold       objc.ID
+	)
+
+	for _, sp := range spans {
+		_, n := cleanSpanText(sp.Text)
+		if n == 0 {
+			continue
+		}
+
+		if sp.Bold {
+			if bold == objc.Nil {
+				bold, length = boldFont(font), objc.Send[uint64](s, "length")
+			}
+
+			if at+n <= length {
+				fontKey, _ := attributeKeys()
+				objc.Msg(s, "addAttribute:value:range:", fontKey, bold, nsRange{Location: at, Length: n})
+			}
+		}
+
+		at += n
+	}
+
+	return s
+}
+
+// boldFont returns the cached bold version of font (font itself when the
+// family has no bold face).
+func boldFont(font objc.ID) objc.ID {
+	if f, ok := boldFonts[font]; ok {
+		return f
+	}
+
+	fm := objc.Msg(objc.Cls("NSFontManager"), "sharedFontManager")
+
+	f := objc.Msg(fm, "convertFont:toHaveTrait:", font, boldFontMask)
+	if f == objc.Nil {
+		f = font
+	}
+
+	f = objc.Retain(f)
+	boldFonts[font] = f
+
+	return f
 }
 
 // colorRun is a run of text in one color, as a UTF-16 range.

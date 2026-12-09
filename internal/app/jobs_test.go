@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -143,11 +144,11 @@ func TestJobSectionsNil(t *testing.T) {
 		t.Errorf("JobSections(nil) = %+v, want nil", got)
 	}
 
-	if got := JobRowFromList(nil); got != (JobRow{}) {
+	if got := JobRowFromList(nil); !reflect.DeepEqual(got, JobRow{}) {
 		t.Errorf("JobRowFromList(nil) = %+v, want zero", got)
 	}
 
-	if got := JobRowFromJob(nil); got != (JobRow{}) {
+	if got := JobRowFromJob(nil); !reflect.DeepEqual(got, JobRow{}) {
 		t.Errorf("JobRowFromJob(nil) = %+v, want zero", got)
 	}
 }

@@ -58,6 +58,9 @@ func searchJob(m *matcher, row app.JobRow, runID int64, out *sendHits) {
 		key.ID = runID
 		title = fmt.Sprintf("Local run %d", runID)
 	}
+	if !m.g.keepJob(&row) {
+		return
+	}
 	makeHit := func(field Field) Hit {
 		place := row.Ref.Project
 		if row.Ref.Location != "" {

@@ -64,3 +64,32 @@ func fontOf(italic, mono bool) objc.ID {
 
 	return regular
 }
+
+// TestAttributedBoldRuns checks that spans marked Bold get the bold
+// version of the cell font at their own range, and the rest keeps it.
+func TestAttributedBoldRuns(t *testing.T) {
+	onMain(t, func() {
+		font := fontOf(false, false)
+		fm := objc.Msg(objc.Cls("NSFontManager"), "sharedFontManager")
+
+		objc.WithPool(func() {
+			got := attributed([]Span{{Text: "sales_"}, {Text: "dái", Bold: true}, {Text: "ly 😀"}, {Text: "x", Bold: true}}, font)
+			fontKey, _ := attributeKeys()
+
+			traitsAt := func(i uint64) uint64 {
+				f := objc.Msg(got, "attribute:atIndex:effectiveRange:", fontKey, i, objc.Nil)
+				return objc.Send[uint64](fm, "traitsOfFont:", f)
+			}
+
+			// "sales_" is 6 UTF-16 units, "dái" 3, "ly 😀" 5, "x" 1.
+			for _, c := range []struct {
+				at   uint64
+				bold bool
+			}{{0, false}, {5, false}, {6, true}, {8, true}, {9, false}, {13, false}, {14, true}} {
+				if bold := traitsAt(c.at)&boldFontMask != 0; bold != c.bold {
+					t.Errorf("index %d bold = %v, want %v", c.at, bold, c.bold)
+				}
+			}
+		})
+	})
+}

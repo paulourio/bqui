@@ -68,11 +68,27 @@ func (w *pickerWindow) CellText(row int, column string) appkit.CellText {
 		text, pill := cueColors(c.Cue, w.dark)
 		return appkit.CellText{Text: c.Kind, Color: text, Pill: pill, ToolTip: c.Kind}
 	case pickerColPlace:
-		return appkit.CellText{Text: c.Place, Secondary: true, ToolTip: c.Place}
+		return appkit.CellText{Text: c.Place, Secondary: true, ToolTip: c.Place, Spans: w.boldSpans(c.Place, appkit.SystemColor("secondaryLabelColor"))}
 	case pickerColMatch:
-		return appkit.CellText{Text: c.Match, Mono: true, ToolTip: c.Match}
+		return appkit.CellText{Text: c.Match, Mono: true, ToolTip: c.Match, Spans: w.boldSpans(c.Match, objc.Nil)}
 	}
-	return appkit.CellText{Text: c.Name, ToolTip: c.Name + "\n" + c.Place}
+	return appkit.CellText{Text: c.Name, ToolTip: c.Name + "\n" + c.Place, Spans: w.boldSpans(c.Name, objc.Nil)}
+}
+
+// boldSpans splits text into runs in color (nil: the label color) with
+// the parts the search matched in bold, or nil when nothing matched (the
+// cell then shows Text). Matching is bounded by picker's MaxHighlight*
+// caps.
+func (w *pickerWindow) boldSpans(text string, color objc.ID) []appkit.Span {
+	cuts := picker.Cuts(text, w.hl.Spans(text))
+	if cuts == nil {
+		return nil
+	}
+	spans := make([]appkit.Span, len(cuts))
+	for i, c := range cuts {
+		spans[i] = appkit.Span{Text: c.Text, Bold: c.Bold, Color: color}
+	}
+	return spans
 }
 
 // setPreview shows a preview: its header in the plain text color, then its

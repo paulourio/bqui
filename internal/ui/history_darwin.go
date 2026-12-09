@@ -47,6 +47,7 @@ type HistoryPane struct {
 	refresh objc.ID
 	count   objc.ID
 	search  objc.ID
+	help    *searchHelp
 	jobs    objc.ID // the jobs table under its empty-state note
 	note    objc.ID
 	shown   bool
@@ -57,6 +58,7 @@ type HistoryPane struct {
 	shownFirst bq.JobRef
 
 	filter   string
+	query    app.JobQuery // filter parsed under the job grammar
 	filtered []app.JobRow // BigQuery rows matching filter
 }
 
@@ -72,11 +74,19 @@ func (p *HistoryPane) rows() []app.JobRow {
 // Rows returns the listed rows (smoke checks).
 func (p *HistoryPane) Rows() []app.JobRow { return p.rows() }
 
-// SetFilter filters every scope: the jobs by substring of SQL or job ID,
-// the runs in the database (see RunsPane.SetFilter).
+// SetFilter filters every scope: the jobs under the job grammar
+// (app.ParseJobQuery), whose past: and between: windows also go to
+// jobs.list, and the runs in the database (see RunsPane.SetFilter).
 func (p *HistoryPane) SetFilter(q string) {
 	p.filter = q
+	p.query = app.ParseJobQuery(q)
 	p.Runs.SetFilter(q)
+
+	// A changed window refetches the jobs, which reports the change.
+	if p.Model.SetWindow(p.query.Window()) {
+		return
+	}
+
 	p.changed()
 }
 
@@ -125,7 +135,9 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 	p.scope.FitWidths(historyTabPadding, historyTabMinW)
 	p.count = appkit.SecondaryLabel("")
 	appkit.SetCompressionResistance(p.count, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
-	p.search = appkit.NewSearchField("Search SQL or job ID", p.SetFilter)
+	p.search = appkit.NewSearchField("Search, as u:ann past:1d", p.SetFilter)
+	p.help = newSearchHelp(app.JobSearchHelp(), s.opts.Deterministic)
+	s.searchHelps = append(s.searchHelps, p.help)
 
 	refresh := objc.NewTarget(func(objc.ID) { p.Reload() })
 	p.refresh = objc.Msg(objc.Cls("NSButton"), "buttonWithImage:target:action:",
@@ -141,7 +153,7 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 
 	p.View = appkit.NewView()
 
-	for _, v := range []objc.ID{p.scope.View, p.refresh, p.count, p.search, p.jobs, p.Runs.View} {
+	for _, v := range []objc.ID{p.scope.View, p.refresh, p.count, p.search, p.help.Button, p.jobs, p.Runs.View} {
 		appkit.UseAutoLayout(v)
 		objc.Msg(p.View, "addSubview:", v)
 	}
@@ -160,7 +172,9 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 		appkit.LessOrEqual(appkit.Anchor(p.count, "trailingAnchor"), appkit.Anchor(p.search, "leadingAnchor"), -historyInset),
 		appkit.GreaterOrEqualConst(appkit.Anchor(p.count, "widthAnchor"), historyCountMinW),
 		appkit.Equal(appkit.Anchor(p.search, "centerYAnchor"), appkit.Anchor(p.scope.View, "centerYAnchor"), 0),
-		appkit.Equal(appkit.Anchor(p.search, "trailingAnchor"), trail, -historyInset),
+		appkit.Equal(appkit.Anchor(p.help.Button, "centerYAnchor"), appkit.Anchor(p.scope.View, "centerYAnchor"), 0),
+		appkit.Equal(appkit.Anchor(p.help.Button, "trailingAnchor"), trail, -historyInset),
+		appkit.Equal(appkit.Anchor(p.search, "trailingAnchor"), appkit.Anchor(p.help.Button, "leadingAnchor"), -historyInset/2),
 		appkit.GreaterOrEqualConst(appkit.Anchor(p.search, "widthAnchor"), historySearchMinW),
 		appkit.LessOrEqualConst(appkit.Anchor(p.search, "widthAnchor"), historySearchW),
 		searchPrefW,
@@ -178,6 +192,10 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 
 	return p
 }
+
+// HelpButton returns the search field's "?" button and the help it shows
+// (smoke checks).
+func (p *HistoryPane) HelpButton() (objc.ID, string) { return p.help.Button, p.help.Text() }
 
 // HeaderViews returns the header controls for layout inspection (smoke checks).
 func (p *HistoryPane) HeaderViews() (scope *appkit.Segmented, refresh, count, search objc.ID) {
@@ -296,7 +314,7 @@ func (p *HistoryPane) changed() {
 	p.asking = false
 
 	if p.filter != "" {
-		p.filtered = app.FilterJobRows(p.Model.Rows(), p.filter)
+		p.filtered = p.Model.Filter(p.query)
 	}
 
 	// A page loaded while scrolling must not move the columns.
@@ -355,7 +373,17 @@ func (p *HistoryPane) writeJobsCount(n int) {
 			more = "+"
 		}
 
-		appkit.SetString(p.count, app.CountInt(int64(n))+more+" jobs")
+		// A time window holding more jobs than the cap names where the
+		// list was cut.
+		text := app.CountInt(int64(n)) + more + " jobs"
+		cut, tip := p.Model.CutNote()
+
+		if cut != "" {
+			text += " · " + cut
+		}
+
+		appkit.SetString(p.count, text)
+		objc.Msg(p.count, "setToolTip:", objc.String(tip))
 	}
 }
 

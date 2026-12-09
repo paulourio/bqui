@@ -1,0 +1,312 @@
+package picker
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/paulourio/bqlang/catalog"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/search"
+)
+
+func TestParseGrammarPrefixesAndExclusions(t *testing.T) {
+	rest, g := parseGrammar("Orders job:AB1 -user:ann q:\"Group By\" w:fin -j: -w: -q: -p: -ds: -tb: tb:daily j:")
+	if !strings.HasPrefix(rest, "Orders ") || !strings.HasSuffix(rest, " tb:daily") {
+		t.Fatalf("rest = %q", rest)
+	}
+
+	if got := search.Parse(rest, Grammar).Terms(); !slices.Equal(got, []search.Term{{Text: "orders"}, {Field: "tb", Text: "daily"}}) {
+		t.Errorf("rest terms = %+v", got)
+	}
+
+	want := grammar{
+		jobs:         []search.Term{{Field: "j", Text: "ab1"}},
+		users:        []search.Term{{Field: "u", Text: "ann", Negated: true}},
+		sql:          []search.Term{{Field: "q", Text: "group by"}},
+		books:        []search.Term{{Field: "w", Text: "fin"}},
+		dropProjects: true, dropDatasets: true, dropLeaves: true,
+		dropJobs: true, dropQueries: true, noSQL: true,
+	}
+	if !slices.Equal(g.jobs, want.jobs) || !slices.Equal(g.users, want.users) || !slices.Equal(g.sql, want.sql) || !slices.Equal(g.books, want.books) ||
+		g.dropProjects != want.dropProjects || g.dropDatasets != want.dropDatasets || g.dropLeaves != want.dropLeaves ||
+		g.dropJobs != want.dropJobs || g.dropQueries != want.dropQueries || g.noSQL != want.noSQL {
+		t.Errorf("grammar = %+v, want %+v", g, want)
+	}
+
+	// A prompt without Telescope's own terms passes through untouched.
+	for _, p := range []string{"  Orders  ", "tb:Daily ds:sales", `"a b" -c`, "id:x sql:y"} {
+		if rest, g := parseGrammar(p); rest != p || g.greps() || len(g.jobs) > 0 {
+			t.Errorf("parseGrammar(%q) = %q %+v", p, rest, g)
+		}
+	}
+}
+
+func TestTelescopeHelp(t *testing.T) {
+	if missing := search.Undocumented(Grammar); len(missing) > 0 {
+		t.Errorf("undocumented Telescope prefixes: %v", missing)
+	}
+
+	help := Help()
+	for _, want := range []string{"p:", "ds:", "tb:", "j: or job:", "u: or user:", "q:", "w:", "-word hides", "-j: or -w: with no value", "-q: skips"} {
+		if !strings.Contains(help, want) {
+			t.Errorf("Telescope help lacks %q:\n%s", want, help)
+		}
+	}
+
+	if strings.Contains(help, "past:") {
+		t.Errorf("Telescope help names past:, a History-only prefix:\n%s", help)
+	}
+}
+
+func grammarJobRows() []app.JobRow {
+	return []app.JobRow{
+		{Ref: bq.JobRef{Project: "synthetic", Location: "US", JobID: "bquxjob_alpha1"}, User: "ann@example.com", State: "done", Type: "QUERY", SQL: "SELECT 1 FROM orders GROUP BY 1"},
+		{Ref: bq.JobRef{Project: "synthetic", Location: "US", JobID: "bquxjob_beta2"}, User: "bob@example.com", State: "done", Type: "QUERY", SQL: "SELECT São FROM clients"},
+		{Ref: bq.JobRef{Project: "synthetic", Location: "US", JobID: "bquxjob_gamma3"}, User: "ann@example.com", State: "error", Type: "LOAD"},
+	}
+}
+
+func hitNames(u Update, source Source) []string {
+	var out []string
+	for _, h := range u.Hits {
+		if h.Key.Source == source {
+			out = append(out, h.Key.Name)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func TestTelescopeJobPrefixes(t *testing.T) {
+	updates := make(chan Update, 64)
+	s := New(Options{Loaded: grammarJobRows()}, func(u Update) { updates <- u })
+	t.Cleanup(func() { s.Close(); <-s.Done() })
+
+	tests := []struct {
+		prompt string
+		mode   Mode
+		want   []string
+	}{
+		{"j:alpha", Names, []string{"bquxjob_alpha1"}},
+		{"job:ALPHA", Names, []string{"bquxjob_alpha1"}},
+		{"j:bquxjob", All, []string{"bquxjob_alpha1", "bquxjob_beta2", "bquxjob_gamma3"}},
+		{"j:bquxjob -j:beta", Names, []string{"bquxjob_alpha1", "bquxjob_gamma3"}},
+		{"u:ann", All, []string{"bquxjob_alpha1", "bquxjob_gamma3"}},
+		{"user:bob", Names, []string{"bquxjob_beta2"}},
+		{"-user:ann", Names, []string{"bquxjob_beta2"}},
+		{"u:ann j:gamma", Names, []string{"bquxjob_gamma3"}},
+		// q: greps job SQL, ignoring accents.
+		{`q:"group by"`, All, []string{"bquxjob_alpha1"}},
+		{"q:sao", All, []string{"bquxjob_beta2"}},
+		{"q:select -q:orders", All, []string{"bquxjob_beta2"}},
+		{"q:select clients", All, []string{"bquxjob_beta2"}},
+		{"j:beta q:select", Names, []string{"bquxjob_beta2"}},
+		// -j: drops jobs; -q: skips SQL bodies.
+		{"bquxjob -j:", All, nil},
+		{"orders", SQL, []string{"bquxjob_alpha1"}},
+		{"orders -q:", SQL, nil},
+		{"alpha -q:", All, []string{"bquxjob_alpha1"}},
+		// A dropped prefix stays text: "id:alpha" names no job.
+		{"id:alpha", Names, nil},
+		// An empty qualifier being typed adds nothing.
+		{"alpha j:", Names, []string{"bquxjob_alpha1"}},
+	}
+	for _, tc := range tests {
+		u := runSessionSearch(t, s, updates, Request{Prompt: tc.prompt, Mode: tc.mode, Sources: AllSources})
+		if got := hitNames(u, Jobs); !slices.Equal(got, tc.want) {
+			t.Errorf("%q (mode %d) jobs = %v, want %v", tc.prompt, tc.mode, got, tc.want)
+		}
+	}
+}
+
+func TestTelescopeQueryPrefixes(t *testing.T) {
+	f := newLibraryFixture(t)
+	lib := f.workspace.Library()
+	for _, b := range []struct{ book, name, body string }{
+		{"finance", "revenue", "SELECT amount FROM ledger GROUP BY region"},
+		{"marketing", "campaigns", "SELECT clicks FROM ads"},
+	} {
+		wb, err := lib.CreateWorkbook(b.book, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.WriteFile(filepath.Join(wb.Path, b.name+".sql"), []byte(b.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.workspace.Edited("SELECT 'open tab' FROM ledger", 1, 1)
+
+	base := func(names []string) []string {
+		// Query keys are paths: compare their base names.
+		out := make([]string, 0, len(names))
+		for _, n := range names {
+			out = append(out, strings.TrimSuffix(filepath.Base(n), ".sql"))
+		}
+		return out
+	}
+	open, _ := f.workspace.CurrentQuery()
+	openName := strings.TrimSuffix(filepath.Base(open.Path), ".sql")
+
+	tests := []struct {
+		prompt string
+		want   []string
+	}{
+		{"w:finance", []string{"revenue"}},
+		{"w:FIN rev", []string{"revenue"}},
+		{"w:market -w:finance", []string{"campaigns"}},
+		{`q:"group by"`, []string{"revenue"}},
+		{"q:ledger", []string{"revenue", openName}},
+		{"q:ledger w:finance", []string{"revenue"}},
+		{"q:from -q:ledger", []string{"campaigns"}},
+		{"revenue -w:", nil},
+		{"campaigns -q:", []string{"campaigns"}},
+	}
+	for _, tc := range tests {
+		u := f.search(t, Request{Prompt: tc.prompt, Mode: All, Sources: Queries | Jobs})
+		got := base(hitNames(u, Queries))
+		slices.Sort(got)
+		got = slices.Compact(got)
+		want := slices.Clone(tc.want)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("%q queries = %v, want %v (%s)", tc.prompt, got, want, u.Note)
+		}
+	}
+}
+
+func TestTelescopeCatalogKindExclusions(t *testing.T) {
+	entries := []app.ExplorerEntry{
+		{Info: app.ObjectInfo{Kind: app.KindProject, Project: "sales-prod"}},
+		{Info: app.ObjectInfo{Kind: app.KindDataset, Project: "sales-prod", Dataset: "sales_raw"}},
+		{Info: app.ObjectInfo{Kind: app.KindTable, Project: "sales-prod", Dataset: "sales_raw", Name: "sales_orders", TableType: "TABLE"}},
+	}
+	updates := make(chan Update, 64)
+	s := New(Options{Explorer: app.ExplorerSnapshot{Objects: entries}}, func(u Update) { updates <- u })
+	t.Cleanup(func() { s.Close(); <-s.Done() })
+
+	kinds := func(u Update) []catalog.SearchObjectKind {
+		var out []catalog.SearchObjectKind
+		for _, h := range u.Hits {
+			if h.Key.Source == Catalog {
+				out = append(out, h.Key.Kind)
+			}
+		}
+		slices.Sort(out)
+		return out
+	}
+	all := []catalog.SearchObjectKind{catalog.SearchKindDataset, catalog.SearchKindProject, catalog.SearchKindTable}
+	slices.Sort(all)
+
+	tests := []struct {
+		prompt string
+		want   []catalog.SearchObjectKind
+	}{
+		{"sales", all},
+		{"sales -p:", []catalog.SearchObjectKind{catalog.SearchKindDataset, catalog.SearchKindTable}},
+		{"sales -ds:", []catalog.SearchObjectKind{catalog.SearchKindProject, catalog.SearchKindTable}},
+		{"sales -tb:", []catalog.SearchObjectKind{catalog.SearchKindDataset, catalog.SearchKindProject}},
+		{"sales -p: -ds: -tb:", nil},
+	}
+	for _, tc := range tests {
+		u := runSessionSearch(t, s, updates, Request{Prompt: tc.prompt, Mode: Names, Sources: Catalog})
+		got := kinds(u)
+		want := slices.Clone(tc.want)
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("%q kinds = %v, want %v", tc.prompt, got, want)
+		}
+	}
+
+	// j: and w: rule the catalog out.
+	for _, p := range []string{"sales j:x", "sales w:x", "q:sales"} {
+		if u := runSessionSearch(t, s, updates, Request{Prompt: p, Mode: All, Sources: AllSources}); len(kinds(u)) != 0 {
+			t.Errorf("%q kept catalog hits %v", p, kinds(u))
+		}
+	}
+}
+
+func TestHighlightSpans(t *testing.T) {
+	cut := func(text string, spans []ByteSpan) []string {
+		var out []string
+		for _, s := range spans {
+			out = append(out, text[s.Start:s.End])
+		}
+		return out
+	}
+
+	tests := []struct {
+		name string
+		r    Request
+		text string
+		want []string
+	}{
+		{"ascii", Request{Prompt: "ORD"}, "orders_daily_orders", []string{"ord", "ord"}},
+		{"accent in text", Request{Prompt: "cartao"}, "descrição do cartão", []string{"cartão"}},
+		{"accent in prompt", Request{Prompt: "ção"}, "descricao do cartao", []string{"cao"}},
+		{"nfd", Request{Prompt: "nao"}, "na\u0303o sim", []string{"na\u0303o"}},
+		{"qualifier value", Request{Prompt: "j:beta2"}, "bquxjob_beta2", []string{"beta2"}},
+		{"tb value", Request{Prompt: "ds:sales tb:daily"}, "sales_daily", []string{"sales", "daily"}},
+		{"several terms", Request{Prompt: `orders "per day"`}, "orders per day", []string{"orders", "per day"}},
+		{"overlap merges", Request{Prompt: "abc bcd"}, "xabcdx", []string{"abcd"}},
+		{"touching merges", Request{Prompt: "ab cd"}, "abcd", []string{"abcd"}},
+		{"negated bolds nothing", Request{Prompt: "-orders"}, "orders", nil},
+		{"negated beside positive", Request{Prompt: "day -orders"}, "orders day", []string{"day"}},
+		{"empty prompt", Request{}, "orders", nil},
+		{"regex", Request{Prompt: "o.d", Mode: SQL, Regex: true}, "orders", []string{"ord"}},
+		{"empty regex match", Request{Prompt: "x*", Mode: SQL, Regex: true}, "axxb", []string{"xx"}},
+		{"emoji", Request{Prompt: "café"}, "🦉 cafe", []string{"cafe"}},
+	}
+	for _, tc := range tests {
+		got := cut(tc.text, NewHighlighter(tc.r).Spans(tc.text))
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: spans of %q in %q = %q, want %q", tc.name, tc.r.Prompt, tc.text, got, tc.want)
+		}
+	}
+
+	// The span cap: just under it every match shows, across it the rest
+	// stays plain.
+	h := NewHighlighter(Request{Prompt: "x"})
+	under := strings.Repeat("x-", MaxHighlightSpans)
+	if n := len(h.Spans(under)); n != MaxHighlightSpans {
+		t.Errorf("%d matches under the cap gave %d spans", MaxHighlightSpans, n)
+	}
+	if n := len(h.Spans(under + strings.Repeat("x-", 10))); n != MaxHighlightSpans {
+		t.Errorf("past the cap: %d spans, want %d", n, MaxHighlightSpans)
+	}
+
+	// The scan cap: a match inside the first MaxHighlightBytes bolds, one
+	// past it does not.
+	long := strings.Repeat("-", MaxHighlightBytes-3) + "abc" + strings.Repeat("-", 10) + "abc"
+	spans := NewHighlighter(Request{Prompt: "abc"}).Spans(long)
+	if len(spans) != 1 || spans[0].End != MaxHighlightBytes {
+		t.Errorf("scan cap spans = %+v", spans)
+	}
+	if spans := NewHighlighter(Request{Prompt: "abc"}).Spans(strings.Repeat("-", MaxHighlightBytes-2) + "abc"); len(spans) != 0 {
+		t.Errorf("a match across the scan cap bolded: %+v", spans)
+	}
+
+	// The term cap.
+	many := make([]string, MaxHighlightTerms+2)
+	for i := range many {
+		many[i] = string(rune('a' + i))
+	}
+	if n := len(NewHighlighter(Request{Prompt: strings.Join(many, " ")}).terms); n != MaxHighlightTerms {
+		t.Errorf("term cap: %d terms", n)
+	}
+
+	// Cuts splits the text around the spans.
+	text := "sales_daily"
+	cuts := Cuts(text, NewHighlighter(Request{Prompt: "daily"}).Spans(text))
+	if !slices.Equal(cuts, []Cut{{Text: "sales_"}, {Text: "daily", Bold: true}}) {
+		t.Errorf("cuts = %+v", cuts)
+	}
+	if Cuts(text, nil) != nil {
+		t.Error("cuts without spans")
+	}
+}

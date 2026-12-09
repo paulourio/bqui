@@ -9,7 +9,6 @@ import (
 	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/bq"
-	"github.com/paulourio/bqui/internal/search"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -36,6 +35,7 @@ type JobRow struct {
 	CacheHit  bool
 	SQL       string
 	Error     string
+	Labels    map[string]string // the job's labels, shared with the listing
 }
 
 // Summary returns the query collapsed to one line; a server sort's job
@@ -140,7 +140,7 @@ func JobRowFromJob(j *bigquery.Job) JobRow {
 
 func fillJobRow(r *JobRow, cfg *bigquery.JobConfiguration, st *bigquery.JobStatistics) {
 	if cfg != nil {
-		r.Type = cfg.JobType
+		r.Type, r.Labels = cfg.JobType, cfg.Labels
 		if cfg.Query != nil {
 			r.SQL = cfg.Query.Query
 		}
@@ -364,6 +364,14 @@ type History struct {
 	loading  bool
 	err      error
 	gen      int
+
+	// window is the creation-time window fetches send to jobs.list,
+	// resolved at at (the last Reload); cut records that MaxHistoryRows
+	// stopped loading while jobs.list had more.
+	window JobWindow
+	at     time.Time
+	cut    bool
+	now    func() time.Time
 }
 
 // HistoryPage is how many jobs one fetch returns; MaxHistoryRows caps how
@@ -375,7 +383,7 @@ const (
 
 // NewHistory creates an empty history.
 func NewHistory(be JobsBackend, post func(func()), changed func()) *History {
-	return &History{be: be, post: post, changed: changed}
+	return &History{be: be, post: post, changed: changed, now: time.Now}
 }
 
 // Reload starts over for a project (allUsers: project-wide history). The
@@ -384,9 +392,59 @@ func NewHistory(be JobsBackend, post func(func()), changed func()) *History {
 func (h *History) Reload(project string, allUsers bool) {
 	h.gen++
 	h.project, h.allUsers = project, allUsers
-	h.rows, h.next, h.err, h.loading = nil, "", nil, false
+	h.rows, h.next, h.err, h.loading, h.cut = nil, "", nil, false, false
+	h.at = h.now()
 	h.fetch()
 	h.changed()
+}
+
+// SetWindow sets the creation-time window later fetches send to jobs.list
+// (a search's past: and between:) and, when it changed, refetches a
+// history that has loaded before. It reports whether it refetched.
+func (h *History) SetWindow(w JobWindow) bool {
+	if w == h.window {
+		return false
+	}
+
+	h.window = w
+	if h.project == "" {
+		return false
+	}
+
+	h.Reload(h.project, h.allUsers)
+
+	return true
+}
+
+// Window returns the creation-time window fetches send to jobs.list.
+func (h *History) Window() JobWindow { return h.window }
+
+// Filter keeps the loaded rows matching q. Time windows resolve at the
+// instant the list was fetched, so loaded rows get the very bounds the
+// jobs.list call got.
+func (h *History) Filter(q JobQuery) []JobRow {
+	at := h.at
+	if at.IsZero() {
+		at = h.now()
+	}
+
+	return q.Filter(h.rows, at)
+}
+
+// CutNote describes a time window that holds more jobs than MaxHistoryRows:
+// short for the header ("cut at 2026-11-20 14:03"), tip for its tooltip.
+// Both are "" unless a window is on and the cap stopped loading. The bound
+// is the creation time of the oldest loaded job: older jobs in the window
+// were not loaded.
+func (h *History) CutNote() (short, tip string) {
+	if !h.cut || h.window.IsZero() || len(h.rows) == 0 {
+		return "", ""
+	}
+
+	bound := h.rows[len(h.rows)-1].Created.Local().Format("2006-01-02 15:04")
+
+	return "cut at " + bound, "The time window holds more than " + CountInt(MaxHistoryRows) +
+		" jobs. Only the newest " + CountInt(MaxHistoryRows) + " are loaded: jobs created before " + bound + " are left out."
 }
 
 // CanLoadMore reports whether LoadMore would fetch: a next page exists,
@@ -493,14 +551,21 @@ func (h *History) fetch() {
 		return
 	}
 
+	// No job fits a window such as past:1d between:30d-15d.
+	if h.window.Empty() {
+		return
+	}
+
 	h.loading = true
-	gen, project, all, token := h.gen, h.project, h.allUsers, h.next
+	gen, token := h.gen, h.next
+	filter := bq.JobFilter{Project: h.project, AllUsers: h.allUsers, Limit: HistoryPage, PageToken: token}
+	filter.MinCreation, filter.MaxCreation = h.window.Bounds(h.at)
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), loadTimeout)
 		defer cancel()
 
-		page, err := h.be.ListJobs(ctx, bq.JobFilter{Project: project, AllUsers: all, Limit: HistoryPage, PageToken: token})
+		page, err := h.be.ListJobs(ctx, filter)
 
 		h.post(func() {
 			if gen != h.gen {
@@ -519,12 +584,18 @@ func (h *History) fetch() {
 }
 
 func (h *History) appendPage(page *bq.JobPage) {
-	for _, j := range page.Jobs {
+	for i, j := range page.Jobs {
 		if len(h.rows) >= MaxHistoryRows {
+			h.cut = true
+
 			break
 		}
 
 		h.rows = append(h.rows, JobRowFromList(j))
+
+		if i == len(page.Jobs)-1 && len(h.rows) >= MaxHistoryRows && page.NextPageToken != "" {
+			h.cut = true
+		}
 	}
 
 	if len(h.rows) >= MaxHistoryRows {
@@ -555,53 +626,6 @@ func JobRowsFromRuns(runs []store.Run) []JobRow {
 			State: state, Type: "QUERY", User: LocalUser, Created: r.Started, Duration: r.Elapsed,
 			Processed: r.Bytes, SQL: r.SQL, Error: r.Error,
 		})
-	}
-
-	return out
-}
-
-// jobGrammar is the job lists' grammar: job: matches the job ID, and each
-// other field has a qualifier of its own. A bare term searches all of them.
-var jobGrammar = search.Schema{
-	Fields:  []string{"job", "user", "state", "type", "error", "sql"},
-	Default: []string{"job", "user", "state", "type", "error", "sql"},
-}
-
-// Field implements search.Row for the job lists.
-func (r JobRow) Field(name string) (string, bool) {
-	switch name {
-	case "job":
-		return r.Ref.JobID, true
-	case "user":
-		return r.User, true
-	case "state":
-		return r.State, true
-	case "type":
-		return r.Type, true
-	case "error":
-		return r.Error, true
-	case "sql":
-		return r.SQL, true
-	}
-
-	return "", false
-}
-
-// FilterJobRows keeps the rows that match q under the job grammar (see
-// jobGrammar): every term must match, so "word shakes" keeps the rows whose
-// SQL, job ID or user contain both words.
-func FilterJobRows(rows []JobRow, q string) []JobRow {
-	query := search.Parse(q, jobGrammar)
-	if query.Empty() {
-		return rows
-	}
-
-	var out []JobRow
-
-	for i := range rows {
-		if query.Match(&rows[i]) {
-			out = append(out, rows[i])
-		}
 	}
 
 	return out

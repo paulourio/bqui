@@ -47,6 +47,10 @@ type pickerWindow struct {
 	mu                   sync.Mutex
 	queued               bool
 	latest               picker.Update
+	// help is the field's "?" button; hl bolds what the shown results'
+	// search matched (picker.Highlighter).
+	help *searchHelp
+	hl   picker.Highlighter
 }
 type pickerPreview struct {
 	ctx                   context.Context
@@ -80,6 +84,10 @@ const (
 	pickerPanelScreenPad   = 40.0
 	pickerPanelContentMinW = 630.0
 	pickerPanelContentMinH = 340.0
+	// stackDistributionFill is NSStackViewDistributionFill; the search
+	// field hugs less than its "?" button, so the field stretches.
+	stackDistributionFill = int64(0)
+	pickerFieldHugging    = float32(100)
 )
 
 // pickerPanelRect sizes the Telescope panel proportionally to its parent
@@ -141,6 +149,8 @@ func (s *Shell) openPicker() {
 		}
 	})
 	appkit.SetIdentifier(w.field, "picker-prompt")
+	w.help = newSearchHelp(picker.Help(), s.opts.Deterministic)
+	appkit.SetIdentifier(w.help.Button, "picker-help")
 	w.navigateOff = appkit.SearchNavigation(w.field, w.navigate)
 	for i, scope := range pickerScopes {
 		key := strconv.Itoa(i + 1)
@@ -213,7 +223,11 @@ func (w *pickerWindow) layout(sources []objc.ID) {
 	// The results take more width than the preview: their columns need it.
 	appkit.Activate(appkit.Equal(a(w.table.Scroll, "heightAnchor"), a(panes, "heightAnchor"), 0), appkit.Equal(a(w.preview.Scroll, "heightAnchor"), a(panes, "heightAnchor"), 0), appkit.EqualRatio(a(w.table.Scroll, "widthAnchor"), a(w.preview.Scroll, "widthAnchor"), 1.4))
 	foot := appkit.HStack(10, w.note, appkit.SecondaryLabel("↑ ↓  Move    Esc  Close"), w.action)
-	stack := appkit.VStack(8, 0, appkit.HStack(12, w.scopeButtons[:]...), w.field, appkit.HStack(10, w.modes.View, w.regex), appkit.HStack(14, sources...), panes, foot)
+	// The field takes the row's width beside its "?" button.
+	fieldRow := appkit.HStack(6, w.field, w.help.Button)
+	objc.Msg(fieldRow, "setDistribution:", stackDistributionFill)
+	appkit.SetHuggingPriority(w.field, appkit.OrientHorizontal, pickerFieldHugging)
+	stack := appkit.VStack(8, 0, appkit.HStack(12, w.scopeButtons[:]...), fieldRow, appkit.HStack(10, w.modes.View, w.regex), appkit.HStack(14, sources...), panes, foot)
 	objc.Msg(content, "addSubview:", stack)
 	for _, edge := range []string{"leadingAnchor", "topAnchor", "trailingAnchor", "bottomAnchor"} {
 		pad := 12.0
@@ -281,6 +295,7 @@ func (w *pickerWindow) showRegex() {
 func (w *pickerWindow) search() {
 	if w.session != nil {
 		w.generation = w.session.Search(w.request)
+		w.hl = picker.NewHighlighter(w.request)
 		appkit.SetString(w.note, "Searching…")
 		w.rows = nil
 		w.index = -1
@@ -525,6 +540,7 @@ func (w *pickerWindow) open(action picker.OpenAction) {
 
 func (w *pickerWindow) closed() {
 	w.cancel()
+	w.help.release()
 	w.session.Close()
 	w.session = nil
 	w.rows = nil

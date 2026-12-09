@@ -53,8 +53,10 @@ func nameScore(m *matcher, title, qualified string) int {
 	return s
 }
 
-func (m *matcher) names() bool    { return m.Mode == All || m.Mode == Names }
-func (m *matcher) sql() bool      { return m.Prompt != "" && (m.Mode == All || m.Mode == SQL) }
+func (m *matcher) names() bool { return m.Mode == All || m.Mode == Names }
+func (m *matcher) sql() bool {
+	return m.Prompt != "" && !m.g.noSQL && (m.Mode == All || m.Mode == SQL)
+}
 func (m *matcher) metadata() bool { return m.Prompt != "" && (m.Mode == All || m.Mode == Metadata) }
 
 func (s *Session) searchFiles(ctx context.Context, m *matcher, out *sendHits) error {
@@ -104,7 +106,7 @@ func (s *Session) searchEditor(m *matcher, out *sendHits) {
 		return
 	}
 	f := makeFileName(q)
-	if m.names() {
+	if m.names() && m.g.keepQuery(f, "") {
 		if score := queryNameScore(m, f); score > 0 {
 			h := queryHit(f)
 			h.FileID = id
@@ -112,7 +114,7 @@ func (s *Session) searchEditor(m *matcher, out *sendHits) {
 			out.add(h)
 		}
 	}
-	if m.sql() {
+	if m.sql() && m.g.keepQuery(f, tab.SQL) {
 		if span, ok := m.locateLines(out.ctx, tab.SQL); ok {
 			h := queryHit(f)
 			h.FileID = id
@@ -184,7 +186,7 @@ func (s *Session) matchFileNames(ctx context.Context, m *matcher, out *sendHits,
 			return err
 		}
 		q := &files[i]
-		if q.Path == current.File {
+		if q.Path == current.File || !m.g.keepQuery(*q, "") {
 			continue
 		}
 		score := queryNameScore(m, *q)
@@ -250,7 +252,7 @@ func searchQueryFile(ctx context.Context, m *matcher, out *sendHits, q fileName,
 }
 
 func emitQueryMatches(ctx context.Context, m *matcher, out *sendHits, q fileName, fileID string, meta store.SavedQuery, sql string, isOpen bool) {
-	if m.metadata() {
+	if m.metadata() && m.g.keepQuery(q, "") {
 		metaTitle := meta.Title
 		if q.Title != "" {
 			metaTitle = q.Title
@@ -265,7 +267,7 @@ func emitQueryMatches(ctx context.Context, m *matcher, out *sendHits, q fileName
 			out.add(fillMatchedLine(body, h, span))
 		}
 	}
-	if m.sql() && !isOpen {
+	if m.sql() && !isOpen && m.g.keepQuery(q, sql) {
 		if span, ok := m.locateLines(ctx, sql); ok {
 			h := queryHit(q)
 			h.FileID = fileID
@@ -374,7 +376,12 @@ func (s *Session) searchSnapshots(ctx context.Context, m *matcher, out *sendHits
 		}
 		counts[row.FileID]++
 		q := s.library.files[i]
-		emitSnapshotHead(m, out, q, row)
+		if !m.g.keepBook(q) {
+			return true
+		}
+		if m.g.keepQuery(q, "") {
+			emitSnapshotHead(m, out, q, row)
+		}
 		if !m.sql() {
 			return true
 		}
@@ -391,11 +398,7 @@ func (s *Session) searchSnapshots(ctx context.Context, m *matcher, out *sendHits
 			bytesCut = true
 			return false
 		}
-		if span, ok := m.locateLines(out.ctx, body); ok {
-			h := snapshotHit(q, row, row.Taken.Local().Format("2006-01-02 15:04"))
-			h.Field = SQLField
-			out.add(fillMatchedLine(body, h, span))
-		}
+		emitSnapshotBody(m, out, q, row, body)
 		return true
 	})
 	if readErr != nil {
@@ -405,6 +408,19 @@ func (s *Session) searchSnapshots(ctx context.Context, m *matcher, out *sendHits
 		out.flush("Snapshot coverage is partial")
 	}
 	return err
+}
+
+// emitSnapshotBody adds the SQL hit of a snapshot's body, if the search
+// and the q: terms match it.
+func emitSnapshotBody(m *matcher, out *sendHits, q fileName, row store.PickerSnapshot, body string) {
+	if !m.g.keepQuery(q, body) {
+		return
+	}
+	if span, ok := m.locateLines(out.ctx, body); ok {
+		h := snapshotHit(q, row, row.Taken.Local().Format("2006-01-02 15:04"))
+		h.Field = SQLField
+		out.add(fillMatchedLine(body, h, span))
+	}
 }
 
 func snapshotHit(q fileName, row store.PickerSnapshot, label string) Hit {
