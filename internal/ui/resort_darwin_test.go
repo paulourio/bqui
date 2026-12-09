@@ -241,17 +241,12 @@ func TestShellSortRestore(t *testing.T) {
 			t.Errorf("restored %v, order %+v pending %v", cur != nil, key, pending)
 		}
 
-		// Nothing parked: the query offers its last run.
+		// Nothing parked: the query's last run, fresh and the user's own,
+		// opens by itself (app.OpensPastRun) instead of being offered.
 		s.OpenLibraryQuery(qb.Path)
 		s.DropParkedRuns()
 		s.OpenLibraryQuery(qa.Path)
 	})
-
-	if !waitSorted(t, func() bool { return p.pastOpen != nil }) {
-		t.Fatal("no last run offered")
-	}
-
-	onMain(t, p.pastOpen)
 
 	if !waitSorted(t, func() bool { c := p.Current(); return c != nil && c.Snapshot().State >= app.RunDone }) {
 		var st string
