@@ -16,7 +16,11 @@ func NewPanelWindow(title string, frame Rect) objc.ID {
 
 // TextField creates an editable single-line text field.
 func TextField(placeholder string, width float64) objc.ID {
-	f := objc.Msg(objc.Cls("NSTextField"), "textFieldWithString:", objc.String(""))
+	return textField(objc.Cls("NSTextField"), placeholder, width)
+}
+
+func textField(cls objc.ID, placeholder string, width float64) objc.ID {
+	f := objc.Msg(cls, "textFieldWithString:", objc.String(""))
 	objc.Msg(f, "setPlaceholderString:", objc.String(placeholder))
 	FitUIFont(f)
 	UseAutoLayout(f)
@@ -45,7 +49,11 @@ func Button(title string, fn func()) objc.ID {
 // PopUp creates a pop-up button listing titles, with selected chosen.
 // onChange, when set, receives the index the user picks.
 func PopUp(titles []string, selected int, onChange func(index int)) objc.ID {
-	p := objc.Msg(objc.Msg(objc.Msg(objc.Cls("NSPopUpButton"), "alloc"), "initWithFrame:pullsDown:", MakeRect(0, 0, 0, 0), false), "autorelease")
+	return newPopUp(objc.Cls("NSPopUpButton"), titles, selected, onChange)
+}
+
+func newPopUp(cls objc.ID, titles []string, selected int, onChange func(index int)) objc.ID {
+	p := objc.Msg(objc.Msg(objc.Msg(cls, "alloc"), "initWithFrame:pullsDown:", MakeRect(0, 0, 0, 0), false), "autorelease")
 	for _, t := range titles {
 		objc.Msg(p, "addItemWithTitle:", nsString(t))
 	}
@@ -83,6 +91,10 @@ func PopUpIndex(p objc.ID) int { return int(objc.Send[int64](p, "indexOfSelected
 // Checkbox creates a check box; onChange, when set, receives its state
 // when the user clicks it.
 func Checkbox(title string, on bool, onChange func(on bool)) objc.ID {
+	return checkbox(objc.Cls("NSButton"), title, on, onChange)
+}
+
+func checkbox(cls objc.ID, title string, on bool, onChange func(on bool)) objc.ID {
 	var b objc.ID
 
 	// The button keeps its target (controls do not retain one).
@@ -91,7 +103,7 @@ func Checkbox(title string, on bool, onChange func(on bool)) objc.ID {
 			onChange(Checked(b))
 		}
 	})
-	b = objc.Msg(objc.Cls("NSButton"), "checkboxWithTitle:target:action:", objc.String(title),
+	b = objc.Msg(cls, "checkboxWithTitle:target:action:", objc.String(title),
 		t, objc.Sel(objc.ActionSelector))
 	objc.Own(b, t)
 	FitUIFont(b)

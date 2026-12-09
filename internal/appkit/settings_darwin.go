@@ -163,10 +163,129 @@ func (l *ViewList) RefreshHeights() {
 	objc.Msg(l.View, "noteHeightOfRowsWithIndexesChanged:", set)
 }
 
-// ScrollToRow scrolls so that a row is at the top.
+// RefreshRow re-measures one row whose content changed height. The other
+// rows keep their heights, so the list does not shift under the pointer the
+// way a full RefreshHeights or Reload does.
+func (l *ViewList) RefreshRow(row int) {
+	checkReentrancy("view list row height")
+
+	if row < 0 || row >= l.count() {
+		return
+	}
+
+	set := objc.Msg(objc.Cls("NSIndexSet"), "indexSetWithIndex:", uint64(row))
+	objc.Msg(l.View, "noteHeightOfRowsWithIndexesChanged:", set)
+}
+
+// RowTop is the top edge of a row, in the document's coordinates.
+func (l *ViewList) RowTop(row int) float64 {
+	return objc.Send[Rect](l.View, "rectOfRow:", int64(row)).Origin.Y
+}
+
+// Visible is the part of the document the list shows, in the document's
+// coordinates.
+func (l *ViewList) Visible() Rect {
+	return objc.Send[Rect](l.Scroll, "documentVisibleRect")
+}
+
+// DocumentHeight is the height of the whole list.
+func (l *ViewList) DocumentHeight() float64 {
+	return ViewBounds(objc.Msg(l.Scroll, "documentView")).Size.Height
+}
+
+// OnScroll calls fn whenever the list scrolls, with the scroll view's clip
+// view posting its bounds changes. fn runs on the main thread.
+func (l *ViewList) OnScroll(fn func()) {
+	clip := objc.Msg(l.Scroll, "contentView")
+	objc.Msg(clip, "setPostsBoundsChangedNotifications:", true)
+
+	t := objc.NewTarget(func(objc.ID) { fn() })
+	center := objc.Msg(objc.Cls("NSNotificationCenter"), "defaultCenter")
+	objc.Msg(center, "addObserver:selector:name:object:", t, objc.Sel(objc.ActionSelector),
+		objc.String("NSViewBoundsDidChangeNotification"), clip)
+	objc.Own(clip, t)
+}
+
+// SetLinkEmphasis makes a sidebar link's title semibold (on) or regular, at
+// its current size.
+func SetLinkEmphasis(button objc.ID, on bool) {
+	size := 13.0
+	if f := objc.Msg(button, "font"); f != objc.Nil {
+		size = objc.Send[float64](f, "pointSize")
+	}
+
+	weight := 0.0
+	if on {
+		weight = 0.3 // NSFontWeightSemibold
+	}
+
+	objc.Msg(button, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:weight:", size, weight))
+}
+
+// Offset is how far the list is scrolled, in points from its top.
+func (l *ViewList) Offset() float64 {
+	return ViewBounds(objc.Msg(l.Scroll, "contentView")).Origin.Y
+}
+
+// ScrollTo scrolls the list to an offset from Offset (clamped by the scroll
+// view).
+func (l *ViewList) ScrollTo(y float64) {
+	// After a reload the document's size is settled on layout; an offset set
+	// before that is clamped to the size the list had before.
+	objc.Msg(l.Scroll, "layoutSubtreeIfNeeded")
+	ScrollDocumentTo(l.Scroll, Point{X: 0, Y: y})
+}
+
+// ScrollToRow scrolls so that a row is at the top. AppKit estimates the
+// height of rows it has not drawn yet and measures a row only when it is
+// shown, so the rows above the target are shown in turn first; otherwise
+// the offset lands short of the row.
 func (l *ViewList) ScrollToRow(row int) {
+	for i := range row {
+		objc.Msg(l.View, "scrollRowToVisible:", int64(i))
+	}
+
 	r := objc.Send[Rect](l.View, "rectOfRow:", int64(row))
 	ScrollDocumentTo(l.Scroll, Point{X: 0, Y: r.Origin.Y})
+}
+
+// Reveal classes are NSControl subclasses that scroll themselves into view
+// when they take the keyboard, so Tab through a long list follows the focus.
+// The override only adds that scroll; everything else is the superclass's.
+var (
+	revealFieldClass  = revealingClass("NSTextField")
+	revealPopUpClass  = revealingClass("NSPopUpButton")
+	revealButtonClass = revealingClass("NSButton")
+)
+
+func revealingClass(super string) func() objc.ID {
+	return objc.LazyClass("BQUIReveal"+super, super, nil, func() []objc.Method {
+		return []objc.Method{
+			{Sel: "becomeFirstResponder", Fn: func(self objc.ID, cmd objc.SEL) bool {
+				ok := objc.SendSuperOf[bool](self, objc.Cls(super), cmd)
+				if ok {
+					objc.Msg(self, "scrollRectToVisible:", objc.Send[Rect](self, "bounds"))
+				}
+
+				return ok
+			}},
+		}
+	})
+}
+
+// RevealTextField is a TextField that scrolls into view when it takes focus.
+func RevealTextField(placeholder string, width float64) objc.ID {
+	return textField(revealFieldClass(), placeholder, width)
+}
+
+// RevealPopUp is a PopUp that scrolls into view when it takes focus.
+func RevealPopUp(titles []string, selected int, onChange func(index int)) objc.ID {
+	return newPopUp(revealPopUpClass(), titles, selected, onChange)
+}
+
+// RevealCheckbox is a Checkbox that scrolls into view when it takes focus.
+func RevealCheckbox(title string, on bool, onChange func(on bool)) objc.ID {
+	return checkbox(revealButtonClass(), title, on, onChange)
 }
 
 // ListCell wraps a view for a ViewList row: the table sizes the cell by its

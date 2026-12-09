@@ -66,10 +66,12 @@ type prefsWindow struct {
 	modes    *appkit.Segmented
 	search   objc.ID
 	count    objc.ID
-	banner   *appkit.Banner
-	header   objc.ID
-	content  objc.ID
-	webHost  objc.ID
+	// status says what the last write did, until the tab changes.
+	status  objc.ID
+	banner  *appkit.Banner
+	header  objc.ID
+	content objc.ID
+	webHost objc.ID
 	// panes are the tabs' lists, built once; pane is the shown one.
 	panes [3]*settingsPane
 	pane  *settingsPane
@@ -115,6 +117,17 @@ type settingsPane struct {
 	items   []paneItem
 	rows    map[string]*settingRow
 	headers map[string]objc.ID
+	// searching is whether the search shows results; searchOffset is the
+	// scroll position to return to when it is cleared.
+	searching    bool
+	searchOffset float64
+	// links are the sidebar's links, one per section; current is the section
+	// the list shows, which its link emphasizes.
+	links   []objc.ID
+	current string
+	// jumping is set while a link scrolls the list, so that its scroll
+	// does not move the emphasis.
+	jumping bool
 }
 
 // paneItem is one entry of a pane's list: a section header, the This Mac
@@ -133,16 +146,45 @@ type settingRow struct {
 	marker  objc.ID
 	reset   objc.ID
 	control objc.ID
-	error   objc.ID
+	// state shows a check box's value as text where the file cannot change
+	// it, in place of the disabled box.
+	state objc.ID
+	error objc.ID
+	// errShown is set while error is up; its row's height follows it.
+	errShown bool
 	// cell wraps view for the list (retained for the window's life).
 	cell objc.ID
 	// labels holds one line per effective label and the Add line; its
 	// controls' targets are released when it is refilled.
 	labels       objc.ID
 	labelTargets []objc.ID
+	// labelsShown are the labels the lines were built for. A write that
+	// leaves them unchanged keeps the lines: rebuilding them would detach
+	// the field the user just clicked, so its click would be lost.
+	labelsShown    []settings.Label
+	labelsEditable bool
+	labelsMade     bool
 	// enum is what a pop-up lists now: the agent menu follows the
 	// profiles the user file defines.
 	enum []string
+	// desc shows the description: its excerpt, or all of full once
+	// expanded. more is the Show more/less link, set for a long one.
+	desc     objc.ID
+	more     objc.ID
+	full     string
+	expanded bool
+}
+
+// descriptionLimit is how many characters a description shows before
+// Show more; the rest is one click away.
+const descriptionLimit = 140
+
+// refreshItem re-measures the first entry that match selects, after its
+// content changed height. Entries not shown are left alone.
+func (pn *settingsPane) refreshItem(match func(paneItem) bool) {
+	if i := slices.IndexFunc(pn.items, match); i >= 0 {
+		pn.list.RefreshRow(i)
+	}
 }
 
 // PreferencesWindow is the Settings window, once shown (smoke checks).
@@ -214,7 +256,11 @@ func (s *Shell) newPrefsWindow() *prefsWindow {
 	appkit.SetIdentifier(p.search, "settings-search")
 	p.count = appkit.SecondaryLabel("")
 	appkit.SetHuggingPriority(p.count, 0, 750)
-	searchRow := appkit.HStack(10, p.search, p.count)
+	p.status = appkit.SecondaryLabel("")
+	appkit.SetHuggingPriority(p.status, 0, 750)
+	appkit.SetHidden(p.status, true)
+	appkit.SetIdentifier(p.status, "settings-status")
+	searchRow := appkit.HStack(10, p.search, p.count, p.status)
 	appkit.SetHuggingPriority(p.search, 0, 1)
 
 	p.banner = appkit.NewBanner()
@@ -470,6 +516,8 @@ func (p *prefsWindow) env(level settings.Level) (settings.Env, settings.Tab) {
 // selectTab loads a tab's file and rebuilds the list. A dirty TOML buffer
 // is saved or discarded first.
 func (p *prefsWindow) selectTab(i int) {
+	p.flash("")
+
 	if !p.resolveDirty(func() { p.selectTab(i) }) {
 		if p.view != nil {
 			p.tabs.Select(int(p.view.Tab.Level))
@@ -586,7 +634,10 @@ func (p *prefsWindow) paneFor(level settings.Level) *settingsPane {
 		objc.Msg(link, "setTitle:", objc.String(title))
 		appkit.SetIdentifier(link, "settings-section-"+title)
 		objc.Msg(pn.side, "addArrangedSubview:", link)
+		pn.links = append(pn.links, link)
 	}
+
+	pn.list.OnScroll(func() { p.markSection(pn) })
 
 	for _, v := range []objc.ID{pn.side, pn.list.Scroll} {
 		appkit.UseAutoLayout(v)
@@ -692,11 +743,25 @@ func (p *prefsWindow) refill() {
 		byPath[r.Path] = r
 	}
 
+	// Rows whose height changes with their content: the labels row grows
+	// with its lines, and a row loses its error line here. The table no
+	// longer reloads after a write, so those rows are re-measured by path.
+	resized := []string{"labels"}
+
 	for path, row := range p.pane.rows {
 		if r, ok := byPath[path]; ok {
 			p.fill(row, r)
-			appkit.SetHidden(row.error, true)
 		}
+
+		if row.errShown {
+			row.errShown = false
+			appkit.SetHidden(row.error, true)
+			resized = append(resized, path)
+		}
+	}
+
+	for _, path := range resized {
+		p.pane.refreshItem(func(it paneItem) bool { return it.path == path })
 	}
 }
 
@@ -714,8 +779,18 @@ func (p *prefsWindow) newRow(r settings.Row) *settingRow {
 
 	titleRow := appkit.HStack(8, title, row.marker, row.reset)
 
-	desc := appkit.WrappingLabel(r.Description, 0)
+	short, long := settings.Excerpt(r.Description, descriptionLimit)
+	desc := appkit.WrappingLabel(short, 0)
 	objc.Msg(desc, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
+	row.desc, row.full = desc, r.Description
+
+	block := desc
+	if long {
+		row.more = appkit.LinkButton(func() { p.toggleDescription(row) })
+		objc.Msg(row.more, "setTitle:", objc.String("Show more"))
+		appkit.SetIdentifier(row.more, "settings-more-"+r.Path)
+		block = appkit.LeadingStack(6, desc, row.more)
+	}
 
 	row.error = appkit.WrappingLabel("", 0)
 	objc.Msg(row.error, "setTextColor:", appkit.SystemColor("systemRedColor"))
@@ -727,12 +802,20 @@ func (p *prefsWindow) newRow(r settings.Row) *settingRow {
 
 	switch {
 	case r.Kind == bqconfig.KindBool && row.control != objc.Nil:
-		// A check box beside its description, as VS Code draws it.
-		parts = append(parts, appkit.HStack(6, row.control, desc))
+		// A check box beside its description, as VS Code draws it. Where the
+		// file cannot change it, fill shows the state as text instead.
+		box := []objc.ID{row.control}
+		if r.Editable() {
+			row.state = appkit.BoldLabel("", 13)
+			appkit.SetIdentifier(row.state, "settings-state-"+r.Path)
+			box = append(box, row.state)
+		}
+
+		parts = append(parts, appkit.HStack(6, append(box, block)...))
 	case row.control != objc.Nil:
-		parts = append(parts, desc, row.control)
+		parts = append(parts, block, row.control)
 	default:
-		parts = append(parts, desc)
+		parts = append(parts, block)
 	}
 
 	if r.Path == "labels" {
@@ -761,6 +844,24 @@ func (p *prefsWindow) newRow(r settings.Row) *settingRow {
 
 // newControl makes the control for a setting's kind, or a link to the
 // TOML view for the kinds without one.
+// toggleDescription shows a long description in full, or cut to its excerpt,
+// and re-measures the row, whose height follows the text.
+func (p *prefsWindow) toggleDescription(row *settingRow) {
+	row.expanded = !row.expanded
+
+	text, title := row.full, "Show less"
+	if !row.expanded {
+		text, _ = settings.Excerpt(row.full, descriptionLimit)
+		title = "Show more"
+	}
+
+	appkit.SetString(row.desc, text)
+	objc.Msg(row.more, "setTitle:", objc.String(title))
+
+	path := row.setting.Path
+	p.pane.refreshItem(func(it paneItem) bool { return it.path == path })
+}
+
 func (p *prefsWindow) newControl(row *settingRow) objc.ID {
 	s := row.setting
 	path := s.Path
@@ -774,10 +875,10 @@ func (p *prefsWindow) newControl(row *settingRow) objc.ID {
 		c = appkit.LinkButton(func() { p.editInTOML(path) })
 		objc.Msg(c, "setTitle:", objc.String("Edit in TOML…"))
 	case s.Kind == bqconfig.KindBool:
-		c = appkit.Checkbox("", false, func(on bool) { p.commit(path, on) })
+		c = appkit.RevealCheckbox("", false, func(on bool) { p.commit(path, on) })
 	case s.Kind == bqconfig.KindEnum || s.Kind == bqconfig.KindBoolOrEnum:
 		row.enum = s.Enum
-		c = appkit.PopUp(enumTitles(s, s.Enum), -1, func(i int) {
+		c = appkit.RevealPopUp(enumTitles(s, s.Enum), -1, func(i int) {
 			e := row.enum
 			if i < 0 || i >= len(e) {
 				return
@@ -794,7 +895,7 @@ func (p *prefsWindow) newControl(row *settingRow) objc.ID {
 			p.commit(path, enumValue(row.setting, e[i]))
 		})
 	default:
-		c = appkit.TextField("", settingsField)
+		c = appkit.RevealTextField("", settingsField)
 		objc.Msg(c, "setTarget:", objc.TargetFor(c, func(sender objc.ID) { p.commitText(row, appkit.StringValue(sender)) }))
 		objc.Msg(c, "setAction:", objc.Sel(objc.ActionSelector))
 	}
@@ -872,6 +973,15 @@ func (p *prefsWindow) fill(row *settingRow, r settings.Row) {
 		objc.Msg(c, "setEnabled:", !p.readOnly())
 	}
 
+	if row.state != objc.Nil {
+		// Read-only, the value is text: a disabled box looks like a box that
+		// is off, whatever its value.
+		frozen := p.readOnly()
+		appkit.SetHidden(c, frozen)
+		appkit.SetHidden(row.state, !frozen)
+		appkit.SetString(row.state, onOff(shown))
+	}
+
 	if row.labels != objc.Nil {
 		p.fillLabels(row, r.Labels)
 	}
@@ -884,6 +994,15 @@ func (p *prefsWindow) readOnly() bool { return p.view == nil || p.view.ReadOnly 
 // from, and Remove for the labels this file sets; then a line to add one.
 // At most settings.MaxLabels lines exist, the most BigQuery accepts.
 func (p *prefsWindow) fillLabels(row *settingRow, labels []settings.Label) {
+	editable := !p.readOnly()
+	if row.labelsMade && row.labelsEditable == editable && slices.Equal(row.labelsShown, labels) {
+		return
+	}
+
+	row.labelsMade = true
+	row.labelsEditable = editable
+	row.labelsShown = slices.Clone(labels)
+
 	for _, t := range row.labelTargets {
 		objc.Release(t) // the registry forgets it when it is destroyed
 	}
@@ -901,15 +1020,13 @@ func (p *prefsWindow) fillLabels(row *settingRow, labels []settings.Label) {
 
 		return t
 	}
-	editable := !p.readOnly()
-
 	for _, l := range labels {
 		key := appkit.Label(l.Key, 0)
 		objc.Msg(key, "setFont:", objc.Msg(objc.Cls("NSFont"), "monospacedSystemFontOfSize:weight:", appkit.UISize(settingsKeySize), 0.0))
 		appkit.UseAutoLayout(key)
 		appkit.Activate(appkit.EqualConst(appkit.Anchor(key, "widthAnchor"), 150))
 
-		value := appkit.TextField("", 200)
+		value := appkit.RevealTextField("", 200)
 		appkit.SetString(value, l.Value)
 		appkit.SetIdentifier(value, "settings-label-"+l.Key)
 		objc.Msg(value, "setEnabled:", editable)
@@ -935,8 +1052,8 @@ func (p *prefsWindow) fillLabels(row *settingRow, labels []settings.Label) {
 		objc.Msg(row.labels, "addArrangedSubview:", appkit.HStack(8, views...))
 	}
 
-	newKey := appkit.TextField("key", 150)
-	newValue := appkit.TextField("value", 200)
+	newKey := appkit.RevealTextField("key", 150)
+	newValue := appkit.RevealTextField("value", 200)
 	appkit.SetIdentifier(newKey, "settings-label-new-key")
 	appkit.SetIdentifier(newValue, "settings-label-new-value")
 
@@ -960,6 +1077,15 @@ func (p *prefsWindow) fillLabels(row *settingRow, labels []settings.Label) {
 
 	count := appkit.SecondaryLabel(fmt.Sprintf("%d of %d labels", len(labels), settings.MaxLabels))
 	objc.Msg(row.labels, "addArrangedSubview:", appkit.HStack(8, newKey, newValue, add, count))
+}
+
+// onOff names a check box's value.
+func onOff(v any) string {
+	if on, _ := v.(bool); on {
+		return "On"
+	}
+
+	return "Off"
 }
 
 func formatValue(v any) string {
@@ -1072,7 +1198,7 @@ func (p *prefsWindow) commit(path string, value any) {
 	}
 
 	_, err := settings.Set(p.view, path, value)
-	p.afterWrite(path, err)
+	p.afterWrite(path, "Saved", err)
 }
 
 func (p *prefsWindow) reset(path string) {
@@ -1081,12 +1207,12 @@ func (p *prefsWindow) reset(path string) {
 	}
 
 	_, err := settings.Reset(p.view, path)
-	p.afterWrite(path, err)
+	p.afterWrite(path, "Reset", err)
 }
 
 // afterWrite reloads the tab and applies the change live, or shows why the
 // write was refused.
-func (p *prefsWindow) afterWrite(path string, err error) {
+func (p *prefsWindow) afterWrite(path, verb string, err error) {
 	switch {
 	case errors.Is(err, settings.ErrChangedOnDisk):
 		p.reload()
@@ -1100,7 +1226,24 @@ func (p *prefsWindow) afterWrite(path string, err error) {
 	}
 
 	p.reload()
+	p.flash(fmt.Sprintf("✓ %s %s in %s", verb, path, p.tabName()))
 	p.s.ApplyUserSettings()
+}
+
+// flash shows, after the search field, what the last write did. Switching
+// tabs clears it.
+func (p *prefsWindow) flash(text string) {
+	appkit.SetString(p.status, text)
+	appkit.SetHidden(p.status, text == "")
+}
+
+// tabName names the tab's file, for the status line.
+func (p *prefsWindow) tabName() string {
+	if p.view == nil {
+		return ""
+	}
+
+	return p.view.Tab.Name()
 }
 
 func (p *prefsWindow) showRowError(path string, err error) {
@@ -1111,7 +1254,8 @@ func (p *prefsWindow) showRowError(path string, err error) {
 	if row := p.rowFor(p.pane, path); row != nil {
 		appkit.SetString(row.error, "✕ "+err.Error())
 		appkit.SetHidden(row.error, false)
-		p.pane.list.RefreshHeights()
+		row.errShown = true
+		p.pane.refreshItem(func(it paneItem) bool { return it.path == path })
 
 		return
 	}
@@ -1171,8 +1315,32 @@ func (p *prefsWindow) filter(query string) {
 		rows = settings.Filter(p.view.Rows, query)
 	}
 
-	pn.items = paneItems(pn.sections, rows, query)
-	pn.list.Reload()
+	// A search starts from the top and clearing it returns to where the
+	// list was. Writes leave the search state alone.
+	searching := strings.TrimSpace(query) != ""
+	if searching && !pn.searching {
+		pn.searchOffset = pn.list.Offset()
+	}
+
+	// Reload only when the list of entries changed. A write leaves the
+	// entries alone and refills the rows in place; reloading the table then
+	// re-measures every row under the pointer and loses the click that
+	// caused the write.
+	if items := paneItems(pn.sections, rows, query); !slices.Equal(items, pn.items) {
+		pn.items = items
+		pn.list.Reload()
+
+		if searching {
+			pn.list.ScrollTo(0)
+		}
+	}
+
+	if !searching && pn.searching {
+		pn.list.ScrollTo(pn.searchOffset)
+	}
+
+	pn.searching = searching
+	p.markSection(pn)
 
 	set := 0
 
@@ -1222,10 +1390,72 @@ func paneItems(sections []string, rows []settings.Row, query string) []paneItem 
 	return items
 }
 
+// markSection emphasizes the sidebar link of the section the list shows.
+func (p *prefsWindow) markSection(pn *settingsPane) {
+	// A jump to a section emphasizes that section (see scrollTo); the
+	// scroll it makes is not a reason to change the emphasis.
+	if pn.jumping {
+		return
+	}
+
+	p.emphasize(pn, pn.sectionAtTop())
+}
+
+// emphasize makes cur's sidebar link the emphasized one.
+func (p *prefsWindow) emphasize(pn *settingsPane, cur string) {
+	if cur == pn.current {
+		return
+	}
+
+	pn.current = cur
+
+	for i, title := range pn.sections {
+		if i < len(pn.links) {
+			appkit.SetLinkEmphasis(pn.links[i], title == cur)
+		}
+	}
+}
+
+// sectionAtTop is the section whose header is at the top of the list: the
+// last header at or above the top edge, or the first header when the list
+// starts above them all. At the end of the list it is the last section, since
+// a short last section cannot be scrolled to the top.
+func (pn *settingsPane) sectionAtTop() string {
+	visible := pn.list.Visible()
+	atEnd := visible.Origin.Y+visible.Size.Height >= pn.list.DocumentHeight()-2
+
+	cur, last := "", ""
+
+	for i, it := range pn.items {
+		if it.header == "" {
+			continue
+		}
+
+		last = it.header
+		if cur == "" || pn.list.RowTop(i) <= visible.Origin.Y+1 {
+			cur = it.header
+		}
+	}
+
+	if atEnd && last != "" {
+		return last
+	}
+
+	return cur
+}
+
+// scrollTo jumps to a section from its sidebar link, which then stays
+// emphasized: a short last section cannot be scrolled to the top, so the
+// list alone would not say which link was chosen.
 func (p *prefsWindow) scrollTo(section string) {
-	for i, it := range p.pane.items {
+	pn := p.pane
+
+	for i, it := range pn.items {
 		if it.header == section {
-			p.pane.list.ScrollToRow(i)
+			pn.jumping = true
+			pn.list.ScrollToRow(i)
+			pn.jumping = false
+			p.emphasize(pn, section)
 
 			return
 		}
@@ -1636,7 +1866,7 @@ func (p *prefsWindow) setMessage(text string) {
 	appkit.SetHidden(p.message, text == "")
 
 	if p.pane != nil {
-		p.pane.list.RefreshHeights()
+		p.pane.refreshItem(func(it paneItem) bool { return it.mac })
 	}
 
 	mode := lineBreakWordWrap
