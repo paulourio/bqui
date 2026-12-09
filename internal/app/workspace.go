@@ -1001,6 +1001,10 @@ func (w *Workspace) Finished(snap RunSnapshot, project, fileID string) {
 		r.JobID, r.Location, r.Project = snap.Job.JobID, snap.Job.Location, snap.Job.Project
 	}
 
+	if snap.JobDetails != nil {
+		r.User = snap.JobDetails.UserEmail
+	}
+
 	if snap.Grid != nil {
 		r.Rows, _, _ = snap.Grid.Size()
 	}
@@ -1021,6 +1025,16 @@ func (w *Workspace) Finished(snap RunSnapshot, project, fileID string) {
 			w.opts.Logger.Warn("recording run failed", "err", err)
 		}
 	}()
+}
+
+// RunUser is the account bqui last ran BigQuery as: the newest recorded
+// run's (store.DB.RunUser), "" when no run names one.
+func (w *Workspace) RunUser(ctx context.Context) (string, error) {
+	if w.opts.DB == nil {
+		return "", nil
+	}
+
+	return w.opts.DB.RunUser(ctx)
 }
 
 // SearchRuns searches local run history (newest first).

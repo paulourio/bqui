@@ -6,6 +6,7 @@ import (
 	"context"
 	"maps"
 	"strconv"
+	"time"
 
 	bigquery "google.golang.org/api/bigquery/v2"
 
@@ -21,7 +22,9 @@ import (
 // document key; opening the query again shows them, with no request. A
 // query with nothing parked starts with empty panes on the Lineage tab
 // (Results with lineage off), which offer its last recorded run
-// (SetPastRun) when it has one.
+// (SetPastRun) when it has one. When the user opens a query whose last
+// run is the current account's and finished well within BigQuery's
+// result lifetime (app.OpensPastRun), its results load at once instead.
 
 // parked is a run shown for a query that is no longer open, with what
 // showing it again needs: its chart's source (the picks it uses), its
@@ -53,10 +56,13 @@ func (s *Shell) followPanes() {
 	first, prev := !s.panesFollowed, s.panesDoc
 	s.panesFollowed, s.panesDoc = true, key
 	s.pastRunGen++ // a lookup for the previous document is stale
+	s.autoPast = nil
 	s.querySeen(s.Workspace.DocPath())
 
 	if first {
-		s.offerPastRun()
+		// The launch restores the saved results, if any (restoreLayout);
+		// it never loads a past run by itself (safe mode relies on it).
+		s.offerPastRun(false)
 
 		return
 	}
@@ -450,7 +456,7 @@ func (s *Shell) restorePanes(key string) {
 		s.pick.followOnScript(p.run)
 	} else {
 		s.clearPanes()
-		s.offerPastRun()
+		s.offerPastRun(true)
 	}
 
 	tab := s.defaultTab()
@@ -516,8 +522,11 @@ func runGoingState(st app.RunState) bool {
 
 // offerPastRun looks up the open document's last recorded run off the main
 // thread and offers it in the empty results pane. A job document offers its
-// own job. Nothing is asked of BigQuery until the user clicks.
-func (s *Shell) offerPastRun() {
+// own job. Nothing is asked of BigQuery until the user clicks, except when
+// auto is set (the user opened the query) and the run qualifies
+// (app.OpensPastRun): then its results load as the click would load them,
+// on the Results tab, and the keyboard focus stays where it is.
+func (s *Shell) offerPastRun(auto bool) {
 	s.Results.SetPastRun("", nil)
 
 	if d, ok := s.Workspace.Draft(); ok {
@@ -538,6 +547,11 @@ func (s *Shell) offerPastRun() {
 
 		runs, _, err := s.Workspace.FileRuns(ctx, "")
 
+		var user string
+		if auto && err == nil && len(runs) > 0 {
+			user, _ = s.Workspace.RunUser(ctx) // unknown: no run opens by itself
+		}
+
 		s.main(func() {
 			if gen != s.pastRunGen || err != nil || len(runs) == 0 || s.Results.Current() != nil {
 				return
@@ -554,13 +568,31 @@ func (s *Shell) offerPastRun() {
 			}
 
 			ref := bq.JobRef{Project: last.Project, JobID: last.JobID, Location: last.Location}
-			s.Results.SetPastRun(note, func() { s.openPastJob(ref, last.FileID) })
+			open := func() { s.openPastJob(ref, last.FileID) }
+
+			if auto && app.OpensPastRun(last, user, time.Now()) {
+				s.autoPast = &autoPast{run: s.openPastJob(ref, last.FileID), note: note, open: open}
+
+				return
+			}
+
+			s.Results.SetPastRun(note, open)
 		})
 	}()
 }
 
-// openPastJob shows a recorded job's results in the panes (Show Results).
-func (s *Shell) openPastJob(ref bq.JobRef, fileID string) {
+// autoPast is a past run whose results a query opened by itself
+// (offerPastRun), with the offer they replaced: if they do not load, the
+// offer comes back (pastRunEnded).
+type autoPast struct {
+	run  *app.Run
+	note string
+	open func()
+}
+
+// openPastJob shows a recorded job's results in the panes (Show Results)
+// and returns the run reading them.
+func (s *Shell) openPastJob(ref bq.JobRef, fileID string) *app.Run {
 	run := s.Runner.OpenJob(ref)
 	s.showRun(run)
 
@@ -569,6 +601,39 @@ func (s *Shell) openPastJob(ref bq.JobRef, fileID string) {
 	}
 
 	s.SelectTab(TabResults)
+
+	return run
+}
+
+// pastRunEnded follows the run of a past job the open query loaded by
+// itself (autoPast) until it ends. When it ends without its results while
+// shown (the result table expired, access was denied, the user stopped
+// it), the panes empty again with the offer back, a failure says why in
+// the status bar, and it reports true: the caller shows nothing of the run.
+func (s *Shell) pastRunEnded(r *app.Run, snap app.RunSnapshot, shown bool) bool {
+	a := s.autoPast
+	if a == nil || a.run != r || runGoingState(snap.State) {
+		return false
+	}
+
+	s.autoPast = nil
+
+	if snap.State == app.RunDone || !shown {
+		return false
+	}
+
+	if _, release := s.Results.Detach(); release != nil {
+		release()
+	}
+
+	s.clearPanes()
+	s.Results.SetPastRun(a.note, a.open)
+
+	if snap.State == app.RunFailed && snap.Err != nil {
+		s.notifyError("The last run's results did not load: " + snap.Err.Error())
+	}
+
+	return true
 }
 
 // runningQueries counts the window's runs still going: the shown one and

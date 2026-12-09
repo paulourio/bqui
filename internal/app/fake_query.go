@@ -505,6 +505,7 @@ func fakeJob(ref bq.JobRef, done int) *bigquery.Job {
 
 	return &bigquery.Job{
 		JobReference:  &bigquery.JobReference{ProjectId: ref.Project, JobId: ref.JobID, Location: ref.Location},
+		UserEmail:     fakeUser,
 		Configuration: config,
 		Status:        &bigquery.JobStatus{State: state},
 		Statistics: &bigquery.JobStatistics{
