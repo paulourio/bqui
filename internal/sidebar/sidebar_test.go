@@ -148,14 +148,14 @@ func TestTableQualifierMatchesOnlyTables(t *testing.T) {
 
 func TestProjectQualifierAndTermsAll(t *testing.T) {
 	// Every term must match. orders matches the catalog's staging table and
-	// the daily_orders tables; pj:proj holds for all of them.
-	check(t, "pj:proj tb:orders", Build(fixture(), Parse("pj:proj tb:orders")), []string{
+	// the daily_orders tables; p:proj holds for all of them.
+	check(t, "p:proj tb:orders", Build(fixture(), Parse("p:proj tb:orders")), []string{
 		"current", "ref", "ref/proj", "ref/proj/sales", "ref/proj/sales/daily_orders",
 		"explorer", "cat/proj", "cat/proj/sales", "cat/proj/sales/daily_orders",
 		"cat/proj/staging", "cat/proj/staging/orders",
 	})
 
-	check(t, "pj:other", Build(fixture(), Parse("pj:other")), nil)
+	check(t, "p:other", Build(fixture(), Parse("p:other")), nil)
 }
 
 func TestNegationDropsMatchingRows(t *testing.T) {

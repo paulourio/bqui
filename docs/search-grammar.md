@@ -55,8 +55,7 @@ Removed prefixes: `pj:` (replaced by `p:`), `id:` (replaced by `j:` and `job:`),
 | `-w:` | Exclude workbooks and library queries (`picker.Queries`). |
 | `-q:` | Skip SQL-body matching; return name and metadata hits only. |
 
-Negated empty non-kind prefixes (`-u:`, `-l:`, `-state:`, `-type:`, `-error:`, `-past:`, `-between:`) stay no-ops until a value is typed. In the Explorer tree, projects and datasets are structural ancestors of leaves, so `-p:` and `-ds:` remain no-ops there.
-
+Negated empty non-kind prefixes (`-u:`, `-l:`, `-state:`, `-type:`, `-error:`, `-past:`, `-between:`) stay no-ops until a value is typed. In the Explorer tree, a negated `-p:` or `-ds:` hides the matching project or dataset together with everything under it, so `tb:orders -ds:staging` lists the orders tables outside datasets whose name contains `staging`.
 ### 2.3 Job Time Windows (`past:` and `between:`)
 
 `bqui` resolves relative offsets against `time.Now()` before filtering jobs:

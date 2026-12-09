@@ -23,7 +23,7 @@ type Item[K comparable] struct {
 	// Table reports that the item is a table-like object, which tb: matches.
 	Table bool
 	// Project and Dataset name the project or dataset the item is. An item
-	// under one takes it for pj: and ds:. A dataset is its own ds:, as the
+	// under one takes it for p: and ds:. A dataset is its own ds:, as the
 	// explorer does.
 	Project string
 	Dataset string
@@ -44,11 +44,11 @@ type Row[K comparable] struct {
 }
 
 // Grammar is the sidebar's search grammar. tb: matches table-like items, ds:
-// the dataset an item sits in, and pj: the project. A bare term matches a
+// the dataset an item sits in, and p: the project. A bare term matches a
 // name or a detail. Qualifiers name fields only some items have, so a folder
-// or saved query is hidden by ds: or pj: and a catalog-only qualifier.
+// or saved query is hidden by ds: or p: and a catalog-only qualifier.
 var Grammar = search.Schema{
-	Fields:  []string{"tb", "ds", "pj"},
+	Fields:  []string{"tb", "ds", "p"},
 	Default: []string{"name", "detail"},
 }
 
@@ -151,7 +151,7 @@ func (r *itemRow) Field(name string) (string, bool) {
 		return r.title, r.table
 	case "ds":
 		return r.dataset, r.dataset != ""
-	case "pj":
+	case "p":
 		return r.project, r.project != ""
 	}
 

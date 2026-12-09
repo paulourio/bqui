@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/paulourio/bqlang/catalog"
+
+	"github.com/paulourio/bqui/internal/search"
 )
 
 // CatalogSearch finds objects in the catalog index. Its methods may be
@@ -99,8 +101,38 @@ func (e *Explorer) NoteSelected(id uint64) {
 	e.search.cs.Prefetch(catalog.IndexScope{Project: o.Project, Dataset: o.Dataset})
 }
 
+// catalogPredicate states the explorer filter for the catalog search. tb: is
+// the table-like name, ds: the dataset and p: the project; a bare term matches
+// a project, dataset or object name. Negated terms exclude. The catalog holds no
+// detail text, so a bare term does not match it there.
+func catalogPredicate(q search.Query) catalog.SearchPredicate {
+	var p catalog.SearchPredicate
+
+	for _, t := range q.Terms() {
+		f := &p.Any
+
+		switch t.Field {
+		case "tb":
+			f = &p.Leaf
+		case "ds":
+			f = &p.Dataset
+		case "p":
+			f = &p.Project
+		}
+
+		if t.Negated {
+			f.MustNot = append(f.MustNot, t.Text)
+		} else {
+			f.Must = append(f.Must, t.Text)
+		}
+	}
+
+	return p
+}
+
 // searchCatalog starts a catalog search for the filter, replacing any
-// running one. A filter too short to search removes the search's nodes.
+// running one. A filter too short to search, or one with no term, removes the
+// search's nodes.
 func (e *Explorer) searchCatalog() {
 	s := &e.search
 	s.gen++
@@ -112,7 +144,8 @@ func (e *Explorer) searchCatalog() {
 
 	s.inFlight = false
 
-	if s.cs == nil || utf8.RuneCountInString(e.filter) < searchMinChars {
+	pred := catalogPredicate(e.query)
+	if s.cs == nil || utf8.RuneCountInString(e.filter) < searchMinChars || pred.Empty() {
 		e.applyHits(nil)
 		e.searchStatus(SearchStatus{})
 
@@ -121,7 +154,7 @@ func (e *Explorer) searchCatalog() {
 
 	gen, cs := s.gen, s.cs
 	req := catalog.SearchRequest{
-		Query:            e.filter,
+		Predicate:        pred,
 		Limit:            searchLimit,
 		PriorityProjects: e.pinnedProjects(),
 		PriorityDatasets: e.starredDatasets(),

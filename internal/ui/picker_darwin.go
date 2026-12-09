@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"math"
+	"reflect"
 	"slices"
 	"strconv"
 	"sync"
@@ -354,7 +355,7 @@ func (w *pickerWindow) display(u picker.Update) {
 			break
 		}
 	}
-	refreshJob := u.Done && !w.opening && w.rows[i].Key.Source == picker.Jobs && w.selected == w.rows[i]
+	refreshJob := u.Done && !w.opening && w.rows[i].Key.Source == picker.Jobs && reflect.DeepEqual(w.selected, w.rows[i])
 	w.table.SelectRows(i, i)
 	w.selectRow(i)
 	if refreshJob {
@@ -369,7 +370,7 @@ func (w *pickerWindow) selectRow(i int) {
 	}
 	w.index = i
 	h := w.rows[i]
-	if w.selected == h || (w.opening && w.selected.Key == h.Key) {
+	if reflect.DeepEqual(w.selected, h) || (w.opening && w.selected.Key == h.Key) {
 		return
 	}
 	w.selected = h

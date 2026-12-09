@@ -71,7 +71,7 @@ func TestSidebarFilterMatchesExplorerFilter(t *testing.T) {
 		"orders", "sales", "daily", "partitioned", "loading", "unavailable",
 		"tb:orders", "tb:daily", "tb:clean", "tb:loading",
 		"ds:sales", "ds:staging orders", "ds:sales tb:v_",
-		"pj:other", "pj:proj tb:orders", "pj:other ds:sales",
+		"p:other", "p:proj tb:orders", "p:other ds:sales",
 		"\"daily orders\"", "clean_orders",
 		"churn", "other events", "zz",
 	}

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -12,21 +13,29 @@ import (
 	"github.com/paulourio/bqui/internal/bq"
 )
 
-// fakeSearch answers every query with the hits set for it, all of them
-// whatever the request's limit (so the explorer's own cap is tested),
-// reporting a local phase first, and records prefetches.
+// fakeSearch answers every search with the hits set for its bare terms (see
+// searchKey), all of them whatever the request's limit (so the explorer's own
+// cap is tested), reporting a local phase first, and records the requests'
+// keys and predicates and the prefetches.
 type fakeSearch struct {
 	mu        sync.Mutex
 	hits      map[string][]catalog.SearchHit
 	queries   []string
+	preds     []catalog.SearchPredicate
 	prefetch  []catalog.IndexScope
 	remoteErr error
 }
 
+// searchKey names a search by its bare terms, which is how the tests key hits.
+func searchKey(p catalog.SearchPredicate) string { return strings.Join(p.Any.Must, " ") }
+
 func (f *fakeSearch) Search(_ context.Context, req catalog.SearchRequest, on func(catalog.SearchUpdate)) catalog.SearchUpdate {
+	key := searchKey(req.Predicate)
+
 	f.mu.Lock()
-	f.queries = append(f.queries, req.Query)
-	hits := f.hits[req.Query]
+	f.queries = append(f.queries, key)
+	f.preds = append(f.preds, req.Predicate)
+	hits := f.hits[key]
 	err := f.remoteErr
 	f.mu.Unlock()
 
