@@ -147,6 +147,9 @@ type Shell struct {
 	// otherwise).
 	composeWin *composeWindow
 	searchWin  *pickerWindow
+	// searchHelps are the window's "?" buttons beside search fields
+	// (History, sidebar); their popovers go with the window.
+	searchHelps []*searchHelp
 
 	*App
 

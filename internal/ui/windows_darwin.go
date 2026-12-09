@@ -267,6 +267,12 @@ func (s *Shell) Close() {
 	s.closeCompose()
 	s.usageBar.close()
 	s.healthBar.close()
+
+	for _, h := range s.searchHelps {
+		h.release()
+	}
+
+	s.searchHelps = nil
 	s.Workbooks.closeTables()
 	_ = s.Editor.Close()
 	s.Explorer.Model.Close()

@@ -28,6 +28,7 @@ type UnifiedSidebar struct {
 	Outline *appkit.Outline
 	Filter  objc.ID // the filter field
 	star    objc.ID // starred-only toggle
+	help    *searchHelp
 
 	s     *Shell
 	query search.Query // the parsed filter; empty shows everything
@@ -104,12 +105,15 @@ func newUnifiedSidebar(s *Shell) *UnifiedSidebar {
 	objc.Msg(u.star, "setBordered:", false)
 	objc.Msg(u.star, "setToolTip:", objc.String("Show only starred datasets"))
 	u.showStar(u.s.Explorer.Model.StarredOnly())
+	u.help = newSearchHelp(sidebar.Help(), u.s.opts.Deterministic)
+	u.s.searchHelps = append(u.s.searchHelps, u.help)
 
 	u.View = appkit.NewView()
 	appkit.UseAutoLayout(u.Filter)
 	appkit.UseAutoLayout(u.star)
 	appkit.UseAutoLayout(u.Outline.Scroll)
 	objc.Msg(u.View, "addSubview:", u.Filter)
+	objc.Msg(u.View, "addSubview:", u.help.Button)
 	objc.Msg(u.View, "addSubview:", u.star)
 	objc.Msg(u.View, "addSubview:", u.Outline.Scroll)
 
@@ -119,7 +123,9 @@ func newUnifiedSidebar(s *Shell) *UnifiedSidebar {
 		appkit.Equal(appkit.Anchor(u.Filter, "leadingAnchor"), appkit.Anchor(u.View, "leadingAnchor"), sidebarInset),
 		appkit.Equal(appkit.Anchor(u.star, "trailingAnchor"), appkit.Anchor(u.View, "trailingAnchor"), -sidebarInset),
 		appkit.Equal(appkit.Anchor(u.star, "centerYAnchor"), appkit.Anchor(u.Filter, "centerYAnchor"), 0),
-		appkit.Equal(appkit.Anchor(u.Filter, "trailingAnchor"), appkit.Anchor(u.star, "leadingAnchor"), -sidebarInset/2),
+		appkit.Equal(appkit.Anchor(u.help.Button, "centerYAnchor"), appkit.Anchor(u.Filter, "centerYAnchor"), 0),
+		appkit.Equal(appkit.Anchor(u.help.Button, "trailingAnchor"), appkit.Anchor(u.star, "leadingAnchor"), -sidebarInset/2),
+		appkit.Equal(appkit.Anchor(u.Filter, "trailingAnchor"), appkit.Anchor(u.help.Button, "leadingAnchor"), -sidebarInset/2),
 		appkit.Equal(appkit.Anchor(u.Outline.Scroll, "topAnchor"), appkit.Anchor(u.Filter, "bottomAnchor"), sidebarInset/2),
 		appkit.Equal(appkit.Anchor(u.Outline.Scroll, "leadingAnchor"), appkit.Anchor(u.View, "leadingAnchor"), 0),
 		appkit.Equal(appkit.Anchor(u.Outline.Scroll, "trailingAnchor"), appkit.Anchor(u.View, "trailingAnchor"), 0),
@@ -839,6 +845,10 @@ func (u *UnifiedSidebar) sectionOpen(name string) bool {
 
 // SidebarStar is the starred-only button beside the Search field (smoke checks).
 func (s *Shell) SidebarStar() objc.ID { return s.unified.star }
+
+// SidebarHelp is the "?" button between the Search field and the star, and
+// the help it shows (smoke checks).
+func (s *Shell) SidebarHelp() (objc.ID, string) { return s.unified.help.Button, s.unified.help.Text() }
 
 // keyContext is the "when" context of the selected row, named after the pane
 // its rows came from: an Explorer row is explorerFocus, a Folders or Current

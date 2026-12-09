@@ -286,11 +286,18 @@ func (e *sendHits) add(h Hit) {
 }
 
 func (s *Session) search(w work) {
-	m, err := compile(w.q)
+	q, g := w.q, grammar{}
+	if len(q.Prompt) <= maxPromptBytes {
+		var rest string
+		rest, g = parseGrammar(q.Prompt)
+		q = g.apply(q, rest)
+	}
+	m, err := compile(q)
 	if err != nil {
 		s.publish(Update{Generation: w.generation, Done: true, Note: err.Error()})
 		return
 	}
+	m.g = g
 	ch := make(chan batch, 4)
 	var wg sync.WaitGroup
 	start := func(scan func(context.Context, *matcher, *sendHits) error) {

@@ -91,6 +91,9 @@ type CellButton struct {
 type Span struct {
 	Text  string
 	Color objc.ID
+	// Bold draws the run in the bold version of the cell's font (table
+	// and grid cells).
+	Bold bool
 	// Background, ToolTip and Link apply in body cells only (CellText.Body);
 	// grid and text cells ignore them. Background tints the run, ToolTip
 	// shows on hover over it, and a click on a run with a Link calls

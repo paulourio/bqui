@@ -47,6 +47,7 @@ type catalogSearchPlan struct {
 	terms            []search.Term
 	isGrammar        bool
 	tableObjectsOnly bool
+	g                grammar
 	scoreMatcher     *matcher
 	reqs             []catalog.SearchRequest
 }
@@ -65,6 +66,7 @@ func (s *Session) buildCatalogPlan(m *matcher) catalogSearchPlan {
 		terms:            terms,
 		isGrammar:        isGrammar,
 		tableObjectsOnly: m.TableObjectsOnly,
+		g:                m.g,
 	}
 	if !isGrammar {
 		plan.scoreMatcher = compileNameMatcher(trimmed)
@@ -405,7 +407,7 @@ func (s *Session) runLiveCatalogReq(
 
 func (s *Session) emitCatalogHits(hits []catalog.SearchHit, plan *catalogSearchPlan, out *sendHits) {
 	for i, obj := range hits {
-		if !allowsCatalogKind(obj.Kind, plan.tableObjectsOnly) {
+		if !allowsCatalogKind(obj.Kind, plan.tableObjectsOnly) || !plan.g.keepsKind(obj.Kind) {
 			continue
 		}
 		if plan.isGrammar {
@@ -594,7 +596,7 @@ func (s *Session) searchExplorerObjects(ctx context.Context, m *matcher, plan *c
 		if direct {
 			recordContainerMatch(obj, matchedProjects, matchedDatasets, matchedShards)
 		}
-		if !allowsCatalogKind(obj.Kind, m.TableObjectsOnly) {
+		if !allowsCatalogKind(obj.Kind, m.TableObjectsOnly) || !m.g.keepsKind(obj.Kind) {
 			continue
 		}
 		if entry.IsShardChild && !targetsShards && shardParentMatched(obj, matchedShards) {

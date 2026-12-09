@@ -121,3 +121,39 @@ func TestPickerRestyleRecolorsShownPreviewAndPills(t *testing.T) {
 		}
 	})
 }
+
+// TestPickerCellsBoldMatches checks that the result table bolds what the
+// search matched in the name, place and match columns, keeps the place
+// column secondary, and bolds nothing for a negated term.
+func TestPickerCellsBoldMatches(t *testing.T) {
+	onMain(t, func() {
+		job := picker.Hit{Key: picker.Key{Source: picker.Jobs, Name: "bquxjob_beta2"}, Title: "bquxjob_beta2", Place: "synthetic · US", Field: picker.SQLField, Line: 1, Excerpt: "SELECT São FROM t"}
+		w := pickerWindow{rows: []picker.Hit{job}, hl: picker.NewHighlighter(picker.Request{Prompt: "j:beta synthetic q:sao"})}
+
+		bold := func(c appkit.CellText) []string {
+			var out []string
+			for _, sp := range c.Spans {
+				if sp.Bold {
+					out = append(out, sp.Text)
+				}
+			}
+			return out
+		}
+
+		if got := bold(w.CellText(0, pickerColName)); len(got) != 1 || got[0] != "beta" {
+			t.Errorf("name bold = %q", got)
+		}
+		place := w.CellText(0, pickerColPlace)
+		if got := bold(place); len(got) != 1 || got[0] != "synthetic" || place.Spans[0].Color == objc.Nil {
+			t.Errorf("place bold = %q, color %v", got, place.Spans[0].Color)
+		}
+		if got := bold(w.CellText(0, pickerColMatch)); len(got) != 1 || got[0] != "São" {
+			t.Errorf("match bold = %q", got)
+		}
+
+		w.hl = picker.NewHighlighter(picker.Request{Prompt: "-beta"})
+		if c := w.CellText(0, pickerColName); c.Spans != nil || c.Text != "bquxjob_beta2" {
+			t.Errorf("negated term bolded %+v", c.Spans)
+		}
+	})
+}
