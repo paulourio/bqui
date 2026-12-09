@@ -5,12 +5,19 @@ import (
 	"strings"
 )
 
-// brief is bqui's instructions to the agent, curated by hand from the core
-// rules of the bigquery-googlesql skill plus the reply contract. It is
-// edited in this repository; builds never fetch it.
-//
-//go:embed brief/brief.md
-var brief string
+// The brief is bqui's instructions to the agent, edited in this
+// repository; builds never fetch it. guide is the GoogleSQL practice,
+// curated by hand from the core rules of the bigquery-googlesql skill, and
+// composeContract is Compose's role and reply contract.
+var (
+	//go:embed brief/guide.md
+	guide string
+	//go:embed brief/compose.md
+	composeContract string
+
+	// brief is Compose's brief without the user's rules.
+	brief = composeContract + guide
+)
 
 // MaxBriefBytes bounds the embedded brief: 4,000 tokens at a conservative
 // three bytes per token. A unit test fails past it.
@@ -38,6 +45,10 @@ func BriefWithTools(rules string, tools bool) string {
 		base = strings.Replace(base, briefNoToolsLine, briefToolsLine, 1)
 	}
 
+	return withRules(base, rules)
+}
+
+func withRules(base, rules string) string {
 	rules = strings.TrimSpace(rules)
 	if rules == "" {
 		return base
