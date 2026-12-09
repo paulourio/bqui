@@ -156,6 +156,8 @@ type EditorOptions struct {
 	// failed (main thread).
 	OnComposeOpen   func(doc string)
 	OnComposeStatus func(doc, kind, text string)
+	// OnGhost receives AI completion requests and cancellations on the main thread.
+	OnGhost func(string, ghostRequest)
 	// OnComposeModel hears that the user switched a box to a model and
 	// level; it runs on a worker goroutine and must not block.
 	OnComposeModel func(agent string, p compose.Pick)
@@ -392,7 +394,11 @@ func (p *EditorPane) SetTextAt(text string, line, character int) {
 // swap must go through SendAppYield.
 func (p *EditorPane) SetDocument(d Document) {
 	p.mu.Lock()
-	p.activeURI = ""
+	// The page retains the model when the path is empty or the same.
+	// In that case Monaco need not send another gutter/model report.
+	if d.Path != "" && !editor.SamePath(p.activeURI, d.Path) {
+		p.activeURI = ""
+	}
 	p.mu.Unlock()
 
 	send := p.Bridge.SendApp
@@ -1090,6 +1096,8 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		p.onFlushed(params)
 	case "resent":
 		p.onResent(params)
+	case "ghostAI", "ghostCancel":
+		p.receiveGhost(method, params)
 	case "compose", "composeProbe", "composeStatus":
 		p.onCompose(method, params)
 	case "objectAt":

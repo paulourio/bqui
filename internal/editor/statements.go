@@ -7,8 +7,18 @@ import "github.com/paulourio/bqlang/lsp"
 // trailing semicolon) it picks the nearest statement that starts before it,
 // and before the first statement it picks the first one.
 func StatementAt(sts []lsp.StatementInfo, line, char int) (lsp.StatementInfo, bool) {
-	if len(sts) == 0 {
+	index := StatementIndexAt(sts, line, char)
+	if index < 0 {
 		return lsp.StatementInfo{}, false
+	}
+	return sts[index], true
+}
+
+// StatementIndexAt returns the index of the cursor's statement, or -1 for
+// an empty document. bqpls uses this index in its documentTables reply.
+func StatementIndexAt(sts []lsp.StatementInfo, line, char int) int {
+	if len(sts) == 0 {
+		return -1
 	}
 
 	before := func(a, b lsp.Position) bool {
@@ -16,19 +26,19 @@ func StatementAt(sts []lsp.StatementInfo, line, char int) (lsp.StatementInfo, bo
 	}
 
 	cur := lsp.Position{Line: line, Character: char}
-	best := sts[0]
+	best := 0
 
-	for _, s := range sts {
+	for i, s := range sts {
 		if !before(s.Range.Start, cur) {
 			break
 		}
 
-		best = s
+		best = i
 
 		if before(cur, s.Range.End) {
-			return s, true
+			return i
 		}
 	}
 
-	return best, true
+	return best
 }

@@ -11,6 +11,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/paulourio/bqlang/bqconfig"
 
@@ -188,6 +189,12 @@ var coreUISettings = []Setting{
 		"Line up new lines and clause keywords the way Format does, as you type: Enter, a line's first word, ) and ;. "+
 			"Backspace and Tab in a line's indentation move between its alignment columns. The project's format settings apply.",
 		bqconfig.KindBool, true, nil, asBool),
+	uiKey("ui.completion.bqpls", "Local Ghost Text", "Show suggestions from the local SQL language server while typing.",
+		bqconfig.KindEnum, "automatic", []string{"automatic", "off"}, oneOf("automatic", "off")),
+	uiKey("ui.completion.ai", "AI Ghost Text", "Ask Kiro with ⌥\\, after a typing pause, or never.",
+		bqconfig.KindEnum, "on_request", []string{"on_request", "automatic", "off"}, oneOf("on_request", "automatic", "off")),
+	completionDelay("bqpls_delay", "Local Completion Delay", "150ms", 0, 2*time.Second),
+	completionDelay("ai_delay", "AI Completion Delay", "300ms", 100*time.Millisecond, 5*time.Second),
 	fontFamilySetting(ResultsFontFamily, "Font Family",
 		"Font family of query data: the results grid, the JSON view, table previews and the inspector's row values. "+
 			"The Settings list offers the families whose digits have one width, so numbers line up. "+
@@ -349,6 +356,19 @@ func uiKey(path, title, desc string, kind bqconfig.SettingKind, def any, enum []
 		Path: path, Title: title, Description: desc, Kind: kind, Enum: enum, Default: def,
 		Combine: bqconfig.CombineNearest, UserOnly: true, convert: conv,
 	}
+}
+
+func completionDelay(key, title, def string, low, high time.Duration) Setting {
+	return uiKey("ui.completion."+key, title, fmt.Sprintf("Typing pause before asking for a suggestion (%s to %s).", low, high),
+		bqconfig.KindString, def, nil, func(v any) (any, error) {
+			raw, _ := v.(string)
+			d, err := time.ParseDuration(raw)
+			if err != nil || d < low || d > high {
+				return nil, fmt.Errorf("use a duration from %s to %s", low, high)
+			}
+
+			return d.Milliseconds(), nil
+		})
 }
 
 func asBool(v any) (any, error) {

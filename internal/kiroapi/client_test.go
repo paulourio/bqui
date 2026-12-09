@@ -179,17 +179,18 @@ func TestCompleteContextBounds(t *testing.T) {
 		}
 	}
 
-	// The table header takes its room from the text before the cursor.
-	*bodies = nil
+	// Only schema comments take space from the SQL before the cursor.
+	for _, tables := range []string{"", "t (x INT64)"} {
+		if _, err := c.Complete(t.Context(), testToken, Request{Language: "sql", Before: before, After: after, Tables: tables}); err != nil {
+			t.Fatal(err)
+		}
 
-	if _, err := c.Complete(t.Context(), testToken, Request{Before: before, Tables: "t (x INT64)"}); err != nil {
-		t.Fatal(err)
-	}
-
-	left := (*bodies)[0].FileContext.LeftFileContent
-	if !strings.HasPrefix(left, "-- t (x INT64)\n\n") || utf8.RuneCountInString(left) != MaxContextChars ||
-		!strings.HasSuffix(before, strings.TrimPrefix(left, "-- t (x INT64)\n\n")) {
-		t.Fatalf("left with tables: %d characters", utf8.RuneCountInString(left))
+		fc := (*bodies)[len(*bodies)-1].FileContext
+		header := tablesHeader(tables)
+		if !strings.HasPrefix(fc.LeftFileContent, header) || utf8.RuneCountInString(fc.LeftFileContent) != MaxContextChars ||
+			!strings.HasSuffix(before, strings.TrimPrefix(fc.LeftFileContent, header)) || fc.RightFileContent != after {
+			t.Fatalf("SQL context with tables %q: prefix length %d", tables, utf8.RuneCountInString(fc.LeftFileContent))
+		}
 	}
 }
 

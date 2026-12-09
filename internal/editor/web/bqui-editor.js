@@ -181,7 +181,15 @@
     app('console', { level: 'error', msg: e.message + ' @ ' + e.filename + ':' + e.lineno });
   });
   window.addEventListener('unhandledrejection', function (e) {
-    app('console', { level: 'error', msg: 'unhandled rejection: ' + fmt(e.reason) });
+    // Monaco cancels its pending tooltip timer when a suggestion is
+    // accepted or dismissed. WebKit surfaces that cancellation as a rejection.
+    var reason = e.reason;
+    if (reason instanceof Error && reason.name === 'Canceled' && reason.message === 'Canceled' &&
+        String(reason.stack).includes('/monaco/vs/')) {
+      e.preventDefault();
+      return;
+    }
+    app('console', { level: 'error', msg: 'unhandled rejection: ' + fmt(reason) });
   });
 
   // Bounds on the page's LSP document-open gate: open document URIs
@@ -727,6 +735,7 @@
         // language server resolves the file's .bqlang/config.toml.
         // Compose goes first: a review is discarded before the outgoing
         // text is reported, so an unreviewed change is never saved.
+        if (p.doc !== undefined && p.doc !== state.doc) state.ghost.leaving();
         if (state.compose && p.doc !== undefined) state.compose.leaving(p.doc);
         state.flushReports(true);
         if (p.doc !== undefined && p.doc !== state.doc) state.keepOutgoing();
@@ -815,6 +824,9 @@
         state.textSent();
         break;
       }
+      case 'ghostAI':
+        state.ghost.reply(p.id, p);
+        break;
       case 'setOptions': {
         var opts = Object.assign({}, p || {});
         if ('fontFamily' in opts) opts.fontFamily = fontFamilyCSS(opts.fontFamily);
@@ -822,6 +834,10 @@
         if ('bquiAlignOnType' in opts) {
           state.alignOnType = opts.bquiAlignOnType !== false;
           delete opts.bquiAlignOnType;
+        }
+        if (opts.bquiCompletion) {
+          state.ghost.configure(opts.bquiCompletion);
+          delete opts.bquiCompletion;
         }
         ed.updateOptions(opts);
         break;
@@ -1081,6 +1097,10 @@
         var e = batch[i];
         var te = performance.now();
         if (e.t === 'lsp') {
+          if (typeof e.m.id === 'string' && e.m.id.startsWith('ghost:')) {
+            state.ghost.reply(e.m.id, e.m.result);
+            continue;
+          }
           if (lagTimer && e.m && e.m.method === 'textDocument/publishDiagnostics') {
             var spent = diagReceived(e.m);
             te += spent;
@@ -1686,6 +1706,8 @@
         run: function () { state.compose.open(); },
       });
     }
+
+    state.ghost = window.bquiGhost(ed, state, postLsp, app, modelURI);
 
     // The user's snippets (VS Code format, loaded by Go from .bqlang/snippets
     // folders and the user folder) join bqpls' completions.

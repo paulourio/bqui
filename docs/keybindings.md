@@ -140,6 +140,8 @@ Other operators (`||`, `==`, parentheses) and unknown conditions skip the entry 
 
 ## Editor commands
 
+In the SQL editor, Tab accepts a visible inline suggestion, ⌘→ accepts one word, ⌘↓ accepts one line, and Esc dismisses it. Press ⌥\ to ask Kiro for a suggestion. On the first request of each launch, click the permission notice in the status bar, then press ⌥\ again. Choose Query > AI Completion to change when Kiro runs.
+
 A command outside `bqui.*`, such as `editor.action.transformToUppercase` or `actions.find`, goes to Monaco through `addKeybindingRules`. It applies only while the editor has focus. Its key must have a Monaco key code: letters, digits, the named keys and the unshifted punctuation keys `; = , - . / `` ` `` [ \ ] '`. A shifted character such as `>` is skipped with a warning; write `shift+.` instead.
 
 In the editor, bqui's defaults take these keys from Monaco:

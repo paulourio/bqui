@@ -52,6 +52,17 @@ size, so its Explorer and Queries switch always shows both titles.
 
 Removing a key returns the editor to its default.
 
+## `[ui.completion]`
+
+<!-- generated: ui.completion -->
+| Key | Values | Default | Description |
+|---|---|---|---|
+| `bqpls` | `"automatic"`, `"off"` | `"automatic"` | Show suggestions from the local SQL language server while typing. |
+| `ai` | `"on_request"`, `"automatic"`, `"off"` | `"on_request"` | Ask Kiro with ⌥\, after a typing pause, or never. |
+| `bqpls_delay` | string | `"150ms"` | Typing pause before asking for a suggestion (0s to 2s). |
+| `ai_delay` | string | `"300ms"` | Typing pause before asking for a suggestion (100ms to 5s). |
+<!-- end generated -->
+
 ## `[ui.compose]`
 
 Compose, the inline AI edit (⇧⌘I), is described in [compose.md](compose.md). The Settings window's Compose section edits these keys, except `agents`, which its TOML view edits, and lists the running agents with a Stop button. Query ▸ Compose Agent and the status bar set `agent`. Both write only the lines they change.

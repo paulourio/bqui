@@ -39,17 +39,16 @@ func TestStatusBarCostHiddenWhenEmpty(t *testing.T) {
 	})
 }
 
-// The trailing segments read run, cost, usage, Compose, billing project,
-// health: Compose sits right before the project picker.
+// The two completion controls sit between usage and the project picker.
 func TestStatusBarSegmentOrder(t *testing.T) {
 	s := newReleaseShell(t)
 
 	onMain(t, func() {
 		got := objc.ArrayItems(objc.Msg(s.Bar.TrailingView(), "arrangedSubviews"))
-		want := []objc.ID{s.Bar.run, s.Bar.cost, s.usageBar.button, s.composeBar.popup, s.Bar.billing, s.healthBar.button}
+		want := []objc.ID{s.Bar.run, s.Bar.cost, s.usageBar.button, s.composeBar.popup, s.ghostBar, s.Bar.billing, s.healthBar.button}
 
 		if !slices.Equal(got, want) {
-			t.Errorf("trailing segments %v, want %v (run, cost, usage, Compose, billing, health)", got, want)
+			t.Errorf("trailing segments %v, want %v (run, cost, usage, Compose, ghost text, billing, health)", got, want)
 		}
 	})
 }

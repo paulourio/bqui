@@ -15,6 +15,7 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/colstyle"
+	"github.com/paulourio/bqui/internal/complete"
 	"github.com/paulourio/bqui/internal/compose"
 	"github.com/paulourio/bqui/internal/dag"
 	"github.com/paulourio/bqui/internal/datefmt"
@@ -81,6 +82,7 @@ type App struct {
 	kiroState   string
 	kiroDetail  string
 	kiroProbing bool
+	ghost       ghostSession
 
 	windows []*Shell
 	// libraries ref-counts open *store.Library roots across windows so shared
@@ -154,6 +156,12 @@ func NewApp(opts Options) (*App, error) {
 	a.lineageOn = a.readLineageOn()
 	a.keys.keymap = app.DefaultKeymap(app.Tabs{Lineage: a.lineageOn})
 	a.gateMenuItems()
+	a.ghost.mode = "on_request"
+	if opts.Live {
+		a.ghost.complete = complete.New().Complete
+	} else {
+		a.ghost.unavailable = "AI completion is offline in demo mode"
+	}
 	a.newAppCompose()
 	a.applyCatalogIndex() // before the first window: its editor shares the coordinator
 	a.watchCatalogIndex()

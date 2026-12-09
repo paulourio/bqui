@@ -114,7 +114,10 @@ func EditorOptions(ui map[string]any) (map[string]any, []string) {
 		setNested(out, monacoOptions[key], v)
 	}
 
-	return out, warnings
+	completion, cw := settings.ReadUI(ui, "completion")
+	out["bquiCompletion"] = completion
+
+	return out, append(warnings, cw...)
 }
 
 func setNested(m map[string]any, path string, v any) {
