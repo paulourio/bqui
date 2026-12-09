@@ -813,6 +813,26 @@ func (l *Library) Reorder(relDir string, orderedDiskNames []string) error {
 	})
 }
 
+// HasOrder reports whether relDir ("" for Root) has a saved custom child order,
+// which Reorder(relDir, nil) clears.
+func (l *Library) HasOrder(relDir string) bool {
+	if ValidRelDir(relDir) != nil {
+		return false
+	}
+
+	a := l.AnchorStore()
+	if a == nil {
+		return false
+	}
+
+	m, err := a.Meta()
+	if err != nil {
+		return false
+	}
+
+	return len(m.OrderOf(l.anchorRelDir(l.dirOf(relDir)))) > 0
+}
+
 // ForgetMeta removes any custom title and custom order entry for path (a query
 // file or folder) from <anchor>/.bqlang/bqui/tree.json after path is trashed.
 func (l *Library) ForgetMeta(absPath string, isDir bool) {

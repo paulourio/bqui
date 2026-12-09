@@ -1219,6 +1219,7 @@ func (p *WorkbooksPane) menu(id uint64) []appkit.MenuItem {
 			{},
 			{Title: "Rename…", Symbol: "pencil", Run: func() { p.s.RenameWorkbook(leaf) }},
 			{Title: "Show in Finder", Symbol: "folder", Run: func() { appkit.RevealInFinder(leaf.Path) }},
+			p.sortByNameItem(lib, leaf.Name),
 			{},
 			{Title: "Move to Trash…", Symbol: "trash", Run: func() { p.s.TrashWorkbook(top) }},
 			{},
@@ -1232,6 +1233,7 @@ func (p *WorkbooksPane) menu(id uint64) []appkit.MenuItem {
 		{Title: "New Query", Symbol: "square.and.pencil", Run: func() { p.s.NewQueryIn("") }},
 		newFolderRoot,
 		refresh,
+		p.sortByNameItem(lib, ""),
 		{Title: "Show Folder in Finder", Symbol: "folder", Run: func() {
 			if lib != nil {
 				appkit.RevealInFinder(lib.Root)
@@ -2231,4 +2233,31 @@ func (p *WorkbooksPane) QueryMenu(path string) []appkit.MenuItem {
 func (p *WorkbooksPane) setShortcutTips() {
 	objc.Msg(p.newWorkbookBtn, "setToolTip:", objc.String(p.s.shortcutTip("New Folder…", "bqui.newWorkbook")))
 	objc.Msg(p.newQueryBtn, "setToolTip:", objc.String(p.s.shortcutTip("New Query", "bqui.newQuery")))
+}
+
+// sortByNameItem is the menu item that clears relDir's drag-and-drop order,
+// listing it in the default order again; it is greyed out when relDir has none.
+func (p *WorkbooksPane) sortByNameItem(lib *store.Library, relDir string) appkit.MenuItem {
+	return appkit.MenuItem{
+		Title: "Sort by Name", Symbol: "arrow.up.arrow.down",
+		Disabled: lib == nil || !lib.HasOrder(relDir),
+		Run:      func() { p.s.SortByName(relDir) },
+	}
+}
+
+// SortByName clears the custom order of folder relDir ("" for the library
+// root), so its folders and queries list in the default order again.
+func (s *Shell) SortByName(relDir string) {
+	lib := s.Workspace.Library()
+	if lib == nil {
+		return
+	}
+
+	if err := lib.Reorder(relDir, nil); err != nil {
+		s.fail("", err)
+
+		return
+	}
+
+	s.afterLibraryChange(nil)
 }
