@@ -36,10 +36,9 @@ const eventRightMouseDown = uint64(3)
 // RunRowMenuItem right-clicks the middle of the cell at row and column
 // col as a user would, without changing the selection, and runs the item
 // at path ("Copy Rows", "Copy ▸ Row as JSON"; see FindMenuItem) of the
-// menu the table offers; false when the menu lacks it. The menu is asked
-// of the table with menuForEvent:, which sets the clicked row and column,
-// and each menu on the path is filled by its delegate as AppKit fills it
-// before showing it. Smoke checks call it on the main thread.
+// menu the table offers. AppKit fills the menu for the clicked cell and
+// clears its row highlight when tracking ends. Returns false when the
+// menu lacks the item. Smoke checks call it on the main thread.
 func RunRowMenuItem(t *Table, row int, col, path string) bool {
 	ci := objc.Send[int64](t.View, "columnWithIdentifier:", objc.String(col))
 	if ci < 0 || row < 0 || row >= t.Rows() {
@@ -54,18 +53,22 @@ func RunRowMenuItem(t *Table, row int, col, path string) bool {
 		eventRightMouseDown, at, uint64(0), float64(0), objc.Send[int64](objc.Msg(t.View, "window"), "windowNumber"),
 		objc.Nil, int64(0), int64(1), float32(1))
 
-	menu := objc.Msg(t.View, "menuForEvent:", ev)
+	menu := objc.Msg(t.View, "menu")
 	if menu == objc.Nil {
 		return false
 	}
 
+	// Dismiss the menu on the next turn of its tracking loop. Asking for
+	// menuForEvent: alone leaves the clicked row outlined on macOS 26.
+	cancel := objc.Sel("cancelTrackingWithoutAnimation")
+	modes := objc.Array(objc.String("kCFRunLoopCommonModes"))
+	objc.Msg(menu, "performSelector:withObject:afterDelay:inModes:", cancel, objc.Nil, 0.0, modes)
+	objc.Msg(t.View, "rightMouseDown:", ev)
+	objc.Msg(objc.Cls("NSObject"), "cancelPreviousPerformRequestsWithTarget:selector:object:", menu, cancel, objc.Nil)
+
 	titles := splitMenuPath(path)
 
 	for depth, title := range titles {
-		if d := objc.Msg(menu, "delegate"); d != objc.Nil {
-			objc.Msg(d, "menuNeedsUpdate:", menu)
-		}
-
 		i := objc.Send[int64](menu, "indexOfItemWithTitle:", objc.String(title))
 		if i < 0 {
 			return false
