@@ -42,6 +42,16 @@ type harness struct {
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 
+	// The harness builds the queue from its sources with the go command. A
+	// test binary copied to a test Mac (make vm-test-all) has neither.
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("needs the go command to build the queue")
+	}
+
+	if _, err := os.Stat("main.go"); err != nil {
+		t.Skip("needs the package sources to build the queue")
+	}
+
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "vmqueue")
 

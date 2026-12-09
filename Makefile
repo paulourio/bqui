@@ -344,13 +344,20 @@ VMTEST_RUN_FLAG = $(if $(VMTEST_RUN),-test.run '\''$(VMTEST_RUN)'\'')
 # VMTEST_BUILD builds the test binaries of the packages that $(1) lists
 # and VMTEST_RUN selects (tools/vmtestpkgs.sh reads the test names from
 # the sources), so a filtered run neither builds nor copies nor starts a
-# binary without a matching test; it lists those packages instead.
+# binary without a matching test; it lists those packages instead. A
+# package's testdata and fixtures folders go next to its binary, in
+# <binary>.d, where vm-test-bin runs it, as go test runs in the package.
 VMTEST_BUILD = rm -rf -- '$(VMTEST)' && mkdir -p '$(VMTEST)' && \
 	all=$$($(1)) && pkgs=$$(printf '%s\n' "$$all" | tools/vmtestpkgs.sh '$(VMTEST_RUN)') && \
 	skipped=$$(printf '%s\n' "$$all" | grep -vxF -e "$$pkgs" || true) && \
 	if [ -n "$$skipped" ]; then echo "vm-test: no test matches VMTEST_RUN in (not built or run):" $$skipped; fi && \
 	for p in $$pkgs; do \
-		GOOS=darwin GOARCH=$(VM_ARCH) go test -c $(PUREGO) -o $(VMTEST)/$$(echo $$p | tr / _).test $$p || exit 1; \
+		b=$$(echo $$p | tr / _).test; \
+		GOOS=darwin GOARCH=$(VM_ARCH) go test -c $(PUREGO) -o '$(VMTEST)'/$$b $$p || exit 1; \
+		d=$$(go list -f '{{.Dir}}' $$p) || exit 1; \
+		for x in testdata fixtures; do \
+			if [ -d "$$d/$$x" ]; then mkdir -p '$(VMTEST)'/$$b.d && cp -R -- "$$d/$$x" '$(VMTEST)'/$$b.d/ || exit 1; fi; \
+		done; \
 	done
 # VMTEST_NONE succeeds, saying so, when no binary was built: the run then
 # takes no test Mac.
@@ -376,14 +383,19 @@ vm-test-all: puregomod
 
 # vm-test-bin runs test binary VMTEST_BIN on VM_HOST (a queued job of
 # vm-test): the appkit binary also with the objc bridge's safety valve
-# (BQUI_OBJC_SAFE=1). It removes the binary from the slot afterwards.
+# (BQUI_OBJC_SAFE=1). It removes the binary from the slot afterwards. A
+# binary with a <binary>.d folder (VMTEST_BUILD) runs inside it; that
+# folder stays on the slot, kept equal to the local one by rsync --delete,
+# until make vm-clean or the queue's clean-up removes the worktree's folder.
 VMTEST_BIN ?=
 vm-test-bin:
 	$(if $(filter-out 1,$(words $(VMTEST_BIN)))$(findstring /,$(VMTEST_BIN))$(findstring ',$(VMTEST_BIN)),$(error VMTEST_BIN must be one file name))
 	rsync -a -e 'ssh -p $(VM_PORT) -o BatchMode=yes' --rsync-path='mkdir -p $(VM_DIR)/vmtest && rsync' \
 		'$(VMTEST)/$(VMTEST_BIN)' $(VM_HOST):$(VM_DIR)/vmtest/
-	$(SSH) 'cd $(VM_DIR)/vmtest && rc=0; zero=""; b=$(VMTEST_BIN); \
-		run() { { ./$$b -test.count=1 -test.timeout $(VMTEST_TIMEOUT) $(VMTEST_RUN_FLAG); echo $$? > .status.$$b; } 2>&1 | tee .out.$$b; \
+	$(if $(wildcard $(VMTEST)/$(VMTEST_BIN).d),rsync -a --delete -e 'ssh -p $(VM_PORT) -o BatchMode=yes' \
+		'$(VMTEST)/$(VMTEST_BIN).d/' $(VM_HOST):$(VM_DIR)/vmtest/$(VMTEST_BIN).d/)
+	$(SSH) 'cd $(VM_DIR)/vmtest && rc=0; zero=""; b=$(VMTEST_BIN); wd=.; if [ -d "$$b.d" ]; then wd=$$b.d; fi; \
+		run() { { (cd "$$wd" && "$$OLDPWD/$$b" -test.count=1 -test.timeout $(VMTEST_TIMEOUT) $(VMTEST_RUN_FLAG)); echo $$? > .status.$$b; } 2>&1 | tee .out.$$b; \
 			[ "$$(cat .status.$$b)" = 0 ] || rc=1; if grep -q "no tests to run" .out.$$b; then zero="$$zero $$1"; fi; }; \
 		echo "== $$b"; run "$$b"; \
 		case $$b in *_internal_appkit.test) echo "== $$b (BQUI_OBJC_SAFE=1)"; BQUI_OBJC_SAFE=1 run "$$b (BQUI_OBJC_SAFE=1)";; esac; \
