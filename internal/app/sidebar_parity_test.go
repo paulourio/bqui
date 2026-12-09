@@ -3,6 +3,7 @@ package app
 import (
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/paulourio/bqui/internal/search"
@@ -59,7 +60,7 @@ func TestSidebarFilterMatchesExplorerFilter(t *testing.T) {
 
 		var got []string
 		for _, r := range sidebar.Build(items, sidebar.Parse(in)) {
-			got = append(got, r.Key)
+			got = append(got, strings.TrimPrefix(r.Key, "node:"))
 		}
 
 		slices.Sort(want)

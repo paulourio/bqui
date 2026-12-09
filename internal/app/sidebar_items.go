@@ -58,6 +58,9 @@ func ExplorerItems(tr *Tree, id uint64) []sidebar.Item[ItemKind] {
 			it.Project = n.Title
 		case KindDataset:
 			it.Dataset = n.Title
+		case KindRoot, KindSection, KindTable, KindView, KindMaterializedView,
+			KindExternalTable, KindSnapshot, KindRoutine, KindModel,
+			KindPlaceholder, KindShardGroup:
 		}
 
 		out = append(out, it)
