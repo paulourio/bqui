@@ -11,12 +11,13 @@ type MenuAction int
 
 // Menu actions.
 const (
-	MenuNone      MenuAction = iota // a header or a note
-	MenuModel                       // select Value as the model of Agent
-	MenuAgent                       // set the agent setting to Value
-	MenuStop                        // stop the agent CLIs now
-	MenuSettings                    // open the Settings window
-	MenuGhostMode                   // set [ui.completion] ai to Value
+	MenuNone        MenuAction = iota // a header or a note
+	MenuModel                         // select Value as the model of Agent
+	MenuAgent                         // set the agent setting to Value
+	MenuStop                          // stop the agent CLIs now
+	MenuSettings                      // open the Settings window
+	MenuGhostMode                     // set [ui.completion] ai to Value
+	MenuGhostSource                   // set [ui.completion] ai_source to Value
 )
 
 // MenuItem is one entry of the status bar's Compose menu.
@@ -194,10 +195,14 @@ const (
 // ghostModes are the modes in menu order: Off, the default, first.
 var ghostModes = []Choice{{GhostOff, "Off"}, {GhostOnRequest, "On Request"}, {GhostAutomatic, "Automatic"}}
 
+// ghostSources are the values of [ui.completion] ai_source: the Compose
+// agent, the default, and Kiro's autocomplete API.
+var ghostSources = []Choice{{"compose", "Compose Agent"}, {"kiro_api", "Kiro Autocomplete API"}}
+
 // GhostMenu is the Ghost Text submenu that the Compose pull-down and
-// Query ▸ Ghost Text share, with mode checked. A reason AI ghost text is
-// unavailable leads it as a note.
-func GhostMenu(mode, unavailable string) MenuItem {
+// Query ▸ Ghost Text share, with mode and source checked. A reason AI
+// ghost text is unavailable leads it as a note.
+func GhostMenu(mode, source, unavailable string) MenuItem {
 	m := MenuItem{Title: "Ghost Text", Enabled: true}
 
 	if unavailable != "" && mode != GhostOff {
@@ -206,6 +211,12 @@ func GhostMenu(mode, unavailable string) MenuItem {
 
 	for _, c := range ghostModes {
 		m.Items = append(m.Items, MenuItem{Title: c.Title, Action: MenuGhostMode, Value: c.Value, Checked: c.Value == mode, Enabled: true})
+	}
+
+	m.Items = append(m.Items, MenuItem{Separator: true}, MenuItem{Title: "Source"})
+
+	for _, c := range ghostSources {
+		m.Items = append(m.Items, MenuItem{Title: c.Title, Action: MenuGhostSource, Value: c.Value, Checked: c.Value == source, Enabled: true})
 	}
 
 	return m

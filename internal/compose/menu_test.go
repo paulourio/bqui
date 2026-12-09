@@ -199,18 +199,22 @@ func TestStatusMenuAuto(t *testing.T) {
 func TestStatusMenuGhost(t *testing.T) {
 	svc, _ := fakeService(t, "local", fakeacp.Script{}, "")
 
-	_, items := titleItems(svc.StatusMenu().WithGhost(GhostMenu(GhostOff, "Kiro isn't logged in")))
+	_, items := titleItems(svc.StatusMenu().WithGhost(GhostMenu(GhostOff, "compose", "Kiro isn't logged in")))
 	if got := strings.Join(menuTitles(items), "|"); !strings.HasSuffix(got,
-		"|Off|---|Ghost Text▸[✓Off|On Request|Automatic]|---|Stop Agents Now|Compose Settings…") {
+		"|Off|---|Ghost Text▸[✓Off|On Request|Automatic|---|Source|✓Compose Agent|Kiro Autocomplete API]|---|Stop Agents Now|Compose Settings…") {
 		t.Errorf("menu %q", got)
 	}
 
-	g := GhostMenu(GhostAutomatic, "Kiro isn't logged in")
-	if got := strings.Join(menuTitles(g.Items), "|"); got != "Unavailable: Kiro isn't logged in|---|Off|On Request|✓Automatic" {
+	g := GhostMenu(GhostAutomatic, "kiro_api", "Kiro isn't logged in")
+	if got := strings.Join(menuTitles(g.Items), "|"); got != "Unavailable: Kiro isn't logged in|---|Off|On Request|✓Automatic|---|Source|Compose Agent|✓Kiro Autocomplete API" {
 		t.Errorf("unavailable %q", got)
 	}
 
 	if it := g.Items[3]; it.Action != MenuGhostMode || it.Value != GhostOnRequest || !it.Enabled {
 		t.Errorf("mode item %+v", it)
+	}
+
+	if it := g.Items[len(g.Items)-1]; it.Action != MenuGhostSource || it.Value != "kiro_api" || !it.Enabled {
+		t.Errorf("source item %+v", it)
 	}
 }

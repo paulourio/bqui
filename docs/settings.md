@@ -58,9 +58,11 @@ Removing a key returns the editor to its default.
 | Key | Values | Default | Description |
 |---|---|---|---|
 | `bqpls` | `"automatic"`, `"off"` | `"automatic"` | Show suggestions from the local SQL language server while typing. |
-| `ai` | `"off"`, `"on_request"`, `"automatic"` | `"off"` | Ask Kiro with ⌥\, after a typing pause, or never. |
-| `bqpls_delay` | string | `"150ms"` | Typing pause before asking for a suggestion (0s to 2s). |
-| `ai_delay` | string | `"300ms"` | Typing pause before asking for a suggestion (100ms to 5s). |
+| `ai` | `"off"`, `"on_request"`, `"automatic"` | `"off"` | Ask the AI source with ⌥\, also after a typing pause when local ghost text has nothing, or never. |
+| `ai_source` | `"compose"`, `"kiro_api"` | `"compose"` | Who writes AI ghost text: the Compose agent, with the GoogleSQL guide and multi-line answers (compose), or Kiro's autocomplete API, faster but with 10,240 characters of context (kiro_api). |
+| `bqpls_delay` | string | `"150ms"` | Typing pause before asking the local language server (0s to 2s). |
+| `ai_delay` | string | `"300ms"` | Typing pause before asking Kiro's autocomplete API in automatic mode (100ms to 5s). |
+| `agent_delay` | string | `"1s"` | Typing pause before asking the Compose agent in automatic mode, longer since each request spends agent credits (500ms to 10s). |
 <!-- end generated -->
 
 ## `[ui.compose]`

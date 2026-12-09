@@ -49,7 +49,7 @@ func (s *Shell) refreshComposeSegment() {
 		return
 	}
 
-	m := s.compose.StatusMenu().WithGhost(compose.GhostMenu(s.ghost.mode, s.ghost.unavailable))
+	m := s.compose.StatusMenu().WithGhost(compose.GhostMenu(s.ghost.mode, s.ghost.source, s.ghost.problem()))
 	title, items := m.Title, m.Items
 	p := s.composeBar.popup
 
@@ -150,7 +150,9 @@ func (s *Shell) runComposeItem(tag int) {
 	case compose.MenuSettings:
 		s.ShowPreferences()
 	case compose.MenuGhostMode:
-		s.setGhostMode(it.Value)
+		s.setGhostKey("ai", it.Value)
+	case compose.MenuGhostSource:
+		s.setGhostKey("ai_source", it.Value)
 	case compose.MenuNone:
 	}
 }

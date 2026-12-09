@@ -2,7 +2,10 @@
 window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
   'use strict';
 
-  var config = { bqpls: 'automatic', ai: 'off', bqpls_delay: 150, ai_delay: 300 };
+  // Go sends the configuration, with each source's context windows (in
+  // code points) and how long an answer may take (applyGhostOptions).
+  var config = { bqpls: 'automatic', ai: 'off', ai_source: 'compose', bqpls_delay: 150, ai_delay: 300, agent_delay: 1000,
+    before: 32768, after: 8192, timeout: 20000 };
   var pending = null, sequence = 0;
   var asking = false;
   var empty = { items: [] };
@@ -57,16 +60,20 @@ window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
   function ai(id, model, pos, explicit) {
     // Read only the surrounding window, even for a multi-megabyte query.
     // A Unicode code point occupies at most two Monaco UTF-16 units.
-    var at = model.getOffsetAt(pos), units = 2 * 10240;
-    var start = model.getPositionAt(Math.max(0, at - units)), end = model.getPositionAt(at + units);
-    var before = Array.from(model.getValueInRange(monaco.Range.fromPositions(start, pos))).slice(-10240).join('');
-    var after = Array.from(model.getValueInRange(monaco.Range.fromPositions(pos, end))).slice(0, 10240).join('');
+    var at = model.getOffsetAt(pos);
+    var start = model.getPositionAt(Math.max(0, at - 2 * config.before)), end = model.getPositionAt(at + 2 * config.after);
+    var before = Array.from(model.getValueInRange(monaco.Range.fromPositions(start, pos))).slice(-config.before).join('');
+    var after = Array.from(model.getValueInRange(monaco.Range.fromPositions(pos, end))).slice(0, config.after).join('');
     return waitFor(id, function () {
       app('ghostAI', { id: id, uri: modelURI(model), version: model.getVersionId(), explicit: explicit,
         position: { line: pos.lineNumber - 1, character: pos.column - 1 },
         before: before, after: after, filename: model.uri.path.split('/').pop() });
-    }, function () { app('ghostCancel', { id: id }); }, 2250);
+    }, function () { app('ghostCancel', { id: id }); }, config.timeout + 250);
   }
+
+  // The automatic pause before asking the source in use: longer for the
+  // agent, whose requests spend credits.
+  function aiDelay(c) { return c.ai_source === 'kiro_api' ? c.ai_delay : c.agent_delay; }
 
   async function provide(model, pos, context, token) {
     if (token.isCancellationRequested || context.selectedSuggestionInfo || !available(model, pos)) return empty;
@@ -91,7 +98,7 @@ window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
       }
       if (config.ai !== 'automatic') return empty;
       // Monaco already waited for the provider debounce before invoking us.
-      var remaining = config.ai_delay - provider.debounceDelayMs - (performance.now() - beganAt);
+      var remaining = aiDelay(config) - provider.debounceDelayMs - (performance.now() - beganAt);
       if (remaining > 0) {
         await new Promise(function (resolve) {
           pending = { id: serial, resolve: resolve, timer: setTimeout(function () { reply(serial, null); }, remaining) };
@@ -100,7 +107,7 @@ window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
       if (!current()) return empty;
       var sentAt = performance.now();
       var answer = await ai(serial, model, pos, false);
-      if (!answer || answer.version !== version || !answer.text || performance.now() - sentAt > 2000 || !current()) return empty;
+      if (!answer || answer.version !== version || !answer.text || performance.now() - sentAt > config.timeout || !current()) return empty;
       tail = { model: model, at: model.getOffsetAt(pos), text: answer.text, licenses: answer.licenses };
       return suggestion(range, answer.text, answer.licenses);
     } finally { listener.dispose(); }
@@ -158,7 +165,7 @@ window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
       asking = true;
       try {
         var answer = await ai(serial, model, pos, true);
-        if (sequence !== serial || !answer || answer.version !== version || !answer.text || performance.now() - sentAt > 2000 ||
+        if (sequence !== serial || !answer || answer.version !== version || !answer.text || performance.now() - sentAt > config.timeout ||
             state.doc !== doc || model.getVersionId() !== version || !available(model, pos)) return;
         tail = { model: model, at: model.getOffsetAt(pos), text: answer.text, licenses: answer.licenses };
         await ed.getAction('editor.action.inlineSuggest.trigger').run();
@@ -174,13 +181,14 @@ window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
       ed.trigger('bqui', 'editor.action.inlineSuggest.hide', {});
     },
     configure: function (next) {
-      if (config.ai === next.ai && config.bqpls === next.bqpls && config.ai_delay === next.ai_delay &&
-          config.bqpls_delay === next.bqpls_delay) return;
+      if (['ai', 'ai_source', 'bqpls', 'ai_delay', 'agent_delay', 'bqpls_delay', 'before', 'after', 'timeout'].every(function (k) {
+        return config[k] === next[k];
+      })) return;
       invalidate();
       tail = null;
       registration.dispose();
       config = next;
-      provider.debounceDelayMs = next.bqpls === 'automatic' ? next.bqpls_delay : next.ai_delay;
+      provider.debounceDelayMs = next.bqpls === 'automatic' ? next.bqpls_delay : aiDelay(next);
       registration = register('sql', provider);
     },
   };

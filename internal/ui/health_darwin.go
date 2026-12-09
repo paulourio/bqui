@@ -357,8 +357,8 @@ func (a *App) HealthSnapshot() app.HealthSnapshot {
 	}
 
 	detail := a.kiroDetail
-	if a.opts.Live && a.ghost.unavailable != "" {
-		kiroState, detail = "error", a.ghost.unavailable
+	if p := a.ghost.problem(); a.opts.Live && p != "" {
+		kiroState, detail = "error", p
 	}
 	autoSvc := app.AutocompleteHealth(bqplsSvc.State == app.HealthOK, kiroState, detail)
 

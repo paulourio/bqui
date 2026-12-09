@@ -204,7 +204,8 @@ func TestInlineCompletionOptions(t *testing.T) {
 	} {
 		opts, w := EditorOptions(map[string]any{"completion": map[string]any{"bqpls_delay": tc.delay}})
 		c, ok := opts["bquiCompletion"].(map[string]any)
-		if !ok || c["bqpls_delay"] != tc.ms || c["bqpls"] != "automatic" || c["ai"] != "off" || c["ai_delay"] != int64(300) || (len(w) > 0) != tc.warn {
+		if !ok || c["bqpls_delay"] != tc.ms || c["bqpls"] != "automatic" || c["ai"] != "off" || c["ai_delay"] != int64(300) ||
+			c["ai_source"] != "compose" || c["agent_delay"] != int64(1000) || (len(w) > 0) != tc.warn {
 			t.Fatalf("delay %q: %+v, warnings %v", tc.delay, c, w)
 		}
 	}
