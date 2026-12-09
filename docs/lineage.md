@@ -130,7 +130,7 @@ The user's report: a `DECLARE … DEFAULT (WITH … SELECT …)` drew a box with
 ### Names
 
 - A CTE name hides a table of the same name in its scope. Table names are matched as written, with backquotes removed and `` `p.d.t` `` equal to `` `p`.`d`.`t` ``. bqui does not yet prefix the default project or dataset, so `ds.t` and `proj.ds.t` draw two nodes.
-- A path whose first part is a range variable in scope, as in `FROM orders o, o.items` or `JOIN o.items`, is an array scan, not a table. Range variables are the aliases, explicit or implicit, of the `FROM` items to the left, plus those of enclosing queries.
+- A path whose first part is a range variable in scope, as in `FROM orders o, o.items` or `JOIN o.items`, is an array scan, not a table. A path can use an alias from an earlier item in the same `FROM`. A subquery used as a `FROM` item cannot see those sibling aliases. An explicit `UNNEST` needs its own alias to introduce a range variable.
 - Temp table names are case-sensitive, as in the Temp Tables group: `Stage` and `stage` are two tables.
 - `TABLE t` arguments of table-valued functions, such as `ML.PREDICT(MODEL m, TABLE t)`, are reads. Function and model names draw no node.
 - Pipe syntax counts: `FROM t |> JOIN u` reads both tables.

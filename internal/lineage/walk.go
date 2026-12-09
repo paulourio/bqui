@@ -31,7 +31,7 @@ type walker struct {
 	kept    int        // units kept so far
 	litSeq  int32      // inside a literal, its EXECUTE IMMEDIATE's number
 	pending []literal  // EXECUTE IMMEDIATE literals to parse after this parse
-	blocks  int        // BEGIN … END blocks around the current statement
+	locals  []ref      // declarations in this block body or handler; nil outside blocks
 }
 
 // literal is an EXECUTE IMMEDIATE string literal waiting for its parse:
@@ -598,9 +598,14 @@ func (w *walker) finish(u *unit, bs *sink, sh shape, tail string) {
 	u.label = cutText(fold(label))
 
 	if u.kept() {
-		w.keep(*u)
-		w.kept++
+		w.keepUnit(*u)
 	}
+}
+
+// keepUnit counts stored units for literal placeholder indexes.
+func (w *walker) keepUnit(u unit) {
+	w.keep(u)
+	w.kept++
 }
 
 // opWords are the label's first words of a kind a pipe sink sets.
