@@ -61,7 +61,20 @@ func TestCatalogSearchDoneAsksAgain(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s.Editor.Action("editor.action.triggerSuggest")
+	// Focus the page only: the window's native focus on the web view
+	// leaks it after the window closes (docs/ROADMAP.md), and the page's
+	// logic needs only Monaco's own focus.
+	pageAction := func(id string) {
+		if err := s.Editor.Bridge.SendApp("runAction", map[string]string{"id": id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := s.Editor.Bridge.SendApp("focus", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	pageAction("editor.action.triggerSuggest")
 
 	before := settled()
 
@@ -92,6 +105,6 @@ func TestCatalogSearchDoneAsksAgain(t *testing.T) {
 
 	// Close the list and let every request finish before the window
 	// closes, so its web view is freed.
-	s.Editor.Action("hideSuggestWidget")
+	pageAction("hideSuggestWidget")
 	settled()
 }
