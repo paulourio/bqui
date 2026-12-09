@@ -73,6 +73,7 @@ var monacoOptions = map[string]string{
 	"sticky_scroll":             "stickyScroll.enabled",
 	"cursor_style":              "cursorStyle",
 	"bracket_pair_colorization": "bracketPairColorization.enabled",
+	"hover":                     "hover.enabled",
 	"suggest_as_you_type":       "quickSuggestions",
 	"suggest_delay":             "quickSuggestionsDelay",
 	// Not a Monaco option: the page's alignment while typing
@@ -87,6 +88,16 @@ var quickSuggestionsDefault = map[string]any{"other": "on", "comments": "off", "
 // monacoValues turns a [ui.editor] value into the Monaco option's value
 // where the two differ; other keys pass through.
 var monacoValues = map[string]func(any) any{
+	// Monaco's hover.enabled accepts "on", "off" or "onKeyboardModifier",
+	// not a boolean: false turns mouse hover off while Show Hover (⌃J)
+	// still opens the popup at the cursor.
+	"hover": func(v any) any {
+		if on, _ := v.(bool); on {
+			return "on"
+		}
+
+		return "off"
+	},
 	// true keeps Monaco's default; false turns the list off until
 	// Ctrl-Space asks for it.
 	"suggest_as_you_type": func(v any) any {

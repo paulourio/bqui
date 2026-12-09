@@ -44,10 +44,18 @@ func TestMenuValidation(t *testing.T) {
 			t.Error("Go to Definition enabled with the explorer focused")
 		}
 
+		if s.CommandEnabled("bqui.showHover") {
+			t.Error("Show Hover enabled with the explorer focused")
+		}
+
 		s.Editor.Focus()
 
 		if !s.CommandEnabled("bqui.goToDefinition") {
 			t.Error("Go to Definition disabled with the editor focused")
+		}
+
+		if !s.CommandEnabled("bqui.showHover") {
+			t.Error("Show Hover disabled with the editor focused")
 		}
 
 		if s.CommandEnabled("bqui.endSession") {

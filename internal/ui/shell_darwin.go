@@ -628,6 +628,7 @@ func (s *Shell) menus() []appkit.Menu {
 			{Title: "Fix All Lint Problems", Symbol: "wand.and.stars", ID: "bqui.fixAll", Run: func() { s.Editor.FixAll() }, Enabled: s.fixAllEnabled},
 			// The action works at the cursor, so only while the editor has focus.
 			{Title: "Go to Definition", Symbol: "arrow.right.circle", ID: "bqui.goToDefinition", Run: func() { s.Editor.GoToDefinition() }, Enabled: s.EditorFocused},
+			{Title: "Show Hover", Symbol: "info.circle", ID: "bqui.showHover", Run: func() { s.Editor.ShowHover() }, Enabled: s.EditorFocused},
 			{},
 			{Title: "BigQuery Session Mode", Symbol: "link", ID: "bqui.toggleSession", Run: s.ToggleSessionMode, Checked: s.sessionOn},
 			{Title: "End Session", Symbol: "xmark.circle", ID: "bqui.endSession", Run: s.EndSession, Enabled: s.sessionOn},
