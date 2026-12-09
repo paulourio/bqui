@@ -106,6 +106,7 @@ func fakeScriptJob(ref bq.JobRef, sql string, done bool, children int) *bigquery
 
 	j := &bigquery.Job{
 		JobReference: &bigquery.JobReference{ProjectId: ref.Project, JobId: ref.JobID, Location: ref.Location},
+		UserEmail:    fakeUser,
 		Status:       &bigquery.JobStatus{State: state},
 		Statistics: &bigquery.JobStatistics{
 			NumChildJobs: int64(children),
