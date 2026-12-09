@@ -18,7 +18,7 @@ import (
 // (TestTableVisibleImageArea covers columns narrower than the pane).
 const (
 	resultsImageSQL = "SELECT order_id, total FROM orders LIMIT 3"
-	copyTableImage  = ui.CopyTableImagePath // a menu path (appkit.FindMenuItem)
+	copyTableImage  = ui.CopyTableImagePath
 )
 
 // resultsImageResult is what Copy as Image on the results grid copied.
@@ -63,15 +63,15 @@ func resultsImageFlow(s *ui.Shell, dir string) resultsImageResult {
 
 		r.Copy.Dark = appearanceDark(t.View)
 		r.Copy.Want = wantPixels(t.View, r.Size)
+	})
 
-		if _, ok := appkit.FindMenuItem(s.Results.MenuItems(1, ""), copyTableImage); ok {
+	pasteImage(s, dir, "copied-table.png", &r.Copy, func() {
+		if appkit.RunRowMenuItem(s.Results.Table, 0, "c0", copyTableImage) {
 			r.Copy.Menu = append(r.Copy.Menu, copyTableImage)
 		}
 
 		r.Copy.Enabled = len(r.Copy.Menu) > 0 // the menu item stands for the button
 	})
-
-	pasteImage(s, dir, "copied-table.png", &r.Copy, func() { s.Results.RunMenuItem(copyTableImage, 1, "") })
 	onMain(func() { r.Selected = s.Results.Table.SelectedRows() })
 
 	if m := r.Copy.img; m != nil && r.Size.Height > 0 {
