@@ -5,6 +5,7 @@ package ui
 import (
 	"path/filepath"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -178,6 +179,37 @@ func TestUnifiedSidebarSectionsAndKeyContext(t *testing.T) {
 		u.Outline.Select(folder)
 		if got := u.keyContext(); got != app.CtxWorkbooks {
 			t.Errorf("key context on a folder = %v, want workbooksFocus", got)
+		}
+	})
+}
+
+// TestUnifiedSidebarStarredOnlyFilters checks that the star button hides the
+// explorer rows that are not starred, and brings them back when turned off.
+func TestUnifiedSidebarStarredOnlyFilters(t *testing.T) {
+	s := newReleaseShell(t)
+	f := openExplorerFixture(t, s)
+
+	key := func(id uint64) string { return "node:" + strconv.FormatUint(id, 10) }
+
+	onMain(t, func() {
+		info, _ := s.Explorer.Model.Info(f.samples)
+		s.Explorer.ToggleStar(info)
+		s.unified.toggleStar()
+		s.unified.Refresh()
+
+		if _, ok := rowByKey(s.unified, key(f.samples)); !ok {
+			t.Error("starred-only hides the starred samples dataset")
+		}
+
+		if _, ok := rowByKey(s.unified, key(f.ga)); ok {
+			t.Error("starred-only still shows the unstarred google_analytics_sample dataset")
+		}
+
+		s.unified.toggleStar()
+		s.unified.Refresh()
+
+		if _, ok := rowByKey(s.unified, key(f.ga)); !ok {
+			t.Error("google_analytics_sample did not come back with starred-only off")
 		}
 	})
 }

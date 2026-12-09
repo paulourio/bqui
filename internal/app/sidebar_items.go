@@ -44,12 +44,14 @@ type ItemKind struct {
 	Node   NodeKind
 }
 
-// ExplorerItems converts the explorer tree under id into sidebar items. The
-// explorer's loaded nodes are the source; placeholders stay unmatched.
-func ExplorerItems(tr *Tree, id uint64) []sidebar.Item[ItemKind] {
+// ExplorerItems converts the explorer tree under id into sidebar items, with
+// the children children lists: the model's Children for what it shows
+// (starred-only hides the rest), or the tree's own for every loaded node.
+// Placeholders stay unmatched.
+func ExplorerItems(tr *Tree, children func(uint64) []uint64, id uint64) []sidebar.Item[ItemKind] {
 	var out []sidebar.Item[ItemKind]
 
-	for _, c := range tr.Children(id) {
+	for _, c := range children(id) {
 		n, _ := tr.Node(c)
 
 		it := sidebar.Item[ItemKind]{
@@ -59,7 +61,7 @@ func ExplorerItems(tr *Tree, id uint64) []sidebar.Item[ItemKind] {
 			Detail:    n.Detail,
 			Table:     isTable(n.Kind),
 			Unmatched: n.Kind == KindPlaceholder,
-			Children:  ExplorerItems(tr, c),
+			Children:  ExplorerItems(tr, children, c),
 		}
 
 		switch n.Kind {

@@ -32,7 +32,7 @@ func TestSidebarFilterMatchesExplorerFilter(t *testing.T) {
 	tr.Add(od, KindSnapshot, "orders_snap", "")
 	tr.Add(RootID, KindPlaceholder, "Unavailable", "")
 
-	items := ExplorerItems(tr, RootID)
+	items := ExplorerItems(tr, tr.Children, RootID)
 
 	queries := []string{
 		"orders", "sales", "daily", "partitioned", "loading", "unavailable",
