@@ -1155,35 +1155,17 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 			_ = p.Bridge.SendApp("clipboardText", map[string]any{"id": r.ID, "text": appkit.PasteboardString()})
 		}
 	case "optionsProbe":
-		select {
-		case p.optsProbe <- params:
-		default:
-		}
+		deliverProbe(p.optsProbe, params)
 	case "menuProbe":
-		select {
-		case p.menuProbe <- params:
-		default:
-		}
+		deliverProbe(p.menuProbe, params)
 	case "completionProbe":
-		select {
-		case p.compProbe <- params:
-		default:
-		}
+		deliverProbe(p.compProbe, params)
 	case "tableCompletionProbe":
-		select {
-		case p.tableProbe <- params:
-		default:
-		}
+		deliverProbe(p.tableProbe, params)
 	case "lspProbe":
-		select {
-		case p.lspProbe <- params:
-		default:
-		}
+		deliverProbe(p.lspProbe, params)
 	case "selftest":
-		select {
-		case p.selfTest <- params:
-		default:
-		}
+		deliverProbe(p.selfTest, params)
 	case "editsApplied":
 		p.onEditsApplied(params)
 	case "runMarkProbe":

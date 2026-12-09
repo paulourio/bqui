@@ -11,7 +11,7 @@ import (
 	"github.com/paulourio/bqui/internal/ui"
 )
 
-// tableCompletionSteps are typed after "SELECT * FROM", key by key: a space
+// tableCompletionSteps are typed after "SELECT word FROM", key by key: a space
 // must open the list, a backtick too, and narrowing past the first answer's
 // 50 tables must ask bqls again (isIncomplete) to reach table_199x.
 var tableCompletionSteps = []string{" ", "`", app.FakeProject + "." + app.FakeScaleDataset + ".", "t", "able_199"}
@@ -32,7 +32,7 @@ type tableCompletionResult struct {
 func tableCompletionFlow(s *ui.Shell) tableCompletionResult {
 	var r tableCompletionResult
 
-	raw, err := s.Editor.ProbeTableCompletion("SELECT * FROM", tableCompletionSteps, time.Minute)
+	raw, err := s.Editor.ProbeTableCompletion("SELECT word FROM", tableCompletionSteps, time.Minute)
 	if err != nil {
 		r.Err = err.Error()
 
