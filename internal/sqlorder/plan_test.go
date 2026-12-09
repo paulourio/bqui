@@ -124,6 +124,50 @@ func TestPlan(t *testing.T) {
 			"indented multi-line", "  SELECT id,\n         total\n    FROM t", total, true,
 			"  SELECT id,\n         total\n    FROM t\n  ORDER BY total DESC",
 		},
+		{"3 ordinal single match", "SELECT id, total FROM t ORDER BY 2", total, true, "SELECT id, total FROM t ORDER BY total DESC"},
+		{"3 ordinal pair match second", "SELECT id, total FROM t ORDER BY 1, 2", total, true, "SELECT id, total FROM t ORDER BY total DESC, 1"},
+		{"3 ordinal pair match first", "SELECT id, total FROM t ORDER BY 1 DESC, 2 ASC", p("id"), false, "SELECT id, total FROM t ORDER BY id, 2 ASC"},
+		{"3 ordinal prepend", "SELECT id, total FROM t ORDER BY 1", total, true, "SELECT id, total FROM t ORDER BY total DESC, 1"},
+		{
+			"3 ordinal with group by", "SELECT id, total FROM t GROUP BY 1, 2 ORDER BY 1, 2", total, true,
+			"SELECT id, total FROM t GROUP BY 1, 2 ORDER BY total DESC, 1",
+		},
+		{
+			"3 ordinal keeps COLLATE", "SELECT id, total FROM t ORDER BY 2 COLLATE 'und:ci' ASC, 1", total, true,
+			"SELECT id, total FROM t ORDER BY total COLLATE 'und:ci' DESC, 1",
+		},
+		{
+			"3 ordinal drops clicked NULLS", "SELECT id, total FROM t ORDER BY 2 NULLS LAST, 1", total, true,
+			"SELECT id, total FROM t ORDER BY total DESC, 1",
+		},
+		{
+			"3 ordinal after unnamed expr", "SELECT COUNT(*), total FROM t GROUP BY total ORDER BY 1, 2", total, true,
+			"SELECT COUNT(*), total FROM t GROUP BY total ORDER BY total DESC, 1",
+		},
+		{
+			"3 ordinal before star", "SELECT total, * FROM t ORDER BY 1", total, true,
+			"SELECT total, * FROM t ORDER BY total DESC",
+		},
+		{
+			"3 ordinal after star kept without caller ordinal", "SELECT * FROM t ORDER BY 1", total, true,
+			"SELECT * FROM t ORDER BY total DESC, 1",
+		},
+		{
+			"3 ordinal in union", "SELECT id, total FROM t1 UNION ALL SELECT id, total FROM t2 ORDER BY 2, 1", total, true,
+			"SELECT id, total FROM t1 UNION ALL SELECT id, total FROM t2 ORDER BY total DESC, 1",
+		},
+		{
+			"3 ordinal in parenthesized query", "(SELECT id, total FROM t) ORDER BY 2", total, true,
+			"(SELECT id, total FROM t) ORDER BY total DESC",
+		},
+		{
+			"1 pipe ordinal", "FROM t |> SELECT id, total |> ORDER BY 1, 2", total, true,
+			"FROM t |> SELECT id, total |> ORDER BY total DESC, 1",
+		},
+		{
+			"1 pipe aggregate ordinal", "FROM t |> AGGREGATE COUNT(*) AS total GROUP BY id |> ORDER BY 2, 1", total, true,
+			"FROM t |> AGGREGATE COUNT(*) AS total GROUP BY id |> ORDER BY total DESC, 1",
+		},
 	}
 
 	for _, c := range cases {
@@ -149,7 +193,6 @@ func TestPlanRefusals(t *testing.T) {
 		"EXECUTE IMMEDIATE 'SELECT 1'":                       "control flow",
 		"UPDATE t SET x = 1 WHERE TRUE":                      "not a query",
 		"CREATE TABLE t2 AS SELECT 1 AS total":               "not a query",
-		"SELECT id, total FROM t ORDER BY 2":                 "by position",
 		"SELECT * FROM o JOIN c ON o.cid = c.id":             "* from a join",
 		"SELECT COUNT(*), k FROM t GROUP BY k":               "no name",
 		"FROM t |> AGGREGATE COUNT(*) DESC GROUP BY total":   "expression without a name",
@@ -259,5 +302,45 @@ func TestPlanAt(t *testing.T) {
 	edits, _ = Plan(sql, p("total"), true)
 	if got := Apply(sql, edits); got != sql+"\nORDER BY total DESC" {
 		t.Errorf("control: %q", got)
+	}
+}
+
+// TestPlanAtOrdinal: with the clicked column's 1-based top-level position,
+// ordinal keys are deduplicated even across SELECT *.
+func TestPlanAtOrdinal(t *testing.T) {
+	cases := []struct {
+		name, before string
+		path         []string
+		ordinal      int
+		desc         bool
+		after        string
+	}{
+		{"star match first", "SELECT * FROM t ORDER BY 1, 2", p("id"), 1, true, "SELECT * FROM t ORDER BY id DESC, 2"},
+		{"star match second", "SELECT * FROM t ORDER BY 1, 2", p("total"), 2, true, "SELECT * FROM t ORDER BY total DESC, 1"},
+		{
+			"star keeps collate on matched ordinal", "SELECT * FROM t ORDER BY 1 COLLATE 'und:ci', 2", p("id"), 1, true,
+			"SELECT * FROM t ORDER BY id COLLATE 'und:ci' DESC, 2",
+		},
+		{
+			"struct leaf never matches top-level ordinal", "SELECT s, total FROM t ORDER BY 1, 2", p("s", "f"), 1, true,
+			"SELECT s, total FROM t ORDER BY s.f DESC, 1, 2",
+		},
+		{
+			"explicit select list takes precedence over caller ordinal", "SELECT id, total FROM t ORDER BY 1, 2", p("total"), 5, true,
+			"SELECT id, total FROM t ORDER BY total DESC, 1",
+		},
+	}
+
+	for _, c := range cases {
+		edits, err := PlanAtOrdinal(c.before, "", c.path, c.ordinal, c.desc)
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+
+			continue
+		}
+
+		if got := Apply(c.before, edits); got != c.after {
+			t.Errorf("%s:\n got %q\nwant %q", c.name, got, c.after)
+		}
 	}
 }

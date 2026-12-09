@@ -20,6 +20,7 @@ func (s *Shell) showDocument() {
 
 	view := s.layout.ViewState(key) // a draft's new key has none
 
+	prevRun := s.editorRun
 	s.docPath = s.Workspace.DocPath()
 	s.resetCostWatch()
 	s.clearEditorRun()
@@ -29,7 +30,7 @@ func (s *Shell) showDocument() {
 	})
 	s.followDocument()
 	s.reloadSnippets(false)
-	s.followPanes()
+	s.followPanes(prevRun)
 }
 
 func (s *Shell) onEdited(c Change) {

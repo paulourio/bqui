@@ -204,7 +204,7 @@ func TestPanesRunningCap(t *testing.T) {
 		for i := range app.MaxRunningQueries - 1 {
 			key := "doc" + strconv.Itoa(i)
 			s.RunSQL("SELECT order_id FROM orders LIMIT 100")
-			s.parkPanes(key) // as opening another query would
+			s.parkPanes(key, nil) // as opening another query would
 		}
 
 		if s.tooManyRunning() {
@@ -217,7 +217,7 @@ func TestPanesRunningCap(t *testing.T) {
 			t.Fatal("the run at the cap did not start")
 		}
 
-		s.parkPanes("last")
+		s.parkPanes("last", nil)
 
 		if !s.tooManyRunning() {
 			t.Fatal("not refused at the cap")

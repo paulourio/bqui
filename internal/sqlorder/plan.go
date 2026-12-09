@@ -47,10 +47,16 @@ var errUnplaced = &RefusalError{"bqui could not place the ORDER BY"}
 //     after it.
 //
 // Ascending writes BigQuery's default (no ASC), so the next run matches
-// the grid's NULL order. A query bqui cannot be sure of, or an ORDER BY
-// with an ordinal key, is refused with a *RefusalError. Plan checks its own
-// result: the edited SQL must parse and return that column's order.
+// the grid's NULL order. Positional keys in an existing ORDER BY (such as
+// ORDER BY 1, 2) are deduplicated when they match the clicked column and
+// kept byte for byte otherwise. A query bqui cannot be sure of is refused
+// with a *RefusalError. Plan checks its own result: the edited SQL must
+// parse and return that column's order.
 func Plan(sql string, path []string, desc bool) ([]Edit, error) {
+	return planWithOrdinal(sql, path, 0, desc)
+}
+
+func planWithOrdinal(sql string, path []string, ordinal int, desc bool) ([]Edit, error) {
 	if len(path) == 0 {
 		return nil, errUnplaced
 	}
@@ -64,7 +70,7 @@ func Plan(sql string, path []string, desc bool) ([]Edit, error) {
 
 		var err error
 
-		edits, err = lq.plan(path, desc)
+		edits, err = lq.plan(path, ordinal, desc)
 
 		return err
 	})
@@ -99,7 +105,7 @@ func leadsWith(sql string, path []string, desc bool) bool {
 	return lead != nil && samePath(lead.Path, path) && lead.Desc == desc
 }
 
-func (lq *lastQuery) plan(path []string, desc bool) ([]Edit, error) {
+func (lq *lastQuery) plan(path []string, ordinal int, desc bool) ([]Edit, error) {
 	kw := lq.keywordCase()
 	key := quotePath(path) + kw.dir(desc)
 	_, fromQuery := lq.expr.(*googlesql.ASTFromQuery)
@@ -109,7 +115,7 @@ func (lq *lastQuery) plan(path []string, desc bool) ([]Edit, error) {
 		case *googlesql.ASTPipeOrderBy:
 			for _, c := range children(p) {
 				if ob, ok := c.(*googlesql.ASTOrderBy); ok {
-					return lq.rewrite(lq.keysOf(ob), path, desc, kw)
+					return lq.rewrite(lq.keysOf(ob), path, ordinal, desc, kw)
 				}
 			}
 		case *googlesql.ASTPipeAggregate:
@@ -125,16 +131,16 @@ func (lq *lastQuery) plan(path []string, desc bool) ([]Edit, error) {
 	case fromQuery || lq.limit != nil:
 		return []Edit{lq.appendStep(kw.word("|> ORDER BY ") + key)}, nil
 	case lq.orderBy != nil:
-		return lq.rewrite(lq.keysOf(lq.orderBy), path, desc, kw)
+		return lq.rewrite(lq.keysOf(lq.orderBy), path, ordinal, desc, kw)
 	default:
 		return []Edit{lq.appendStep(kw.word("ORDER BY ") + key)}, nil
 	}
 }
 
 // rewrite puts the clicked column first in an ORDER BY's keys, dropping
-// its old key (but keeping that key's COLLATE) and keeping the others
-// byte for byte.
-func (lq *lastQuery) rewrite(keys []keyNode, path []string, desc bool, kw keywords) ([]Edit, error) {
+// its old key (by name or ordinal, keeping that key's COLLATE) and keeping
+// the others byte for byte.
+func (lq *lastQuery) rewrite(keys []keyNode, path []string, ordinal int, desc bool, kw keywords) ([]Edit, error) {
 	if len(keys) == 0 {
 		return nil, errUnplaced
 	}
@@ -142,19 +148,36 @@ func (lq *lastQuery) rewrite(keys []keyNode, path []string, desc bool, kw keywor
 	parts := []string{quotePath(path) + kw.dir(desc)}
 
 	for _, k := range keys {
-		switch {
-		case k.Ordinal > 0:
-			return nil, &RefusalError{"its ORDER BY names a column by position"}
-		case samePath(k.Path, path):
+		if lq.sameKey(k, path, ordinal) {
 			if k.collate != "" {
 				parts[0] = quotePath(path) + " " + k.collate + kw.dir(desc)
 			}
-		default:
-			parts = append(parts, lq.sql[k.start:k.end])
+
+			continue
 		}
+
+		parts = append(parts, lq.sql[k.start:k.end])
 	}
 
 	return []Edit{{Start: keys[0].start, End: keys[len(keys)-1].end, Text: strings.Join(parts, ", ")}}, nil
+}
+
+// sameKey reports whether an existing ORDER BY key refers to the column
+// being sorted (path, and optional 1-based top-level position ordinal).
+func (lq *lastQuery) sameKey(k keyNode, path []string, ordinal int) bool {
+	if samePath(k.Path, path) {
+		return true
+	}
+
+	if k.Ordinal <= 0 || len(path) != 1 {
+		return false
+	}
+
+	if name, known := lq.ordinalName(k.Ordinal); known {
+		return name != "" && strings.EqualFold(name, path[0])
+	}
+
+	return ordinal > 0 && k.Ordinal == ordinal
 }
 
 // reorderAggregate drops a pipe AGGREGATE's ordering and appends a |>
@@ -238,7 +261,14 @@ func (k keywords) dir(desc bool) string {
 // (the blanks a run trims): a line the edit adds keeps the query's
 // indentation. The edits are offsets in sql.
 func PlanAt(sql, indent string, path []string, desc bool) ([]Edit, error) {
-	edits, err := Plan(indent+sql, path, desc)
+	return PlanAtOrdinal(sql, indent, path, 0, desc)
+}
+
+// PlanAtOrdinal is PlanAt when the caller also knows the clicked column's
+// 1-based top-level position in the result (0 when unknown or a struct
+// leaf), so ordinal ORDER BY keys can be deduplicated even across SELECT *.
+func PlanAtOrdinal(sql, indent string, path []string, ordinal int, desc bool) ([]Edit, error) {
+	edits, err := planWithOrdinal(indent+sql, path, ordinal, desc)
 	if err != nil {
 		return nil, err
 	}

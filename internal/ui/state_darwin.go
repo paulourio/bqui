@@ -95,6 +95,9 @@ func (s *Shell) restoreLayout() {
 			s.Results.SetStyleKey(store.ColumnStylesTableKey(ref.Project, ref.Dataset, ref.Table))
 		} else {
 			s.noteResultsFile(run, ref.FileID)
+			if ref.FileID != "" && ref.FileID == s.Workspace.FileID() {
+				s.bindRestoredRun(run)
+			}
 		}
 	}
 

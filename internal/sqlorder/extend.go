@@ -311,20 +311,16 @@ func (lq *lastQuery) resolveOrdinal(ord int, cols []string) ([]string, bool) {
 		return nil, false
 	}
 
-	if list, includeGroupBy, _ := lq.namingList(); list != nil {
-		names, star := lq.outputNames(list, includeGroupBy)
-		if !star {
-			if ord > len(names) || names[ord-1] == "" {
-				return nil, false
-			}
-
-			name := names[ord-1]
-			if len(cols) > 0 && !hasCol(cols, name) {
-				return nil, false
-			}
-
-			return []string{name}, true
+	if name, known := lq.ordinalName(ord); known {
+		if name == "" {
+			return nil, false
 		}
+
+		if len(cols) > 0 && !hasCol(cols, name) {
+			return nil, false
+		}
+
+		return []string{name}, true
 	}
 
 	if ord <= len(cols) {

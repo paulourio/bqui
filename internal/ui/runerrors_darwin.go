@@ -354,6 +354,8 @@ func (s *Shell) onRunMarkPlaced(id int, at app.RunError) {
 // clearEditorRun forgets the editor run and removes its marks (another
 // run, another document, a rename).
 func (s *Shell) clearEditorRun() {
+	s.sortEdits.bindID, s.sortEdits.bindDoc = 0, ""
+
 	if s.editorRun == nil {
 		return
 	}

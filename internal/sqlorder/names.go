@@ -161,6 +161,130 @@ func (lq *lastQuery) itemName(item googlesql.ASTNode) (name string, star bool) {
 	return name, star
 }
 
+// ordinalName returns the output column name at 1-based position ord when
+// the query's output list determines it without expanding a * before ord.
+// known is true whenever position ord is unambiguously located: name is ""
+// when that output item is an unnamed expression.
+func (lq *lastQuery) ordinalName(ord int) (name string, known bool) {
+	if ord <= 0 {
+		return "", false
+	}
+
+	list, includeGroupBy := lq.ordinalList()
+	if list == nil {
+		return "", false
+	}
+
+	var items []googlesql.ASTNode
+
+	if includeGroupBy {
+		// In |> AGGREGATE, GROUP BY keys precede AGGREGATE columns in output order.
+		var aggs []googlesql.ASTNode
+
+		for _, c := range children(list) {
+			switch n := c.(type) {
+			case *googlesql.ASTGroupBy:
+				items = append(items, children(n)...)
+			case *googlesql.ASTSelectList:
+				aggs = children(n)
+			}
+		}
+
+		items = append(items, aggs...)
+	} else {
+		for _, c := range children(list) {
+			if sl, ok := c.(*googlesql.ASTSelectList); ok {
+				items = children(sl)
+
+				break
+			}
+		}
+	}
+
+	if ord > len(items) {
+		return "", false
+	}
+
+	for i := range ord {
+		n, isStar := lq.itemName(items[i])
+		if isStar {
+			return "", false
+		}
+
+		if i == ord-1 {
+			return n, true
+		}
+	}
+
+	return "", false
+}
+
+// ordinalList returns the ASTSelect that determines positional output
+// columns, looking through parenthesized queries and the first branch of a
+// set operation (which names a UNION/INTERSECT/EXCEPT's columns).
+func (lq *lastQuery) ordinalList() (list googlesql.ASTNode, includeGroupBy bool) {
+	if sel, inc, _ := lq.namingList(); sel != nil {
+		return sel, inc
+	}
+
+	if len(lq.pipes) > 0 {
+		return nil, false
+	}
+
+	return firstSelect(lq.expr), false
+}
+
+// firstSelect unwraps parenthesized queries and set operations to find the
+// leading ASTSelect that names the output columns, or nil.
+func firstSelect(n googlesql.ASTNode) *googlesql.ASTSelect {
+	const maxDepth = 16
+
+	for range maxDepth {
+		switch x := n.(type) {
+		case *googlesql.ASTSelect:
+			return x
+		case *googlesql.ASTQuery:
+			n = queryExpr(x)
+		case *googlesql.ASTSetOperation:
+			n = setOpFirst(x)
+		default:
+			return nil
+		}
+	}
+
+	return nil
+}
+
+func queryExpr(q *googlesql.ASTQuery) googlesql.ASTNode {
+	var expr googlesql.ASTNode
+
+	for _, c := range children(q) {
+		switch c.(type) {
+		case *googlesql.ASTWithClause, *googlesql.ASTOrderBy, *googlesql.ASTLimitOffset:
+		default:
+			if pipe(c) {
+				return nil // a pipe step inside can alter columns
+			}
+
+			if expr == nil {
+				expr = c
+			}
+		}
+	}
+
+	return expr
+}
+
+func setOpFirst(s *googlesql.ASTSetOperation) googlesql.ASTNode {
+	for _, c := range children(s) {
+		if _, meta := c.(*googlesql.ASTSetOperationMetadataList); !meta {
+			return c
+		}
+	}
+
+	return nil
+}
+
 // unqualify drops a range name from a key: in SELECT o.total … FROM
 // orders AS o ORDER BY o.total, the result's column is total, since a
 // range variable is not part of output names. A first part that is also

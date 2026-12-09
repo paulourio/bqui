@@ -1109,6 +1109,7 @@ func (s *Shell) onRunUpdate(r *app.Run) {
 	}
 
 	s.finishEditorRun(snap)
+	s.tryBindRestoredRun(snap)
 
 	if s.pastRunEnded(r, snap, shown) || !shown {
 		return
