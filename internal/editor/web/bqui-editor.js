@@ -1712,6 +1712,15 @@
       },
     });
 
+    // Refresh Metadata from INFORMATION_SCHEMA is listed in the F1 command
+    // palette. The app does the work (the catalog's INFORMATION_SCHEMA
+    // refresh, then bqls' cache).
+    ed.addAction({
+      id: 'bqui.refreshInformationSchema',
+      label: 'Refresh Metadata from INFORMATION_SCHEMA',
+      run: function () { app('refreshInformationSchema'); },
+    });
+
     // Fix All applies bqpls' safe lint fixes (source.fixAll.bqpls). Monaco's
     // own editor.action.fixAll stays disabled: the LSP client registers its
     // code action provider without listing the kinds it provides, and that

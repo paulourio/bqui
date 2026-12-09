@@ -179,6 +179,7 @@ switch on ⌃⌘4 shows Lineage and Execution Details moves to ⌃⌘5.
 |---|---|---|---|
 | `index` | `true` or `false` | `true` | Keep a local index of the projects, datasets and tables you can reach, so the explorer's filter finds tables in projects and datasets you have not opened. It refreshes in the background with BigQuery list calls, at most 3 a second and 2 at a time, and only while the BigQuery API is enabled for the editor (bigquery_api_enabled). |
 | `information_schema` | `true` or `false` | `false` | Also load the tables of a whole region with one INFORMATION_SCHEMA.TABLES query, in the billing project, when many datasets there need refreshing. Each query bills at least 10 MB on demand, or uses slots, and stops at 100 MiB billed. |
+| `information_schema_locations` | globs | none | The locations whose INFORMATION_SCHEMA the refresh from INFORMATION_SCHEMA reads, such as ["US"] or ["europe-west2"]. Empty: the locations of the datasets you have listed. The refresh bills at least 10 MB per location, and stops at 100 MiB billed per query. |
 | `exclude_projects` | globs | none | Projects the index skips, as patterns such as *-dev or *-sandbox. A project you open in the explorer still loads. |
 <!-- end generated -->
 

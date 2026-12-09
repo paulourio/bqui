@@ -172,6 +172,14 @@ type harness struct {
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 
+	return newHarnessWithStores(t, nil)
+}
+
+// newHarnessWithStores is newHarness with the bridge drawing its catalog
+// store from stores (nil: the bridge makes its own).
+func newHarnessWithStores(t *testing.T, stores *SharedStores) *harness {
+	t.Helper()
+
 	opts := bqconfig.DefaultLSPOptions()
 	opts.DefaultProject = "p"
 	opts.BigQueryAPIEnabled = false
@@ -181,6 +189,7 @@ func newHarness(t *testing.T) *harness {
 
 	b, err := New(Options{
 		LSP:      lsp.ServerOptions{DefaultLSPOptions: opts},
+		Stores:   stores,
 		Eval:     h.page.eval,
 		Schedule: h.loop.schedule,
 		OnApp: func(method string, _ json.RawMessage) {

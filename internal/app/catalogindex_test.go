@@ -18,10 +18,14 @@ func TestCatalogIndexSettingsDefaults(t *testing.T) {
 func TestCatalogIndexSettingsRead(t *testing.T) {
 	ui := map[string]any{"catalog": map[string]any{
 		"index": false, "information_schema": true, "exclude_projects": []any{"*-dev", " corp-sandbox "},
+		"information_schema_locations": []any{"us", "europe-west2", "US"},
 	}}
 
 	c, warnings := CatalogIndexSettings(ui)
-	want := CatalogIndex{On: false, InformationSchema: true, ExcludeProjects: []string{"*-dev", "corp-sandbox"}}
+	want := CatalogIndex{
+		On: false, InformationSchema: true, Locations: []string{"us", "europe-west2"},
+		ExcludeProjects: []string{"*-dev", "corp-sandbox"},
+	}
 
 	if !reflect.DeepEqual(c, want) || len(warnings) != 0 {
 		t.Fatalf("got %+v, warnings %v; want %+v", c, warnings, want)
@@ -61,6 +65,37 @@ func TestCatalogIndexExcludeBound(t *testing.T) {
 	c, warnings = CatalogIndexSettings(map[string]any{"catalog": map[string]any{"exclude_projects": list(257)}})
 	if len(c.ExcludeProjects) != 0 || len(warnings) != 1 || !strings.Contains(warnings[0], "256") {
 		t.Fatalf("257 patterns: got %d, warnings %v", len(c.ExcludeProjects), warnings)
+	}
+}
+
+// Locations are multi-regions or regions by name: a bad name keeps the
+// default (no locations) and warns.
+func TestCatalogIndexLocations(t *testing.T) {
+	for _, bad := range []any{"moon", "Mars 1", ""} {
+		c, warnings := CatalogIndexSettings(map[string]any{"catalog": map[string]any{"information_schema_locations": []any{"US", bad}}})
+		if len(c.Locations) != 0 || len(warnings) != 1 {
+			t.Errorf("location %v: got %v, warnings %v", bad, c.Locations, warnings)
+		}
+	}
+
+	c, warnings := CatalogIndexSettings(map[string]any{"catalog": map[string]any{"information_schema_locations": []any{"US", "us-central1"}}})
+	if !reflect.DeepEqual(c.Locations, []string{"US", "us-central1"}) || len(warnings) != 0 {
+		t.Errorf("valid locations: got %v, warnings %v", c.Locations, warnings)
+	}
+
+	c, warnings = CatalogIndexSettings(map[string]any{"catalog": map[string]any{"information_schema_locations": []any{"US"}}})
+	if !reflect.DeepEqual(c.Locations, []string{"US"}) || len(warnings) != 0 {
+		t.Errorf("single multi-region: got %v, warnings %v", c.Locations, warnings)
+	}
+
+	long := make([]any, 17)
+	for i := range long {
+		long[i] = "us-central1"
+	}
+
+	c, warnings = CatalogIndexSettings(map[string]any{"catalog": map[string]any{"information_schema_locations": long}})
+	if len(c.Locations) != 0 || len(warnings) != 1 || !strings.Contains(warnings[0], "16") {
+		t.Errorf("17 entries: got %v, warnings %v", c.Locations, warnings)
 	}
 }
 
