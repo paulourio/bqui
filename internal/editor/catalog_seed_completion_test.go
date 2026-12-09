@@ -59,7 +59,7 @@ func TestSeededCatalogCompletesInEditor(t *testing.T) {
 		{Ref: catalog.TableRef{Project: "p", Dataset: "other", Table: "x1"}, Type: catalog.TableTypeTable},
 	})
 
-	labels := completionLabels(t, h, "SELECT * FROM d.", len("SELECT * FROM d."))
+	labels := completionLabels(t, h, "SELECT a FROM d.", len("SELECT a FROM d."))
 
 	if !slices.Contains(labels, "v1") || !slices.Contains(labels, "t1") {
 		t.Errorf("completion after d. = %v, want the seeded view v1 and table t1", labels)
@@ -89,7 +89,7 @@ func TestSeededCatalogCompletesAfterOptionsChange(t *testing.T) {
 		{Ref: catalog.TableRef{Project: "p", Dataset: "d", Table: "v1"}, Type: catalog.TableTypeView},
 	})
 
-	labels := completionLabels(t, h, "SELECT * FROM d.", len("SELECT * FROM d."))
+	labels := completionLabels(t, h, "SELECT a FROM d.", len("SELECT a FROM d."))
 	if !slices.Contains(labels, "v1") {
 		t.Errorf("completion after d. = %v, want the seeded view v1", labels)
 	}
