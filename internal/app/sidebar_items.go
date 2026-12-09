@@ -165,6 +165,9 @@ func tableItem(n TableTreeNode) sidebar.Item[ItemKind] {
 		it.Project = n.Title
 	case KindDataset:
 		it.Dataset = n.Title
+	case KindRoot, KindSection, KindTable, KindView, KindMaterializedView,
+		KindExternalTable, KindSnapshot, KindRoutine, KindModel,
+		KindPlaceholder, KindShardGroup:
 	}
 
 	for _, c := range n.Children {
