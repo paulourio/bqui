@@ -1209,6 +1209,14 @@
     }
 
     return {
+      busyAt: function (position) {
+        if (!box || box.doc !== state.doc || !box.node) return false;
+        if (anchorLine(box) === position.lineNumber) return true;
+        return !!box.review && box.review.entries.some(function (entry) {
+          var range = !entry.kept && ed.getModel().getDecorationRange(entry.deco);
+          return range && range.containsPosition(position);
+        });
+      },
       open: open, recv: recv, leaving: leaving, shown: shown, runGuard: runGuard,
       probe: probe, typeAndSend: typeAndSend,
       // openTables opens the box with tables picked from a table's menu.

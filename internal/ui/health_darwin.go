@@ -356,7 +356,11 @@ func (a *App) HealthSnapshot() app.HealthSnapshot {
 		}
 	}
 
-	autoSvc := app.AutocompleteHealth(bqplsSvc.State == app.HealthOK, kiroState, a.kiroDetail)
+	detail := a.kiroDetail
+	if a.opts.Live && a.ghost.unavailable != "" {
+		kiroState, detail = "error", a.ghost.unavailable
+	}
+	autoSvc := app.AutocompleteHealth(bqplsSvc.State == app.HealthOK, kiroState, detail)
 
 	catalogSvc := app.CatalogHealth(a.opts.Live, a.stores.Current().CatalogIndexStatus()) // nil-safe
 

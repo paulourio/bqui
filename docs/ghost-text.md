@@ -2,11 +2,11 @@
 
 Ghost text shows a grey suggestion after the cursor that Tab accepts. bqui fills it from two layers. The first is bqpls, bqlang's language server running inside bqui, which knows the query's structure and schemas, costs nothing and runs automatically. The second is an AI completion service; it runs on request by default, and Kiro's completion API is the first backend. The agent CLIs that Compose uses ([compose.md](compose.md)) are not involved: an agent request takes 2–5 s and spends chat credits, while ghost text needs an answer within a few hundred milliseconds, many times a minute.
 
-Status: design agreed with the user on 2026-11-28. The Kiro completion client (`internal/kiroapi`) is built and passes against the live service; the editor side is not started.
+The editor implements local bqpls suggestions and Kiro completions. The Kiro client passed a live service check on 2026-11-29. Editor integration tests use synthetic queries and a loopback service.
 
 ## Keys
 
-The keys follow VS Code, Kiro and Cursor, and Monaco 0.57's own rules settle the conflicts with Tab's other jobs.
+The keys follow VS Code, Kiro and Cursor. The editor uses the Tab rules in [the vendored Monaco build](../internal/editor/web/monaco/VERSION).
 
 | Action | Key | Rule |
 | :--- | :--- | :--- |
@@ -37,35 +37,27 @@ The `[ui.completion]` settings pick when each layer runs, and how long a pause i
 
 - **Automatic:** asks after a pause in typing.
 - **On request:** the AI asks only when the user presses ⌥\.
-  - That is the default: each request sends up to 20 KiB of the query to the vendor and counts against the account's quota.
+  - This mode is the default because each request sends query text and any table context to the vendor and counts against the account's quota. The [context limits](#bounds) count Unicode code points.
   - Quiet by default also suits workplaces that restrict where query text may go.
 
 A toggle in the Query menu and an indicator in the status bar switch the AI mode without opening the settings. The indicator shows `✦ on request`, `✦ auto`, `✦ off`, or `✦ unavailable` with the reason as a tooltip.
 
-The AI layer sends query text to the provider, so the first AI completion in a launch shows the one-time notice Compose uses (see [compose.md](compose.md#privacy-and-first-use)) in the status bar: "Code completion sends text around the cursor to AWS (Kiro)". In automatic mode bqui shows it and makes no request until the user dismisses it, so the first suggestion is never sent before the notice is seen.
+Before the first AI completion in a launch, the status bar asks for permission to send nearby SQL, the filename and table schemas to AWS (Kiro). Clicking the notice allows AI requests in every window for the rest of the launch. In on-request mode, press ⌥\ again at the desired cursor. In automatic mode the next eligible typing pause can trigger a request.
 
 ## Layer 1: bqpls
 
 bqpls answers LSP 3.18's `textDocument/inlineCompletion` request with suggestions it derives with certainty from the parsed query and the catalog cache, such as the `GROUP BY` expressions of a `SELECT` or the closing `END` of a `CASE`. bqlang has served the suggestions since v1.5.1.
 
-On the bqui side, the editor asks bqpls after a `bqpls_delay` pause (150 ms by default) through the existing bridge (`Bridge.Call`). When bqpls has a suggestion, bqui shows it at once and asks the AI nothing, even in automatic mode. An empty answer passes the turn to the AI layer, if that layer is in automatic mode.
+On the bqui side, the editor asks bqpls after a `bqpls_delay` pause (150 ms by default) through the page’s LSP transport. When bqpls has a suggestion, bqui shows it at once and asks the AI nothing, even in automatic mode. An empty answer passes the turn to the AI layer, if that layer is in automatic mode.
 
 ## Layer 2: AI completion
 
-A small Go interface hides the backend, because several real backends exist:
-
-```go
-type Source interface {
-	Complete(ctx context.Context, req Request) (Suggestion, error)
-}
-```
-
-The type `Request` holds the text before and after the cursor, the file's base name, and the table block. The type `Suggestion` holds the text and any license references.
+The editor receives a completion function from the app. Each request carries the bounded text around the cursor, the base filename and the table block. The service returns the suggestion and, if it disables AI completions for the launch, the reason to show in the status bar.
 
 ### Request flow
 
 1. **Trigger:** the user presses ⌥\, or, in automatic mode, typing pauses for `ai_delay` (300 ms by default).
-2. **Context:** up to 10,240 characters before the cursor and 10,240 after, the same limits the Kiro IDE uses. The DDL-like table block from `bqpls/documentTables` (see [compose.md](compose.md#table-metadata)) goes at the top of the text before the cursor, every line made an SQL comment, in at most 4,096 characters. Whole lines are kept, and the query keeps the rest of the 10,240.
+2. **Context.** Referenced table schemas appear as SQL comments in up to 4,096 characters. The SQL nearest the cursor fills the rest of the 10,240-character prefix. Kiro also receives up to 10,240 characters after the cursor. See [table metadata](compose.md#table-metadata).
 3. **Cancel:** at most one request is in flight. A keystroke, a cursor move or a document switch cancels it through its context, and an answer for an older document version is dropped.
 4. **Timeout:** 2 s. A later answer is useless for ghost text.
 5. **Cache:** the last 20 answers, keyed by a hash of prefix and suffix. Typing over a suggestion character by character reuses it instead of asking again.
@@ -110,7 +102,7 @@ The user chose to read the token from Kiro's own files. bqui reads them and neve
 
 Tokens live one hour; the login on 2026-11-28 issued one at 01:44:14 UTC that expired at 02:44:09 UTC. bqui keeps the token in memory, never logs it, and reads the store again when `expires_at` is under 5 minutes away.
 
-bqui never refreshes a token itself. A refresh can rotate the refresh token and invalidate the copy Kiro stores, which would log the user out of Kiro. When the stored token has expired, bqui asks Kiro to refresh it, then reads the store again. If the store still holds an expired token, the AI layer turns off for the launch with "Kiro login expired: run kiro-cli login".
+bqui never refreshes a token itself. A refresh can rotate the refresh token and invalidate the copy Kiro stores, which would log the user out of Kiro. If the stored token has expired, the AI layer turns off for the launch with "Kiro login expired: run kiro-cli login". The Kiro command that renews the stored login remains an open question.
 
 | Response | Action |
 | :--- | :--- |
@@ -139,16 +131,24 @@ A suggestion with license references shows the license name in Monaco's ghost-te
 ## Modules
 
 - bqlang (since v1.5.1): `textDocument/inlineCompletion` in bqpls.
-- `internal/complete`: pure logic. Context building, the cache, the merge with bqpls, and the `Source` interface.
+- `internal/complete` manages the shared login, cache, auth retry and backoff. The editor gives the local provider first choice on automatic requests.
 - `internal/kiroapi`: token reading and the HTTP client.
-- Editor page: a Monaco inline-completions provider. It asks Go through an app message carrying a request ID and document version, and binds ⌘↓ and ⌥\.
+- The Monaco provider in `bqui-ghost.js` uses the existing LSP transport for bqpls and a cancellable app message for AI. It binds ⌘↓ and ⌥\.
 
 ## Testing
 
 - **Token store:** fixture SQLite files with fake tokens cover each key name, a missing `profile_arn`, an expired token, a locked database and an unknown schema.
-- **HTTP:** a fake server in Go answers with each response row above, slow answers past 2 s, and oversized answers. The VM smoke test uses it to accept, partly accept and reject ghost text with the real keys.
-- **Keys:** smoke checks prove that Tab still indents with text selected, still accepts an open suggestion list, and still jumps between snippet placeholders.
+- **HTTP:** a fake server in Go answers with each response row above, slow answers past 2 s, and oversized answers. The macOS integration test `TestGhostEditor` exercises the editor with a loopback AI service and checks that switching queries cancels a delayed HTTP request.
+- **Keys.** The WebKit test dispatches Tab, ⌘→, ⌘↓ and Esc through Monaco. It also exercises Tab with selected text, an open suggestion list and a snippet placeholder.
 - **Live test** (build tag `live`, run by hand): one request with the real token, logging latency.
+
+## Editor implementation order
+
+1. **Local completions.** Register a Monaco inline provider for SQL. Send the open model URI and UTF-16 cursor position through the bridge. Honor the local mode and typing delay. Drop a pending answer on an edit, cursor move or model switch, and check the [editor exclusions](#keys) before asking and before display. A Mac smoke check can use a query with no catalog dependencies. After `SELECT CASE WHEN TRUE THEN 1 ELSE 0 `, expect `END`. Immediately after `ELSE `, expect an empty result. Exercise Tab and Esc on a visible suggestion, then verify Tab with a selection, an open list, a snippet placeholder and an alignment stop.
+2. **AI on request.** Wire the explicit shortcut, first-use notice and status indicator to the provider. Reuse the context limits, text cleanup and license names from `internal/kiroapi`. A fake HTTP service can return a multiline suggestion with a license, then hold a second answer while the editor switches documents. Check partial acceptance and license display on the first answer. The second must never appear in the new document. Count requests to verify ordinary typing sends none in the default mode.
+3. **Automatic AI fallback.** Wire the remaining settings and Query menu control. Start the AI request only after the pause, an empty local result (or local mode off), and dismissal of the first-use notice. Use a counting fake to check that a local hit costs zero AI requests and that typing through a cached suggestion costs no second request. Exercise cancellation, auth retry, quota exhaustion and transient-error backoff while local suggestions remain available.
+
+The editor steps can all run with synthetic queries and a fake AI service. The account and network checks below require a live installation.
 
 ## To verify
 

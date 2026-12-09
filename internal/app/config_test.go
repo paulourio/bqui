@@ -193,3 +193,19 @@ func TestEditorOptionsAutocomplete(t *testing.T) {
 		t.Errorf("invalid suggest_as_you_type: %v, %q", opts["quickSuggestions"], w)
 	}
 }
+
+func TestInlineCompletionOptions(t *testing.T) {
+	for _, tc := range []struct {
+		delay string
+		ms    int64
+		warn  bool
+	}{
+		{"0ms", 0, false}, {"2s", 2000, false}, {"2.1s", 150, true}, {"bad", 150, true},
+	} {
+		opts, w := EditorOptions(map[string]any{"completion": map[string]any{"bqpls_delay": tc.delay}})
+		c, ok := opts["bquiCompletion"].(map[string]any)
+		if !ok || c["bqpls_delay"] != tc.ms || c["bqpls"] != "automatic" || c["ai"] != "on_request" || c["ai_delay"] != int64(300) || (len(w) > 0) != tc.warn {
+			t.Fatalf("delay %q: %+v, warnings %v", tc.delay, c, w)
+		}
+	}
+}

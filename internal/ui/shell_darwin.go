@@ -140,6 +140,7 @@ type Shell struct {
 	composeDocs []composeDoc
 	composeIdx  *composeDocIndex
 	composeBar  *composeSegment
+	ghostBar    objc.ID
 	usageBar    *usageSegment
 	healthBar   *healthSegment
 	// composeWin is the Compose window, while an agent asks (nil
@@ -316,6 +317,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		OnMarkers:         func(uri string) { s.noteDiagnosticURI(uri); s.refreshDiagnostics() },
 		OnPartitionFilter: s.onPartitionFilter,
 		OnState:           func(editor.ServerState, string) { s.refreshAllHealth() },
+		OnGhost:           s.onGhost,
 		OnComposeOpen:     s.onComposeOpen,
 		OnComposeStatus:   s.onComposeStatus,
 		OnComposeModel:    s.onComposeModel,
@@ -335,6 +337,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	a.last = s
 	s.RebuildMenus()
 	s.newCompose(opts.Config)
+	s.newGhostSegment()
 	s.newUsageSegment()
 	s.newHealthSegment()
 	s.Editor.opts.OnRunMarkCleared = s.onRunMarkCleared // before the page loads
@@ -619,6 +622,7 @@ func (s *Shell) menus() []appkit.Menu {
 			{},
 			{Title: "Compose…", Symbol: "sparkles", ID: "bqui.compose", Run: s.Compose, Enabled: s.composeEnabled},
 			s.composeAgentMenu(),
+			s.ghostMenu(),
 			{},
 			{Title: "Format", Symbol: "text.alignleft", ID: "bqui.format", Run: func() { s.Editor.Format() }, Enabled: s.formatEnabled},
 			{Title: "Fix All Lint Problems", Symbol: "wand.and.stars", ID: "bqui.fixAll", Run: func() { s.Editor.FixAll() }, Enabled: s.fixAllEnabled},
@@ -728,6 +732,7 @@ func (s *Shell) applyUserSettings() {
 	opts, warnings := app.EditorOptions(cfg.UI)
 	_, appearanceWarnings := app.ReadAppearance(cfg.UI) // App applies these across windows
 	warnings = append(warnings, appearanceWarnings...)
+	s.applyGhostOptions(opts)
 	s.Editor.SetOptions(opts)
 	s.refreshTables() // the open query's configuration may set other defaults
 

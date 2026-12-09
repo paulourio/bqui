@@ -243,6 +243,8 @@ func (s *Shell) Close() {
 	}
 	s.themeColors = nil
 	s.commands = nil
+	s.stopGhost()
+	s.ghostBar = objc.Nil
 	s.composeBar = nil
 
 	// shouldClose saved the query. A late edit that cannot be saved now

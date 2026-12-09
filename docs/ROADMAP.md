@@ -93,14 +93,14 @@ Completed `M0`–`M16` milestone specifications and shipped `M17` steps are arch
 
 ### M18 — Ghost text: inline completions from bqpls and an AI service
 
-**Status: designed 2026-11-28; `internal/kiroapi` built and passing against the live service, editor side not started.** The spec is [ghost-text.md](ghost-text.md).
+**Status: implemented.** The editor shows local bqpls suggestions and supports on-request or automatic Kiro completions. The spec is [ghost-text.md](ghost-text.md).
 - **Keys:** Tab accepts, ⌘→ accepts a word, ⌘↓ a line, Esc rejects, ⌥\ asks now. Monaco's own rules keep Tab's indent, suggestion-list and snippet jobs.
 - **Layer 1, bqpls (automatic):** structural suggestions through LSP `textDocument/inlineCompletion`. bqlang serves them since v1.5.1; bqui shows them and lets them win over the AI.
 - **Layer 2, AI (on request by default):** Kiro's private `GenerateCompletions` call with the token read from Kiro's own store; never refreshed by bqui. The first AI completion in a launch shows the same one-time privacy notice as Compose.
 - **Steps:**
   1. **Done:** `internal/kiroapi` — token reading from Kiro's store and the HTTP client, with host tests and a `live` test.
   2. **Done:** bqlang serves `textDocument/inlineCompletion` since v1.5.1.
-  3. Editor provider, keys and modes, with the VM smoke test against a fake HTTP backend.
+  3. The Monaco provider, completion settings, first-use notice and Query menu are implemented. Each step has its own [editor acceptance checks](ghost-text.md#editor-implementation-order).
 - **Open:** how Kiro refreshes an expired token, and whether completions spend chat credits. Google's own route (Antigravity's hidden `--hub` server, `v1internal` APIs) was investigated and rejected; the public Gemini API is a later option.
 
 ### M19 — Cross-project explorer search and background catalog indexing
