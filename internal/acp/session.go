@@ -491,6 +491,8 @@ func (s *Session) await(ctx context.Context, t *turn, ch chan *message, opts Pro
 
 		select {
 		case m := <-ch:
+			deliver(t.text(), sent, opts.OnText) // chunks that came with the reply
+
 			res, err = s.finish(t, m)
 
 			return res, true, err
@@ -506,6 +508,8 @@ func (s *Session) await(ctx context.Context, t *turn, ch chan *message, opts Pro
 		case <-a.done:
 			select {
 			case m := <-ch:
+				deliver(t.text(), sent, opts.OnText)
+
 				res, err = s.finish(t, m)
 
 				return res, true, err
