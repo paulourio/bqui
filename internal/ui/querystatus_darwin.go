@@ -204,12 +204,16 @@ func (p *WorkbooksPane) dropLeftStatuses() {
 	}
 }
 
-// QuerySymbol is the icon of the query row at path (smoke checks).
-func (p *WorkbooksPane) QuerySymbol(path string) string {
-	id, ok := p.ID(path)
+// SidebarQuerySymbol is the icon the sidebar's row of the saved query at
+// path shows on screen, its folders unfolded ("" without a row; smoke
+// checks).
+func (s *Shell) SidebarQuerySymbol(path string) string {
+	id, ok := s.SidebarRowForPath(path)
 	if !ok {
 		return ""
 	}
 
-	return workbooksSource{p}.Cell(id).Symbol
+	sym, _ := s.unified.Outline.ShownSymbol(id)
+
+	return sym
 }

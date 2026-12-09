@@ -762,7 +762,7 @@ func scriptTint(s *ui.Shell, r *scriptJobsResult) {
 	onMain(func() { r.TintBack[0], r.TintBack[1] = s.Editor.LastStatementTint() })
 }
 
-// scriptStatus runs query a held while query b is open: a's Workbooks row
+// scriptStatus runs query a held while query b is open: a's sidebar row
 // shows it running, here and in a second window, then done; a failing
 // run shows failed until a is opened.
 func scriptStatus(s *ui.Shell, a, b string, r *scriptJobsResult) {
@@ -770,7 +770,6 @@ func scriptStatus(s *ui.Shell, a, b string, r *scriptJobsResult) {
 		return
 	}
 
-	w := s.Workbooks
 	hold := make(chan struct{})
 	Fake.ProgressHold = hold
 
@@ -785,16 +784,16 @@ func scriptStatus(s *ui.Shell, a, b string, r *scriptJobsResult) {
 		run = s.Results.Current()
 		s.OpenLibraryQuery(b)
 	})
-	r.wait("scriptStatus: w.QuerySymbol(a) == \"circle.dotted\"", func() bool { return w.QuerySymbol(a) == "circle.dotted" })
-	onMain(func() { r.StatusRunning = w.QuerySymbol(a) })
+	r.wait("scriptStatus: s.SidebarQuerySymbol(a) == \"circle.dotted\"", func() bool { return s.SidebarQuerySymbol(a) == "circle.dotted" })
+	onMain(func() { r.StatusRunning = s.SidebarQuerySymbol(a) })
 
 	if o := openWindow(s); o != nil {
 		onMain(func() {
 			o.SelectSidebar(ui.SidebarWorkbooks)
 			o.Workbooks.Reload()
 		})
-		r.wait("scriptStatus: o.Workbooks.QuerySymbol(a) == \"circle.dotted\"", func() bool { return o.Workbooks.QuerySymbol(a) == "circle.dotted" })
-		onMain(func() { r.StatusOther = o.Workbooks.QuerySymbol(a) })
+		r.wait("scriptStatus: o.SidebarQuerySymbol(a) == \"circle.dotted\"", func() bool { return o.SidebarQuerySymbol(a) == "circle.dotted" })
+		onMain(func() { r.StatusOther = o.SidebarQuerySymbol(a) })
 		closeWindow(o)
 	}
 
@@ -806,9 +805,9 @@ func scriptStatus(s *ui.Shell, a, b string, r *scriptJobsResult) {
 	case <-time.After(loadTimeout):
 	}
 
-	r.wait("scriptStatus: w.QuerySymbol(a) == \"checkmark.circle\"", func() bool { return w.QuerySymbol(a) == "checkmark.circle" })
+	r.wait("scriptStatus: s.SidebarQuerySymbol(a) == \"checkmark.circle\"", func() bool { return s.SidebarQuerySymbol(a) == "checkmark.circle" })
 	onMain(func() {
-		r.StatusDone = w.QuerySymbol(a)
+		r.StatusDone = s.SidebarQuerySymbol(a)
 		s.OpenLibraryQuery(a)
 		s.RunSQL("SELEC 1")
 		run = s.Results.Current()
@@ -820,13 +819,13 @@ func scriptStatus(s *ui.Shell, a, b string, r *scriptJobsResult) {
 	case <-time.After(loadTimeout):
 	}
 
-	r.wait("scriptStatus: w.QuerySymbol(a) == \"xmark.octagon\"", func() bool { return w.QuerySymbol(a) == "xmark.octagon" })
+	r.wait("scriptStatus: s.SidebarQuerySymbol(a) == \"xmark.octagon\"", func() bool { return s.SidebarQuerySymbol(a) == "xmark.octagon" })
 	onMain(func() {
-		r.StatusFailed = w.QuerySymbol(a)
+		r.StatusFailed = s.SidebarQuerySymbol(a)
 		s.OpenLibraryQuery(a)
 	})
-	r.wait("scriptStatus: w.QuerySymbol(a) == \"doc.text\"", func() bool { return w.QuerySymbol(a) == "doc.text" })
-	onMain(func() { r.StatusOpened = w.QuerySymbol(a) })
+	r.wait("scriptStatus: s.SidebarQuerySymbol(a) == \"doc.text\"", func() bool { return s.SidebarQuerySymbol(a) == "doc.text" })
+	onMain(func() { r.StatusOpened = s.SidebarQuerySymbol(a) })
 }
 
 // settleTargets waits, at most loadTimeout, until the live target count

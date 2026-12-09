@@ -679,10 +679,16 @@ func (l *JobList) Outline() *appkit.Outline { return l.outline }
 // Item is the outline item of node stmt (-1: the root).
 func (l *JobList) Item(stmt int) uint64 { return jobItem(stmt) }
 
-// Symbol is the status icon node i (0: the root) shows (smoke checks).
+// Symbol is the status icon node i (0: the root) shows on screen; a node
+// in a folded group, which has no row, gives its state's icon (smoke
+// checks).
 func (l *JobList) Symbol(i int) string {
-	if i < 0 || i >= len(l.rows) {
+	if i < 0 || i >= len(l.rows) || i >= len(l.items) {
 		return ""
+	}
+
+	if sym, ok := l.outline.ShownSymbol(l.items[i]); ok {
+		return sym
 	}
 
 	return treeSymbol(l.rows[i].State)
