@@ -1274,6 +1274,12 @@ func inspectFlow(s *ui.Shell, dir string) inspectResult {
 		return snap.State, rows
 	}
 
+	// The explorer lists a project's datasets and a dataset's tables only
+	// when they open. The explorer flow usually opens them first, but
+	// vm-smoke-only can run this flow alone, so open them here.
+	load("bigquery-public-data", "")
+	load("bigquery-public-data", "samples")
+
 	// A table previews right away when the Preview tab is chosen.
 	if !sel("bigquery-public-data", "samples", "shakespeare") {
 		r.Err = "shakespeare not selectable"
