@@ -298,7 +298,7 @@ const listingFailedNote = "Statements could not be listed: "
 // statement unless the user picked a node meanwhile or the run is shown
 // again for its query (stayOnScript).
 func (p *jobPick) loaded(sc app.Script, final bool) {
-	sc = app.MarkHandled(sc, final && runNodeState(p.snap, app.JobState(p.parent)) == app.StatementDone)
+	sc = app.MarkHandled(sc, final && runNodeState(p.snap, p.parent) == app.StatementDone)
 
 	if final && !sc.Settled() {
 		// BigQuery may list a statement running for a while after its
@@ -357,7 +357,7 @@ func (p *jobPick) show() {
 	if !strings.Contains(rows[0].Label, " · ") && !p.snap.Started.IsZero() {
 		rows[0].Label += " · " + p.snap.Started.Local().Format("15:04") // the job's creation time is not known yet
 	}
-	if rows[0].State = runNodeState(p.snap, rows[0].State); rows[0].ToolTip == "" {
+	if rows[0].State = runNodeState(p.snap, p.parent); rows[0].ToolTip == "" {
 		rows[0].ToolTip = p.snap.Job.JobID
 	}
 
@@ -474,8 +474,11 @@ func (p *jobPick) userDoubleClickGroup(g int) {
 }
 
 // runNodeState is the root's state: the run's outcome once it ended (its
-// last job snapshot may predate it), else the job's.
-func runNodeState(snap app.RunSnapshot, job string) string {
+// last job snapshot may predate it), else the state of its job, parent.
+// A going run whose job BigQuery has not described yet is running: the
+// first description comes with the first progress poll, 10 s or more
+// after the start, and until then JobState reads pending.
+func runNodeState(snap app.RunSnapshot, parent *bigquery.Job) string {
 	switch snap.State {
 	case app.RunFailed:
 		return app.StatementFailed
@@ -486,11 +489,15 @@ func runNodeState(snap app.RunSnapshot, job string) string {
 	case app.RunRunning, app.RunFetching:
 	}
 
-	if job == app.StatementDone {
-		return app.StatementRunning // rows still loading
+	if parent == nil || parent.Status == nil {
+		return app.StatementRunning
 	}
 
-	return job
+	if job := app.JobState(parent); job != app.StatementDone {
+		return job
+	}
+
+	return app.StatementRunning // rows still loading
 }
 
 // statementFetchers is how many statement jobs the listing reads at once.

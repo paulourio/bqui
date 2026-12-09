@@ -4,6 +4,7 @@ package ui
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,4 +126,100 @@ func TestSidebarQueryIconFollowsRuns(t *testing.T) {
 	onMain(t, func() { run.Cancel() })
 	waitDone(t, run)
 	waitShown(t, "cancelled", wantIcon(s, q.Path, "slash.circle"))
+}
+
+// treeIcons is what the job tree's rows show (their icons on screen) and
+// what their states ask for.
+func treeIcons(l *JobList) (shown, want []string) {
+	for i, item := range l.items {
+		sym, _ := l.outline.ShownSymbol(item)
+		shown = append(shown, sym)
+		want = append(want, treeSymbol(l.rows[i].State))
+	}
+
+	return shown, want
+}
+
+// The job tree's icons follow a script as it runs and ends: the root and
+// a statement running, then each done.
+func TestJobTreeIconsFollowRun(t *testing.T) {
+	hold := make(chan struct{})
+	s, _, _ := newPanesShell(t, &app.FakeBackend{ProgressHold: hold})
+
+	var run *app.Run
+
+	onMain(t, func() {
+		s.RunSQL(pickTestScript)
+		run = s.Results.Current()
+	})
+
+	waitMain(t, "a statement running", func() bool {
+		rows := s.JobList().Rows()
+
+		return !s.JobList().Folded() && len(rows) > 1 && rows[0].State == app.StatementRunning &&
+			slices.ContainsFunc(rows[1:], func(r app.JobListRow) bool { return r.State == app.StatementRunning })
+	})
+	waitShown(t, "running", func() ([]string, []string) { return treeIcons(s.JobList()) })
+
+	close(hold)
+	waitDone(t, run)
+	waitMain(t, "the final listing", func() bool {
+		rows := s.JobList().Rows()
+
+		return len(rows) == 5 && !slices.ContainsFunc(rows, func(r app.JobListRow) bool { return r.State != app.StatementDone })
+	})
+	waitShown(t, "done", func() ([]string, []string) { return treeIcons(s.JobList()) })
+}
+
+// The job tree's root follows a single query's run on an unfolded tree:
+// running, then done; a failing query, failed; a stopped one, cancelled.
+func TestJobTreeRootIconFollowsQuery(t *testing.T) {
+	hold := make(chan struct{})
+	fake := &app.FakeBackend{QueryHold: hold}
+	s, _, _ := newPanesShell(t, fake)
+
+	rootIs := func(state string) func() ([]string, []string) {
+		return func() ([]string, []string) {
+			shown, want := treeIcons(s.JobList())
+			if len(want) != 1 || want[0] != treeSymbol(state) {
+				return shown, []string{treeSymbol(state) + " (rows " + strings.Join(want, ",") + ")"}
+			}
+
+			return shown, want
+		}
+	}
+
+	var run *app.Run
+
+	onMain(t, func() {
+		s.JobList().SetFolded(false)
+		s.RunSQL("SELECT order_id FROM orders LIMIT 100")
+		run = s.Results.Current()
+	})
+	waitShown(t, "running", rootIs(app.StatementRunning))
+
+	close(hold)
+	waitDone(t, run)
+	waitShown(t, "done", rootIs(app.StatementDone))
+
+	onMain(t, func() {
+		s.RunSQL("SELEC 1")
+		run = s.Results.Current()
+	})
+	waitDone(t, run)
+	waitShown(t, "failed", rootIs(app.StatementFailed))
+
+	hold2 := make(chan struct{})
+	defer close(hold2)
+
+	onMain(t, func() {
+		fake.QueryHold = hold2
+		s.RunSQL("SELECT order_id FROM orders LIMIT 100")
+		run = s.Results.Current()
+	})
+	waitShown(t, "running again", rootIs(app.StatementRunning))
+
+	onMain(t, func() { s.Stop() })
+	waitDone(t, run)
+	waitShown(t, "cancelled", rootIs(app.StatementCancelled))
 }
