@@ -426,7 +426,13 @@ func exploreFlow(s *ui.Shell, dir string) exploreResult {
 
 	// Nested table: schema tab, plus re-click after inspecting another object.
 	if nested := find("bigquery-public-data", "samples", "github_nested"); nested != 0 {
-		onMain(func() { out.Select(nested) })
+		// Select and re-click the row in the unified sidebar, where the user does.
+		var nestedRow uint64
+
+		onMain(func() {
+			nestedRow, _ = s.SidebarRowForNode(nested)
+			s.SidebarOutline().Select(nestedRow)
+		})
 		waitMain(loadTimeout, func() bool {
 			return s.Inspector.Current().Name == "github_nested" && s.Inspector.SchemaFields() > 0
 		})
@@ -443,7 +449,7 @@ func exploreFlow(s *ui.Shell, dir string) exploreResult {
 		})
 		onMain(func() {
 			r.ReclickOther = s.Inspector.Current().Name
-			appkit.ClickItem(out, nested, 1, 0)
+			appkit.ClickItem(s.SidebarOutline(), nestedRow, 1, 0)
 		})
 		waitMain(loadTimeout, func() bool {
 			return s.Inspector.Current().Name == "github_nested" && s.Inspector.TableLoaded()

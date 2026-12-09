@@ -259,7 +259,7 @@ func keysFlow(s *ui.Shell) keysResult {
 	})
 
 	editor := func() { s.Editor.Focus() }
-	explorer := func() { s.Explorer.Outline.Focus() }
+	explorer := func() { s.SidebarOutline().Focus() }
 
 	r.EditorNewQuery = keyNewQuery(s, editor, "n", nsCommandKey)
 	r.ExplorerNewQuery = keyNewQuery(s, explorer, "n", nsCommandKey)
@@ -334,8 +334,15 @@ func keysReference(s *ui.Shell, r *keysResult) {
 	})
 	waitMain(loadTimeout, func() bool {
 		id, _ = m.Find("bigquery-public-data", "samples", "shakespeare")
+		if id == 0 {
+			return false
+		}
 
-		return id != 0 && out.Select(id)
+		// The unified sidebar shows the table; select it there, where the
+		// user clicks.
+		row, ok := s.SidebarRowForNode(id)
+
+		return ok && s.SidebarOutline().Select(row)
 	})
 
 	if id == 0 {
@@ -358,7 +365,7 @@ func keysReference(s *ui.Shell, r *keysResult) {
 
 	onMain(func() {
 		s.Editor.Action("hideSuggestWidget")
-		s.Explorer.Outline.Focus()
+		s.SidebarOutline().Focus()
 	})
 	time.Sleep(settleDelay)
 	onMain(func() { sendKey(s, "i", nsCommandKey) })
@@ -367,14 +374,14 @@ func keysReference(s *ui.Shell, r *keysResult) {
 	onMain(func() { r.ReferenceSQL = s.Workspace.Tab().SQL })
 
 	onMain(func() {
-		s.Explorer.Outline.Focus()
+		s.SidebarOutline().Focus()
 		appkit.CopyToPasteboard("before")
 		sendKey(s, "c", nsCommandKey)
 		r.ExplorerCopy = appkit.PasteboardString()
 	})
 
 	// Control: a text field keeps copying its text.
-	search, _ := s.Explorer.HeaderViews()
+	search := s.SidebarHead()
 
 	onMain(func() {
 		appkit.SetString(search, "shakes")

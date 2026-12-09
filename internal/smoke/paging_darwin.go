@@ -205,7 +205,7 @@ func hoverProblem(buttons []objc.ID) string {
 
 // objc0 moves focus to the explorer first, so the editor focus check
 // proves that Insert Reference moves it.
-func objc0(s *ui.Shell) { s.Explorer.Outline.Focus() }
+func objc0(s *ui.Shell) { s.SidebarOutline().Focus() }
 
 func pagingChecks(rep *Report, r pagingResult) {
 	rep.check("results-paging", r.Err == "" && r.FirstMore && r.FirstRows >= app.DefaultFetchWindow && r.FirstRows < 30000 &&

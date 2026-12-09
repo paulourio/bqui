@@ -1,7 +1,9 @@
 package app
 
 import (
+	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/paulourio/bqui/internal/sidebar"
 	"github.com/paulourio/bqui/internal/store"
@@ -28,6 +30,10 @@ const (
 	QueryFolder QueryKind = iota
 	// QuerySaved is one saved .sql query.
 	QuerySaved
+	// QueryDraft is a query opened from a job and not saved yet.
+	QueryDraft
+	// QueryDraftFolder is a folder that keeping the draft will create.
+	QueryDraftFolder
 )
 
 // ItemKind is the kind of one item of the unified sidebar: its source tree and
@@ -175,4 +181,58 @@ func tableItem(n TableTreeNode) sidebar.Item[ItemKind] {
 	}
 
 	return it
+}
+
+// WithDraft adds the open draft to the saved-query items, under its folder rel
+// (slash-separated; "" is the library root). Folders the draft will create
+// when kept are added too, as draft folders.
+func WithDraft(items []sidebar.Item[ItemKind], rel, name, path string) []sidebar.Item[ItemKind] {
+	draft := sidebar.Item[ItemKind]{
+		Key:   "query:" + path,
+		Kind:  ItemKind{Source: SourceQueries, Query: QueryDraft},
+		Title: name, Detail: name,
+	}
+
+	if rel == "" {
+		return append(slices.Clone(items), draft)
+	}
+
+	return insertDraft(items, strings.Split(rel, "/"), "", draft)
+}
+
+func insertDraft(items []sidebar.Item[ItemKind], parts []string, prefix string, draft sidebar.Item[ItemKind]) []sidebar.Item[ItemKind] {
+	rel := parts[0]
+	if prefix != "" {
+		rel = prefix + "/" + parts[0]
+	}
+
+	out := slices.Clone(items)
+
+	for i := range out {
+		if out[i].Key != "dir:"+rel {
+			continue
+		}
+
+		if len(parts) == 1 {
+			out[i].Children = append(slices.Clone(out[i].Children), draft)
+		} else {
+			out[i].Children = insertDraft(out[i].Children, parts[1:], rel, draft)
+		}
+
+		return out
+	}
+
+	folder := sidebar.Item[ItemKind]{
+		Key:   "dir:" + rel,
+		Kind:  ItemKind{Source: SourceQueries, Query: QueryDraftFolder},
+		Title: parts[0],
+	}
+
+	if len(parts) == 1 {
+		folder.Children = []sidebar.Item[ItemKind]{draft}
+	} else {
+		folder.Children = insertDraft(nil, parts[1:], rel, draft)
+	}
+
+	return append(out, folder)
 }

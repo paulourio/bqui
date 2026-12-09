@@ -72,7 +72,7 @@ func diagsFlow(s *ui.Shell, dir string) diagsResult {
 		s.Diags.CopyAll()
 		r.Copied = appkit.PasteboardString()
 
-		s.Explorer.Outline.Focus()
+		s.SidebarOutline().Focus()
 		s.Diags.GoToRow(0)
 	})
 

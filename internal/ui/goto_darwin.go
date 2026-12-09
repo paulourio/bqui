@@ -218,6 +218,7 @@ func (s *Shell) revealStep(target app.ObjectInfo) (done bool, errText string) {
 		return false, ""
 	}
 
+	s.unifiedReveal(id)
 	s.Inspector.SelectSegment(segSchema)
 
 	return true, ""

@@ -22,6 +22,9 @@ type pickerResult struct{ Opened, Focused, Scopes, Found, Closed, Activated, Rel
 func pickerFlow(s *ui.Shell, dir string) pickerResult {
 	var result pickerResult
 	var panel, field, table, preview objc.ID
+	// Search key handlers live before the picker opens (the sidebar's Search
+	// field keeps one for the app's life): the picker must return to this.
+	base := liveSearchHandlers()
 	onMain(func() {
 		objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)
 		s.Editor.Focus()
@@ -65,8 +68,8 @@ func pickerFlow(s *ui.Shell, dir string) pickerResult {
 		return result
 	}
 	result.Activated = pickerOpenQuery(s)
-	waitFor(3*time.Second, pickerResourcesReleased)
-	result.Released = pickerResourcesReleased()
+	waitFor(3*time.Second, func() bool { return pickerResourcesReleased(base) })
+	result.Released = pickerResourcesReleased(base)
 	return result
 }
 
@@ -150,11 +153,22 @@ func pickerRowTitle(table objc.ID) string {
 	return value
 }
 
-func pickerResourcesReleased() bool {
+// liveSearchHandlers counts the search fields' key handlers registered now.
+func liveSearchHandlers() int {
 	for _, reg := range appkit.RegistryStats() {
-		if reg.Name == "searchKeyHandlers" && reg.Live != 0 {
-			return false
+		if reg.Name == "searchKeyHandlers" {
+			return reg.Live
 		}
+	}
+
+	return 0
+}
+
+// pickerResourcesReleased reports whether the picker left nothing behind: the
+// search key handlers are back to base, and no picker goroutine runs.
+func pickerResourcesReleased(base int) bool {
+	if liveSearchHandlers() != base {
+		return false
 	}
 	var stacks bytes.Buffer
 	_ = pprof.Lookup("goroutine").WriteTo(&stacks, 2)

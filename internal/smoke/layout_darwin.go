@@ -1382,13 +1382,15 @@ func checkNarrowEditor(s *ui.Shell, contentView objc.ID) []string {
 func checkNarrowExplorer(s *ui.Shell) []string {
 	var errs []string
 
-	if ok, d := checkOutlineNoHorizontalOverflow(s.Explorer.Outline); !ok {
-		errs = append(errs, "explorer@900x600: "+d)
+	// The unified sidebar holds the explorer: its outline must not overflow,
+	// and its Search field and star must not overlap.
+	if ok, d := checkOutlineNoHorizontalOverflow(s.SidebarOutline()); !ok {
+		errs = append(errs, "sidebar@900x600: "+d)
 	}
 
-	search, star := s.Explorer.HeaderViews()
-	if ok, d := checkNoOverlap(s.Explorer.View, []objc.ID{search, star}, []string{"explorer.search", "explorer.star"}); !ok {
-		errs = append(errs, "explorer.header@900x600: "+d)
+	search, star := s.SidebarHead(), s.SidebarStar()
+	if ok, d := checkNoOverlap(objc.Msg(search, "superview"), []objc.ID{search, star}, []string{"sidebar.search", "sidebar.star"}); !ok {
+		errs = append(errs, "sidebar.header@900x600: "+d)
 	}
 
 	return errs

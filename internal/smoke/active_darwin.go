@@ -46,11 +46,8 @@ const activeScrollTables = 40
 func activeFlow(s *ui.Shell, dir string) activeResult {
 	var r activeResult
 
-	selected := func() string {
-		q, _ := s.Workbooks.SelectedQuery()
-
-		return q.Path
-	}
+	// The flow works in the unified sidebar, where the user sees the tree.
+	selected := s.SidebarSelectedPath
 
 	q, ok := s.Workspace.CurrentQuery()
 	if !ok {
@@ -89,22 +86,22 @@ func activeFlow(s *ui.Shell, dir string) activeResult {
 	time.Sleep(settleDelay)
 	onMain(func() {
 		// Select the folder while the tree has focus, as a click would.
-		if id, ok := s.Workbooks.ID(folder); ok {
-			s.Workbooks.Outline.Focus()
-			s.Workbooks.Outline.Select(id)
+		if id, ok := s.SidebarRowForPath(folder); ok {
+			s.SidebarOutline().Focus()
+			s.SidebarOutline().Select(id)
 		}
 
 		// ⌘S updates the title, which must not take the user's selection
 		// back while the tree has focus. (Typing moves focus to the
 		// editor; workbooks-scroll-kept covers its edit reports.)
 		s.SaveQuery()
-		r.SavedSel, r.SavedFocus = s.Workbooks.Outline.Selected(), s.Workbooks.Outline.Focused()
+		r.SavedSel, r.SavedFocus = s.SidebarOutline().Selected(), s.SidebarOutline().Focused()
 	})
 	time.Sleep(settleDelay)
 	onMain(func() {
 		// Still the folder: nothing reselects while the tree has focus.
-		id, _ := s.Workbooks.ID(folder)
-		r.FolderID, r.LaterSel, r.LaterFocus = id, s.Workbooks.Outline.Selected(), s.Workbooks.Outline.Focused()
+		id, _ := s.SidebarRowForPath(folder)
+		r.FolderID, r.LaterSel, r.LaterFocus = id, s.SidebarOutline().Selected(), s.SidebarOutline().Focused()
 		r.FolderSelected = id != 0 && r.LaterSel == id
 	})
 	// Focus leaves the tree for the window itself: nothing else (editor
@@ -113,19 +110,19 @@ func activeFlow(s *ui.Shell, dir string) activeResult {
 	time.Sleep(settleDelay)
 	onMain(func() {
 		r.Returned = selected()
-		if id, ok := s.Workbooks.ID(q.Path); ok {
-			r.PersistentRow = persistentRow(s.Workbooks.Outline.View, id)
-			row := objc.Send[int64](s.Workbooks.Outline.View, "rowForItem:", objc.Number(id))
-			objc.Msg(s.Workbooks.Outline.View, "scrollRowToVisible:", row)
-			objc.Msg(s.Workbooks.Outline.View, "displayIfNeeded")
+		if id, ok := s.SidebarRowForPath(q.Path); ok {
+			r.PersistentRow = persistentRow(s.SidebarOutline().View, id)
+			row := objc.Send[int64](s.SidebarOutline().View, "rowForItem:", objc.Number(id))
+			objc.Msg(s.SidebarOutline().View, "scrollRowToVisible:", row)
+			objc.Msg(s.SidebarOutline().View, "displayIfNeeded")
 			// The open row with focus elsewhere, for a look at the fill.
 			_ = appkit.WriteWindowPNG(s.Window, filepath.Join(dir, "workbooks-blur.png"))
 		}
-		r.ExplorerPersistent = usesPersistentRows(s.Explorer.Outline.View)
+		r.ExplorerPersistent = usesPersistentRows(s.SidebarOutline().View)
 
 		// Scroll the tree to its last row, away from the open query, and
 		// type: the edit reports must not scroll it back.
-		ov := s.Workbooks.Outline.View
+		ov := s.SidebarOutline().View
 		objc.Msg(ov, "scrollRowToVisible:", objc.Send[int64](ov, "numberOfRows")-1)
 		r.ScrolledFrom = objc.Send[appkit.Rect](ov, "visibleRect")
 		r.Scrollable = r.ScrolledFrom.Origin.Y > 0
@@ -133,7 +130,7 @@ func activeFlow(s *ui.Shell, dir string) activeResult {
 	})
 	time.Sleep(settleDelay)
 	onMain(func() {
-		r.ScrolledTo = objc.Send[appkit.Rect](s.Workbooks.Outline.View, "visibleRect")
+		r.ScrolledTo = objc.Send[appkit.Rect](s.SidebarOutline().View, "visibleRect")
 
 		r.Shot = "workbooks-active.png"
 		if err := appkit.WriteWindowPNG(s.Window, filepath.Join(dir, r.Shot)); err != nil {
@@ -157,16 +154,16 @@ func activeFlow(s *ui.Shell, dir string) activeResult {
 		}
 
 		// Folding the workbook hides the open query: nothing selected.
-		if id, ok := s.Workbooks.ID(folder); ok {
-			s.Workbooks.Outline.Collapse(id, false)
+		if id, ok := s.SidebarRowForPath(folder); ok {
+			s.SidebarOutline().Collapse(id, false)
 		}
 	})
 	time.Sleep(settleDelay)
 	onMain(func() {
-		r.Collapsed = s.Workbooks.Outline.Selected()
+		r.Collapsed = s.SidebarOutline().Selected()
 
-		if id, ok := s.Workbooks.ID(folder); ok {
-			s.Workbooks.Outline.Expand(id, false)
+		if id, ok := s.SidebarRowForPath(folder); ok {
+			s.SidebarOutline().Expand(id, false)
 		}
 	})
 	waitMain(loadTimeout, func() bool { return selected() == r.Open })
@@ -178,12 +175,12 @@ func activeFlow(s *ui.Shell, dir string) activeResult {
 // openCellFilled reports whether the open query's cell paints a layer
 // background (the old accent mark) instead of the native selection.
 func openCellFilled(s *ui.Shell, path string) bool {
-	id, ok := s.Workbooks.ID(path)
+	id, ok := s.SidebarRowForPath(path)
 	if !ok {
 		return false
 	}
 
-	ov := s.Workbooks.Outline.View
+	ov := s.SidebarOutline().View
 	row := objc.Send[int64](ov, "rowForItem:", objc.Number(id))
 	cell := objc.Msg(ov, "viewAtColumn:row:makeIfNecessary:", int64(0), row, true)
 

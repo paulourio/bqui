@@ -857,6 +857,9 @@ func (p *WorkbooksPane) scheduleSelectCurrent() {
 // (folded, filtered out) or when an unlinked buffer is open. It does not switch
 // documents (the row is already open).
 func (p *WorkbooksPane) selectCurrent() {
+	// The unified sidebar follows the open query on every path out.
+	defer p.s.unifiedSelectOpen()
+
 	switched := p.ensureActiveAncestorsExpanded()
 
 	id, ok := p.currentRow()

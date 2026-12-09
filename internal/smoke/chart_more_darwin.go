@@ -199,8 +199,8 @@ func chartFromWorkbooks(s *ui.Shell, r *chartMoreResult) error {
 	onMain(func() {
 		s.SelectTab(ui.TabChart)
 		s.SelectSidebar(ui.SidebarWorkbooks)
-		s.Workbooks.Outline.Focus()
-		r.WorkbooksFocusedBefore = s.Workbooks.Outline.Focused()
+		s.SidebarOutline().Focus()
+		r.WorkbooksFocusedBefore = s.SidebarOutline().Focused()
 	})
 
 	defer onMain(func() { s.SelectSidebar(ui.SidebarExplorer) })

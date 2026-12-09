@@ -91,3 +91,30 @@ func TestCurrentQueryItems(t *testing.T) {
 		t.Errorf("filter rows = %+v, want Destination > p > d > orders", rows)
 	}
 }
+
+// A draft joins its folder when the folder is listed, creates the folders it
+// will need when not, and sits at the root without a folder.
+func TestWithDraft(t *testing.T) {
+	base := QueryItems(queryTree())
+
+	in := WithDraft(base, "reports", "Copy of job_1", "/lib/reports/Copy of job_1.sql")
+	if len(in) != 2 || len(in[0].Children) != 2 || in[0].Children[1].Kind.Query != QueryDraft {
+		t.Errorf("draft in reports = %+v, want it after monthly", in)
+	}
+
+	if len(base[0].Children) != 1 {
+		t.Errorf("WithDraft changed its input: reports has %d children", len(base[0].Children))
+	}
+
+	nested := WithDraft(base, "new/deeper", "d", "/lib/new/deeper/d.sql")
+	last := nested[len(nested)-1]
+	if last.Key != "dir:new" || last.Kind.Query != QueryDraftFolder ||
+		last.Children[0].Key != "dir:new/deeper" || last.Children[0].Children[0].Key != "query:/lib/new/deeper/d.sql" {
+		t.Errorf("nested draft folders = %+v, want new > new/deeper > d", last)
+	}
+
+	root := WithDraft(base, "", "d", "/lib/d.sql")
+	if got := root[len(root)-1]; got.Kind.Query != QueryDraft || got.Key != "query:/lib/d.sql" {
+		t.Errorf("root draft = %+v, want a draft row at the root", got)
+	}
+}

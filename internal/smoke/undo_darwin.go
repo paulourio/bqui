@@ -130,10 +130,10 @@ func undoFlow(s *ui.Shell) undoResult {
 	return r
 }
 
-// undoNative types into the explorer's filter field and undoes from the
+// undoNative types into the sidebar's Search field and undoes from the
 // Edit menu: native text fields keep their own undo.
 func undoNative(s *ui.Shell, r *undoResult) {
-	field := s.Explorer.SearchField()
+	field := s.SidebarHead()
 
 	// Typing and Undo run in separate passes of the event loop: the undo
 	// manager closes its group for the typing at the end of a pass.

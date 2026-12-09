@@ -13,6 +13,7 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/search"
 	"github.com/paulourio/bqui/internal/sidebar"
+	"github.com/paulourio/bqui/internal/store"
 )
 
 // sectionPrefix starts the key of each section header ("section:queries").
@@ -49,7 +50,9 @@ type UnifiedSidebar struct {
 	// pending is set while a coalesced refresh waits for the next turn of the
 	// main loop.
 	pending bool
-	unbind  func()
+	// openPath is the open query (or draft) selectOpen last saw.
+	openPath string
+	unbind   func()
 }
 
 // sidebarNode is one row shown in the outline.
@@ -77,6 +80,8 @@ func newUnifiedSidebar(s *Shell) *UnifiedSidebar {
 		OnExpand:            u.onExpand,
 		OnCollapse:          u.onCollapse,
 		OnDoubleClick:       u.onDoubleClick,
+		OnReclick:           u.onReclick,
+		OnBlur:              func() { u.selectOpen() },
 		PersistentSelection: true,
 		Menu:                u.menu,
 		OnKey:               u.onKey,
@@ -203,6 +208,10 @@ func (u *UnifiedSidebar) sections() []sidebar.Item[app.ItemKind] {
 
 	if u.s.Workbooks != nil {
 		queries = app.QueryItems(u.s.Workbooks.tree)
+		if d, ok := u.s.Workspace.Draft(); ok {
+			queries = app.WithDraft(queries, d.Workbook, d.Name, d.Path)
+		}
+
 		current = app.CurrentQueryItems(u.s.Workbooks.tables.groups)
 	}
 
@@ -235,7 +244,7 @@ func (u *UnifiedSidebar) show() {
 		}
 
 		if rel, ok := strings.CutPrefix(r.Key, "dir:"); ok {
-			u.open[ids[i]] = slices.Contains(u.s.Workbooks.expanded, rel)
+			u.open[ids[i]] = r.Kind.Query == app.QueryDraftFolder || slices.Contains(u.s.Workbooks.expanded, rel)
 		}
 
 		nodes[ids[i]] = sidebarNode{
@@ -252,6 +261,9 @@ func (u *UnifiedSidebar) show() {
 	}
 
 	selected := u.Outline.Selected()
+	clip := objc.Msg(u.Outline.Scroll, "contentView")
+	view := objc.Send[appkit.Rect](clip, "bounds")
+
 	u.quiet, u.rebuilding = true, true
 	u.Outline.Reload(0)
 
@@ -267,6 +279,14 @@ func (u *UnifiedSidebar) show() {
 	}
 
 	u.rebuilding = false
+
+	// A rebuild (a load, an edit report) keeps where the user scrolled; only
+	// a switch to another open query scrolls to its row.
+	if !u.selectOpen() {
+		objc.Msg(clip, "scrollToPoint:", objc.Send[appkit.Rect](clip, "constrainBoundsRect:", view).Origin)
+		objc.Msg(u.Outline.Scroll, "reflectScrolledClipView:", clip)
+	}
+
 	u.s.main(func() { u.quiet = false })
 }
 
@@ -312,6 +332,12 @@ func (u *UnifiedSidebar) onExpand(id uint64) {
 
 	if node, ok := explorerNode(n); ok {
 		u.s.main(func() { u.s.Explorer.Model.Expand(node) })
+	}
+
+	// Unfolding a folder shows the open query again: select it, as the
+	// Queries pane did.
+	if n.kind.Source == app.SourceQueries {
+		u.s.main(func() { u.selectOpen() })
 	}
 }
 
@@ -447,7 +473,7 @@ func savedQueryPath(n sidebarNode) (string, bool) {
 // or an explorer project, dataset or shard group.
 func expandsInPlace(n sidebarNode) bool {
 	if n.kind.Source == app.SourceQueries {
-		return n.kind.Query == app.QueryFolder
+		return n.kind.Query == app.QueryFolder || n.kind.Query == app.QueryDraftFolder
 	}
 
 	switch n.kind.Node {
@@ -496,6 +522,10 @@ func (s unifiedSource) Cell(id uint64) appkit.OutlineCell {
 		return appkit.OutlineCell{Title: n.title, Group: true}
 	case n.kind.Source == app.SourceQueries && n.kind.Query == app.QueryFolder:
 		return appkit.OutlineCell{Title: n.title, Symbol: "folder", ToolTip: n.detail}
+	case n.kind.Source == app.SourceQueries && n.kind.Query == app.QueryDraftFolder:
+		return appkit.OutlineCell{Title: n.title, Symbol: "folder", ToolTip: n.detail, Italic: true}
+	case n.kind.Source == app.SourceQueries && n.kind.Query == app.QueryDraft:
+		return appkit.OutlineCell{Title: n.title, Symbol: "doc.text", ToolTip: n.detail, Italic: true}
 	case n.kind.Source == app.SourceQueries:
 		return appkit.OutlineCell{Title: n.title, Symbol: "doc.text", ToolTip: n.detail}
 	case n.kind.Source == app.SourceCurrentQuery && n.kind.Node == app.KindSection:
@@ -822,4 +852,186 @@ func (u *UnifiedSidebar) keyContext() app.Context {
 	}
 
 	return app.CtxWorkbooks
+}
+
+// onReclick re-inspects an explorer row clicked while already selected, as the
+// Explorer does.
+func (u *UnifiedSidebar) onReclick(id uint64) {
+	if node, ok := explorerNode(u.nodes[id]); ok {
+		u.s.Explorer.onReclick(node)
+	}
+}
+
+// reveal unfolds the containers above row id so the outline shows it, and
+// reports whether the row exists.
+func (u *UnifiedSidebar) reveal(id uint64) bool {
+	if _, ok := u.nodes[id]; !ok {
+		return false
+	}
+
+	parent := make(map[uint64]uint64, len(u.nodes))
+	for pid, n := range u.nodes {
+		for _, k := range n.kids {
+			parent[k] = pid
+		}
+	}
+
+	var chain []uint64
+	for p, ok := parent[id]; ok; p, ok = parent[p] {
+		chain = append(chain, p)
+	}
+
+	for _, p := range slices.Backward(chain) {
+		u.Outline.Expand(p, false)
+	}
+
+	return true
+}
+
+// shownRow returns the row of the first key the sidebar shows, revealed. A
+// pending refresh runs first so new queries and loads are there.
+func (u *UnifiedSidebar) shownRow(keys ...string) (uint64, bool) {
+	if u.pending {
+		u.pending = false
+		u.show()
+	}
+
+	for _, key := range keys {
+		if id, ok := u.ids[key]; ok && u.reveal(id) {
+			return id, true
+		}
+	}
+
+	return 0, false
+}
+
+// SidebarOutline is the unified sidebar's outline (smoke checks).
+func (s *Shell) SidebarOutline() *appkit.Outline { return s.unified.Outline }
+
+// SidebarRowForPath is the revealed sidebar row of the saved query or folder
+// at path (smoke checks).
+func (s *Shell) SidebarRowForPath(path string) (uint64, bool) {
+	keys := []string{"query:" + path, "query:" + store.CanonicalPath(path)}
+
+	for _, root := range []string{s.Workbooks.tree.Root, store.CanonicalPath(s.Workbooks.tree.Root)} {
+		for _, p := range []string{path, store.CanonicalPath(path)} {
+			if rel, err := filepath.Rel(root, p); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+				keys = append(keys, "dir:"+filepath.ToSlash(rel))
+			}
+		}
+	}
+
+	return s.unified.shownRow(keys...)
+}
+
+// SidebarRowForNode is the revealed sidebar row of explorer node (smoke
+// checks).
+func (s *Shell) SidebarRowForNode(node uint64) (uint64, bool) {
+	return s.unified.shownRow("node:" + strconv.FormatUint(node, 10))
+}
+
+// selectOpen keeps the open query's row selected, as the Queries pane did.
+// After the open query changes it selects the new row, unfolding its folders,
+// unless the user is working in the sidebar (it has focus and a selection). A
+// rebuild reselects it only over an empty or Folders selection, so an Explorer
+// or Current Query row the user picked stays selected.
+func (u *UnifiedSidebar) selectOpen() bool {
+	path := u.s.Workspace.Tab().File
+	if d, ok := u.s.Workspace.Draft(); ok {
+		path = d.Path
+	}
+
+	switched := path != u.openPath
+	u.openPath = path
+
+	sel := u.Outline.Selected()
+	if sel != 0 && u.Outline.Focused() {
+		return false
+	}
+
+	if !switched && sel != 0 && u.nodes[sel].kind.Source != app.SourceQueries {
+		return false
+	}
+
+	id, ok := u.ids["query:"+path]
+	if ok {
+		_, ok = u.nodes[id]
+	}
+
+	if ok && sel == id {
+		return false
+	}
+
+	revealed := ok && switched
+	if revealed {
+		u.reveal(id)
+	}
+
+	u.quiet = true
+	if !ok || !u.Outline.Select(id) {
+		u.Outline.Deselect()
+	}
+
+	u.s.main(func() { u.quiet = false })
+
+	return revealed
+}
+
+// unifiedSelectOpen reselects the open query in the unified sidebar; a no-op
+// before the sidebar exists.
+func (s *Shell) unifiedSelectOpen() {
+	if s.unified != nil {
+		_ = s.unified.selectOpen()
+	}
+}
+
+// SidebarSelectedPath is the file of the saved query or draft selected in the
+// sidebar, "" for any other row (smoke checks).
+func (s *Shell) SidebarSelectedPath() string {
+	n, ok := s.unified.nodes[s.unified.Outline.Selected()]
+	if !ok || n.kind.Source != app.SourceQueries {
+		return ""
+	}
+
+	path, _ := strings.CutPrefix(n.key, "query:")
+	if path == n.key {
+		return ""
+	}
+
+	return path
+}
+
+// unifiedReveal selects explorer node in the unified sidebar, its parents
+// unfolded, without running onSelect: the inspector already shows it. It is
+// a no-op before the sidebar exists or when the row is not loaded yet.
+func (s *Shell) unifiedReveal(node uint64) {
+	u := s.unified
+	if u == nil || node == 0 {
+		return
+	}
+
+	id, ok := u.shownRow("node:" + strconv.FormatUint(node, 10))
+	if !ok {
+		return
+	}
+
+	u.quiet = true
+	u.Outline.Select(id)
+	s.main(func() { u.quiet = false })
+}
+
+// SidebarRowHeight is the height of the sidebar's first row that is not a
+// section header (smoke checks).
+func (s *Shell) SidebarRowHeight() float64 {
+	ov := s.unified.Outline.View
+	n := objc.Send[int64](ov, "numberOfRows")
+
+	for row := range n {
+		item := objc.Msg(ov, "itemAtRow:", row)
+		if node, ok := s.unified.nodes[objc.Uint64(item)]; ok && !node.header {
+			return objc.Send[appkit.Rect](ov, "rectOfRow:", row).Size.Height
+		}
+	}
+
+	return 0
 }

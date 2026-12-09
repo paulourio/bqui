@@ -52,9 +52,11 @@ func renameFlow(s *ui.Shell) renameResult {
 		return r
 	}
 
+	// Rows are selected and keys sent in the unified sidebar, where the
+	// user works.
 	sel := func(path string) {
-		if id, ok := s.Workbooks.ID(path); ok {
-			s.Workbooks.Outline.Select(id)
+		if id, ok := s.SidebarRowForPath(path); ok {
+			s.SidebarOutline().Select(id)
 		}
 	}
 
@@ -62,17 +64,17 @@ func renameFlow(s *ui.Shell) renameResult {
 	onMain(func() {
 		s.SelectSidebar(ui.SidebarWorkbooks)
 		s.Workbooks.Reload()
-		s.Workbooks.Outline.Focus()
+		s.SidebarOutline().Focus()
 		sel(filepath.Dir(q.Path))
-		before := s.Workbooks.Outline.Selected()
+		before := s.SidebarOutline().Selected()
 		appkit.SendKey(s.Window, keyDownArrow, downArrowChars)
-		r.ArrowMoved = s.Workbooks.Outline.Selected() != before
+		r.ArrowMoved = s.SidebarOutline().Selected() != before
 	})
 
 	// F2 on the open query renames it.
 	answer = renamedQuery
 	onMain(func() {
-		s.Workbooks.Outline.Focus()
+		s.SidebarOutline().Focus()
 		sel(q.Path)
 		appkit.SendKey(s.Window, appkit.KeyF2, f2Chars)
 	})
@@ -88,7 +90,7 @@ func renameFlow(s *ui.Shell) renameResult {
 	time.Sleep(settleDelay)
 	onMain(func() {
 		cq, _ := s.Workspace.CurrentQuery()
-		s.Workbooks.Outline.Focus()
+		s.SidebarOutline().Focus()
 		sel(filepath.Dir(cq.Path))
 		appkit.SendKey(s.Window, appkit.KeyF2, f2Chars)
 	})

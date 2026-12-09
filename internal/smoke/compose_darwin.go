@@ -414,12 +414,12 @@ func composeFocusFlow(s *ui.Shell, d composeDriver) {
 
 	onMain(func() {
 		s.SelectSidebar(ui.SidebarWorkbooks)
-		s.Workbooks.Outline.Focus()
+		s.SidebarOutline().Focus()
 	})
 
 	f.Reply = d.until(settled)
 	time.Sleep(focusHold)
-	onMain(func() { f.Away = s.Workbooks.Outline.Focused() })
+	onMain(func() { f.Away = s.SidebarOutline().Focused() })
 
 	d.probe("discard", "")
 	onMain(func() {

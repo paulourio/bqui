@@ -101,7 +101,7 @@ func sqlErrorsFlow(s *ui.Shell, dir string) sqlErrorsResult {
 
 		// Clicking "Line 2, column 1" moves the cursor there and focuses
 		// the editor (focus starts in the explorer to prove the move).
-		s.Explorer.Outline.Focus()
+		s.SidebarOutline().Focus()
 		r.LinkCursor = appkit.IsLinkButton(s.SQLErrors.LinkButton(0))
 		objc.Msg(s.SQLErrors.LinkButton(0), "performClick:", objc.Nil)
 	})

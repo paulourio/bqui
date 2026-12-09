@@ -152,7 +152,7 @@ func querySlotsFlow(s *ui.Shell) querySlotsResult {
 		onMain(focus)
 		time.Sleep(settleDelay)
 		onMain(func() {
-			p.TreeBefore = s.Workbooks.Outline.Focused()
+			p.TreeBefore = s.SidebarOutline().Focused()
 			sendKey(s, chars, nsCommandKey)
 			p.EditorAfterKey = editorFocused(s)
 		})
@@ -165,7 +165,7 @@ func querySlotsFlow(s *ui.Shell) querySlotsResult {
 	editor := func() { s.Editor.Focus() }
 	tree := func() {
 		s.SelectSidebar(ui.SidebarWorkbooks)
-		s.Workbooks.Outline.Focus()
+		s.SidebarOutline().Focus()
 	}
 
 	r.Editor2 = press(editor, "2", r.Names[1], keyWait)
@@ -223,7 +223,7 @@ func focusSwitchRounds(s *ui.Shell, tree func()) ([]focusRound, focusTake) {
 
 		var r focusRound
 
-		onMain(func() { r.Open, r.TreeLater = current(), s.Workbooks.Outline.Focused() })
+		onMain(func() { r.Open, r.TreeLater = current(), s.SidebarOutline().Focused() })
 		kept = append(kept, r)
 	}
 

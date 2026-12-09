@@ -55,15 +55,16 @@ func (s *Shell) fitSidebarMin() {
 	objc.Msg(items[sidebarItem], "setMinimumThickness:", max(sidebarMin, need))
 }
 
-// SidebarFit returns the sidebar's minimum width and the width of its view
+// SidebarFit returns the sidebar's minimum width and the width its head needs
+// (the Search field and star at their insets), which the minimum covers
 // (smoke checks).
-func (s *Shell) SidebarFit() (minWidth, width float64) {
+func (s *Shell) SidebarFit() (minWidth, need float64) {
 	items := objc.ArrayItems(objc.Msg(s.Split, "splitViewItems"))
 	if len(items) > sidebarItem {
 		minWidth = objc.Send[float64](items[sidebarItem], "minimumThickness")
 	}
 
-	return minWidth, appkit.ViewBounds(s.unified.View).Size.Width
+	return minWidth, math.Ceil(objc.Send[appkit.Size](s.unified.View, "fittingSize").Width)
 }
 
 // SelectSidebar opens section i (SidebarExplorer or SidebarWorkbooks) of the

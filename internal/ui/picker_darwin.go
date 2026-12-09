@@ -504,6 +504,7 @@ func (w *pickerWindow) open(action picker.OpenAction) {
 			if info.ID != 0 {
 				s.revealGen++
 				s.Explorer.revealQuiet(info.ID)
+				s.unifiedReveal(info.ID)
 			} else {
 				s.revealQualified(info)
 			}

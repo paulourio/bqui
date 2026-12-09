@@ -206,11 +206,13 @@ func uiFontMeasure(s *ui.Shell, editor float64) uiFontSizes {
 			z.Header = titleSize(objc.Msg(cols[0], "headerCell"))
 		}
 
-		if objc.Send[int64](s.Explorer.Outline.View, "numberOfRows") > 0 {
-			z.ExplorerRow = objc.Send[appkit.Rect](s.Explorer.Outline.View, "rectOfRow:", int64(0)).Size.Height
+		// The first sidebar row that is not a section header: headers are
+		// group rows, which keep AppKit's own height.
+		if h := s.SidebarRowHeight(); h > 0 {
+			z.ExplorerRow = h
 			z.ExplorerRowsLoaded = true
 
-			cell := objc.Msg(s.Explorer.Outline.View, "viewAtColumn:row:makeIfNecessary:", int64(0), int64(0), true)
+			cell := objc.Msg(s.SidebarOutline().View, "viewAtColumn:row:makeIfNecessary:", int64(0), int64(0), true)
 			z.ExplorerCell = fontSize(objc.Msg(cell, "textField"))
 		}
 	})
@@ -291,13 +293,13 @@ func uiFontChecks(rep *Report, r uiFontResult) {
 		"explorer row %v → %v, plan row %v → %v, header %v → %v, status bar %v → %v",
 		b.ExplorerRow, g.ExplorerRow, b.PlanRow, g.PlanRow, b.HeaderHeight, g.HeaderHeight, b.Bar, g.Bar)
 
-	// The sidebar may not get narrower than its switch: at 18 points the
-	// switch outgrows the default 172 pt minimum, which cut both titles.
+	// The sidebar may not get narrower than its head needs: at 18 points the
+	// Search field and star outgrow the default minimum.
 	fits := func(z uiFontSizes) bool {
 		return z.SideSwitch > 0 && z.SideMin >= z.SideSwitch && z.SideWidth >= z.SideSwitch
 	}
 	rep.check("ui-font-size-sidebar-switch", fits(b) && fits(g) && g.SideSwitch > b.SideSwitch && r.Back.SideMin == b.SideMin,
-		"switch %.0f → %.0f pt, sidebar minimum %.0f → %.0f → %.0f, width %.0f → %.0f",
+		"head needs %.0f → %.0f pt, sidebar minimum %.0f → %.0f → %.0f, width %.0f → %.0f",
 		b.SideSwitch, g.SideSwitch, b.SideMin, g.SideMin, r.Back.SideMin, b.SideWidth, g.SideWidth)
 
 	t := r.Themed

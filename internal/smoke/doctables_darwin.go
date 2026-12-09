@@ -289,7 +289,16 @@ func docTablesInspect(s *ui.Shell, r *docTablesResult, shakes uint64) {
 			}
 		}
 	})
-	r.RevealSelected = waitMain(loadTimeout, func() bool { return node != 0 && s.Explorer.Outline.Selected() == node })
+	// Show in Explorer selects the table in the unified sidebar.
+	r.RevealSelected = waitMain(loadTimeout, func() bool {
+		if node == 0 {
+			return false
+		}
+
+		row, ok := s.SidebarRowForNode(node)
+
+		return ok && s.SidebarOutline().Selected() == row
+	})
 	onMain(func() {
 		r.RevealSidebar = s.SidebarSection()
 		s.SelectSidebar(ui.SidebarWorkbooks)
