@@ -103,31 +103,34 @@ build-linux: puregomod
 update-assets:
 	go run ./tools/fetchassets -web internal/editor/web
 
-# Maintainer-only: render the app icon's SVG sources into the PNGs that
-# internal/appicon packs into AppIcon.icns, and record the sources' digests
-# (internal/appicon's tests fail when an SVG changes without a re-render).
-# Needs rsvg-convert (librsvg) and zopflipng, which recompresses the PNGs
-# losslessly (28% smaller; about a minute for the 1024 px one). Point
-# ZOPFLIPNG at it when it is not on PATH. Builds and CI only read the
-# committed PNGs.
-APPICON   := internal/appicon
-ZOPFLIPNG ?= zopflipng
+# Maintainer-only: render the 32 and 64 px Retina slots from the 1024 px
+# app icon masters that internal/appicon packs into AppIcon.icns, and record
+# the masters' digests (internal/appicon's tests fail when a master changes
+# without a re-render). Needs ImageMagick (magick) and oxipng. Builds and CI
+# only read the committed PNGs.
+APPICON := internal/appicon
+OXIPNG  ?= oxipng
+ICON    ?= default
 app-icon:
 	tmp=$$(mktemp -d) && trap 'rm -rf "$$tmp"' EXIT && \
-	for s in 32 64; do rsvg-convert -w $$s -h $$s $(APPICON)/appicon-small.svg -o $$tmp/small-$$s.png || exit 1; done && \
-	rsvg-convert -w 1024 -h 1024 $(APPICON)/appicon.svg -o $$tmp/full-1024.png && \
-	for f in small-32 small-64 full-1024; do $(ZOPFLIPNG) -y $$tmp/$$f.png $(APPICON)/$$f.png > /dev/null || exit 1; done
-	cd $(APPICON) && sha256sum appicon.svg appicon-small.svg > SOURCES.sha256
+	for s in 32 64; do \
+		magick $(APPICON)/full-1024.png -filter Lanczos -resize $${s}x$${s} $$tmp/small-$$s.png || exit 1; \
+		magick $(APPICON)/christmas-1024.png -filter Lanczos -resize $${s}x$${s} $$tmp/christmas-$$s.png || exit 1; \
+	done && \
+	for f in small-32 small-64 christmas-32 christmas-64; do \
+		$(OXIPNG) -o 4 --strip safe -q --out $(APPICON)/$$f.png $$tmp/$$f.png || exit 1; \
+	done && \
+	cd $(APPICON) && sha256sum full-1024.png christmas-1024.png > SOURCES.sha256
 
 build-darwin-%: puregomod FORCE
 	GOOS=darwin GOARCH=$* go build -trimpath $(PUREGO) -ldflags '$(LDFLAGS)' -o $(DIST)/darwin-$*/bqui ./cmd/bqui
 
 bundle-%: build-darwin-%
-	go run ./tools/bundle -bin $(DIST)/darwin-$*/bqui -o $(DIST)/darwin-$*/bqui.app -version $(VERSION:v%=%)
+	go run ./tools/bundle -bin $(DIST)/darwin-$*/bqui -o $(DIST)/darwin-$*/bqui.app -version $(VERSION:v%=%) -icon $(ICON)
 
 # Release zip: the ad-hoc signed bundle (Go signs darwin/arm64 binaries).
 release-%: build-darwin-%
-	go run ./tools/bundle -bin $(DIST)/darwin-$*/bqui -o $(DIST)/darwin-$*/bqui.app -version $(VERSION:v%=%) \
+	go run ./tools/bundle -bin $(DIST)/darwin-$*/bqui -o $(DIST)/darwin-$*/bqui.app -version $(VERSION:v%=%) -icon $(ICON) \
 		-zip $(DIST)/bqui-$(VERSION)-darwin-$*.zip
 
 # Copy the VM_ARCH bundle to the test Mac. VM_DIR is one fixed folder per

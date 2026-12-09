@@ -55,3 +55,23 @@ func TestZebraRowsSetting(t *testing.T) {
 		}
 	}
 }
+
+func TestAppIconSetting(t *testing.T) {
+	for _, c := range []struct {
+		ui   map[string]any
+		want string
+		warn bool
+	}{
+		{nil, "auto", false},
+		{map[string]any{"appearance": map[string]any{"icon": "auto"}}, "auto", false},
+		{map[string]any{"appearance": map[string]any{"icon": "default"}}, "default", false},
+		{map[string]any{"appearance": map[string]any{"icon": "christmas"}}, "christmas", false},
+		{map[string]any{"appearance": map[string]any{"icon": "halloween"}}, "auto", true},
+		{map[string]any{"appearance": map[string]any{"icon": true}}, "auto", true},
+	} {
+		got, warnings := ReadAppearance(c.ui)
+		if got.Icon != c.want || (len(warnings) > 0) != c.warn {
+			t.Errorf("icon (%#v): got %q, warnings %q", c.ui, got.Icon, warnings)
+		}
+	}
+}

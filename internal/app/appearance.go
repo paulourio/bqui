@@ -6,6 +6,7 @@ import "github.com/paulourio/bqui/internal/settings"
 type Appearance struct {
 	FontSize  float64
 	ZebraRows bool
+	Icon      string
 }
 
 // ReadAppearance reads [ui.appearance], using schema defaults for missing
@@ -14,8 +15,9 @@ func ReadAppearance(ui map[string]any) (Appearance, []string) {
 	values, warnings := settings.ReadUI(ui, "appearance")
 	size, _ := values["font_size"].(int)
 	zebra, _ := values["zebra_rows"].(bool)
+	icon, _ := values["icon"].(string)
 
-	return Appearance{FontSize: float64(size), ZebraRows: zebra}, warnings
+	return Appearance{FontSize: float64(size), ZebraRows: zebra, Icon: icon}, warnings
 }
 
 // FontFamilies reads [ui.editor] and [ui.results] font_family from the user
