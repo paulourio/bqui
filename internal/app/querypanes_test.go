@@ -216,3 +216,48 @@ func TestPastRunNote(t *testing.T) {
 		}
 	}
 }
+
+// TestOpensPastRun: only the current account's latest run that finished
+// successfully less than PastRunFresh ago opens by itself, with controls
+// on each side of the 12 h bound.
+func TestOpensPastRun(t *testing.T) {
+	const you = "you@example.com"
+
+	now := time.Date(2026, 12, 9, 18, 0, 0, 0, time.UTC)
+	ended := func(ago time.Duration) store.Run {
+		// Started 5 minutes before it ended: the window counts from the end.
+		return store.Run{
+			JobID: "j", User: you, State: "done", Rows: 10,
+			Started: now.Add(-ago - 5*time.Minute), Elapsed: 5 * time.Minute,
+		}
+	}
+	with := func(r store.Run, edit func(*store.Run)) store.Run { edit(&r); return r }
+
+	for _, tc := range []struct {
+		name string
+		run  store.Run
+		user string
+		want bool
+	}{
+		{"fresh", ended(time.Hour), you, true},
+		{"11h59m", ended(11*time.Hour + 59*time.Minute), you, true},
+		{"12h01m", ended(12*time.Hour + time.Minute), you, false},
+		{"exactly 12h", ended(PastRunFresh), you, false},
+		{"ended now", ended(0), you, true},
+		{"ended in the future", ended(-time.Minute), you, false},
+		// Started 12 h 3 m ago but ended 11 h 58 m ago: the end counts.
+		{"long run", with(ended(11*time.Hour+58*time.Minute), func(r *store.Run) { r.Started = r.Started.Add(-time.Minute) }), you, true},
+		{"another account", ended(time.Hour), "ana@example.com", false},
+		{"no current account", ended(time.Hour), "", false},
+		{"run names no account", with(ended(time.Hour), func(r *store.Run) { r.User = "" }), "", false},
+		{"failed", with(ended(time.Hour), func(r *store.Run) { r.State = "failed" }), you, false},
+		{"cancelled", with(ended(time.Hour), func(r *store.Run) { r.State = "cancelled" }), you, false},
+		{"no job", with(ended(time.Hour), func(r *store.Run) { r.JobID = "" }), you, false},
+		{"no start", with(ended(time.Hour), func(r *store.Run) { r.Started = time.Time{} }), you, false},
+		{"no state", with(ended(time.Hour), func(r *store.Run) { r.State = "" }), you, false},
+	} {
+		if got := OpensPastRun(tc.run, tc.user, now); got != tc.want {
+			t.Errorf("%s: OpensPastRun = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

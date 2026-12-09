@@ -1,6 +1,10 @@
 package app
 
-import "github.com/paulourio/bqui/internal/store"
+import (
+	"time"
+
+	"github.com/paulourio/bqui/internal/store"
+)
 
 // Bounds of QueryPanes.
 const (
@@ -202,6 +206,27 @@ func PastRunNote(r store.Run) (string, bool) {
 	}
 
 	return note, true
+}
+
+// PastRunFresh is how long after a run ended opening its query shows the
+// run's results by itself. BigQuery keeps a query's anonymous result table
+// for about 24 hours; half of that keeps the read well before it expires.
+const PastRunFresh = 12 * time.Hour
+
+// OpensPastRun reports whether opening a query loads r, its latest run
+// (LatestQueryRun), with no click: r has a job, ran as user (the account
+// bqui last ran BigQuery as, Workspace.RunUser), finished successfully,
+// and ended less than PastRunFresh before now. A run missing any of these
+// fields, or ending after now (the clock moved back), is offered with the
+// link only (PastRunNote).
+func OpensPastRun(r store.Run, user string, now time.Time) bool {
+	if r.JobID == "" || r.User == "" || r.User != user || r.State != "done" || r.Started.IsZero() {
+		return false
+	}
+
+	age := now.Sub(r.Started.Add(r.Elapsed))
+
+	return age >= 0 && age < PastRunFresh
 }
 
 // RunningCount counts the runs reported running among rs.

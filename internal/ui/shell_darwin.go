@@ -265,11 +265,13 @@ type Shell struct {
 
 	// panes keeps each query's run and bottom tab while another query is
 	// open; panesDoc is the document the panes show (querypanes_darwin.go).
-	// pastRunGen drops a stale last-run lookup.
+	// pastRunGen drops a stale last-run lookup; autoPast is the past run
+	// the open query loaded by itself, until it ends.
 	panes         app.QueryPanes[*parked]
 	panesDoc      string
 	panesFollowed bool
 	pastRunGen    int
+	autoPast      *autoPast
 
 	// zoom is each pane's font zoom level; zoomWheels accumulate their
 	// ⌘-scrolls (zoom_darwin.go).
@@ -1103,7 +1105,7 @@ func (s *Shell) onRunUpdate(r *app.Run) {
 
 	s.finishEditorRun(snap)
 
-	if !shown {
+	if s.pastRunEnded(r, snap, shown) || !shown {
 		return
 	}
 
