@@ -44,9 +44,14 @@ func TestDefaultSidebar(t *testing.T) {
 		// switch's inset gives way instead of widening the sidebar to
 		// switch + inset. Layout is forced and the window resized and back
 		// so nothing is left pending.
+		// The divider sets the sidebar item's width. On macOS 26 the item
+		// holds the sidebar's content inset (8 pt), so the divider goes at
+		// the wanted content width plus that inset.
 		outer := objc.Msg(s.Split, "splitView")
+		item, _, _ := s.SidebarWidth()
+		inset := item - width
 		for _, pos := range []float64{math.Ceil(minW), math.Ceil(minW) + 4} {
-			objc.Msg(outer, "setPosition:ofDividerAtIndex:", pos, int64(0))
+			objc.Msg(outer, "setPosition:ofDividerAtIndex:", pos+inset, int64(0))
 			appkit.WindowResize(s.Window, defaultWidth-80, defaultHeight)
 			appkit.WindowResize(s.Window, defaultWidth, defaultHeight)
 
