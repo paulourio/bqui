@@ -140,7 +140,7 @@ Other operators (`||`, `==`, parentheses) and unknown conditions skip the entry 
 
 ## Editor commands
 
-In the SQL editor, Tab accepts a visible inline suggestion, ⌘→ accepts one word, ⌘↓ accepts one line, and Esc dismisses it. Press ⌥\ to ask Kiro for a suggestion. On the first request of each launch, click the permission notice in the status bar, then press ⌥\ again. Choose Query > AI Completion to change when Kiro runs.
+In the SQL editor, Tab accepts a visible inline suggestion, ⌘→ accepts one word, ⌘↓ accepts one line, and Esc dismisses it. Press ⌥\ to ask the AI for a suggestion once Query > Ghost Text, or Ghost Text in the status bar's Compose menu, is set to On Request or Automatic; it is Off by default. On the first request of each launch, click the permission notice in the status bar, then press ⌥\ again. The same submenus choose the source: the Compose agent or Kiro's autocomplete API.
 
 A command outside `bqui.*`, such as `editor.action.transformToUppercase` or `actions.find`, goes to Monaco through `addKeybindingRules`. It applies only while the editor has focus. Its key must have a Monaco key code: letters, digits, the named keys and the unshifted punctuation keys `; = , - . / `` ` `` [ \ ] '`. A shifted character such as `>` is skipped with a warning; write `shift+.` instead.
 

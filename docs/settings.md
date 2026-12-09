@@ -54,6 +54,8 @@ Removing a key returns the editor to its default.
 
 ## `[ui.completion]`
 
+Ghost text, the grey suggestion after the cursor, is described in [ghost-text.md](ghost-text.md). The status bar's Compose pull-down and Query ▸ Ghost Text set `ai` and `ai_source`.
+
 <!-- generated: ui.completion -->
 | Key | Values | Default | Description |
 |---|---|---|---|
