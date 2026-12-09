@@ -308,7 +308,6 @@ type Outline struct {
 	src           OutlineSource
 	opts          OutlineOptions
 	resizePending bool
-	expanding     bool
 	moving        bool // SetColumnOrder is moving columns
 	// manual holds the widths the user gave columns by hand (bounded by
 	// the column count); sizing is set while SetColumnWidth resizes one.
@@ -486,7 +485,7 @@ func outlineMethods() []objc.Method {
 
 			o, ok := get(self)
 
-			return ok && !o.expanding && o.src.Cell(objc.Uint64(item)).Group
+			return ok && o.src.Cell(objc.Uint64(item)).Group
 		}},
 		{Sel: "outlineView:viewForTableColumn:item:", Fn: func(self objc.ID, _ objc.SEL, ov, col, item objc.ID) objc.ID {
 			defer enterDelegate()()
@@ -1329,9 +1328,7 @@ func (o *Outline) Expand(item uint64, recursive bool) {
 		objc.Msg(o.View, "setUsesAutomaticRowHeights:", false)
 	}
 
-	o.expanding = true
 	objc.Msg(o.View, "expandItem:expandChildren:", target, recursive)
-	o.expanding = false
 
 	if o.opts.AutomaticRowHeights {
 		objc.Msg(o.View, "setUsesAutomaticRowHeights:", true)
@@ -1352,7 +1349,6 @@ func (o *Outline) ExpandAll(items []uint64) {
 		objc.Msg(o.View, "setUsesAutomaticRowHeights:", false)
 	}
 
-	o.expanding = true
 	for _, item := range items {
 		target := objc.Nil
 		if item != 0 {
@@ -1361,7 +1357,6 @@ func (o *Outline) ExpandAll(items []uint64) {
 
 		objc.Msg(o.View, "expandItem:expandChildren:", target, false)
 	}
-	o.expanding = false
 
 	if o.opts.AutomaticRowHeights {
 		objc.Msg(o.View, "setUsesAutomaticRowHeights:", true)
