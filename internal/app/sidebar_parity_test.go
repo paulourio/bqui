@@ -9,40 +9,6 @@ import (
 	"github.com/paulourio/bqui/internal/sidebar"
 )
 
-// catalogItems converts the explorer tree under id into sidebar items, the way
-// the sidebar will feed the catalog in.
-func catalogItems(tr *Tree, id uint64) []sidebar.Item[NodeKind] {
-	var out []sidebar.Item[NodeKind]
-
-	for _, c := range tr.Children(id) {
-		n, _ := tr.Node(c)
-
-		it := sidebar.Item[NodeKind]{
-			Key:       strconv.FormatUint(c, 10),
-			Kind:      n.Kind,
-			Title:     n.Title,
-			Detail:    n.Detail,
-			Table:     isTable(n.Kind),
-			Unmatched: n.Kind == KindPlaceholder,
-			Children:  catalogItems(tr, c),
-		}
-
-		switch n.Kind {
-		case KindProject:
-			it.Project = n.Title
-		case KindDataset:
-			it.Dataset = n.Title
-		case KindRoot, KindSection, KindTable, KindView, KindMaterializedView,
-			KindExternalTable, KindSnapshot, KindRoutine, KindModel,
-			KindPlaceholder, KindShardGroup:
-		}
-
-		out = append(out, it)
-	}
-
-	return out
-}
-
 // TestSidebarFilterMatchesExplorerFilter is the parity control: for queries
 // without negated terms, the sidebar's Build shows exactly the nodes the
 // explorer's textVisible shows. Negated terms are left out on purpose. The
@@ -65,7 +31,7 @@ func TestSidebarFilterMatchesExplorerFilter(t *testing.T) {
 	tr.Add(od, KindSnapshot, "orders_snap", "")
 	tr.Add(RootID, KindPlaceholder, "Unavailable", "")
 
-	items := catalogItems(tr, RootID)
+	items := ExplorerItems(tr, RootID)
 
 	queries := []string{
 		"orders", "sales", "daily", "partitioned", "loading", "unavailable",
