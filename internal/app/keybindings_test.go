@@ -96,6 +96,7 @@ func TestDefaultKeymap(t *testing.T) {
 	for key, want := range map[string]string{
 		"cmd+n": "bqui.newQuery", "cmd+shift+n": "bqui.newWindow", "cmd+i": "bqui.insertReference",
 		"cmd+.": "bqui.stop", "cmd+s": "bqui.save", "cmd+enter": "bqui.run",
+		"f12": "bqui.goToDefinition", "ctrl+j": "bqui.showHover",
 	} {
 		for _, ctx := range []Context{0, CtxEditor | CtxTextInput, CtxList | CtxExplorer} {
 			if cmd, editor, ok := lookup(t, km, key, ctx); !ok || editor || cmd != want {

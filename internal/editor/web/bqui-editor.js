@@ -1154,7 +1154,10 @@
     action: function (id) {
       var ed = state.editor;
       if (!ed) return;
-      takeFocus();
+      // Show Hover focuses the hover widget on a second press; skipping
+      // takeFocus when Monaco already has focus stops focusNow from pulling
+      // focus back to the editor textarea.
+      if (id !== 'editor.action.showHover' || (!ed.hasTextFocus() && !ed.hasWidgetFocus())) takeFocus();
       var a = ed.getAction(id);
       // Some contributed actions (e.g. revealDefinition) are not returned by
       // getAction; trigger dispatches them through the command service.
@@ -1316,6 +1319,7 @@
         textFontFamily: getComputedStyle(ed.getDomNode().querySelector('.view-lines')).fontFamily,
         suggestDelay: ed.getOption(O.quickSuggestionsDelay),
         suggestInCode: ed.getOption(O.quickSuggestions).other,
+        hover: ed.getOption(O.hover).enabled,
         uri: model.uri.toString(true),
         // Monaco's own focus state, which its word highlighter acts on.
         textFocus: ed.hasTextFocus(),

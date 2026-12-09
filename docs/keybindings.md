@@ -89,6 +89,7 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.format` | Query > Format | ⇧⌘F |
 | `bqui.fixAll` | Query > Fix All Lint Problems | none |
 | `bqui.goToDefinition` | Query > Go to Definition | F12 |
+| `bqui.showHover` | Query > Show Hover | ⌃J |
 | `bqui.toggleSession` | Query > BigQuery Session Mode | none |
 | `bqui.endSession` | Query > End Session | none |
 | `bqui.help` | Help > bqui Help | none |

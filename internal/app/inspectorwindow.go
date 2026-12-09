@@ -138,6 +138,7 @@ var inspectorWindowRoles = map[string]CommandRole{
 	"bqui.format":                RoleNone,
 	"bqui.fixAll":                RoleNone,
 	"bqui.goToDefinition":        RoleNone,
+	"bqui.showHover":             RoleNone,
 	"bqui.toggleSession":         RoleNone,
 	"bqui.endSession":            RoleNone,
 	MenuExportResults:            RoleNone,

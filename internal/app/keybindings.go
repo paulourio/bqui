@@ -90,6 +90,7 @@ var Commands = []Command{
 	{"bqui.format", "Format"},
 	{"bqui.fixAll", "Fix All Lint Problems"},
 	{"bqui.goToDefinition", "Go to Definition"},
+	{"bqui.showHover", "Show Hover"},
 	{"bqui.toggleSession", "BigQuery Session Mode"},
 	{"bqui.endSession", "End Session"},
 	{"bqui.help", "bqui Help"},
@@ -185,6 +186,9 @@ var defaultKeys = []defaultKey{
 	{"cmd+shift+f", "bqui.format", false},
 	// Monaco's own key for the same action, so the editor loses nothing.
 	{"f12", "bqui.goToDefinition", false},
+	// Opens or focuses Monaco's hover at the cursor (DataGrip's Quick
+	// Documentation key), leaving ⌥F12 to Monaco's Peek Definition.
+	{"ctrl+j", "bqui.showHover", false},
 	// ⌘I is Insert Reference; ⌘K starts Monaco's chords (⌘K ⌘C); ⌘J is Join
 	// Lines in many editors. Monaco binds ⇧⌘I only on Linux.
 	{"cmd+shift+i", "bqui.compose", false},

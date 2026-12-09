@@ -1307,6 +1307,14 @@ func (p *EditorPane) resolveObject(params json.RawMessage) {
 // GoToDefinition runs Monaco's Go to Definition at the cursor.
 func (p *EditorPane) GoToDefinition() { p.Action("editor.action.revealDefinition") }
 
+// ShowHover opens or focuses Monaco's hover popup at the cursor, even when
+// [ui.editor] hover is false. Unlike Action, it does not send a separate
+// "focus" message that would pull focus back from the hover widget when a
+// second ⌃J focuses it.
+func (p *EditorPane) ShowHover() {
+	_ = p.Bridge.SendApp("runAction", map[string]string{"id": "editor.action.showHover"})
+}
+
 // ObjectRequests counts definition lookups and opens from the page (smoke).
 func (p *EditorPane) ObjectRequests() (lookups, opens int) {
 	p.mu.Lock()

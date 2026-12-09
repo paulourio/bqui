@@ -45,6 +45,7 @@ size, so its filter field always shows in full.
 | `sticky_scroll` | `true` or `false` | `false` | Keep the enclosing statement's first lines at the top while scrolling through it. |
 | `cursor_style` | `"line"`, `"block"`, `"underline"`, `"line-thin"`, `"block-outline"`, `"underline-thin"` | `"line"` | Shape of the text cursor. |
 | `bracket_pair_colorization` | `true` or `false` | `true` | Color matching brackets by nesting depth. |
+| `hover` | `true` or `false` | `true` | Show type, documentation and diagnostic popups when the pointer rests over the query; when off, ⌃J still shows them at the cursor. |
 | `suggest_as_you_type` | `true` or `false` | `true` | Open the completion list while typing; when off, Ctrl-Space still opens it. |
 | `suggest_delay` | whole number from 0 to 2000 | `10` | Milliseconds of typing pause before the completion list opens. |
 | `align_on_type` | `true` or `false` | `true` | Line up new lines and clause keywords the way Format does, as you type: Enter, a line's first word, ) and ;. Backspace and Tab in a line's indentation move between its alignment columns. The project's format settings apply. |

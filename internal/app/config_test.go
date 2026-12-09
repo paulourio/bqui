@@ -194,6 +194,28 @@ func TestEditorOptionsAutocomplete(t *testing.T) {
 	}
 }
 
+func TestEditorOptionsHover(t *testing.T) {
+	defaults, warnings := EditorOptions(nil)
+	if len(warnings) != 0 || !reflect.DeepEqual(defaults["hover"], map[string]any{"enabled": "on"}) {
+		t.Fatalf("default hover = %v, warnings %q", defaults["hover"], warnings)
+	}
+
+	off, warnings := EditorOptions(map[string]any{"editor": map[string]any{"hover": false}})
+	if len(warnings) != 0 || !reflect.DeepEqual(off["hover"], map[string]any{"enabled": "off"}) {
+		t.Fatalf("hover=false → %v, warnings %q", off["hover"], warnings)
+	}
+
+	on, warnings := EditorOptions(map[string]any{"editor": map[string]any{"hover": true}})
+	if len(warnings) != 0 || !reflect.DeepEqual(on["hover"], map[string]any{"enabled": "on"}) {
+		t.Fatalf("hover=true → %v, warnings %q", on["hover"], warnings)
+	}
+
+	bad, warnings := EditorOptions(map[string]any{"editor": map[string]any{"hover": "off"}})
+	if len(warnings) != 1 || !reflect.DeepEqual(bad["hover"], map[string]any{"enabled": "on"}) {
+		t.Errorf("invalid hover → %v, warnings %q", bad["hover"], warnings)
+	}
+}
+
 func TestInlineCompletionOptions(t *testing.T) {
 	for _, tc := range []struct {
 		delay string
