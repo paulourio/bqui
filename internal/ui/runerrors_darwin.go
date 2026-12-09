@@ -238,7 +238,7 @@ func (s *Shell) restoreHeldFocus(r *app.Run) {
 	// The update that shows the grid also hides the status bar's run
 	// button, and macOS 26 then moves the focus once more: decide on the
 	// next main-loop turn, after the update settles.
-	objc.Main(func() {
+	s.main(func() {
 		if objc.Send[bool](held, "isHiddenOrHasHiddenAncestor") {
 			return
 		}
