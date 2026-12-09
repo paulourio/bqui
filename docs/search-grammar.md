@@ -41,7 +41,7 @@ Removed prefixes: `pj:` (replaced by `p:`), `id:` (replaced by `j:` and `job:`),
 
 ### 2.2 Empty-Value Qualifiers and Kind Exclusion
 
-`internal/search.Parse` retains qualified terms whose value is empty (`Term{Field: name, Text: "", Negated: neg}`) instead of discarding them. Callers handle empty values by polarity:
+`internal/search.Parse` drops qualified terms whose value is empty, so typing `p:prod` never flashes an empty result list on the colon keystroke. Surfaces that act on an empty value take those terms out of the input first with `search.Extract`, which sees them. Callers handle empty values by polarity:
 
 - **Positive empty prefix (`p:`, `ds:`, `tb:`, `j:`, `w:`, `q:`):** ignored during matching so typing `p:prod` never flashes an empty result list on the colon keystroke.
 - **Negated empty kind prefix in Telescope:** drops that result category while keeping every other kind and source.
@@ -68,7 +68,7 @@ Negated empty non-kind prefixes (`-u:`, `-l:`, `-state:`, `-type:`, `-error:`, `
 
 ### 2.4 `internal/search` Schema Additions
 
-`search.Schema` adds alias normalization so callers match canonical field names without duplicating switch branches:
+`search.Schema` maps each alias to its field, so callers match the canonical field names without a switch branch per synonym:
 
 ```go
 type Schema struct {
@@ -78,7 +78,9 @@ type Schema struct {
 }
 ```
 
-`Parse` resolves aliases to their canonical `Term.Field` in lower case. `Query.Match` skips positive terms with `Text == ""` and skips negated terms with `Text == ""` on plain `Row` matchers; surfaces that support kind exclusion (Telescope) inspect `Query.Terms()` directly.
+The function `Parse` resolves an alias to its canonical lower-case `Term.Field`. The file `internal/search/help.go` holds the one prefix table: each prefix's aliases, description, example and whether it applies to jobs only. The function `NewSchema(defaults, fields...)` builds a schema and its aliases from that table, `Help(schema)` renders the help text a field's "?" button shows, and `Undocumented(schema)` lists accepted prefixes with no description, which a test keeps empty. The function `Extract(input, schema, take)` takes the terms `take` accepts out of the input and returns the rest as typed; Telescope reads its exclusion tokens that way.
+
+Two parts of the table are not implemented yet: Telescope applies `p:` to catalog hits only, not to jobs, and History's Runs scope still uses the local database's full-text search, so prefixes and time windows apply to My jobs and Project jobs only.
 
 ---
 
