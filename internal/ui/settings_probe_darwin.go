@@ -232,3 +232,73 @@ func (s *Shell) SettingsBanner() string {
 
 	return title + ": " + detail
 }
+
+// SettingsStatus is the line after the search field, "" when hidden.
+func (s *Shell) SettingsStatus() string {
+	if s.prefs == nil || s.prefs.status == objc.Nil || objc.Send[bool](s.prefs.status, "isHidden") {
+		return ""
+	}
+
+	return appkit.StringValue(s.prefs.status)
+}
+
+// SettingsListScroll is the shown tab's list scroll view (objc.Nil if none).
+func (s *Shell) SettingsListScroll() objc.ID {
+	if s.prefs == nil || s.prefs.pane == nil {
+		return objc.Nil
+	}
+
+	return s.prefs.pane.list.Scroll
+}
+
+// SettingsScrollTo scrolls the shown tab's list to an offset (smoke checks).
+func (s *Shell) SettingsScrollTo(y float64) {
+	if s.prefs != nil && s.prefs.pane != nil {
+		s.prefs.pane.list.ScrollTo(y)
+	}
+}
+
+// SettingsSection is the sidebar section the shown tab's list shows ("" when
+// none).
+func (s *Shell) SettingsSection() string {
+	if s.prefs == nil || s.prefs.pane == nil {
+		return ""
+	}
+
+	return s.prefs.pane.current
+}
+
+// SettingsRowState is a check box row's read-only text ("On" or "Off") and
+// whether its box is hidden in its place.
+func (s *Shell) SettingsRowState(path string) (text string, boxHidden bool) {
+	if s.prefs == nil || s.prefs.pane == nil {
+		return "", false
+	}
+
+	r := s.prefs.rowFor(s.prefs.pane, path)
+	if r == nil || r.state == objc.Nil {
+		return "", false
+	}
+
+	return appkit.StringValue(r.state), objc.Send[bool](r.control, "isHidden")
+}
+
+// SettingsDescription is a setting's description as shown, and its link's
+// title ("" when the description is short).
+func (s *Shell) SettingsDescription(path string) (text, link string) {
+	if s.prefs == nil || s.prefs.pane == nil {
+		return "", ""
+	}
+
+	r := s.prefs.rowFor(s.prefs.pane, path)
+	if r == nil {
+		return "", ""
+	}
+
+	text = appkit.StringValue(r.desc)
+	if r.more != objc.Nil {
+		link = objc.GoString(objc.Msg(r.more, "title"))
+	}
+
+	return text, link
+}

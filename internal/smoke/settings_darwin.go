@@ -6,6 +6,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,10 +42,29 @@ type settingsResult struct {
 	ResetFile   string     // the user file after clicking keyword_style's Reset
 	Labels      []string   // the user file's labels after Add, edit and Remove
 	Scrolled    float64    // the list's scroll offset after the Labels link
-	OtherWB     string     // the Workbook tab's folder after picking another
-	ExternalRow string     // a row's value after another program edited the file
-	Unresolved  string     // the banner of a workbook below a broken library file
-	ReadOnly    string     // the banner of the broken library file's tab
+	FieldDrift  float64    // how far the list moved when the first field's write landed
+	FieldFocus  bool       // the second field had the keyboard after its click
+	FieldFile   string     // the user file after the first field's write
+	FieldProbe  string     // what the second click found and did
+	Status      string     // the status line after the first field's write
+	RevealFull  bool       // a field half out of view was fully shown when it took focus
+	// SearchScroll is the list's offset before a search, during it, and after it is cleared.
+	SearchScroll [3]float64
+	LabelsInView bool   // the Labels section's header is fully shown after its link
+	DescShort    string // a long description as first shown
+	DescFull     string // the same description after Show more
+	DescLink     string // the link's title after Show more
+	// SectionEditor and SectionLabels are the sidebar sections emphasized after
+	// the Editor and Labels links.
+	SectionEditor string
+	SectionLabels string
+	// ReadOnlyState is a read-only check box's text, and whether its box is hidden.
+	ReadOnlyState     string
+	ReadOnlyBoxHidden bool
+	OtherWB           string // the Workbook tab's folder after picking another
+	ExternalRow       string // a row's value after another program edited the file
+	Unresolved        string // the banner of a workbook below a broken library file
+	ReadOnly          string // the banner of the broken library file's tab
 	// EnabledReadOnly lists controls left enabled on that read-only tab.
 	EnabledReadOnly []string
 	Page            settingsProbe
@@ -164,6 +185,8 @@ func settingsFlow(s *ui.Shell, dir string) settingsResult {
 	}
 
 	settingsEdits(s, &r, user)
+	settingsFieldsStay(s, &r, user)
+	settingsScrolling(s, &r)
 	settingsWorkbook(s, &r, dir, wbFile)
 	settingsFiles(s, &r, dir, user, libFile, other)
 	settingsTOML(s, &r, dir, wbFile)
@@ -232,6 +255,134 @@ func settingsEdits(s *ui.Shell, r *settingsResult, user string) {
 	time.Sleep(settleDelay)
 	onMain(func() { r.Scrolled = s.SettingsScrollY() })
 	r.shot(s, filepath.Dir(filepath.Dir(user)), "settings-user-labels.png")
+}
+
+// settingsFieldsStay repeats the reported slip: type into a field, scroll to
+// another section, click a field there. Leaving the first field writes it,
+// and that write must neither move the list nor take the second click.
+func settingsFieldsStay(s *ui.Shell, r *settingsResult, user string) {
+	const first, second = "ui.editor.tab_size", "settings-label-new-key"
+
+	onMain(func() {
+		clickVisible(s, "settings-section-Editor")
+
+		if a := rowFind(s, first, "settings-control-"+first); a != objc.Nil {
+			objc.Msg(s.PreferencesWindow(), "makeFirstResponder:", a)
+			editor := objc.Msg(a, "currentEditor")
+			objc.Msg(editor, "selectAll:", objc.Nil)
+			objc.Msg(editor, "insertText:", objc.String("5"))
+		}
+	})
+	time.Sleep(settleDelay)
+
+	onMain(func() { clickVisible(s, "settings-section-Labels") })
+	time.Sleep(settleDelay)
+
+	onMain(func() {
+		win := s.PreferencesWindow()
+		b := rowFind(s, "labels", second)
+		before := s.SettingsScrollY()
+
+		accepted := false
+		if b != objc.Nil {
+			accepted = objc.Send[bool](win, "makeFirstResponder:", b)
+		}
+
+		r.FieldDrift = math.Abs(s.SettingsScrollY() - before)
+		r.FieldFocus = b != objc.Nil && objc.Msg(win, "firstResponder") == objc.Msg(b, "currentEditor")
+		r.Status = s.SettingsStatus()
+		r.FieldProbe = fmt.Sprintf("field found %v, accepted %v, key window %v, responder %.120s, field hidden %v, field enabled %v",
+			b != objc.Nil, accepted, objc.Send[bool](win, "isKeyWindow"),
+			objc.GoString(objc.Msg(objc.Msg(win, "firstResponder"), "description")),
+			b != objc.Nil && objc.Send[bool](b, "isHiddenOrHasHiddenAncestor"),
+			b != objc.Nil && objc.Send[bool](b, "isEnabled"))
+	})
+	time.Sleep(settleDelay)
+
+	r.FieldFile = readText(user)
+	onMain(func() { rowClick(s, first, "settings-reset-"+first) })
+}
+
+// docRect is a view's frame in its list's document coordinates.
+func docRect(scroll, v objc.ID) appkit.Rect {
+	doc := objc.Msg(scroll, "documentView")
+
+	return objc.Send[appkit.Rect](doc, "convertRect:fromView:", objc.Send[appkit.Rect](v, "bounds"), v)
+}
+
+// fullyShown reports whether a view lies wholly inside the list's visible
+// part.
+func fullyShown(scroll, v objc.ID) bool {
+	r := docRect(scroll, v)
+	vis := objc.Send[appkit.Rect](scroll, "documentVisibleRect")
+
+	return r.Origin.Y >= vis.Origin.Y-1 && r.Origin.Y+r.Size.Height <= vis.Origin.Y+vis.Size.Height+1
+}
+
+// settingsScrolling drives the list's scrolling: a field half out of view
+// comes fully into view when it takes focus, a search and its clearing keep
+// the scroll position, the Labels link shows its whole section, and a long
+// description expands and collapses.
+func settingsScrolling(s *ui.Shell, r *settingsResult) {
+	const field = "ui.editor.tab_size"
+
+	var a objc.ID
+
+	onMain(func() {
+		clickVisible(s, "settings-section-Editor")
+		a = rowFind(s, field, "settings-control-"+field)
+	})
+	time.Sleep(settleDelay)
+
+	onMain(func() { r.SectionEditor = s.SettingsSection() })
+
+	onMain(func() {
+		if a != objc.Nil {
+			fr := docRect(s.SettingsListScroll(), a)
+			s.SettingsScrollTo(fr.Origin.Y + fr.Size.Height/2)
+		}
+	})
+	time.Sleep(settleDelay)
+
+	onMain(func() {
+		if a != objc.Nil {
+			objc.Msg(s.PreferencesWindow(), "makeFirstResponder:", a)
+			r.RevealFull = fullyShown(s.SettingsListScroll(), a)
+			objc.Msg(s.PreferencesWindow(), "makeFirstResponder:", objc.Nil)
+		}
+	})
+	time.Sleep(settleDelay)
+
+	onMain(func() {
+		r.SearchScroll[0] = s.SettingsScrollY()
+		s.SettingsSearch("tab size")
+		r.SearchScroll[1] = s.SettingsScrollY()
+	})
+	time.Sleep(settleDelay)
+
+	onMain(func() {
+		s.SettingsSearch("")
+		r.SearchScroll[2] = s.SettingsScrollY()
+	})
+
+	onMain(func() { clickVisible(s, "settings-section-Labels") })
+	time.Sleep(settleDelay)
+
+	onMain(func() {
+		if h := visibleView(s, "settings-header-Labels"); h != objc.Nil {
+			r.LabelsInView = fullyShown(s.SettingsListScroll(), h)
+		}
+
+		r.SectionLabels = s.SettingsSection()
+	})
+
+	const long = "ui.results.json_width"
+
+	onMain(func() {
+		r.DescShort, _ = s.SettingsDescription(long)
+		rowClick(s, long, "settings-more-"+long)
+	})
+	onMain(func() { r.DescFull, r.DescLink = s.SettingsDescription(long) })
 }
 
 // settingsWorkbook drives the Workbook tab: an invalid value, a pop-up
@@ -315,6 +466,8 @@ func settingsFiles(s *ui.Shell, r *settingsResult, dir, user, libFile, other str
 				r.EnabledReadOnly = append(r.EnabledReadOnly, path)
 			}
 		}
+
+		r.ReadOnlyState, r.ReadOnlyBoxHidden = s.SettingsRowState("format.newline_before_clause")
 	})
 	r.shot(s, dir, "settings-readonly.png")
 
@@ -671,6 +824,21 @@ func settingsChecks(rep *Report, r settingsResult) {
 	rep.check("settings-toml-release", r.CloseKept && r.Released && r.TOMLProcess > 0 && r.TOMLProcess != r.EditorProcess && r.TOMLProcessGone,
 		"Cancel kept the window %v; TOML view's WebContent pid %d (editor's %d), ended after closing %v; page released %v",
 		r.CloseKept, r.TOMLProcess, r.EditorProcess, r.TOMLProcessGone, r.Released)
+	rep.check("settings-status", strings.Contains(r.Status, "Saved ui.editor.tab_size"),
+		"status line after the write %q", r.Status)
+	rep.check("settings-reveal", r.RevealFull, "a field half out of view was fully shown on focus: %v", r.RevealFull)
+	rep.check("settings-search-scroll", math.Abs(r.SearchScroll[2]-r.SearchScroll[0]) < 1 && r.SearchScroll[1] < 1,
+		"list offset before the search %.0f, during %.0f, after clearing %.0f", r.SearchScroll[0], r.SearchScroll[1], r.SearchScroll[2])
+	rep.check("settings-labels-in-view", r.LabelsInView, "the Labels header fully shown after its link: %v", r.LabelsInView)
+	rep.check("settings-long-description", r.DescShort != "" && len(r.DescFull) > len(r.DescShort) &&
+		strings.HasPrefix(r.DescFull, strings.TrimSuffix(r.DescShort, "…")) && r.DescLink == "Show less",
+		"short %q, expanded link %q", r.DescShort, r.DescLink)
+	rep.check("settings-sidebar-follows", r.SectionEditor == "Editor" && r.SectionLabels == "Labels",
+		"sidebar emphasis after the Editor link %q, after the Labels link %q", r.SectionEditor, r.SectionLabels)
+	rep.check("settings-read-only-state", r.ReadOnlyState == "On" && r.ReadOnlyBoxHidden,
+		"read-only check box shows %q, box hidden %v", r.ReadOnlyState, r.ReadOnlyBoxHidden)
+	rep.check("settings-fields-stay", r.FieldFocus && r.FieldDrift < 1 && strings.Contains(r.FieldFile, "tab_size = 5"),
+		"second field focused %v, list moved %.0f pt, user file %q; %s", r.FieldFocus, r.FieldDrift, r.FieldFile, r.FieldProbe)
 	rep.check("settings-screenshots", len(r.Shots) == 6 && !slices.ContainsFunc(r.Shots, func(s string) bool { return strings.HasPrefix(s, "✕") }),
 		"%q", r.Shots)
 }
