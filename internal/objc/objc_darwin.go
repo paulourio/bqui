@@ -355,10 +355,65 @@ var superFuncs sync.Map
 // stack overflows (TestNoDynamicSuperCalls enforces this). T must be
 // returned in registers (an integer, bool, pointer or ID):
 // objc_msgSendSuper_stret is not wired.
+//
+// An integer or bool result with up to four integer-typed arguments (see
+// packInts) skips purego's reflection and allocates nothing but the
+// boxing of args, as Msg does: AppKit calls some overrides for every row
+// a table prepares.
 func SendSuperOf[T any](self, super ID, cmd SEL, args ...any) T {
+	if !safeSend && intResult[T]() {
+		var a [maxFastArgs]uintptr
+		if packInts(args, &a) {
+			return fromReg[T](sendSuper(self, super, cmd, &a))
+		}
+	}
+
 	sup := &objcSuper{receiver: self, class: super}
 	r := superFunc[T]()(sup, cmd, args...)
 	runtime.KeepAlive(sup)
+
+	return r
+}
+
+// SendSuperIDs is SendSuperOf[ID] with object, class or selector
+// arguments (convert with ID(x)), as MsgIDs is to Msg: with up to four
+// arguments it boxes nothing and allocates nothing.
+func SendSuperIDs(self, super ID, cmd SEL, args ...ID) ID {
+	if safeSend || len(args) > maxFastArgs {
+		boxed := make([]any, len(args))
+		for i, v := range args {
+			boxed[i] = v
+		}
+
+		return SendSuperOf[ID](self, super, cmd, boxed...)
+	}
+
+	var a [maxFastArgs]uintptr
+	for i, v := range args {
+		a[i] = uintptr(v)
+	}
+
+	return ID(sendSuper(self, super, cmd, &a))
+}
+
+// supers recycles the objc_super blocks of sendSuper. A block must not
+// live on the goroutine stack, which a Go callback during the call can
+// move; heap objects stay in place.
+var supers = sync.Pool{New: func() any { return new(objcSuper) }}
+
+// sendSuper calls objc_msgSendSuper through send with an objc_super for
+// self and super, and returns the integer result register. The block is
+// the one Go pointer send passes: it comes from supers, so it is on the
+// heap, which never moves, and KeepAlive holds it until the call returns.
+func sendSuper(self, super ID, cmd SEL, a *[maxFastArgs]uintptr) uintptr {
+	sup, _ := supers.Get().(*objcSuper)
+	sup.receiver, sup.class = self, super
+
+	r, _, _ := send(msgSendSuperFn, ID(unsafe.Pointer(sup)), cmd, a)
+	runtime.KeepAlive(sup)
+
+	*sup = objcSuper{}
+	supers.Put(sup)
 
 	return r
 }

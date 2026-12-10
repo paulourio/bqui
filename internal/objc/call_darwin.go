@@ -100,6 +100,8 @@ func SafeModeWarning() string { return safeModeWarning(safeEnv) }
 // purego.SyscallN, whose go:uintptrescapes does that, is the path for Go
 // pointers (see newNSString). packInts rejects raw uintptr (accepting only
 // explicit non-pointer Word values) so Go pointers always fall back to purego.
+// The one exception is sendSuper's objc_super block, a pooled heap object
+// that it keeps alive itself.
 //
 // With safeSend set, send goes through purego.SyscallN and returns zero
 // float results; callers that read them check safeSend first.

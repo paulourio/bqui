@@ -25,6 +25,16 @@ type Method struct {
 	Fn  any
 }
 
+// Native in a Method's Fn reuses the implementation of an existing
+// Objective-C method (instance method Sel of class Class) instead of a Go
+// function, so calls never enter Go. A purego callback reflects and
+// allocates on every call, which shows for a method AppKit calls for every
+// cell it draws. The two methods must have the same signature: a BOOL
+// getter that always answers NO can take NSObject's isProxy.
+type Native struct {
+	Class, Sel string
+}
+
 // RegisterClass defines a new Objective-C class. Each method consumes one
 // purego callback slot for the life of the process (slots are limited and
 // never freed), so classes must be registered once, never per instance. Use
@@ -42,7 +52,16 @@ func RegisterClass(name, super string, protocols []string, methods []Method) (Cl
 	}
 
 	defs := make([]pobjc.MethodDef, 0, len(methods))
+
+	natives := map[string]Native{}
+
 	for _, m := range methods {
+		if n, ok := m.Fn.(Native); ok {
+			natives[m.Sel] = n
+
+			continue
+		}
+
 		defs = append(defs, pobjc.MethodDef{Cmd: Sel(m.Sel), Fn: m.Fn})
 	}
 
@@ -51,7 +70,47 @@ func RegisterClass(name, super string, protocols []string, methods []Method) (Cl
 		return 0, fmt.Errorf("objc: register class %s: %w", name, err)
 	}
 
+	for sel, n := range natives {
+		if err := addNativeMethod(cls, sel, n); err != nil {
+			return 0, fmt.Errorf("objc: register class %s: %w", name, err)
+		}
+	}
+
 	return cls, nil
+}
+
+// addNativeMethod gives class cls a method sel running n's implementation,
+// with n's type encoding.
+func addNativeMethod(cls Class, sel string, n Native) error {
+	var fns [4]uintptr
+
+	for i, sym := range []string{"class_getInstanceMethod", "method_getImplementation", "method_getTypeEncoding", "class_addMethod"} {
+		p, err := Symbol(LibObjC, sym)
+		if err != nil {
+			return err
+		}
+
+		fns[i] = p
+	}
+
+	src := Cls(n.Class)
+	if src == Nil {
+		return fmt.Errorf("objc: native %s: no class %s", sel, n.Class)
+	}
+
+	m, _, _ := purego.SyscallN(fns[0], uintptr(src), uintptr(Sel(n.Sel)))
+	if m == 0 {
+		return fmt.Errorf("objc: native %s: %s has no method %s", sel, n.Class, n.Sel)
+	}
+
+	imp, _, _ := purego.SyscallN(fns[1], m)
+	types, _, _ := purego.SyscallN(fns[2], m)
+
+	if r, _, _ := purego.SyscallN(fns[3], uintptr(cls), uintptr(Sel(sel)), imp, types); r&0xff == 0 {
+		return fmt.Errorf("objc: class_addMethod %s refused", sel)
+	}
+
+	return nil
 }
 
 // AddForwardedMethod gives class cls a method sel whose calls the runtime
