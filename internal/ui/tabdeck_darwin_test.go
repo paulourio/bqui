@@ -10,6 +10,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/theme"
 )
 
 // oldTreeBound is the job tree's bound beside the tabs at the default
@@ -44,19 +45,15 @@ func treeShell(t *testing.T) (s *Shell, layout func()) {
 // the tree at about 243 pt in a 1280 pt window from every tab. Switching
 // tabs never moves the window's splits: the tree gives way to a tab that
 // needs more room and takes a dragged width back when the room returns.
+// At the default font every tab leaves the tree its widest, so the
+// switches run at a 24 pt interface font, where Chart and Diagnostics
+// need more than a tree at its widest leaves them.
 func TestHiddenTabsLeaveTreeBound(t *testing.T) {
 	s, layout := treeShell(t)
 	defer onMain(t, func() { objc.Msg(s.Window, "close") })
 
-	var start []float64
-
 	onMain(t, func() {
 		s.SelectTab(TabResults)
-		start = windowSplits(s)
-	})
-	layout()
-
-	onMain(t, func() {
 		list := s.JobList()
 		if bound := list.MaxWidth(); bound < oldTreeBound+50 {
 			t.Errorf("tree bound beside Results %.1f, want well above %.0f (content needs %.1f)", bound, oldTreeBound, list.contentNeed())
@@ -70,29 +67,40 @@ func TestHiddenTabsLeaveTreeBound(t *testing.T) {
 				t.Errorf("hidden tab %d is %.1f wide, content %.1f", j, w, cw)
 			}
 		}
-
-		dragJobDivider(list.Divider(), 1000) // to the bound
 	})
+
+	setFont := func(size float64) {
+		onMain(t, func() {
+			old := appkit.UIFontSize()
+			appkit.SetUIFontSize(size)
+			rescaleWindows([]*Shell{s}, old)
+		})
+		layout()
+	}
+
+	setFont(24)
+	defer setFont(theme.DefaultUIFontSize)
+
+	onMain(t, func() { dragJobDivider(s.JobList().Divider(), 1000) }) // to the bound beside Results
 	layout()
 
-	var dragged float64
+	var (
+		start   []float64
+		dragged float64
+	)
 
 	onMain(t, func() {
 		list := s.JobList()
-		dragged = list.Width()
-
-		if got := windowSplits(s); fmt.Sprint(got) != fmt.Sprint(start) {
-			t.Errorf("the drag moved the window's splits: %v, then %v", start, got)
-		}
+		start, dragged = windowSplits(s), list.Width()
 
 		if math.Abs(dragged-list.MaxWidth()) > 0.5 {
 			t.Errorf("dragged to %.1f, want the bound %.1f", dragged, list.MaxWidth())
 		}
 	})
 
-	// Diagnostics' header needs more than Results: the tree gives way, and
-	// takes its width back on Results.
-	for _, tab := range []int{TabDiags, TabHistory, TabResults} {
+	gaveWay := 0
+
+	for _, tab := range []int{TabJSON, TabChart, TabJob, TabDiags, TabHistory, TabResults} {
 		onMain(t, func() { s.SelectTab(tab) })
 		layout()
 
@@ -102,11 +110,16 @@ func TestHiddenTabsLeaveTreeBound(t *testing.T) {
 			need := list.contentNeed()
 
 			if got := windowSplits(s); fmt.Sprint(got) != fmt.Sprint(start) {
-				t.Errorf("tab %d moved the window's splits: %v, then %v", tab, start, got)
+				t.Errorf("tab %d moved the window's splits: %v, then %v (tree %.1f, needs %.1f)", tab, start, got, list.Width(), need)
 			}
 
-			if want := min(dragged, list.MaxWidth()); math.Abs(list.Width()-want) > 0.5 {
+			want := min(dragged, list.MaxWidth())
+			if math.Abs(list.Width()-want) > 0.5 {
 				t.Errorf("tab %d: tree %.1f, want %.1f (dragged %.1f, bound %.1f)", tab, list.Width(), want, dragged, list.MaxWidth())
+			}
+
+			if want < dragged-0.5 {
+				gaveWay++
 			}
 
 			if content < need-0.5 {
@@ -114,6 +127,16 @@ func TestHiddenTabsLeaveTreeBound(t *testing.T) {
 			}
 		})
 	}
+
+	if gaveWay == 0 {
+		t.Error("no tab needed more than the dragged tree left it: the switches did not test the clamp")
+	}
+
+	onMain(t, func() {
+		if got := s.JobList().Width(); got != dragged {
+			t.Errorf("back on Results the tree is %.1f, want the dragged %.1f", got, dragged)
+		}
+	})
 }
 
 // historyHeader returns the view that holds History's header controls
@@ -243,5 +266,6 @@ func TestHistoryHeaderScrolls(t *testing.T) {
 		if got := windowSplits(s); fmt.Sprint(got) != fmt.Sprint(start) {
 			t.Errorf("focusing search moved the window's splits: %v, then %v", start, got)
 		}
+
 	})
 }
