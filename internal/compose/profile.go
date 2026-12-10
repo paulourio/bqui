@@ -12,12 +12,13 @@ const (
 	KindOther Kind = iota
 	KindKiro
 	KindAntigravity
+	KindCodex
 )
 
 // Profile is one agent bqui can run: how to launch it, its fast default
 // model, and how to isolate it.
 type Profile struct {
-	// Key is "kiro", "agy" or a key under [ui.compose.agents].
+	// Key is "kiro", "agy", "codex" or a key under [ui.compose.agents].
 	Key string
 	// Name is the box's name for it, such as "Kiro".
 	Name string
@@ -53,6 +54,16 @@ var builtins = []Profile{
 		Key: "agy", Name: "Antigravity", Kind: KindAntigravity, Command: []string{"agy", "acp"},
 		Model: "gemini-4-hydrogen-low", Provider: "Google", Login: "agy",
 	},
+	{
+		// codex-acp is the ACP adapter for the Codex CLI
+		// (@agentclientprotocol/codex-acp). The default is the cheapest
+		// model, GPT-6 Luna ($0.10/$0.50 per million tokens in December
+		// 2026), at its highest level: ultra resolves to the nearest level
+		// the model lists, max today. GPT-5.6 Luna is the next cheapest.
+		Key: "codex", Name: "Codex", Kind: KindCodex, Command: []string{"codex-acp"},
+		Model: "gpt-6-luna", Effort: "ultra", Fallback: "gpt-5.6-luna",
+		Provider: "OpenAI", Login: "codex login",
+	},
 }
 
 func builtin(key string) *Profile {
@@ -70,8 +81,8 @@ func builtin(key string) *Profile {
 
 // Candidates lists the profiles the agent setting allows, in the order
 // detection tries them: for "auto", Kiro before Antigravity (Kiro with
-// Haiku answered fastest), then any configured agents by key. "off"
-// allows none.
+// Haiku answered fastest), then Codex, then any configured agents by key.
+// "off" allows none.
 func Candidates(s Settings) []Profile {
 	switch s.Agent {
 	case AgentOff:

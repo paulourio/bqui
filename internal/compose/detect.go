@@ -15,7 +15,7 @@ import (
 const ShellTimeout = 3 * time.Second
 
 // ErrNoCLI is the box's text when no profile's binary was found.
-const ErrNoCLI RequestError = "No agent found: install kiro-cli or agy, or set [ui.compose] agent"
+const ErrNoCLI RequestError = "No agent found: install kiro-cli, agy or codex-acp, or set [ui.compose] agent"
 
 // ErrOff reports Compose turned off with agent = "off".
 const ErrOff RequestError = "Compose is off. Turn it on in Settings or Query ▸ Compose Agent."

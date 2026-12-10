@@ -15,7 +15,7 @@ func TestAgentChoices(t *testing.T) {
 		got = append(got, c.Value+"="+c.Title)
 	}
 
-	want := []string{"auto=Automatic", "kiro=Kiro", "agy=Antigravity", "alpha=alpha", "local=local", "off=Off"}
+	want := []string{"auto=Automatic", "kiro=Kiro", "agy=Antigravity", "codex=Codex", "alpha=alpha", "local=local", "off=Off"}
 	if !slices.Equal(got, want) {
 		t.Errorf("got %q", got)
 	}

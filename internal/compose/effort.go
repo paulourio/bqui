@@ -9,11 +9,13 @@ import (
 )
 
 // Efforts are the reasoning effort levels an agent can offer for a model,
-// lowest first. Antigravity lists each model once per level it supports,
-// such as claude-opus-5-5-high named "Claude Opus 5.5 (High)". Kiro lists
-// each model once, with its levels (acp.Model.Efforts), and takes the
-// level through its effort option.
-var Efforts = []string{"low", "medium", "high", "xhigh", "max"}
+// lowest first; bqui-compose.js keeps a copy (TestPageEfforts).
+// Antigravity lists each model once per level it supports, such as
+// claude-opus-5-5-high named "Claude Opus 5.5 (High)", and Codex does too,
+// such as gpt-9-mini[low] named "9 Mini (low)". Kiro lists each
+// model once, with its levels (acp.Model.Efforts), and takes the level
+// through its effort option. Only Codex offers none, minimal and ultra.
+var Efforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"}
 
 // defaultEffort is the level used for a model set without an effort when
 // the agent names no default of its own.
@@ -52,10 +54,15 @@ type Level struct {
 func (l Level) pick() Pick { return Pick{Model: l.ID, Effort: l.Effort} }
 
 // splitLevel reads a model the agent lists per level: its ID ends with
-// "-<effort>" and its name with " (<Effort>)".
+// "-<effort>" (Antigravity) or "[<effort>]" (Codex) and its name with
+// " (<Effort>)".
 func splitLevel(m acp.Model) (base, name, effort, levelName string, ok bool) {
 	for _, e := range Efforts {
 		id, found := strings.CutSuffix(m.ID, "-"+e)
+		if !found {
+			id, found = strings.CutSuffix(m.ID, "["+e+"]")
+		}
+
 		if !found || id == "" {
 			continue
 		}
@@ -248,14 +255,14 @@ func (l Level) is(p Pick) bool {
 }
 
 // profileModel is the pick a session selects for p: its model and
-// effort, else its fallback, else p.Model as it is, which the session
-// then reports unavailable.
+// effort, else its fallback at that effort, else p.Model as it is, which
+// the session then reports unavailable.
 func profileModel(models []acp.Model, p Profile) Pick {
 	if pk, ok := ResolveModel(models, p.Model, p.Effort); ok {
 		return pk
 	}
 
-	if pk, ok := ResolveModel(models, p.Fallback, ""); ok {
+	if pk, ok := ResolveModel(models, p.Fallback, p.Effort); ok {
 		return pk
 	}
 

@@ -37,12 +37,12 @@ func Keys() []Key {
 	return []Key{
 		{
 			Name: "agent", Title: "Agent", Kind: "enum", Default: AgentAuto,
-			Description: "The CLI that answers Compose boxes; auto tries Kiro, then Antigravity.",
-			Values:      "`\"auto\"`, `\"kiro\"`, `\"agy\"`, a key under `[ui.compose.agents]`, or `\"off\"`",
+			Description: "The CLI that answers Compose boxes; auto tries Kiro, then Antigravity, then Codex.",
+			Values:      "`\"auto\"`, `\"kiro\"`, `\"agy\"`, `\"codex\"`, a key under `[ui.compose.agents]`, or `\"off\"`",
 			Check: func(v any) error {
 				s, err := asString(v)
 				if err == nil && s == "" {
-					err = errors.New("use auto, off, kiro, agy or a key under [ui.compose.agents]")
+					err = errors.New("use auto, off, kiro, agy, codex or a key under [ui.compose.agents]")
 				}
 
 				return err
@@ -110,7 +110,7 @@ func Keys() []Key {
 		},
 		{
 			Name: "agents", Title: "Agents", Kind: "table",
-			Description: "Profiles by key: command (a list such as [\"/usr/local/bin/kiro-cli\", \"acp\"]), model, and effort (low, medium, high, xhigh or max) for a model with levels; kiro and agy override the built-in ones.",
+			Description: "Profiles by key: command (a list such as [\"/usr/local/bin/kiro-cli\", \"acp\"]), model, and effort (none, minimal, low, medium, high, xhigh, max or ultra) for a model with levels; kiro, agy and codex override the built-in ones.",
 			Values:      "tables `[ui.compose.agents.<key>]`",
 			Check: func(v any) error {
 				if _, w := parseAgents(v); len(w) > 0 {

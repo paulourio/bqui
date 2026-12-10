@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -348,6 +349,60 @@ func TestServiceOtherAgent(t *testing.T) {
 	if len(prompts) != 2 || !strings.Contains(prompts[0], "GoogleSQL practice") || strings.Contains(prompts[1], "GoogleSQL practice") ||
 		!strings.Contains(prompts[1], "Revise your previous answer") {
 		t.Errorf("prompts %q", prompts)
+	}
+}
+
+// Codex gets each session's brief as session/new's systemPrompt and the
+// configured model's level through session/set_model. A codex-acp without
+// the systemPrompt capability gets the brief in the first prompt instead.
+func TestServiceCodex(t *testing.T) {
+	for _, caps := range [][]string{{"systemPrompt", "delete"}, {"delete"}} {
+		svc, record := fakeService(t, "codex", fakeacp.Script{
+			ModelStyle: "codex", SessionCaps: caps,
+			Turns: []fakeacp.Turn{{Chunks: []string{"<answer>It groups by user.</answer>"}}},
+		}, "deep-1")
+
+		box, err := svc.Open(t.Context(), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if box.Warning != "" || box.ModelID() != "deep-1[high]" || box.Profile().Kind != KindCodex {
+			t.Errorf("caps %v: warning %q, model %q, profile %+v", caps, box.Warning, box.ModelID(), box.Profile())
+		}
+
+		if got := box.Models(); len(got) != 2 || got[1].ID != "deep-1" || len(got[1].Levels) != 3 ||
+			got[1].Levels[0] != (Level{Effort: "minimal", ID: "deep-1[minimal]", Name: "minimal"}) {
+			t.Errorf("caps %v: models %+v", caps, got)
+		}
+
+		a, err := box.Send(t.Context(), stmtRequest(t), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		box.Close()
+
+		if a.Reply.Body != "It groups by user." {
+			t.Errorf("caps %v: answer %+v", caps, a)
+		}
+
+		news, prompts := params(t, record, "session/new"), params(t, record, "session/prompt")
+		if len(news) != 1 || len(prompts) != 1 {
+			t.Fatalf("caps %v: session/new %q, prompts %q", caps, news, prompts)
+		}
+
+		const brief = "GoogleSQL practice"
+
+		want := slices.Contains(caps, "systemPrompt")
+		if strings.Contains(news[0], `"systemPrompt":{"mode":"append"`) != want || strings.Contains(news[0], brief) != want ||
+			strings.Contains(prompts[0], brief) == want {
+			t.Errorf("caps %v: session/new %s\nprompt %s", caps, news[0], prompts[0])
+		}
+
+		if got := params(t, record, "session/set_model"); len(got) != 1 || !strings.Contains(got[0], `"deep-1[high]"`) {
+			t.Errorf("caps %v: set_model %q", caps, got)
+		}
 	}
 }
 

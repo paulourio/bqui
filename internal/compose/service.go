@@ -489,14 +489,24 @@ func (s *Service) openSession(ctx context.Context, key string, pick func(Launch)
 		return nil, Launch{Profile: p}, "", err
 	}
 
-	sess, err := r.sup.Open(ctx, pick(r.launch))
+	l := r.launch
+
+	params := pick(l)
+
+	sess, err := r.sup.Open(ctx, params)
 	if err != nil {
-		return nil, r.launch, "", err
+		return nil, l, "", err
+	}
+
+	// An agent without the systemPrompt capability, such as an older
+	// codex-acp, gets the brief in the session's first prompt instead.
+	if params.SystemPrompt != "" && !sess.HasSystemPrompt() {
+		l.BriefInPrompt = true
 	}
 
 	// The config options go first: Kiro 3.8.0 lists its models only in
 	// their replies, and the model is chosen from that list.
-	for _, kv := range r.launch.Config {
+	for _, kv := range l.Config {
 		if err := sess.SetConfigOption(ctx, kv[0], kv[1]); err != nil {
 			s.log.WarnContext(ctx, "compose: config option", "agent", p.Key, "option", kv[0], "error", err)
 		}
@@ -517,14 +527,14 @@ func (s *Service) openSession(ctx context.Context, key string, pick func(Launch)
 			if !errors.As(err, &ae) || ae.Kind != acp.KindModel {
 				closeSession(sess)
 
-				return nil, r.launch, "", err
+				return nil, l, "", err
 			}
 
 			warning = ae.Error()
 		}
 	}
 
-	return sess, r.launch, warning, nil
+	return sess, l, warning, nil
 }
 
 // closeSession deletes a session in the background; the CLI stays warm.

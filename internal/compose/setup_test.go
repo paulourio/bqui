@@ -101,7 +101,7 @@ func TestParseSettings(t *testing.T) {
 	}
 
 	want := []string{
-		"[ui.compose.agents.agy2] effort: use low, medium, high, xhigh, max, not \"maximum\"",
+		"[ui.compose.agents.agy2] effort: use none, minimal, low, medium, high, xhigh, max, ultra, not \"maximum\"",
 		"[ui.compose.agents.bad] command: every word of the command must be a non-empty string",
 		"[ui.compose.agents.broken] command: a new profile needs a command",
 		"[ui.compose] colour: unknown option",
@@ -197,7 +197,7 @@ func TestCandidates(t *testing.T) {
 	}
 
 	s := DefaultSettings()
-	if got := keys(Candidates(s)); !slices.Equal(got, []string{"kiro", "agy"}) {
+	if got := keys(Candidates(s)); !slices.Equal(got, []string{"kiro", "agy", "codex"}) {
 		t.Errorf("auto: %q", got)
 	}
 
@@ -236,7 +236,7 @@ func TestCandidates(t *testing.T) {
 		"alpha": {Command: []string{"a-cli"}},
 	}
 
-	if got := keys(Candidates(s)); !slices.Equal(got, []string{"kiro", "agy", "alpha", "zebra"}) {
+	if got := keys(Candidates(s)); !slices.Equal(got, []string{"kiro", "agy", "codex", "alpha", "zebra"}) {
 		t.Errorf("auto with custom agents = %q, want [kiro agy alpha zebra]", got)
 	}
 }
@@ -567,6 +567,74 @@ func TestPrepareOther(t *testing.T) {
 
 	if _, err := Prepare(Profile{Kind: KindOther, Command: []string{"x"}}, "/bin/x", "relative", Briefs{}); err == nil {
 		t.Error("a relative folder was accepted")
+	}
+}
+
+func TestPrepareCodex(t *testing.T) {
+	dir := t.TempDir()
+	userCodex := t.TempDir()
+
+	t.Setenv("CODEX_HOME", userCodex)
+	t.Setenv("BQUI_PROBE", "kept")
+
+	// A session left from the last launch is removed; HOME is kept.
+	old := filepath.Join(dir, "codex-home", "sessions", "x.jsonl")
+	kept := filepath.Join(dir, "codex-user", ".npm", "cache")
+	writeExec(t, old)
+	writeExec(t, kept)
+
+	l, err := Prepare(*builtin("codex"), "/usr/bin/codex-acp", dir, Briefs{Compose: "BRIEF", Complete: "GHOST"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, statErr := os.Stat(old); !errors.Is(statErr, os.ErrNotExist) {
+		t.Error("codex-home not emptied")
+	}
+
+	if _, statErr := os.Stat(kept); statErr != nil {
+		t.Errorf("codex-user emptied: %v", statErr)
+	}
+
+	codexHome := filepath.Join(dir, "codex-home")
+	if b, readErr := os.ReadFile(filepath.Join(codexHome, "config.toml")); readErr != nil || string(b) != codexConfig {
+		t.Errorf("config.toml %q, %v", b, readErr)
+	}
+
+	// The login link is made before the user logs in; Codex then writes
+	// through it to the user's own file.
+	auth := filepath.Join(codexHome, "auth.json")
+	if got, linkErr := os.Readlink(auth); linkErr != nil || got != filepath.Join(userCodex, "auth.json") {
+		t.Errorf("auth link %q, %v", got, linkErr)
+	}
+
+	for name, want := range map[string]string{
+		"CODEX_HOME": codexHome, "HOME": filepath.Join(dir, "codex-user"),
+		"NO_BROWSER": "1", "INITIAL_AGENT_MODE": "read-only", "BQUI_PROBE": "kept",
+	} {
+		if got := envValue(l.Command.Env, name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+
+	ws := filepath.Join(dir, "codex-ws")
+	if l.Command.Dir != ws || len(l.Command.Args) != 0 || l.BriefInPrompt || len(l.Config) != 0 ||
+		l.Session.Cwd != ws || l.Session.SystemPrompt != "BRIEF" || len(l.Session.Meta) != 0 ||
+		l.Complete.Cwd != ws || l.Complete.SystemPrompt != "GHOST" || len(l.Complete.MCPServers) != 0 {
+		t.Errorf("launch %+v", l)
+	}
+
+	// Without CODEX_HOME the user's folder is ~/.codex.
+	home := t.TempDir()
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("HOME", home)
+
+	if _, err = Prepare(*builtin("codex"), "/usr/bin/codex-acp", dir, Briefs{}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, _ := os.Readlink(auth); got != filepath.Join(home, ".codex", "auth.json") {
+		t.Errorf("auth link without CODEX_HOME %q", got)
 	}
 }
 

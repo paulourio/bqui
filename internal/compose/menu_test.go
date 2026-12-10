@@ -38,7 +38,7 @@ func TestStatusMenu(t *testing.T) {
 	// Before any box: no model to show yet.
 	title, items := titleItems(svc.StatusMenu())
 	if got := strings.Join(menuTitles(items), "|"); title != "✦ local" ||
-		got != "local model|✓The agent's default|Other models show after the first Compose|---|Agent|Automatic|Kiro|Antigravity|✓local|Off|---|Stop Agents Now|Compose Settings…" {
+		got != "local model|✓The agent's default|Other models show after the first Compose|---|Agent|Automatic|Kiro|Antigravity|Codex|✓local|Off|---|Stop Agents Now|Compose Settings…" {
 		t.Errorf("before: %q %q", title, got)
 	}
 
