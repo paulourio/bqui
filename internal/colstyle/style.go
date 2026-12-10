@@ -141,12 +141,6 @@ func PrecisionTitle(p Precision) string {
 	return strconv.Itoa(n)
 }
 
-func knownPrecision(p Precision) bool { return p <= Precision(MaxPrecision+1) }
-
-// HasPrecision reports whether a column of type typ is numeric and can
-// use the Precision menu.
-func HasPrecision(typ string) bool { return slices.Contains(numeric, typ) }
-
 func kindSupportsPrecision(k FormatKind) bool {
 	switch k {
 	case FormatDefault, FormatNumber, FormatQuantity, FormatCurrency, FormatPercent, FormatRatio:
@@ -161,7 +155,7 @@ func kindSupportsPrecision(k FormatKind) bool {
 // formats with their own unit or non-decimal rules (Data Size, Short
 // Currency, Compact SI, Yes/No, Duration) return false.
 func PrecisionEnabled(k FormatKind, typ string) bool {
-	if !HasPrecision(typ) {
+	if !slices.Contains(numeric, typ) {
 		return false
 	}
 
@@ -189,9 +183,11 @@ type Format struct {
 // is a numeric column with an explicit Precision supported by its format.
 // Such a column's title is in italics.
 func Shows(f Format, typ string) bool {
+	_, explicit := f.Precision.Decimals()
+
 	return (f.Kind != FormatDefault && Enabled(f.Kind, typ)) ||
 		(f.Zone != ZoneUTC && HasZone(typ)) ||
-		(!f.Precision.IsAuto() && knownPrecision(f.Precision) && PrecisionEnabled(f.Kind, typ))
+		(explicit && PrecisionEnabled(f.Kind, typ))
 }
 
 // Align is a column's horizontal alignment. The strings are the saved

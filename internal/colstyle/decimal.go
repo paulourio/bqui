@@ -65,9 +65,9 @@ func (fm Formatter) CellText(st Style, typ string, v any) (string, bool) {
 
 		switch kind {
 		case FormatDefault:
-			return fm.defaultPrecisionText(DecimalAlignMaxDecimals, typ, v)
+			return fm.defaultText(DecimalAlignMaxDecimals, typ, v)
 		case FormatRatio:
-			return fm.ratioMaxPrecisionText(DecimalAlignMaxDecimals, typ, v)
+			return fm.numberText(ratio.WithMaxDecimals(DecimalAlignMaxDecimals), true, typ, v)
 		default:
 		}
 	}

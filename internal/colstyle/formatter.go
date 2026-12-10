@@ -165,7 +165,7 @@ func (fm Formatter) Text(f Format, typ string, v any) (string, bool) {
 		}
 
 		if dec, ok := f.Precision.Decimals(); ok && PrecisionEnabled(FormatDefault, typ) {
-			return fm.defaultPrecisionText(dec, typ, v)
+			return fm.defaultText(dec, typ, v)
 		}
 
 		return "", false
@@ -180,21 +180,19 @@ func (fm Formatter) Text(f Format, typ string, v any) (string, bool) {
 		return "", false
 	}
 
-	n, ok := results.NumberValue(typ, v)
-	if !ok {
-		return "", false
-	}
-
-	if x, isFloat := v.(float64); isFloat && (math.IsNaN(x) || math.IsInf(x, 0)) {
-		return "", false
-	}
-
-	out, err := spec.FormatChecked(fm.loc, n)
-
-	return out, err == nil
+	return fm.numberText(spec, true, typ, v)
 }
 
-func (Formatter) defaultPrecisionText(precision int, typ string, v any) (string, bool) {
+// defaultText is a Default column's text with at most precision
+// decimals: ungrouped, with '.' whatever the locale, like the raw text.
+func (fm Formatter) defaultText(precision int, typ string, v any) (string, bool) {
+	return fm.numberText(ratio.WithMaxDecimals(precision), false, typ, v)
+}
+
+// numberText formats the number v in spec, in fm's locale when local is
+// true and in en-US otherwise. It returns false for NULL, a value that is
+// not a number, NaN or ±Infinity, and any format error.
+func (fm Formatter) numberText(spec numfmt.Spec, local bool, typ string, v any) (string, bool) {
 	if v == nil {
 		return "", false
 	}
@@ -208,26 +206,16 @@ func (Formatter) defaultPrecisionText(precision int, typ string, v any) (string,
 		return "", false
 	}
 
-	out, err := numfmt.Number().WithGrouping(false).WithMaxDecimals(precision).Format(n)
+	var (
+		out string
+		err error
+	)
 
-	return out, err == nil
-}
-
-func (fm Formatter) ratioMaxPrecisionText(precision int, typ string, v any) (string, bool) {
-	if v == nil {
-		return "", false
+	if local {
+		out, err = spec.FormatChecked(fm.loc, n)
+	} else {
+		out, err = spec.Format(n)
 	}
-
-	n, ok := results.NumberValue(typ, v)
-	if !ok {
-		return "", false
-	}
-
-	if x, isFloat := v.(float64); isFloat && (math.IsNaN(x) || math.IsInf(x, 0)) {
-		return "", false
-	}
-
-	out, err := ratio.WithMaxDecimals(precision).FormatChecked(fm.loc, n)
 
 	return out, err == nil
 }
