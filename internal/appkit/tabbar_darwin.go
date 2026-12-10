@@ -163,3 +163,6 @@ func (t *TabBar) Enabled(i int) bool { return t.enabled[i] }
 
 // Button returns one tab's button (diagnostics).
 func (t *TabBar) Button(i int) objc.ID { return t.buttons[i] }
+
+// Len is the number of tabs.
+func (t *TabBar) Len() int { return len(t.buttons) }

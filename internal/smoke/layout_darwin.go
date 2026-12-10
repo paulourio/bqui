@@ -437,7 +437,13 @@ func checkTabHitAreas(tb *appkit.TabBar) []string {
 		errs = append(errs, fmt.Sprintf("tab bar height %.0f, want >= 24", b.Size.Height))
 	}
 
-	n := 3
+	n := tb.Len()
+	if n < 3 {
+		errs = append(errs, fmt.Sprintf("tab bar has %d tabs, want >= 3", n))
+
+		return errs
+	}
+
 	segW := b.Size.Width / float64(n)
 
 	for i := range n {
