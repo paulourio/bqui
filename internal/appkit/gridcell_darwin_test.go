@@ -74,8 +74,14 @@ func (*countingSrc) RowSeparator(row int) bool { return row%3 == 2 }
 // recordCountingSrc is countingSrc as a nested results grid: records of
 // three lines, each its own zebra band. Columns c5 to c7 are a repeated
 // field, ruled under every line; the others are ruled under their value
-// line only.
-type recordCountingSrc struct{ *countingSrc }
+// line only. With multi false it is a flat result instead (MultiLine),
+// which the table draws as a plain one.
+type recordCountingSrc struct {
+	*countingSrc
+	multi bool
+}
+
+func (s recordCountingSrc) MultiLine() bool { return s.multi }
 
 func (recordCountingSrc) RecordBand(row int) int { return row / 3 & 1 }
 
@@ -103,20 +109,38 @@ func TestGridCellAllocs(t *testing.T) {
 // TestGridCellAllocsRecords is TestGridCellAllocs on a results grid of
 // nested records (one zebra band per record, cell rules) with a cell
 // selection, as the results and preview grids are, under the same budget.
+// Master has neither records nor cell selection; its equivalent, the
+// plain grid with the same rows selected, measured 6.7 allocations per
+// cell on macOS 26 and 27 (2026-12-10).
 func TestGridCellAllocsRecords(t *testing.T) {
 	skipInSafeMode(t)
 	onMain(t, func() {
-		defer SetZebraRows(zebraRows)
-
-		SetZebraRows(true)
-
-		src := newCountingSrc()
-		measureGridAllocs(t, src, recordCountingSrc{src}, TableOptions{CellSelection: true, RowHeader: "c0"},
-			func(tbl *Table) {
-				// The first measured jump lands on these rows.
-				tbl.SelectCells(11_000, "c2", 11_012, "c4")
-			})
+		measureResultsGridAllocs(t, true)
 	})
+}
+
+// TestGridCellAllocsFlatResults is TestGridCellAllocsRecords for a flat
+// result, which draws as a plain table with cell selection.
+func TestGridCellAllocsFlatResults(t *testing.T) {
+	skipInSafeMode(t)
+	onMain(t, func() {
+		measureResultsGridAllocs(t, false)
+	})
+}
+
+// measureResultsGridAllocs measures a results grid, nested (multi) or
+// flat, with zebra rows on and a cell selection over every row, so each
+// row the scroll jumps prepare is a selected one.
+func measureResultsGridAllocs(t *testing.T, multi bool) {
+	t.Helper()
+
+	defer SetZebraRows(zebraRows)
+
+	SetZebraRows(true)
+
+	src := newCountingSrc()
+	measureGridAllocs(t, src, recordCountingSrc{src, multi}, TableOptions{CellSelection: true, RowHeader: "c0"},
+		func(tbl *Table) { tbl.SelectCells(0, "c2", allocRows-1, "c4") })
 }
 
 // measureGridAllocs fills a window with a table of ts (whose cells counter
