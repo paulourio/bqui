@@ -459,34 +459,72 @@ func isDirNotEmptyOrExists(err error) bool {
 }
 
 func cleanOrphanedSidecarDir(dst string) error {
-	var dirs []string
-	seenDir := map[string]bool{}
+	left := fsbound.DefaultLimits.MaxEntries
 
-	trunc, err := fsbound.Walk(dst, fsbound.DefaultLimits, func(p string, _ fs.DirEntry) error {
-		if rerr := os.Remove(p); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
-			return rerr
-		}
+	return removeDirTreeBounded(dst, 0, &left)
+}
 
-		d := filepath.Dir(p)
-		if !seenDir[d] {
-			seenDir[d] = true
-			dirs = append(dirs, d)
-		}
-
-		return nil
-	})
+func removeDirTreeBounded(dir string, depth int, left *int) error {
+	info, err := os.Lstat(dir)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+
 		return err
 	}
 
-	slices.SortFunc(dirs, func(a, b string) int { return len(b) - len(a) })
-	for _, d := range dirs {
-		pruneWithinRoot(dst, d)
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing symlink %s", filepath.Base(dir))
 	}
 
-	_ = os.Remove(dst)
+	if !info.IsDir() {
+		return os.Remove(dir)
+	}
+
+	if depth > fsbound.DefaultLimits.MaxDepth {
+		return fmt.Errorf("orphaned sidecar directory exceeds depth limit %d", fsbound.DefaultLimits.MaxDepth)
+	}
+
+	entries, trunc, err := fsbound.ReadDir(dir, *left)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+
+		return err
+	}
+
+	*left -= len(entries)
 	if trunc {
-		return errors.New("orphaned sidecar directory exceeds walk limits")
+		return fmt.Errorf("orphaned sidecar directory exceeds entry limit %d", fsbound.DefaultLimits.MaxEntries)
+	}
+
+	for _, e := range entries {
+		if rerr := removeDirEntryBounded(dir, e, depth, left); rerr != nil {
+			return rerr
+		}
+	}
+
+	if rerr := os.Remove(dir); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+		return rerr
+	}
+
+	return nil
+}
+
+func removeDirEntryBounded(dir string, e fs.DirEntry, depth int, left *int) error {
+	if e.Type()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing symlink %s", e.Name())
+	}
+
+	p := filepath.Join(dir, e.Name())
+	if e.IsDir() {
+		return removeDirTreeBounded(p, depth+1, left)
+	}
+
+	if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
 
 	return nil
@@ -505,6 +543,13 @@ func mergeSidecarDir(src, dst string) error {
 		target := filepath.Join(dst, rel)
 		if merr := os.MkdirAll(filepath.Dir(target), dirPerm); merr != nil {
 			return merr
+		}
+
+		if tinfo, lerr := os.Lstat(target); lerr == nil && tinfo.IsDir() {
+			left := fsbound.DefaultLimits.MaxEntries
+			if cerr := removeDirTreeBounded(target, 0, &left); cerr != nil {
+				return cerr
+			}
 		}
 
 		if rerr := os.Rename(p, target); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {

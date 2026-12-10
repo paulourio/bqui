@@ -1089,6 +1089,46 @@ func (l *Library) validateDuplicateSource(q Query) error {
 		return ErrBadName
 	}
 
+	if err := noSymlinksInRel(l.Root, rel); err != nil {
+		return ErrBadName
+	}
+
+	realRoot, err := filepath.EvalSymlinks(l.Root)
+	if err != nil {
+		return ErrBadName
+	}
+
+	if realPath, rerr := filepath.EvalSymlinks(q.Path); rerr == nil {
+		if r, relErr := filepath.Rel(realRoot, realPath); relErr != nil || r == "." || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
+			return ErrBadName
+		}
+	}
+
+	return nil
+}
+
+func noSymlinksInRel(root, rel string) error {
+	cur := root
+	for seg := range strings.SplitSeq(filepath.ToSlash(rel), "/") {
+		if seg == "" || seg == "." {
+			continue
+		}
+
+		cur = filepath.Join(cur, seg)
+		info, err := os.Lstat(cur)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+
+			return err
+		}
+
+		if info.Mode()&os.ModeSymlink != 0 {
+			return ErrBadName
+		}
+	}
+
 	return nil
 }
 

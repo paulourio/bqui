@@ -169,3 +169,100 @@ func TestRepro_DBOpenWithHashOrQuestionInPath(t *testing.T) {
 			dbPath, serr, pnames)
 	}
 }
+
+func TestRepro_DuplicateQueryRejectsSymlinksAndWriteQueryPreservesBlankLinesOnly(t *testing.T) {
+	outside := t.TempDir()
+	secretPath := filepath.Join(outside, "secret.sql")
+	if err := os.WriteFile(secretPath, []byte("SELECT 'SECRET';\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+	lib, err := OpenLibrary(root, "wb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lib.Close()
+
+	// File symlink inside library pointing outside root.
+	symFile := filepath.Join(root, "wb", "leak.sql")
+	if serr := os.Symlink(secretPath, symFile); serr != nil {
+		t.Fatal(serr)
+	}
+	if _, derr := lib.DuplicateQuery(Query{Name: "leak", Workbook: "wb", Path: symFile}); derr == nil {
+		t.Errorf("DuplicateQuery followed file symlink %s -> %s outside root", symFile, secretPath)
+	}
+
+	// Directory symlink inside library pointing outside root.
+	symDir := filepath.Join(root, "wb", "linkdir")
+	if serr := os.Symlink(outside, symDir); serr != nil {
+		t.Fatal(serr)
+	}
+	if _, derr := lib.DuplicateQuery(Query{Name: "secret", Workbook: "wb/linkdir", Path: filepath.Join(symDir, "secret.sql")}); derr == nil {
+		t.Errorf("DuplicateQuery followed dir symlink %s -> %s outside root", symDir, outside)
+	}
+
+	// Pure blank-lines body "\n\n" round-trips cleanly.
+	p := filepath.Join(t.TempDir(), "blanks.sql")
+	if werr := WriteQuery(SavedQuery{Path: p, ID: "id-1"}, "\n\n"); werr != nil {
+		t.Fatal(werr)
+	}
+	if _, got, rerr := ReadQuery(p); rerr != nil || got != "\n\n" {
+		t.Errorf("WriteQuery/ReadQuery pure blank lines = %q, %v; want %q", got, rerr, "\n\n")
+	}
+}
+
+func TestRepro_RenameDirCleansEmptyNestedAndHiddenOrphanedSidecars(t *testing.T) {
+	root := t.TempDir()
+	lib, err := OpenLibrary(root, "wb1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lib.Close()
+
+	if merr := os.MkdirAll(filepath.Join(root, "wb1", "sub"), 0o700); merr != nil {
+		t.Fatal(merr)
+	}
+	q, err := lib.CreateQuery("wb1/sub", "SELECT 1;\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if werr := WriteSidecar(q.Path, Sidecar{Styles: json.RawMessage(`{"v":1}`)}); werr != nil {
+		t.Fatal(werr)
+	}
+
+	// Orphaned destination sidecar dir with nested empty subdir, hidden file, and old json.
+	orphanDir := filepath.Join(lib.Root, BquiMetaSubdir, QueriesMetaSubdir, "wb2")
+	if merr := os.MkdirAll(filepath.Join(orphanDir, "sub", "deeper"), 0o700); merr != nil {
+		t.Fatal(merr)
+	}
+	if werr := os.WriteFile(filepath.Join(orphanDir, ".DS_Store"), []byte("junk"), 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+	if werr := os.WriteFile(filepath.Join(orphanDir, "old.json"), []byte(`{"v":1}`), 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+
+	if _, rerr := lib.RenameDir("wb1", "wb2"); rerr != nil {
+		t.Fatalf("RenameDir(wb1 -> wb2) with nested empty subdir + .DS_Store failed: %v", rerr)
+	}
+
+	movedQ := filepath.Join(lib.Root, "wb2", "sub", filepath.Base(q.Path))
+	if _, exists, rerr := ReadSidecar(movedQ); rerr != nil || !exists {
+		t.Errorf("ReadSidecar(%s) = (%v, %v), want exists=true", movedQ, exists, rerr)
+	}
+	if _, serr := os.Stat(filepath.Join(orphanDir, "sub", "deeper")); !os.IsNotExist(serr) {
+		t.Errorf("orphaned sub/deeper remained in dst sidecar dir")
+	}
+	if _, serr := os.Stat(filepath.Join(orphanDir, ".DS_Store")); !os.IsNotExist(serr) {
+		t.Errorf("orphaned .DS_Store remained in dst sidecar dir")
+	}
+
+	// Colliding empty directory at the exact target sidecar file path.
+	if merr := os.MkdirAll(filepath.Join(lib.Root, BquiMetaSubdir, QueriesMetaSubdir, "wb3", "sub", filepath.Base(SidecarPath(movedQ))), 0o700); merr != nil {
+		t.Fatal(merr)
+	}
+	if _, rerr := lib.RenameDir("wb2", "wb3"); rerr != nil {
+		t.Errorf("RenameDir(wb2 -> wb3) failed on empty dir collision in orphan dst: %v", rerr)
+	}
+}
