@@ -58,12 +58,20 @@ Removing a key returns the editor to its default.
 
 Ghost text, the grey suggestion after the cursor, is described in [ghost-text.md](ghost-text.md). The status bar's Compose pull-down and Query ▸ Ghost Text set `ai` and `ai_source`.
 
+`match` governs the suggestion list: tables, columns, functions and keywords. With the default, `FROM 3040` lists the tables whose names start with `3040`, then those that contain it, such as `sales_3040_daily`, then those that contain its characters in order. A table also matches through its full path, after the tables whose own name matches. Leave a mode out to turn it off:
+
+```toml
+[ui.completion]
+match = ["prefix", "substring"]
+```
+
 <!-- generated: ui.completion -->
 | Key | Values | Default | Description |
 |---|---|---|---|
 | `bqpls` | `"automatic"`, `"off"` | `"automatic"` | Show suggestions from the local SQL language server while typing. |
 | `ai` | `"off"`, `"on_request"`, `"automatic"` | `"off"` | Ask the AI source with ⌥\, also after a typing pause when local ghost text has nothing, or never. |
 | `ai_source` | `"compose"`, `"kiro_api"` | `"compose"` | Who writes AI ghost text: the Compose agent, with the GoogleSQL guide and multi-line answers (compose), or Kiro's autocomplete API, faster but with 10,240 characters of context (kiro_api). |
+| `match` | list of `"prefix"`, `"substring"` and `"fuzzy"`, in priority order | `["prefix", "substring", "fuzzy"]` | How the suggestion list matches what you typed, in priority order: prefix (the name starts with it), substring (the name contains it) and fuzzy (the name contains its characters in order). Suggestions that match an earlier mode come first; a mode left out of the list matches nothing. |
 | `bqpls_delay` | string | `"150ms"` | Typing pause before asking the local language server (0s to 2s). |
 | `ai_delay` | string | `"300ms"` | Typing pause before asking Kiro's autocomplete API in automatic mode (100ms to 5s). |
 | `agent_delay` | string | `"1s"` | Typing pause before asking the Compose agent in automatic mode, longer since each request spends agent credits (500ms to 10s). |
@@ -195,9 +203,11 @@ switch on ⌃⌘4 shows Lineage and Execution Details moves to ⌃⌘5.
 | Key | Values | Default | Description |
 |---|---|---|---|
 | `index` | `true` or `false` | `true` | Keep a local index of the projects, datasets and tables you can reach, so the explorer's filter finds tables in projects and datasets you have not opened. It refreshes in the background with BigQuery list calls, at most 3 a second and 2 at a time, and only while the BigQuery API is enabled for the editor (bigquery_api_enabled). |
-| `information_schema` | `true` or `false` | `false` | Also load the tables of a whole region with one INFORMATION_SCHEMA.TABLES query, in the billing project, when many datasets there need refreshing. Each query bills at least 10 MB on demand, or uses slots, and stops at 100 MiB billed. |
-| `information_schema_locations` | globs | none | The locations whose INFORMATION_SCHEMA the refresh from INFORMATION_SCHEMA reads, such as ["US"] or ["europe-west2"]. Empty: the locations of the datasets you have listed. The refresh bills at least 10 MB per location, and stops at 100 MiB billed per query. |
+| `information_schema` | `true` or `false` | `false` | Also load the tables of a whole region with one INFORMATION_SCHEMA.TABLES query, in the billing project, when many datasets there need refreshing, and read every table's partitioning and clustering columns from INFORMATION_SCHEMA.COLUMNS, once per metadata lifetime for each project and location. Each query bills at least 10 MB on demand, or uses slots, and stops at 100 MiB billed. |
+| `information_schema_locations` | globs | none | The locations whose INFORMATION_SCHEMA the refresh and the partitioning and clustering load read, such as ["US"] or ["europe-west2"]. Empty: the locations of the datasets you have listed, in every indexed project. Each bills at least 10 MB per location and project, and stops at 100 MiB billed per query. |
 | `exclude_projects` | globs | none | Projects the index skips, as patterns such as *-dev or *-sandbox. A project you open in the explorer still loads. |
+| `information_schema_columns_table` | string | `""` | A table or view, such as project.dataset.columns, holding a copy of INFORMATION_SCHEMA.COLUMNS across your projects. The editor reads each table's partitioning and clustering columns from it once per metadata lifetime, with one query billed at most 5 GiB, and trusts them over what it finds by probing views with dry runs. Empty: off. |
+| `information_schema_columns_partition` | string | `""` | The partition column of that copy, such as updated_at: only yesterday's partition is read, or the day before when yesterday's is empty. Empty: the copy is read whole. |
 <!-- end generated -->
 
 ```toml
@@ -220,6 +230,32 @@ already cached.
 With `information_schema = true`, a region with many stale datasets is
 loaded with one `INFORMATION_SCHEMA.TABLES` query instead of one list
 call per dataset. That query runs in the billing project and is billed.
+The same setting reads each table's partitioning and clustering columns
+from `INFORMATION_SCHEMA.COLUMNS`, one billed query per project and
+location each time the metadata expires. The inspector then marks those
+columns (P, C1…) on views too, which BigQuery describes without them.
+Set `information_schema_locations` to the locations your data lives in:
+left empty, both loads read every location where an indexed project has
+a dataset, public projects included, and each of those queries is billed.
+
+Some teams keep a daily copy of `INFORMATION_SCHEMA.COLUMNS` for all
+their projects in one table. Name it in
+`information_schema_columns_table`, and its partition column, if it has
+one, in `information_schema_columns_partition`:
+
+```toml
+[ui.catalog]
+information_schema_columns_table = "my-project.metadata.columns"
+information_schema_columns_partition = "updated_at"
+```
+
+The editor then takes each table's partitioning and clustering columns
+from that copy, which it reads with one query per metadata lifetime
+(billed at most 5 GiB), and trusts them over what it would guess by
+probing a view with dry runs. Views over those tables get their real
+partition column for filter warnings, previews and the inspector's
+schema marks. bqlang's
+`view-partition-discovery.md` lists the column names the copy may use.
 
 ## `[ui.labels]`
 

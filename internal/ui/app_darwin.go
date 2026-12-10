@@ -281,6 +281,10 @@ func (a *App) lspOptions() *bqconfig.LSPOptions {
 	o.BigQueryAPIEnabled = a.opts.Live && o.DefaultProject != ""
 	o.DefaultDataset = a.settings.Prefs.DefaultDataset
 
+	// The copy of INFORMATION_SCHEMA.COLUMNS ([ui.catalog]) is part of
+	// bqls' store key, so the coordinator and every editor share it.
+	a.catalogIndexInput().Settings.ApplyLSP(o)
+
 	// A fake session keeps its own catalog cache, so its listings never reach
 	// the real index and a demo never reads real tables from it.
 	if !a.opts.Live {

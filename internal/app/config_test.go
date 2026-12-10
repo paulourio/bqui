@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -229,6 +230,38 @@ func TestInlineCompletionOptions(t *testing.T) {
 		if !ok || c["bqpls_delay"] != tc.ms || c["bqpls"] != "automatic" || c["ai"] != "off" || c["ai_delay"] != int64(300) ||
 			c["ai_source"] != "compose" || c["agent_delay"] != int64(1000) || (len(w) > 0) != tc.warn {
 			t.Fatalf("delay %q: %+v, warnings %v", tc.delay, c, w)
+		}
+	}
+}
+
+// [ui.completion] match reaches the page in the user's order; an invalid
+// list keeps the default and warns.
+func TestCompletionMatchOption(t *testing.T) {
+	def := []string{"prefix", "substring", "fuzzy"}
+
+	for _, tc := range []struct {
+		in   any
+		want []string
+		warn bool
+	}{
+		{nil, def, false},
+		{[]any{"fuzzy", "prefix"}, []string{"fuzzy", "prefix"}, false},
+		{[]any{"substring"}, []string{"substring"}, false},
+		{[]any{}, def, true},
+		{[]any{"prefix", "prefix"}, def, true},
+		{[]any{"prefix", "glob"}, def, true},
+		{"prefix", def, true},
+	} {
+		ui := map[string]any{"completion": map[string]any{}}
+		if tc.in != nil {
+			ui["completion"].(map[string]any)["match"] = tc.in
+		}
+
+		opts, w := EditorOptions(ui)
+		c, _ := opts["bquiCompletion"].(map[string]any)
+
+		if got, _ := c["match"].([]string); !slices.Equal(got, tc.want) || (len(w) > 0) != tc.warn {
+			t.Errorf("match %v: got %v, warnings %v; want %v (warn %v)", tc.in, c["match"], w, tc.want, tc.warn)
 		}
 	}
 }

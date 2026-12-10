@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/paulourio/bqlang/catalog"
 	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -204,6 +205,10 @@ func (g *gatedFinder) Prefetch(ref bq.TableRef) {
 	g.mu.Lock()
 	g.prefetchs = append(g.prefetchs, ref)
 	g.mu.Unlock()
+}
+
+func (g *gatedFinder) ViewLayout(context.Context, bq.TableRef) (*catalog.TableMeta, bool) {
+	return nil, false
 }
 
 func (g *gatedFinder) prefetched() []bq.TableRef {

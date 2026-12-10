@@ -143,8 +143,9 @@ type InspectorPane struct {
 
 	cache *app.MetadataCache
 
-	metaCancel context.CancelFunc // cancels the last object metadata fetch
-	jobCancel  context.CancelFunc // cancels the last job fetch (inspector_jobs_darwin.go)
+	metaCancel   context.CancelFunc // cancels the last object metadata fetch
+	layoutCancel context.CancelFunc // cancels the last wait for a view's layout
+	jobCancel    context.CancelFunc // cancels the last job fetch (inspector_jobs_darwin.go)
 }
 
 func newInspectorPane(s *Shell, be app.Backend) *InspectorPane {
@@ -887,6 +888,11 @@ func (p *InspectorPane) cancelFetches() {
 		p.jobCancel()
 		p.jobCancel = nil
 	}
+
+	if p.layoutCancel != nil {
+		p.layoutCancel()
+		p.layoutCancel = nil
+	}
 }
 
 func (p *InspectorPane) metaContext() context.Context {
@@ -1156,6 +1162,58 @@ func (p *InspectorPane) fetch(ctx context.Context, info app.ObjectInfo) (any, er
 
 func (p *InspectorPane) cached(key string) (any, bool) { return p.cache.Get(key) }
 
+// loadedTable is the tables.get reply in loaded metadata v: the table,
+// or the view a ViewTable carries.
+func loadedTable(v any) (*bigquery.Table, bool) {
+	switch x := v.(type) {
+	case *bigquery.Table:
+		return x, x != nil
+	case app.ViewTable:
+		return x.Table, x.Table != nil
+	default:
+		return nil, false
+	}
+}
+
+// askViewLayout asks the catalog for view t's partitioning and
+// clustering, which tables.get leaves out, and shows the view again with
+// them if the answer comes while it still shows (gen). The answer
+// replaces t in the cache, so the next visit shows it at once; a refresh
+// drops it. Without a runner, a catalog or an answer in time, the view
+// stays as it is.
+func (p *InspectorPane) askViewLayout(gen uint64, info app.ObjectInfo, t *bigquery.Table) {
+	rn := p.runner()
+	if rn == nil || info.Kind != app.KindView || t == nil || t.Type != "VIEW" {
+		return
+	}
+
+	if p.layoutCancel != nil {
+		p.layoutCancel()
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	p.layoutCancel = cancel
+	ref, key := info.ObjectRef(), info.FullID()
+
+	go func() {
+		defer cancel()
+
+		v, ok := rn.ViewLayout(ctx, ref, t)
+		if !ok {
+			return
+		}
+
+		p.post(func() {
+			if gen != p.gen {
+				return
+			}
+
+			p.store(key, v)
+			p.apply(gen, info, v, nil)
+		})
+	}()
+}
+
 func (p *InspectorPane) store(key string, v any) { p.cache.Put(key, v) }
 
 // apply runs on the main thread; stale responses (older gen) are dropped.
@@ -1190,6 +1248,12 @@ func (p *InspectorPane) apply(gen uint64, info app.ObjectInfo, v any, err error)
 				{Key: "Oldest", Value: info.Shards[len(info.Shards)-1], Mono: true},
 			}}}, sections...)
 		}
+
+		p.askViewLayout(gen, info, x)
+	case app.ViewTable:
+		p.table = x.Table
+		fields = x.SchemaTree()
+		sections = p.fmt.ViewSections(x)
 	case *bigquery.Dataset:
 		sections = p.fmt.DatasetSections(x)
 	case *bigquery.Routine:
@@ -1231,7 +1295,7 @@ func (p *InspectorPane) layoutLoaded(gen uint64, info app.ObjectInfo, v any, fie
 
 	// Both tabs follow the value received: p.table may still hold the
 	// previous table while a job is shown.
-	_, isTable := v.(*bigquery.Table)
+	_, isTable := loadedTable(v)
 	hasSchema := len(fields) > 0
 	canSchema := hasSchema || isTable
 	canPreview := isTable // a shard group previews its newest shard

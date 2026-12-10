@@ -30,6 +30,10 @@ type PartitionFinder interface {
 	// Prefetch starts loading view's metadata, which finds its partition
 	// column in the background, without waiting.
 	Prefetch(view bq.TableRef)
+	// ViewLayout returns the catalog's metadata for view once its
+	// partitioning is known, within PartitionSearchTimeout; false when
+	// there is no answer in time.
+	ViewLayout(ctx context.Context, view bq.TableRef) (*catalog.TableMeta, bool)
 }
 
 // errNoCatalog means there is no catalog store to search with.
@@ -67,6 +71,19 @@ func (c CatalogPartitions) Prefetch(view bq.TableRef) {
 	if st := c(); st != nil {
 		st.GetTable(catalogRef(view))
 	}
+}
+
+// ViewLayout waits for the store to finish view's partition search.
+// That costs dry runs, which are free, and loads the store makes anyway.
+func (c CatalogPartitions) ViewLayout(ctx context.Context, view bq.TableRef) (*catalog.TableMeta, bool) {
+	st := c()
+	if st == nil {
+		return nil, false
+	}
+
+	meta, ok := st.WaitForViewPartition(ctx, catalogRef(view), PartitionSearchTimeout)
+
+	return meta, ok && meta != nil
 }
 
 func catalogRef(r bq.TableRef) catalog.TableRef {
