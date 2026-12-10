@@ -294,11 +294,15 @@ func (f *FakeBackend) GetTable(ctx context.Context, ref bq.TableRef) (*bigquery.
 		}, nil
 	}
 
+	if t, ok, err := fakePartitionedTable(ref); ok {
+		return t, err
+	}
+
 	if ref.Project != FakeProject && !strings.HasPrefix(ref.Table, "ga_sessions_") {
 		return nil, fmt.Errorf("%w: table %s", ErrFakeNotFound, ref)
 	}
 
-	return syntheticTable(ref), nil
+	return withFakePartitioning(syntheticTable(ref)), nil
 }
 
 // storageTable describes a fake query result table: orders_<n>, sorted

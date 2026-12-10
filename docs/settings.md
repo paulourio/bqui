@@ -230,6 +230,8 @@ switch on ⌃⌘4 shows Lineage and Execution Details moves to ⌃⌘5.
 | `exclude_projects` | globs | none | Projects the index skips, as patterns such as *-dev or *-sandbox. A project you open in the explorer still loads. |
 | `information_schema_columns_table` | string | `""` | A table or view, such as project.dataset.columns, holding a copy of INFORMATION_SCHEMA.COLUMNS across your projects. The editor reads each table's partitioning and clustering columns from it once per metadata lifetime, with one query billed at most 5 GiB, and trusts them over what it finds by probing views with dry runs. Empty: off. |
 | `information_schema_columns_partition` | string | `""` | The partition column of that copy, such as updated_at: only yesterday's partition is read, or the day before when yesterday's is empty. Empty: the copy is read whole. |
+| `information_schema_partitions_table` | string | `""` | A table or view, such as project.dataset.partitions, holding a copy of INFORMATION_SCHEMA.PARTITIONS across your projects. The inspector's Partitions tab reads it for a view's base table you cannot read, such as behind an authorized view, with one query when the tab first shows that table and one per refresh, under the preview's byte limit. Empty: off. |
+| `information_schema_partitions_partition` | string | `""` | The partition column of that copy, such as updated_at: the newer of yesterday's and the day before's partitions is read. Empty: the copy is read whole. |
 <!-- end generated -->
 
 ```toml

@@ -1,0 +1,187 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	bigquery "google.golang.org/api/bigquery/v2"
+	"google.golang.org/api/googleapi"
+
+	"github.com/paulourio/bqui/internal/bq"
+)
+
+// The fake's partitioned world, for the Partitions tab: events is
+// partitioned by day and sessions_hourly by hour. v_joined reads both
+// and users; v_authorized reads secret.forbidden, which the caller cannot
+// read, so its partitions come from the copy of
+// INFORMATION_SCHEMA.PARTITIONS at FakePartitionsCopy. Every other v_
+// view reads events.
+
+// FakePartitionsCopy is the fake's copy of INFORMATION_SCHEMA.PARTITIONS.
+const FakePartitionsCopy = FakeProject + ".meta.partitions_copy"
+
+// fakeFromTable is the first table a query's FROM names.
+var fakeFromTable = regexp.MustCompile("(?i)\\bFROM\\s+`([^`]+)`")
+
+// FakePartitions is how many partitions a fake partitions listing has.
+const FakePartitions = 40
+
+// fakePartitionsNewest is the newest fake partition.
+var fakePartitionsNewest = time.Date(2026, 12, 10, 23, 0, 0, 0, time.UTC)
+
+// ReferencedTables implements the dry run that names a query's tables:
+// the fake's views read the tables above, anything else the tables its
+// FROM names (a view's preview query).
+func (f *FakeBackend) ReferencedTables(ctx context.Context, req bq.QueryRequest) ([]bq.TableRef, error) {
+	if err := f.wait(ctx); err != nil {
+		return nil, err
+	}
+
+	m := fakeFromTable.FindStringSubmatch(req.SQL)
+	if m == nil {
+		return nil, nil
+	}
+
+	ref := fakeTableRef(m[1])
+	if !strings.HasPrefix(ref.Table, "v_") {
+		return []bq.TableRef{ref}, nil
+	}
+
+	in := func(ds, table string) bq.TableRef {
+		return bq.TableRef{Project: ref.Project, Dataset: ds, Table: table}
+	}
+
+	switch ref.Table {
+	case "v_authorized":
+		return []bq.TableRef{{Project: FakeProject, Dataset: "secret", Table: "forbidden"}}, nil
+	case "v_joined":
+		return []bq.TableRef{in(ref.Dataset, "users"), in(ref.Dataset, "sessions_hourly"), in(ref.Dataset, "events")}, nil
+	default:
+		return []bq.TableRef{in(ref.Dataset, "events")}, nil
+	}
+}
+
+// fakePartitionedTable answers GetTable for the tables above that the
+// fake's synthetic tables do not cover; ok is false for others.
+func fakePartitionedTable(ref bq.TableRef) (*bigquery.Table, bool, error) {
+	switch {
+	case ref == bq.TableRef{Project: FakeProject, Dataset: "secret", Table: "forbidden"}:
+		return nil, true, &googleapi.Error{Code: http.StatusForbidden, Message: "Access Denied: Table " +
+			FakeProject + ":secret.forbidden: Permission bigquery.tables.get denied"}
+	case ref.String() == FakePartitionsCopy:
+		return &bigquery.Table{
+			TableReference: restTable(ref), Type: "TABLE", Location: "EU",
+			Schema: &bigquery.TableSchema{Fields: []*bigquery.TableFieldSchema{
+				{Name: "project_id", Type: "STRING"},
+				{Name: "dataset_id", Type: "STRING"},
+				{Name: "table_id", Type: "STRING"},
+				{Name: "partition_id", Type: "STRING"},
+				{Name: "total_rows", Type: "INTEGER"},
+				{Name: "total_logical_bytes", Type: "INTEGER"},
+				{Name: "last_modified_time", Type: "TIMESTAMP"},
+				{Name: "updated_at", Type: "DATE"},
+			}},
+			TimePartitioning: &bigquery.TimePartitioning{Type: "DAY", Field: "updated_at"},
+		}, true, nil
+	}
+
+	return nil, false, nil
+}
+
+// withFakePartitioning partitions the synthetic tables events (by day)
+// and sessions_hourly (by hour), and gives the v_joined view a column of
+// each name.
+func withFakePartitioning(t *bigquery.Table) *bigquery.Table {
+	switch t.TableReference.TableId {
+	case "events":
+		t.TimePartitioning = &bigquery.TimePartitioning{Type: "DAY", Field: "created_at"}
+	case "sessions_hourly":
+		t.TimePartitioning = &bigquery.TimePartitioning{Type: "HOUR", Field: "created_at"}
+	case "v_joined":
+		t.Schema.Fields = append(t.Schema.Fields, &bigquery.TableFieldSchema{Name: "created_at", Type: "TIMESTAMP"})
+	}
+
+	return t
+}
+
+// fakePartitionRows are the rows of a partitions listing (partitionsSQL
+// or snapshotPartitionsSQL), newest first, as BigQuery formats them; ok
+// is false for any other query. An hourly listing's IDs are hours.
+func fakePartitionRows(sql string) (*fakeRows, bool) {
+	if !strings.Contains(sql, "partition_id") || !strings.Contains(sql, "AS `partition`") {
+		return nil, false
+	}
+
+	hourly := strings.HasPrefix(sql, "SELECT COALESCE(FORMAT_DATETIME")
+	snapshot := !strings.Contains(sql, "INFORMATION_SCHEMA.PARTITIONS")
+
+	rows := &fakeRows{fields: []*bigquery.TableFieldSchema{
+		{Name: "partition", Type: "STRING"},
+		{Name: "total_rows", Type: "INTEGER"},
+		{Name: "total_logical_bytes", Type: "INTEGER"},
+	}}
+
+	if !snapshot {
+		rows.fields = append(rows.fields, &bigquery.TableFieldSchema{Name: "total_billable_bytes", Type: "INTEGER"})
+	}
+
+	rows.fields = append(rows.fields, &bigquery.TableFieldSchema{Name: "last_modified_time", Type: "TIMESTAMP"})
+
+	if !snapshot {
+		rows.fields = append(rows.fields, &bigquery.TableFieldSchema{Name: "storage_tier", Type: "STRING"})
+	}
+
+	for i := range FakePartitions {
+		at, layout := fakePartitionsNewest.AddDate(0, 0, -i), time.DateOnly
+		if hourly {
+			at, layout = fakePartitionsNewest.Add(-time.Duration(i)*time.Hour), "2006-01-02 15:00"
+		}
+
+		label := at.Format(layout)
+
+		n := 1000 + 37*i
+		row := []any{label, strconv.Itoa(n), strconv.Itoa(n * 120)}
+
+		if !snapshot {
+			row = append(row, strconv.Itoa(n*120))
+		}
+
+		row = append(row, strconv.FormatInt(at.UnixMicro(), 10))
+
+		if !snapshot {
+			tier := "ACTIVE"
+			if i >= 30 {
+				tier = "LONG_TERM"
+			}
+
+			row = append(row, tier)
+		}
+
+		rows.values = append(rows.values, row)
+	}
+
+	return rows, true
+}
+
+// partitionsResult answers a partitions listing with its rows; ok is
+// false for any other query.
+func partitionsResult(res *bq.QueryResult, sql string) (*bq.QueryResult, bool, error) {
+	rows, ok := fakePartitionRows(sql)
+	if !ok {
+		return nil, false, nil
+	}
+
+	raw, err := bq.EncodeRows(rows.tableRows())
+	if err != nil {
+		return nil, true, fmt.Errorf("fake: partitions: %w", err)
+	}
+
+	res.Statement, res.Schema, res.RawRows, res.TotalRows = "SELECT", rows.schema(), raw, uint64(len(rows.values))
+
+	return res, true, nil
+}

@@ -97,6 +97,7 @@ var inspectorWindowRoles = map[string]CommandRole{
 	"bqui.inspectorSchema":       RoleInspector,
 	"bqui.inspectorDetails":      RoleInspector,
 	"bqui.inspectorPreview":      RoleInspector,
+	"bqui.inspectorPartitions":   RoleInspector,
 	"bqui.inspectorOpenWindow":   RoleInspector,
 	"bqui.zoomIn":                RoleInspector,
 	"bqui.zoomOut":               RoleInspector,

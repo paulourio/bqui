@@ -34,6 +34,38 @@ func TestCatalogIndexColumnsCopy(t *testing.T) {
 	}
 }
 
+// The copy of INFORMATION_SCHEMA.PARTITIONS reaches the options as
+// bqlang's external_information_schema_partitions_id and _partition, and
+// the Partitions tab reads it from there; values bqlang would reject keep
+// the default (off) and warn.
+func TestCatalogIndexPartitionsCopy(t *testing.T) {
+	c, warnings := CatalogIndexSettings(map[string]any{"catalog": map[string]any{
+		"information_schema_partitions_table":     " meta-proj.metadata.partitions ",
+		"information_schema_partitions_partition": "updated_at",
+	}})
+	if c.PartitionsTable != "meta-proj.metadata.partitions" || c.PartitionsPartition != "updated_at" || len(warnings) != 0 {
+		t.Fatalf("got %+v, warnings %v", c, warnings)
+	}
+
+	o := bqconfig.DefaultLSPOptions()
+	c.ApplyLSP(o)
+
+	if got := PartitionSnapshotOf(o); got != (PartitionSnapshot{ID: "meta-proj.metadata.partitions", Partition: "updated_at"}) {
+		t.Fatalf("snapshot = %+v", got)
+	}
+
+	if err := o.Validate(); err != nil {
+		t.Fatalf("bqlang rejects the options bqui accepted: %v", err)
+	}
+
+	c, warnings = CatalogIndexSettings(map[string]any{"catalog": map[string]any{
+		"information_schema_partitions_table": "p.d.partitions'; DROP", "information_schema_partitions_partition": "updated at",
+	}})
+	if len(warnings) != 2 || c.PartitionsTable != "" || c.PartitionsPartition != "" {
+		t.Errorf("invalid values: %+v, warnings %v", c, warnings)
+	}
+}
+
 // Values bqlang would reject keep the default (off) and warn; the controls
 // beside them are accepted.
 func TestCatalogIndexColumnsCopyInvalid(t *testing.T) {

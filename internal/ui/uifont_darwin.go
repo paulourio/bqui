@@ -47,7 +47,9 @@ func (a *App) applyAppearance() {
 	}
 
 	for _, w := range a.inspectors {
-		w.pane.PreviewPane().rescaleUI()
+		for _, grid := range w.pane.dataPanes() {
+			grid.rescaleUI()
+		}
 	}
 
 	if a.prefs != nil {

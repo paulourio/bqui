@@ -34,6 +34,7 @@ const (
 	segSchema                     = 0
 	segDetails                    = 1
 	segPreview                    = 2
+	segPartitions                 = 3
 
 	// A row's value tree beyond inspectorHeavyNodes nodes (or holding a
 	// value to truncate) is built off the main thread: a nested row of 1M
@@ -131,8 +132,9 @@ type InspectorPane struct {
 	previewHolder objc.ID
 	viewPrompt    objc.ID // prompt.stack
 	prompt        *previewPrompt
-	previewFor    string // FullID whose preview is loaded or offered
-	wantSeg       int    // tab the user last picked (Preview kept across objects; see leaveObject)
+	previewFor    string         // FullID whose preview is loaded or offered
+	parts         *partitionsTab // the Partitions tab (inspector_partitions_darwin.go)
+	wantSeg       int            // tab the user last picked (Preview and Partitions kept across objects; see leaveObject)
 	// forceSegGen, if matching gen, opens the Show on forceSeg without
 	// changing wantSeg (ShowPreview, ShowSchema); 0 none.
 	forceSegGen uint64
@@ -222,8 +224,9 @@ func newInspectorPaneWithHost(host inspectorHost, be app.Backend) *InspectorPane
 	p.subtitle = appkit.WrappingLabel("", 0)
 	objc.Msg(p.subtitle, "setTextColor:", objc.Msg(objc.Cls("NSColor"), "secondaryLabelColor"))
 	p.status = appkit.SecondaryLabel("")
-	p.seg = appkit.NewTabBar([]string{"Schema", "Details", "Preview"}, func(i int) {
+	p.seg = appkit.NewTabBar([]string{"Schema", "Details", "Preview", "Partitions"}, func(i int) {
 		p.wantSeg = i
+		p.parts.armed = p.parts.armed || i == segPartitions
 		p.showSegment(i)
 
 		if !p.host.detached {
@@ -300,6 +303,7 @@ func newInspectorPaneWithHost(host inspectorHost, be app.Backend) *InspectorPane
 	})
 	appkit.AddFilling(content, p.rows.View(), 0)
 	appkit.AddFilling(content, p.newPreview(), 0)
+	appkit.AddFilling(content, p.newPartitions(), 0)
 	appkit.AddCenteredWrapping(content, p.status, inspectorCenteredInset)
 
 	p.schemaEmpty = appkit.SecondaryLabel("")
@@ -495,6 +499,7 @@ func (p *InspectorPane) setState(st inspectorState) {
 		appkit.SetHidden(p.schema.Scroll, true)
 		appkit.SetHidden(p.details.Scroll, true)
 		appkit.SetHidden(p.previewHolder, true)
+		appkit.SetHidden(p.parts.holder, true)
 	}
 }
 
@@ -518,8 +523,10 @@ func (p *InspectorPane) ShowSections(title, subtitle string, sections []app.Sect
 	p.detailsFit.Fit(true)
 	p.seg.SetEnabled(segSchema, false)
 	p.seg.SetEnabled(segPreview, false)
+	p.seg.SetEnabled(segPartitions, false)
 	p.table = nil
 	p.resetPreview()
+	p.resetPartitions()
 	p.setState(stateReady)
 	p.seg.Select(segDetails)
 	p.showSegment(segDetails)
@@ -653,6 +660,7 @@ func (p *InspectorPane) showSegment(i int) {
 	appkit.SetHidden(p.detailsEmpty, i != segDetails || !noDetails)
 	appkit.SetHidden(p.details.Scroll, i != segDetails || noDetails)
 	appkit.SetHidden(p.previewHolder, i != segPreview)
+	appkit.SetHidden(p.parts.holder, i != segPartitions)
 
 	switch i {
 	case segSchema:
@@ -661,6 +669,8 @@ func (p *InspectorPane) showSegment(i int) {
 		p.detailsFit.Fit(true)
 	case segPreview:
 		p.preparePreview()
+	case segPartitions:
+		p.preparePartitions()
 	}
 }
 
@@ -855,6 +865,7 @@ func (p *InspectorPane) ShowTable(info app.ObjectInfo, tbl *bigquery.Table) {
 func (p *InspectorPane) leaveObject() {
 	p.table = nil
 	p.resetPreview()
+	p.resetPartitions()
 	p.schema.ResetUserSizes() // hand sizes belong to one object's schema
 
 	if p.wantSeg == segDetails && (p.current.Project != "" || p.current.Name != "") {
@@ -910,6 +921,7 @@ func (p *InspectorPane) Close() {
 	p.cancelFetches()
 	p.gen++
 	p.rows.Close()
+	p.closePartitions()
 
 	if p.copyToActions != objc.Nil {
 		objc.Release(p.copyToActions)
@@ -922,6 +934,7 @@ func (p *InspectorPane) Close() {
 func (p *InspectorPane) beginJob(ref bq.JobRef) (uint64, app.ObjectInfo) {
 	p.recordInspected(nil)
 	p.cancelFetches()
+	p.resetPartitions() // a view's plan in flight must not list into the job
 	p.gen++
 	p.rows.Leave()
 
@@ -1295,7 +1308,7 @@ func (p *InspectorPane) layoutLoaded(gen uint64, info app.ObjectInfo, v any, fie
 
 	// Both tabs follow the value received: p.table may still hold the
 	// previous table while a job is shown.
-	_, isTable := loadedTable(v)
+	tbl, isTable := loadedTable(v)
 	hasSchema := len(fields) > 0
 	canSchema := hasSchema || isTable
 	canPreview := isTable // a shard group previews its newest shard
@@ -1304,6 +1317,8 @@ func (p *InspectorPane) layoutLoaded(gen uint64, info app.ObjectInfo, v any, fie
 	p.seg.SetEnabled(segSchema, canSchema)
 	appkit.SetString(p.schemaEmpty, "This "+info.Kind.String()+" has no columns.")
 	p.seg.SetEnabled(segPreview, canPreview)
+	canPartitions := isTable && app.CanListPartitions(tbl)
+	p.seg.SetEnabled(segPartitions, canPartitions)
 	p.setState(stateReady)
 
 	// Keep the tab the user picked when the new object has it, unless
@@ -1320,6 +1335,8 @@ func (p *InspectorPane) layoutLoaded(gen uint64, info app.ObjectInfo, v any, fie
 		}
 	case p.wantSeg == segPreview && canPreview:
 		seg = segPreview
+	case p.wantSeg == segPartitions && canPartitions:
+		seg = segPartitions
 	case p.wantSeg == segDetails:
 	case hasSchema:
 		seg = segSchema
@@ -1762,6 +1779,7 @@ func (p *InspectorPane) ShowPreview(info app.ObjectInfo) {
 	if info.FullID() == p.current.FullID() {
 		p.table = nil // the old metadata must not start the new preview
 		p.resetPreview()
+		p.forgetPartitions(info.FullID()) // the statement may have changed them
 	}
 
 	p.forceSegGen = p.gen + 1 // the Show below: it bumps gen first
@@ -1781,6 +1799,7 @@ func (p *InspectorPane) ShowSchema(info app.ObjectInfo) {
 func (p *InspectorPane) SelectSegment(i int) {
 	p.seg.Select(i)
 	p.wantSeg = i
+	p.parts.armed = p.parts.armed || i == segPartitions
 	p.showSegment(i)
 
 	if !p.host.detached {
@@ -1804,6 +1823,7 @@ func (p *InspectorPane) RefreshCurrent() {
 	p.cache.Delete(p.current.FullID())
 	p.table = nil
 	p.resetPreview()
+	p.forgetPartitions(p.current.FullID())
 	p.Show(p.current)
 }
 

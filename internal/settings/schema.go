@@ -282,6 +282,15 @@ var coreUISettings = []Setting{
 		"The partition column of that copy, such as updated_at: only yesterday's partition is read, or the day before when yesterday's is empty. "+
 			"Empty: the copy is read whole.",
 		bqconfig.KindString, "", nil, asColumnName),
+	uiKey("ui.catalog.information_schema_partitions_table", "INFORMATION_SCHEMA.PARTITIONS Copy",
+		"A table or view, such as project.dataset.partitions, holding a copy of INFORMATION_SCHEMA.PARTITIONS across your projects. "+
+			"The inspector's Partitions tab reads it for a view's base table you cannot read, such as behind an authorized view, "+
+			"with one query when the tab first shows that table and one per refresh, under the preview's byte limit. Empty: off.",
+		bqconfig.KindString, "", nil, asPartitionsTable),
+	uiKey("ui.catalog.information_schema_partitions_partition", "Partition Column of the PARTITIONS Copy",
+		"The partition column of that copy, such as updated_at: the newer of yesterday's and the day before's partitions is read. "+
+			"Empty: the copy is read whole.",
+		bqconfig.KindString, "", nil, asPartitionsColumn),
 	uiKey("ui.labels.automatic", "Automatic Job Labels",
 		"Add run-by = bqui and bqui-workbook = the query's workbook to the labels of each job bqui runs. "+
 			"A label you set with either key keeps your value.",
@@ -610,6 +619,22 @@ func asColumnsTable(v any) (any, error) {
 // external_information_schema_columns_partition.
 func asColumnName(v any) (any, error) {
 	return asExternalColumnsOption(v, func(o *bqconfig.LSPOptions, s string) { o.ExternalInfoSchemaColumnsPartition = s },
+		"use a column name such as updated_at")
+}
+
+// asPartitionsTable reads [ui.catalog] information_schema_partitions_table,
+// the table bqlang's external_information_schema_partitions_id names,
+// with bqlang's own check of that option.
+func asPartitionsTable(v any) (any, error) {
+	return asExternalColumnsOption(v, func(o *bqconfig.LSPOptions, s string) { o.ExternalInfoSchemaPartitionsID = s },
+		"use a table name such as project.dataset.partitions")
+}
+
+// asPartitionsColumn reads [ui.catalog]
+// information_schema_partitions_partition, a column name, with bqlang's
+// own check of external_information_schema_partitions_partition.
+func asPartitionsColumn(v any) (any, error) {
+	return asExternalColumnsOption(v, func(o *bqconfig.LSPOptions, s string) { o.ExternalInfoSchemaPartitionsPartition = s },
 		"use a column name such as updated_at")
 }
 

@@ -195,6 +195,10 @@ func (f *FakeBackend) runJob(ctx context.Context, req bq.QueryRequest) (res *bq.
 		return f.deriveResult(res, srcTable, step, req.SkipJobRows)
 	}
 
+	if pr, ok, err := partitionsResult(res, sql); ok {
+		return pr, err
+	}
+
 	res = f.selectResult(res, sql)
 	if m := fakeStatementOverride.FindStringSubmatch(sql); m != nil {
 		res.Statement = m[1]
@@ -822,6 +826,8 @@ func (f *FakeBackend) record(ref bq.JobRef, req bq.QueryRequest, started time.Ti
 				t.sortCol, t.desc = m[3], m[4] == "DESC"
 			} else if d := res.Destination; d != nil && strings.Contains(d.Table, "__drv_") {
 				t.deriveTable = d.Table
+			} else if rows, ok := fakePartitionRows(strings.TrimSpace(sql)); ok {
+				t.custom = rows
 			}
 
 			f.setTotal(ref.JobID, t)

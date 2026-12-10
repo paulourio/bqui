@@ -75,6 +75,7 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.inspectorSchema` | View > Inspector > Schema | ⌃⌥⌘1 |
 | `bqui.inspectorDetails` | View > Inspector > Details | ⌃⌥⌘2 |
 | `bqui.inspectorPreview` | View > Inspector > Preview | ⌃⌥⌘3 |
+| `bqui.inspectorPartitions` | View > Inspector > Partitions | ⌃⌥⌘4 |
 | `bqui.inspectorOpenWindow` | View > Inspector > Open in New Window | none |
 | `bqui.zoomIn` | View > Zoom In | ⌘+, ⌘=, ⇧⌘+ |
 | `bqui.zoomOut` | View > Zoom Out | ⌘- |
@@ -100,7 +101,7 @@ In Telescope, ⌘1 searches all sources, ⌘2 searches tables, datasets and mode
 
 In the main window, ⌘1 to ⌘9 open the first nine queries of the folder that holds the open query, in the order the Folders section lists them, and put the focus in the editor. Dragging sibling queries in the Folders section updates that same slot order. Those keys work whichever sidebar section is open, and a filter does not change them. A slot with no query disables its menu item and its key beeps. While the sidebar has focus on a query or folder, Return or F2 renames the selected query or folder, and ⌘⌫ moves it to the Trash.
 
-The bottom pane and inspector commands number their tabs by position, as Xcode does: ⌃⌘1 to ⌃⌘9 for the bottom pane and ⌃⌥⌘1 to ⌃⌥⌘3 for the inspector. The Lineage tab sits fourth, so `[ui.lineage] enabled = false` removes it and its key, and the five tabs after it take ⌃⌘4 to ⌃⌘8 again. A binding in keybindings.json names a command, not a position, so it keeps its command either way. In the sidebar, Workbooks keeps its earlier ⌥⌘1, and Explorer takes ⌥⌘0. A command for a collapsed pane shows the pane first, and the focus stays where it was. A tab that is disabled, such as Execution Details without a job or Preview for a view, disables its command, and its key beeps.
+The bottom pane and inspector commands number their tabs by position, as Xcode does: ⌃⌘1 to ⌃⌘9 for the bottom pane and ⌃⌥⌘1 to ⌃⌥⌘4 for the inspector. The Lineage tab sits fourth, so `[ui.lineage] enabled = false` removes it and its key, and the five tabs after it take ⌃⌘4 to ⌃⌘8 again. A binding in keybindings.json names a command, not a position, so it keeps its command either way. In the sidebar, Workbooks keeps its earlier ⌥⌘1, and Explorer takes ⌥⌘0. A command for a collapsed pane shows the pane first, and the focus stays where it was. A tab that is disabled, such as Execution Details without a job or Preview for a view, disables its command, and its key beeps.
 
 ⌘N creates a query in the selected folder (or at the folder root when none is selected). ⇧⌘N opens a new window with a new query in the current query’s folder. ⌥⌘O opens another folder in a window, or focuses its window when that folder is already open.
 

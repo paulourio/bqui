@@ -13,7 +13,7 @@ import (
 // unlike the tab indexes).
 var (
 	sidebarNames      = []string{SidebarExplorer: "explorer", SidebarWorkbooks: "workbooks"}
-	inspectorTabNames = []string{segSchema: "schema", segDetails: "details", segPreview: "preview"}
+	inspectorTabNames = []string{segSchema: "schema", segDetails: "details", segPreview: "preview", segPartitions: "partitions"}
 	// schemaColumnIDs is the schema's default column order.
 	schemaColumnIDs = []string{"name", "type", "attr", "description"}
 )

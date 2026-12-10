@@ -83,7 +83,7 @@ func (s *Shell) resetInterface(center bool) {
 	s.applyZoom()
 
 	// Columns sized by hand fit their content again.
-	for _, t := range []*appkit.Table{s.Results.Table, s.Inspector.preview.Table, s.History.Table, s.Runs.Table} {
+	for _, t := range []*appkit.Table{s.Results.Table, s.Inspector.preview.Table, s.Inspector.parts.pane.Table, s.History.Table, s.Runs.Table} {
 		t.ResetColumnWidths()
 	}
 

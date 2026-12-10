@@ -19,6 +19,11 @@ type CatalogIndex struct {
 	ExcludeProjects   []string // exclude_projects
 	ColumnsTable      string   // information_schema_columns_table: a copy of INFORMATION_SCHEMA.COLUMNS ("": none)
 	ColumnsPartition  string   // information_schema_columns_partition: that copy's partition column
+	// PartitionsTable (information_schema_partitions_table) is a copy of
+	// INFORMATION_SCHEMA.PARTITIONS ("": none), PartitionsPartition
+	// (information_schema_partitions_partition) its partition column.
+	PartitionsTable     string
+	PartitionsPartition string
 }
 
 // CatalogIndexSettings reads [ui.catalog] from the user file's [ui]
@@ -35,18 +40,35 @@ func CatalogIndexSettings(ui map[string]any) (CatalogIndex, []string) {
 	c.ExcludeProjects, _ = values["exclude_projects"].([]string)
 	c.ColumnsTable, _ = values["information_schema_columns_table"].(string)
 	c.ColumnsPartition, _ = values["information_schema_columns_partition"].(string)
+	c.PartitionsTable, _ = values["information_schema_partitions_table"].(string)
+	c.PartitionsPartition, _ = values["information_schema_partitions_partition"].(string)
 
 	return c, warnings
 }
 
 // ApplyLSP sets the editor options [ui.catalog] carries: the copy of
 // INFORMATION_SCHEMA.COLUMNS bqlang reads partitioning and clustering from
-// (external_information_schema_columns_id and _partition). They are part
-// of bqls' catalog store key, so every store bqui makes and every editor's
-// bqls must get the same values.
+// (external_information_schema_columns_id and _partition), and the copy
+// of INFORMATION_SCHEMA.PARTITIONS the Partitions tab reads
+// (external_information_schema_partitions_id and _partition). The
+// COLUMNS pair is part of bqls' catalog store key, so every store bqui
+// makes and every editor's bqls must get the same values; bqlang does
+// not read the PARTITIONS pair.
 func (c CatalogIndex) ApplyLSP(o *bqconfig.LSPOptions) {
 	o.ExternalInfoSchemaColumnsID = c.ColumnsTable
 	o.ExternalInfoSchemaColumnsPartition = c.ColumnsPartition
+	o.ExternalInfoSchemaPartitionsID = c.PartitionsTable
+	o.ExternalInfoSchemaPartitionsPartition = c.PartitionsPartition
+}
+
+// PartitionSnapshotOf is the copy of INFORMATION_SCHEMA.PARTITIONS o
+// names.
+func PartitionSnapshotOf(o *bqconfig.LSPOptions) PartitionSnapshot {
+	if o == nil {
+		return PartitionSnapshot{}
+	}
+
+	return PartitionSnapshot{ID: o.ExternalInfoSchemaPartitionsID, Partition: o.ExternalInfoSchemaPartitionsPartition}
 }
 
 // CatalogIndexInput is what the catalog index configuration follows:

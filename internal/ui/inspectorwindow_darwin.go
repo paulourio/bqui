@@ -225,8 +225,11 @@ func (a *App) openInspectorWindow(spec inspectorOpenSpec) *InspectorWindow {
 		Storage:        a.opts.Storage,
 		PreviewStorage: a.opts.PreviewStorage,
 		Post:           w.main,
-		OnUpdate:       func(r *app.Run) { w.pane.PreviewPane().Update(r) },
-		SpillDir:       a.opts.SpillDir,
+		OnUpdate: func(r *app.Run) {
+			w.pane.PreviewPane().Update(r)
+			w.pane.PartitionsPane().Update(r)
+		},
+		SpillDir: a.opts.SpillDir,
 	})
 	w.runner.SetMaxSpillBytes(a.userSpillLimit())
 	w.runner.SetPreviewBase(func(bq.TableRef) (bq.QueryRequest, error) { return a.previewRequest("") })
@@ -293,11 +296,12 @@ func (w *InspectorWindow) build(title string, jsonCols int) {
 	w.pane.jobs = w.app.opts.Jobs
 	w.pane.SetPricing(w.app.usage.Pricing())
 
-	preview := w.pane.PreviewPane()
-	preview.style.keeper = w.app.columnStyles
-	preview.SetFormatting(w.app.columnFormatter)
-	preview.SetPricing(w.app.usage.Pricing())
-	preview.OnZoomScroll = w.zoomScroll
+	for _, grid := range w.pane.dataPanes() {
+		grid.style.keeper = w.app.columnStyles
+		grid.SetFormatting(w.app.columnFormatter)
+		grid.SetPricing(w.app.usage.Pricing())
+		grid.OnZoomScroll = w.zoomScroll
+	}
 
 	if jsonCols > 0 {
 		w.pane.SetJSONColumns(jsonCols)
@@ -523,12 +527,13 @@ func (w *InspectorWindow) restyle() {
 		results.JSONLiteral: w.color(p.JSON.Literal),
 	}
 
-	preview := w.pane.PreviewPane()
-	preview.NullColor, preview.NumberColor = w.color(p.Grid.Null), w.color(p.Grid.Number)
-	preview.SetScaleStops(scaleStops(p.Scale))
-	w.pane.detailsSrc.sqlColors = sql
+	for _, grid := range w.pane.dataPanes() {
+		grid.NullColor, grid.NumberColor = w.color(p.Grid.Null), w.color(p.Grid.Number)
+		grid.SetScaleStops(scaleStops(p.Scale))
+		grid.Table.Reload()
+	}
 
-	preview.Table.Reload()
+	w.pane.detailsSrc.sqlColors = sql
 	w.pane.details.Reload(0)
 	w.drawer.rows.Recolor()
 }
@@ -549,9 +554,10 @@ func (w *InspectorWindow) zoomBase() float64 {
 
 func (w *InspectorWindow) applyZoom() {
 	if size := app.ZoomedSize(w.zoomBase(), w.zoom); size > 0 {
-		preview := w.pane.PreviewPane()
-		preview.SetFontFamily(w.app.fonts.results)
-		preview.SetFontSize(size)
+		for _, grid := range w.pane.dataPanes() {
+			grid.SetFontFamily(w.app.fonts.results)
+			grid.SetFontSize(size)
+		}
 	}
 }
 
@@ -606,6 +612,8 @@ func (w *InspectorWindow) runCommand(id string) {
 		w.pane.SelectSegment(segDetails)
 	case "bqui.inspectorPreview":
 		w.pane.SelectSegment(segPreview)
+	case "bqui.inspectorPartitions":
+		w.pane.SelectSegment(segPartitions)
 	case "bqui.inspectorOpenWindow":
 		w.OpenCopy()
 	}
@@ -625,6 +633,8 @@ func (w *InspectorWindow) commandEnabled(id string) bool {
 		return w.pane.TabEnabled(segDetails)
 	case "bqui.inspectorPreview":
 		return w.pane.TabEnabled(segPreview)
+	case "bqui.inspectorPartitions":
+		return w.pane.TabEnabled(segPartitions)
 	case "bqui.inspectorOpenWindow":
 		return w.pane.CanOpenWindow()
 	}
@@ -642,8 +652,11 @@ func (w *InspectorWindow) handleKey(ev appkit.KeyEvent) bool {
 	}
 
 	_, ctx := focusContext(w.Window)
-	if fr := objc.Msg(w.Window, "firstResponder"); fr == w.pane.PreviewPane().Table.View {
-		ctx |= app.CtxResults
+	fr := objc.Msg(w.Window, "firstResponder")
+	for _, grid := range w.pane.dataPanes() {
+		if fr == grid.Table.View {
+			ctx |= app.CtxResults
+		}
 	}
 
 	cmd, editor, ok := w.app.keys.keymap.Lookup(cands, ctx)

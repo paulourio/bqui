@@ -1,0 +1,667 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	bigquery "google.golang.org/api/bigquery/v2"
+	"google.golang.org/api/googleapi"
+
+	"github.com/paulourio/bqui/internal/bq"
+)
+
+// The inspector's Partitions tab lists a table's partitions, newest
+// first. A partitioned table (or materialized view) lists its own; a view
+// lists those of a base table it reads, which a dry run names. A base
+// table the caller can read is listed from its dataset's
+// INFORMATION_SCHEMA.PARTITIONS; one it cannot (behind an authorized
+// view) from a copy of INFORMATION_SCHEMA.PARTITIONS across projects,
+// which bqlang's external_information_schema_partitions_id names
+// ([ui.catalog] information_schema_partitions_table).
+
+// Bounds of a partitions listing.
+const (
+	// MaxPartitionRows is the most partitions a listing shows: BigQuery's
+	// own limit of partitions in a table.
+	MaxPartitionRows = 10_000
+	// maxViewBaseTables is the most base tables of a view the plan looks
+	// up; each costs a tables.get.
+	maxViewBaseTables = 64
+	// maxPartitionTargets is the most tables the tab's picker offers.
+	maxPartitionTargets = 16
+	// partitionLookups is how many tables.get a view's plan runs at once.
+	partitionLookups = 4
+	// PartitionPlanTimeout bounds finding a view's base tables: a few dry
+	// runs and up to maxViewBaseTables lookups.
+	PartitionPlanTimeout = 20 * time.Second
+	// PartitionsQueryTimeout bounds a partitions query, a metadata query
+	// that may wait for slots like any other.
+	PartitionsQueryTimeout = 30 * time.Second
+)
+
+// ErrNotPartitioned means the object has no partitions to list: a table
+// without partitioning, or a view that reads no partitioned table.
+var ErrNotPartitioned = errors.New("app: not partitioned")
+
+// ErrNoPartitionsSource means a base table's partitions cannot be read:
+// its INFORMATION_SCHEMA is out of reach and no copy is configured.
+var ErrNoPartitionsSource = errors.New("app: no readable source of partitions")
+
+// ErrPartitionsTimeout means a partitions query did not finish within
+// PartitionsQueryTimeout; its job was cancelled.
+var ErrPartitionsTimeout = errors.New("app: partitions query did not finish in time")
+
+// PartitionUnit is how a table's partition IDs read: a time unit, an
+// integer range, or unknown (a base table the caller cannot read, whose
+// IDs are read by their shape).
+type PartitionUnit string
+
+// Partition units.
+const (
+	UnitUnknown PartitionUnit = ""
+	UnitHour    PartitionUnit = "HOUR"
+	UnitDay     PartitionUnit = "DAY"
+	UnitMonth   PartitionUnit = "MONTH"
+	UnitYear    PartitionUnit = "YEAR"
+	UnitRange   PartitionUnit = "RANGE"
+)
+
+// PartitionTarget is a table whose partitions the tab can list.
+type PartitionTarget struct {
+	Table    bq.TableRef
+	Unit     PartitionUnit // UnitUnknown when the table cannot be read
+	Column   string        // its partition column ("" when unknown)
+	Readable bool          // tables.get succeeded: INFORMATION_SCHEMA is likely readable too
+	Exposed  bool          // the view has Column as a column of its own
+}
+
+// PartitionSnapshot is the copy of INFORMATION_SCHEMA.PARTITIONS that
+// answers for tables the caller cannot read: bqlang's
+// external_information_schema_partitions_id and _partition.
+type PartitionSnapshot struct {
+	ID        string // project.dataset.table ("": none)
+	Partition string // its snapshot partition column ("": read whole)
+}
+
+// partitionTarget describes t, or ok is false when it is not
+// partitioned.
+func partitionTarget(ref bq.TableRef, t *bigquery.Table) (PartitionTarget, bool) {
+	out := PartitionTarget{Table: ref, Readable: true}
+
+	switch {
+	case t == nil:
+		return out, false
+	case t.RangePartitioning != nil:
+		out.Unit, out.Column = UnitRange, t.RangePartitioning.Field
+	case t.TimePartitioning != nil:
+		out.Unit, out.Column = PartitionUnit(strings.ToUpper(t.TimePartitioning.Type)), t.TimePartitioning.Field
+		if out.Unit == UnitUnknown {
+			out.Unit = UnitDay // BigQuery's default type
+		}
+
+		if out.Column == "" {
+			out.Column = "_PARTITIONTIME" // ingestion-time partitioning
+		}
+	default:
+		return out, false
+	}
+
+	return out, true
+}
+
+// isViewType reports whether a table type stores no rows of its own.
+func isViewType(typ string) bool { return typ == "VIEW" }
+
+// CanListPartitions reports whether the Partitions tab applies to t: a
+// partitioned table or materialized view, or a view, whose base tables
+// are found when the tab shows.
+func CanListPartitions(t *bigquery.Table) bool {
+	if t == nil {
+		return false
+	}
+
+	if isViewType(t.Type) {
+		return true
+	}
+
+	_, ok := partitionTarget(bq.TableRef{}, t)
+
+	return ok
+}
+
+// referencedTabler dry-runs a query as a job (bq.Client.ReferencedTables).
+type referencedTabler interface {
+	ReferencedTables(ctx context.Context, req bq.QueryRequest) ([]bq.TableRef, error)
+}
+
+// PartitionTargets returns the tables whose partitions the Partitions tab
+// of ref can list, the default one first. meta is ref's metadata (nil:
+// looked up). A table or materialized view lists itself. A view lists
+// the partitioned base tables a dry run names, those whose partition
+// column the view has first; a base table the caller cannot read is kept
+// with an unknown unit. It looks up at most maxViewBaseTables and offers
+// at most maxPartitionTargets, logging what each cut leaves out. It
+// fails with ErrNotPartitioned when there is none. base gives
+// the dry runs' billing project and location; the whole search is
+// bounded by PartitionPlanTimeout.
+func (rn *Runner) PartitionTargets(ctx context.Context, ref bq.TableRef, meta *bigquery.Table, base bq.QueryRequest,
+) ([]PartitionTarget, error) {
+	ctx, cancel := context.WithTimeout(ctx, PartitionPlanTimeout)
+	defer cancel()
+
+	tables := rn.opts.Metadata
+	if tables == nil {
+		return nil, errors.New("app: table metadata is unavailable")
+	}
+
+	if meta == nil {
+		var err error
+		if meta, err = tables.GetTable(ctx, ref); err != nil {
+			return nil, err
+		}
+	}
+
+	if !isViewType(meta.Type) {
+		t, ok := partitionTarget(ref, meta)
+		if !ok {
+			return nil, fmt.Errorf("%w: %s has no partitioning", ErrNotPartitioned, ref)
+		}
+
+		return []PartitionTarget{t}, nil
+	}
+
+	dr, ok := rn.opts.Backend.(referencedTabler)
+	if !ok {
+		return nil, errors.New("app: this backend cannot name a view's base tables")
+	}
+
+	refs, dropped, err := viewBaseTables(ctx, dr, ref, meta, base)
+	if err != nil {
+		return nil, err
+	}
+
+	if dropped > 0 {
+		rn.log.Warn("partitions: view reads more base tables than the plan looks up",
+			"view", ref.String(), "looked_up", len(refs), "left_out", dropped)
+	}
+
+	targets, err := lookupTargets(ctx, tables, refs, meta)
+	if err != nil {
+		return nil, err
+	}
+
+	if len(targets) == 0 {
+		return nil, fmt.Errorf("%w: %s reads no partitioned table", ErrNotPartitioned, ref)
+	}
+
+	if len(targets) > maxPartitionTargets {
+		rn.log.Warn("partitions: view reads more partitioned tables than the picker offers",
+			"view", ref.String(), "offered", maxPartitionTargets, "left_out", len(targets)-maxPartitionTargets)
+		targets = targets[:maxPartitionTargets]
+	}
+
+	return targets, nil
+}
+
+// viewBaseTables returns the tables view reads, without view itself and
+// without repeats, at most maxViewBaseTables, and how many more it left
+// out. A dry run of SELECT *
+// names them, unless a base table requires a partition filter: BigQuery
+// then names that table instead, and the next dry run adds a filter on
+// the view's column of that name that keeps every row, as long as the
+// view has one (at most maxPartitionFilters of them).
+func viewBaseTables(ctx context.Context, dr referencedTabler, view bq.TableRef, meta *bigquery.Table,
+	base bq.QueryRequest,
+) ([]bq.TableRef, int, error) {
+	var (
+		found   []bq.TableRef
+		dropped []bq.TableRef
+		filters []PartitionFilter
+	)
+
+	add := func(t bq.TableRef) {
+		switch {
+		case t == view || slices.Contains(found, t) || slices.Contains(dropped, t):
+		case len(found) < maxViewBaseTables:
+			found = append(found, t)
+		case len(dropped) < maxViewBaseTables:
+			// Kept only to count each left-out table once.
+			dropped = append(dropped, t)
+		}
+	}
+
+	for {
+		refs, err := dr.ReferencedTables(ctx, bq.QueryRequest{
+			Project: base.Project, Location: base.Location, SQL: previewFilteredSQL(view, 1, filters),
+		})
+		if err == nil {
+			for _, t := range refs {
+				add(t)
+			}
+
+			return found, len(dropped), nil
+		}
+
+		table, cols, ok := requiredPartitionFilter(err)
+		if !ok {
+			if len(found) > 0 {
+				// A later dry run failed: the tables the earlier errors
+				// named are still worth listing.
+				return found, len(dropped), nil
+			}
+
+			return nil, 0, err
+		}
+
+		add(table)
+
+		f, ok := keepAllFilter(meta, table, cols)
+		if !ok || canAddFilter(filters, table) != nil {
+			// No filter makes the next dry run pass: the tables the
+			// errors named are the ones to list.
+			return found, len(dropped), nil //nolint:nilerr // the error named the table; it is not a failure
+		}
+
+		filters = append(filters, f)
+	}
+}
+
+// keepAllFilter is a filter on the view's column among cols that keeps
+// every row, which satisfies a table's partition filter requirement in a
+// dry run. ok is false when the view has no such column or its type has
+// no smallest literal.
+func keepAllFilter(view *bigquery.Table, table bq.TableRef, cols []string) (PartitionFilter, bool) {
+	col := viewColumn(view, cols)
+	if col == "" {
+		return PartitionFilter{}, false
+	}
+
+	var typ string
+
+	for _, f := range view.Schema.Fields {
+		if f.Name == col {
+			typ = strings.ToUpper(f.Type)
+		}
+	}
+
+	lowest := map[string]string{
+		"DATE":      "DATE '0001-01-01'",
+		"DATETIME":  "DATETIME '0001-01-01 00:00:00'",
+		"TIMESTAMP": "TIMESTAMP '0001-01-01 00:00:00+00'",
+		"INTEGER":   "-9223372036854775807",
+		"INT64":     "-9223372036854775807",
+	}[typ]
+
+	if lowest == "" {
+		return PartitionFilter{}, false
+	}
+
+	return PartitionFilter{Table: table, Column: col, Op: ">=", Since: lowest}, true
+}
+
+// lookupTargets looks up refs, partitionLookups at a time, and keeps the
+// partitioned ones and those the caller cannot read, the ones whose
+// partition column view has first. A lookup that fails otherwise (a 500,
+// a timeout) skips its table; it fails the whole plan only when no table
+// is left to offer.
+func lookupTargets(ctx context.Context, tables tableGetter, refs []bq.TableRef, view *bigquery.Table,
+) ([]PartitionTarget, error) {
+	metas := make([]*bigquery.Table, len(refs))
+	errs := make([]error, len(refs))
+	sem := make(chan struct{}, partitionLookups)
+
+	var wg sync.WaitGroup
+
+	for i, ref := range refs {
+		wg.Go(func() {
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			metas[i], errs[i] = tables.GetTable(ctx, ref)
+		})
+	}
+
+	wg.Wait()
+
+	var (
+		out    []PartitionTarget
+		failed error
+	)
+
+	for i, ref := range refs {
+		switch {
+		case errs[i] != nil && unreadable(errs[i]):
+			out = append(out, PartitionTarget{Table: ref})
+		case errs[i] != nil:
+			if failed == nil {
+				failed = fmt.Errorf("app: looking up %s: %w", ref, errs[i])
+			}
+		case isViewType(metas[i].Type):
+			// BigQuery names base tables; a view here has nothing to list.
+		default:
+			if t, ok := partitionTarget(ref, metas[i]); ok {
+				t.Exposed = viewColumn(view, []string{t.Column}) != ""
+				out = append(out, t)
+			}
+		}
+	}
+
+	if len(out) == 0 && failed != nil {
+		return nil, failed
+	}
+
+	slices.SortStableFunc(out, func(a, b PartitionTarget) int {
+		switch {
+		case a.Exposed == b.Exposed:
+			return 0
+		case a.Exposed:
+			return -1
+		default:
+			return 1
+		}
+	})
+
+	return out, nil
+}
+
+// unreadable reports whether err is BigQuery refusing a table to the
+// caller (403) or hiding it (404).
+func unreadable(err error) bool {
+	denied := func(code int) bool { return code == http.StatusForbidden || code == http.StatusNotFound }
+
+	if g, ok := errors.AsType[*googleapi.Error](err); ok {
+		return denied(g.Code)
+	}
+
+	qe, ok := errors.AsType[*bq.QueryError](err)
+
+	return ok && denied(qe.Status)
+}
+
+// Partitions lists t's partitions, newest first, at most
+// MaxPartitionRows: from INFORMATION_SCHEMA.PARTITIONS when t is
+// readable, else from snap (also when t's INFORMATION_SCHEMA turns out
+// to be denied). base gives the billing project, location,
+// byte limit and labels; the query is cancelled after
+// PartitionsQueryTimeout.
+func (rn *Runner) Partitions(t PartitionTarget, base bq.QueryRequest, snap PartitionSnapshot) *Run {
+	r, ctx := rn.newRun(RunKindPreview, PartitionsTitle(t.Table, ""))
+	// A preview's bounds, but for its rows: a table's partitions, which
+	// load a fetch window at a time like a query's.
+	r.maxRows = MaxPartitionRows
+	r.pager.want.Store(min(rn.opts.FetchWindow, r.maxRows))
+
+	go func() {
+		defer close(r.done)
+
+		err := rn.listPartitions(ctx, r, t, base, snap)
+		if err != nil && t.Readable && snap.ID != "" && unreadable(err) && ctx.Err() == nil {
+			// tables.get passed but the dataset's INFORMATION_SCHEMA is
+			// denied: the copy may still answer.
+			t.Readable = false
+			err = rn.listPartitions(ctx, r, t, base, snap)
+		}
+
+		if errors.Is(err, ErrPartitionsTimeout) {
+			// The timeout cancelled ctx: finish as failed, not cancelled.
+			r.finish(context.Background(), err)
+
+			return
+		}
+
+		r.finish(ctx, err)
+	}()
+
+	rn.notify(r)
+
+	return r
+}
+
+// listPartitions runs t's partitions query as r's, naming in r's title
+// the copy it reads, if any.
+func (rn *Runner) listPartitions(ctx context.Context, r *Run, t PartitionTarget, base bq.QueryRequest,
+	snap PartitionSnapshot,
+) error {
+	req, source, err := rn.partitionsRequest(ctx, t, base, snap)
+	if err != nil {
+		return err
+	}
+
+	if source != "" {
+		r.update(func(s *RunSnapshot) { s.Title = PartitionsTitle(t.Table, source) })
+	}
+
+	return rn.queryWithin(ctx, r, req, PartitionsQueryTimeout, ErrPartitionsTimeout)
+}
+
+// PartitionsTitle is the title of a partitions run: the table, and the
+// copy it was read from ("": its INFORMATION_SCHEMA).
+func PartitionsTitle(table bq.TableRef, snapshot string) string {
+	if snapshot == "" {
+		return "Partitions of " + table.String()
+	}
+
+	return "Partitions of " + table.String() + ", from " + snapshot
+}
+
+// partitionsRequest is the query that lists t's partitions, and the copy
+// of INFORMATION_SCHEMA.PARTITIONS it reads ("": t's own).
+func (rn *Runner) partitionsRequest(ctx context.Context, t PartitionTarget, base bq.QueryRequest, snap PartitionSnapshot,
+) (bq.QueryRequest, string, error) {
+	req := base
+	req.DryRun, req.DefaultDataset = false, nil
+	req.Labels = objectLabels(base.Labels, t.Table, "partitions")
+
+	if t.Readable {
+		req.SQL = partitionsSQL(t)
+
+		return req, "", nil
+	}
+
+	if snap.ID == "" {
+		return req, "", fmt.Errorf("%w: %s cannot be read, so its INFORMATION_SCHEMA.PARTITIONS is out of reach. "+
+			"Set [ui.catalog] information_schema_partitions_table to a copy of INFORMATION_SCHEMA.PARTITIONS",
+			ErrNoPartitionsSource, t.Table)
+	}
+
+	ref, err := bq.ParseTableRef(snap.ID, base.Project)
+	if err != nil {
+		return req, "", fmt.Errorf("app: [ui.catalog] information_schema_partitions_table: %w", err)
+	}
+
+	if rn.opts.Metadata == nil {
+		return req, "", errors.New("app: table metadata is unavailable")
+	}
+
+	meta, err := rn.opts.Metadata.GetTable(ctx, ref)
+	if err != nil {
+		return req, "", fmt.Errorf("app: reading the copy of INFORMATION_SCHEMA.PARTITIONS %s: %w", ref, err)
+	}
+
+	cols, err := snapshotColumnsOf(meta, snap.Partition)
+	if err != nil {
+		return req, "", fmt.Errorf("app: the copy of INFORMATION_SCHEMA.PARTITIONS %s: %w", ref, err)
+	}
+
+	req.SQL = snapshotPartitionsSQL(ref, cols, t)
+
+	if meta.Location != "" {
+		req.Location = meta.Location // the copy may live in another region than the view
+	}
+
+	return req, ref.String(), nil
+}
+
+// Columns of a partitions listing, in BigQuery's names but for the
+// formatted ID.
+var partitionStatColumns = []string{
+	"total_rows", "total_logical_bytes", "total_billable_bytes", "last_modified_time", "storage_tier",
+}
+
+// partitionsSQL lists t's partitions from its dataset's
+// INFORMATION_SCHEMA.PARTITIONS.
+func partitionsSQL(t PartitionTarget) string {
+	from := "`" + t.Table.Project + "." + t.Table.Dataset + ".INFORMATION_SCHEMA.PARTITIONS`"
+
+	return "SELECT " + partitionLabelSQL("partition_id", t.Unit) + " AS `partition`, " +
+		strings.Join(partitionStatColumns, ", ") +
+		"\nFROM " + from +
+		"\nWHERE table_name = " + sqlString(t.Table.Table) +
+		"\nORDER BY " + partitionOrderSQL("partition_id") +
+		fmt.Sprintf("\nLIMIT %d", MaxPartitionRows)
+}
+
+// snapshotColumns are the names a copy of INFORMATION_SCHEMA.PARTITIONS
+// uses, found in its schema.
+type snapshotColumns struct {
+	project, dataset, table, id string
+	stats                       []string // of partitionStatColumns, those it has
+	partition                   string   // its snapshot partition column ("": none)
+	partitionIsDate             bool
+}
+
+// snapshotColumnsOf finds the columns of a copy of
+// INFORMATION_SCHEMA.PARTITIONS, in either naming (project_id or
+// table_catalog, …). partition names its snapshot partition column ("":
+// none).
+func snapshotColumnsOf(meta *bigquery.Table, partition string) (snapshotColumns, error) {
+	find := func(names ...string) *bigquery.TableFieldSchema { return fieldNamed(meta, names...) }
+
+	var (
+		out     snapshotColumns
+		missing []string
+	)
+
+	for _, c := range []struct {
+		dst   *string
+		names []string
+	}{
+		{&out.project, []string{"project_id", "table_catalog"}},
+		{&out.dataset, []string{"dataset_id", "table_schema"}},
+		{&out.table, []string{"table_id", "table_name"}},
+		{&out.id, []string{"partition_id"}},
+	} {
+		if f := find(c.names...); f != nil {
+			*c.dst = f.Name
+		} else {
+			missing = append(missing, strings.Join(c.names, " or "))
+		}
+	}
+
+	if len(missing) > 0 {
+		return out, fmt.Errorf("it has no column %s", strings.Join(missing, ", no column "))
+	}
+
+	for _, s := range partitionStatColumns {
+		if f := find(s); f != nil {
+			out.stats = append(out.stats, f.Name)
+		}
+	}
+
+	if partition = strings.TrimSpace(partition); partition != "" {
+		f := find(partition)
+		if f == nil {
+			return out, fmt.Errorf("it has no partition column %s", partition)
+		}
+
+		out.partition, out.partitionIsDate = f.Name, strings.EqualFold(f.Type, "DATE")
+	}
+
+	return out, nil
+}
+
+// fieldNamed is meta's first top-level field with one of names, case
+// ignored (nil for none).
+func fieldNamed(meta *bigquery.Table, names ...string) *bigquery.TableFieldSchema {
+	if meta == nil || meta.Schema == nil {
+		return nil
+	}
+
+	for _, n := range names {
+		for _, f := range meta.Schema.Fields {
+			if strings.EqualFold(f.Name, n) {
+				return f
+			}
+		}
+	}
+
+	return nil
+}
+
+// snapshotPartitionsSQL lists t's partitions from the copy at ref. With a
+// snapshot partition column it reads yesterday's and the day before's
+// snapshots and keeps the newer one, as bqlang reads its copy of
+// INFORMATION_SCHEMA.COLUMNS.
+func snapshotPartitionsSQL(ref bq.TableRef, c snapshotColumns, t PartitionTarget) string {
+	id := quoteIdent(c.id)
+
+	cols := []string{partitionLabelSQL(id, t.Unit) + " AS `partition`"}
+	for _, s := range c.stats {
+		cols = append(cols, quoteIdent(s))
+	}
+
+	where := quoteIdent(c.project) + " = " + sqlString(t.Table.Project) +
+		" AND " + quoteIdent(c.dataset) + " = " + sqlString(t.Table.Dataset) +
+		" AND " + quoteIdent(c.table) + " = " + sqlString(t.Table.Table)
+
+	var qualify string
+
+	if c.partition != "" {
+		day := quoteIdent(c.partition)
+		if !c.partitionIsDate {
+			day = "DATE(" + day + ")"
+		}
+
+		where += "\n  AND " + day + " BETWEEN DATE_SUB(CURRENT_DATE(), INTERVAL 2 DAY) AND DATE_SUB(CURRENT_DATE(), INTERVAL 1 DAY)"
+		qualify = "\nQUALIFY " + day + " = MAX(" + day + ") OVER ()"
+	}
+
+	return "SELECT " + strings.Join(cols, ", ") +
+		"\nFROM " + ref.SQL() +
+		"\nWHERE " + where + qualify +
+		"\nORDER BY " + partitionOrderSQL(id) +
+		fmt.Sprintf("\nLIMIT %d", MaxPartitionRows)
+}
+
+// partitionLabelSQL writes partition ID id (a SQL expression) as an ISO
+// date for its unit: 20261210 as 2026-12-10, 2026121013 as
+// 2026-12-10 13:00, 202612 as 2026-12. Years, integer ranges and the
+// special IDs (__NULL__, __UNPARTITIONED__) stay as they are, as does an
+// ID that does not parse. An unknown unit is read by the ID's length.
+func partitionLabelSQL(id string, unit PartitionUnit) string {
+	hour := "COALESCE(FORMAT_DATETIME('%F %H:00', SAFE.PARSE_DATETIME('%Y%m%d%H', " + id + ")), " + id + ")"
+	day := "COALESCE(FORMAT_DATE('%F', SAFE.PARSE_DATE('%Y%m%d', " + id + ")), " + id + ")"
+	month := "COALESCE(FORMAT_DATE('%Y-%m', SAFE.PARSE_DATE('%Y%m', " + id + ")), " + id + ")"
+
+	switch unit {
+	case UnitHour:
+		return hour
+	case UnitDay:
+		return day
+	case UnitMonth:
+		return month
+	case UnitYear, UnitRange:
+		return id
+	default:
+		return "CASE LENGTH(" + id + ") WHEN 10 THEN " + hour + " WHEN 8 THEN " + day + " WHEN 6 THEN " + month +
+			" ELSE " + id + " END"
+	}
+}
+
+// partitionOrderSQL orders partitions newest (or highest) first. Time IDs
+// of one table share a length and range IDs are integers, so both order
+// as integers; the special IDs, which are not, come first.
+func partitionOrderSQL(id string) string {
+	return "SAFE_CAST(" + id + " AS INT64) DESC NULLS FIRST, " + id + " DESC"
+}
+
+// quoteIdent quotes a column name for GoogleSQL.
+func quoteIdent(name string) string {
+	return "`" + strings.ReplaceAll(name, "`", "\\`") + "`"
+}
