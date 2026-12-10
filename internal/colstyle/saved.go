@@ -122,7 +122,10 @@ func (s Styles) With(column string, st Style) (out Styles, dropped []string, err
 // A TIMESTAMP column's format may name a zone: {"kind":"brdate",
 // "zone":"America/Sao_Paulo"}; "local" is the Mac's, and no zone is UTC.
 // A numeric column's format may name a precision (0–6 decimals; omitted
-// is Automatic): {"kind":"currency","precision":0}.
+// is Automatic): {"kind":"currency","precision":0}. An explicit 0 means
+// no decimals; bqui before the Precision menu's 0 item read 0 as
+// Automatic, so an older bqui shows such a column with the format's own
+// decimals.
 // Columns are oldest-set first. Unknown fields are ignored; an unknown
 // format, zone, precision, alignment or background, or a title over
 // MaxTitleBytes, drops that part of that column only. Retired kinds
