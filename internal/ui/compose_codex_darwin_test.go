@@ -56,7 +56,8 @@ func codexModelText(models []compose.ModelChoice) string {
 // bar's Compose menu against a fake agent that lists its models the way
 // codex-acp does, once per level as model[effort]. Both pickers show each
 // model once with its levels, and a level picked in either is written to
-// [ui.compose.agents.codex] as model and effort.
+// [ui.compose.agents.codex] as model and effort. Ghost text then runs at
+// low without writing either.
 func TestComposeCodexLevels(t *testing.T) {
 	t.Setenv(fakeAgentEnv, "1")
 
@@ -255,5 +256,39 @@ func TestComposeCodexLevels(t *testing.T) {
 		return strings.HasSuffix(title, "Deep 1 (minimal)")
 	}) {
 		t.Errorf("status title %q", title)
+	}
+
+	// Ghost text runs deep-1 at low in a session of its own and writes
+	// nothing: the file and the segment keep minimal.
+	before := userFile()
+	compose.NewGhost(s.compose).Complete(t.Context(), compose.GhostRequest{Before: "SELECT "}, true)
+
+	rec, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var picks []string
+
+	for line := range strings.Lines(string(rec)) {
+		var m struct {
+			Method string `json:"method"`
+			Params struct {
+				ModelID string `json:"modelId"`
+			} `json:"params"`
+		}
+		if json.Unmarshal([]byte(line), &m) == nil && m.Method == "session/set_model" {
+			picks = append(picks, m.Params.ModelID)
+		}
+	}
+
+	if len(picks) == 0 || picks[len(picks)-1] != "deep-1[low]" {
+		t.Errorf("set_model %q", picks)
+	}
+
+	onMain(t, func() { title, _ = s.ComposeSegmentState() })
+
+	if after := userFile(); after != before || !strings.HasSuffix(title, "Deep 1 (minimal)") {
+		t.Errorf("after ghost text, status %q, settings:\n%s", title, after)
 	}
 }

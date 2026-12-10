@@ -266,3 +266,76 @@ func TestProfileModel(t *testing.T) {
 		}
 	}
 }
+
+// TestGhostLevel checks the level ghost text takes from a model's levels:
+// low, else the nearest below it, else the lowest, whatever their order.
+func TestGhostLevel(t *testing.T) {
+	levels := func(efforts ...string) []Level {
+		out := make([]Level, 0, len(efforts))
+		for _, e := range efforts {
+			out = append(out, Level{Effort: e, ID: "m-" + e})
+		}
+
+		return out
+	}
+
+	for _, c := range []struct {
+		name   string
+		levels []Level
+		want   string
+	}{
+		{"has low", levels("low", "medium", "high"), "low"},
+		{"low last", levels("max", "high", "low", "minimal"), "low"},
+		{"minimal and high", levels("minimal", "high"), "minimal"},
+		{"none and medium", levels("none", "medium"), "none"},
+		{"none and minimal", levels("none", "minimal", "max"), "minimal"},
+		{"only above low", levels("xhigh", "high", "max"), "high"},
+		{"one level", levels("max"), "max"},
+		{"unknown and high", levels("turbo", "high"), "high"},
+		{"unknown and minimal", levels("turbo", "minimal"), "minimal"},
+		{"only unknown", levels("turbo", "eco"), "turbo"},
+		{"no levels", nil, ""},
+	} {
+		got, ok := ghostLevel(c.levels)
+		if got.Effort != c.want || ok != (c.want != "") {
+			t.Errorf("%s: %q, %v; want %q", c.name, got.Effort, ok, c.want)
+		}
+	}
+}
+
+// TestGhostPick checks ghost text's pick for each way agents list levels:
+// the model stays and only the level drops to low or the nearest below.
+func TestGhostPick(t *testing.T) {
+	codex := []acp.Model{
+		{ID: "gpt-6-luna[minimal]", Name: "6 Luna (minimal)"},
+		{ID: "gpt-6-luna[high]", Name: "6 Luna (high)"},
+		{ID: "gpt-6-luna[max]", Name: "6 Luna (max)"},
+		{ID: "gpt-9-mini[low]", Name: "9 Mini (low)"},
+	}
+	kiro := []acp.Model{
+		{ID: "auto", Name: "Auto"},
+		{ID: "think-1", Name: "Think 1", Efforts: []string{"medium", "high"}},
+		{ID: "claude-haiku-5.5", Name: "Haiku", Efforts: []string{"low", "medium", "high"}},
+	}
+
+	for _, c := range []struct {
+		name   string
+		models []acp.Model
+		p      Pick
+		want   string
+	}{
+		{"agy high to low", agyModels, Pick{Model: "claude-opus-5-5-high"}, "claude-opus-5-5-low"},
+		{"agy low stays", agyModels, Pick{Model: "gemini-4-hydrogen-low"}, "gemini-4-hydrogen-low"},
+		{"agy no levels", agyModels, Pick{Model: "gemini-pro-orchestrator-neon"}, "gemini-pro-orchestrator-neon"},
+		{"codex max to minimal", codex, Pick{Model: "gpt-6-luna[max]"}, "gpt-6-luna[minimal]"},
+		{"kiro high to low", kiro, Pick{Model: "claude-haiku-5.5", Effort: "high"}, "claude-haiku-5.5@low"},
+		{"kiro default level", kiro, Pick{Model: "claude-haiku-5.5"}, "claude-haiku-5.5@low"},
+		{"kiro lowest is medium", kiro, Pick{Model: "think-1", Effort: "high"}, "think-1@medium"},
+		{"kiro no levels", kiro, Pick{Model: "auto"}, "auto"},
+		{"unlisted", kiro, Pick{Model: "gone-1", Effort: "high"}, "gone-1@high"},
+	} {
+		if got := pickText(ghostPick(c.models, c.p)); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}

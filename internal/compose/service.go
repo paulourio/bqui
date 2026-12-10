@@ -443,7 +443,7 @@ func failureText(p Profile, err error) string {
 }
 
 func (s *Service) open(ctx context.Context, key string) (*Box, Profile, error) {
-	sess, l, warning, err := s.openSession(ctx, key, func(l Launch) acp.SessionParams { return l.Session })
+	sess, l, warning, err := s.openSession(ctx, key, func(l Launch) acp.SessionParams { return l.Session }, nil)
 	if err != nil {
 		return nil, l.Profile, err
 	}
@@ -475,10 +475,12 @@ func (s *Service) open(ctx context.Context, key string) (*Box, Profile, error) {
 
 // openSession resolves the profile, starts its CLI if needed, and opens a
 // session with the params pick chooses from the launch, its config options
-// set and the profile's model selected. A model the agent does not offer
-// is a warning, not an error. The launch's profile is set on failure too,
+// set and the profile's model selected. adjust, when set, changes that
+// pick, or the agent's own model when the profile names none, before it
+// is selected: ghost text lowers the effort (ghostPick). A model the
+// agent does not offer is a warning, not an error. The launch's profile is set on failure too,
 // once resolved.
-func (s *Service) openSession(ctx context.Context, key string, pick func(Launch) acp.SessionParams) (*acp.Session, Launch, string, error) {
+func (s *Service) openSession(ctx context.Context, key string, pick func(Launch) acp.SessionParams, adjust func([]acp.Model, Pick) Pick) (*acp.Session, Launch, string, error) {
 	p, path, err := s.Resolve(ctx, key)
 	if err != nil {
 		return nil, Launch{Profile: p}, "", err
@@ -514,15 +516,8 @@ func (s *Service) openSession(ctx context.Context, key string, pick func(Launch)
 
 	var warning string
 
-	if p.Model != "" {
-		models := sess.Models()
-		if _, ok := ResolveModel(models, p.Model, p.Effort); !ok && len(models) <= 1 {
-			// Kiro lists only its current model until its catalog loads,
-			// then sends the catalog as a config update.
-			models = sess.WaitModels(ctx, catalogWait)
-		}
-
-		if err := selectPick(ctx, sess, profileModel(models, p)); err != nil {
+	if want := wantPick(ctx, sess, p, adjust); want.Model != "" {
+		if err := selectPick(ctx, sess, want); err != nil {
 			var ae *acp.Error
 			if !errors.As(err, &ae) || ae.Kind != acp.KindModel {
 				closeSession(sess)
@@ -535,6 +530,35 @@ func (s *Service) openSession(ctx context.Context, key string, pick func(Launch)
 	}
 
 	return sess, l, warning, nil
+}
+
+// wantPick is the pick a new session selects: the profile's model, or
+// the agent's own when the profile names none, changed by adjust when
+// set. Model is "" when nothing is to be selected.
+func wantPick(ctx context.Context, sess *acp.Session, p Profile, adjust func([]acp.Model, Pick) Pick) Pick {
+	var want Pick
+
+	models := sess.Models()
+
+	if p.Model != "" {
+		if _, ok := ResolveModel(models, p.Model, p.Effort); !ok && len(models) <= 1 {
+			// Kiro lists only its current model until its catalog loads,
+			// then sends the catalog as a config update.
+			models = sess.WaitModels(ctx, catalogWait)
+		}
+
+		want = profileModel(models, p)
+	}
+
+	if adjust != nil {
+		if want.Model == "" {
+			want = sessionPick(sess)
+		}
+
+		want = adjust(models, want)
+	}
+
+	return want
 }
 
 // closeSession deletes a session in the background; the CLI stays warm.

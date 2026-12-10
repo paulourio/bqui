@@ -297,7 +297,8 @@ func ParseGhost(reply, before, after string) string {
 
 // Ghost runs ghost-text completions on the Compose agent's warm CLI, in a
 // session of its own with the completion brief and no tools, apart from
-// every Compose box. It is safe for concurrent use; Complete blocks and
+// every Compose box. The session uses Compose's model at GhostEffort
+// (ghostPick); the Compose settings are never written. It is safe for concurrent use; Complete blocks and
 // never runs on the main thread.
 type Ghost struct {
 	svc  *Service
@@ -501,7 +502,7 @@ func (g *Ghost) startOpenLocked() *ghostOpen {
 		ctx, cancel := context.WithTimeout(context.Background(), ghostOpenTimeout)
 		defer cancel()
 
-		sess, l, _, err := g.svc.openSession(ctx, "", func(l Launch) acp.SessionParams { return l.Complete })
+		sess, l, _, err := g.svc.openSession(ctx, "", func(l Launch) acp.SessionParams { return l.Complete }, ghostPick)
 
 		g.mu.Lock()
 		op.p, op.err = l.Profile, err
@@ -568,8 +569,11 @@ func (g *Ghost) turn(ctx context.Context, s *ghostSession, text string, r GhostR
 	}
 	g.mu.Unlock()
 
+	// The effort as the settings name it, so Codex's gpt-9-mini[low]
+	// logs "low" too.
+	_, effort := SettingModel(s.sess.Models(), sessionPick(s.sess))
 	g.svc.log.InfoContext(ctx, "compose: ghost", "agent", s.launch.Profile.Key,
-		"model", s.sess.CurrentModel(), "effort", s.sess.CurrentEffort(), "first_text", res.FirstText.Round(time.Millisecond),
+		"model", s.sess.CurrentModel(), "effort", effort, "first_text", res.FirstText.Round(time.Millisecond),
 		"total", res.Elapsed.Round(time.Millisecond), "bytes", len(text), "reply", len(res.Text), "error", err)
 
 	var ae *acp.Error

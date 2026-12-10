@@ -488,3 +488,141 @@ func TestGhostTemps(t *testing.T) {
 		t.Errorf("over the bound: %d bytes, %.60q", len(got), got)
 	}
 }
+
+// sessionOf is the sessionId in a recorded request's params.
+func sessionOf(t *testing.T, raw string) string {
+	t.Helper()
+
+	var p struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.Unmarshal([]byte(raw), &p); err != nil {
+		t.Fatal(err)
+	}
+
+	return p.SessionID
+}
+
+// TestGhostLowEffortCodex opens a Compose box at deep-1 high, then asks
+// for ghost text, against a fake agent that lists its levels as
+// codex-acp does: the ghost session selects deep-1 at low, the box keeps
+// high for its next request, the next box opens at high again, and the
+// settings and the status bar never see low.
+func TestGhostLowEffortCodex(t *testing.T) {
+	svc, record := fakeService(t, "codex", fakeacp.Script{ModelStyle: "codex", Turns: []fakeacp.Turn{
+		ghostReply("1"),
+		{Chunks: []string{"<answer>It groups by user.</answer>"}},
+	}}, "deep-1")
+
+	set := svc.Settings()
+	a := set.Agents["codex"]
+	a.Effort = "high"
+	set.Agents["codex"] = a
+	svc.Configure(set, "")
+
+	box, err := svc.Open(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer box.Close()
+
+	if box.ModelID() != "deep-1[high]" {
+		t.Fatalf("box model %q", box.ModelID())
+	}
+
+	title, _ := titleItems(svc.StatusMenu())
+
+	if got := NewGhost(svc).Complete(t.Context(), GhostRequest{Before: "SELECT "}, true); got.Text != "1" {
+		t.Fatalf("ghost %+v", got)
+	}
+
+	if _, err = box.Send(t.Context(), stmtRequest(t), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	next, err := svc.Open(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Close()
+
+	_, sessions := prompts(t, record)
+	if len(sessions) != 2 || sessions[0] == sessions[1] || sessions[1] != "fake-session-1" {
+		t.Fatalf("prompt sessions %q", sessions)
+	}
+
+	want := []string{"fake-session-1 deep-1[high]", sessions[0] + " deep-1[low]", "fake-session-3 deep-1[high]"}
+
+	var got []string
+
+	for _, raw := range params(t, record, "session/set_model") {
+		var p struct {
+			ModelID string `json:"modelId"`
+		}
+		_ = json.Unmarshal([]byte(raw), &p)
+		got = append(got, sessionOf(t, raw)+" "+p.ModelID)
+	}
+
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Errorf("set_model %q, want %q", got, want)
+	}
+
+	if box.ModelID() != "deep-1[high]" || next.ModelID() != "deep-1[high]" {
+		t.Errorf("box models %q, %q", box.ModelID(), next.ModelID())
+	}
+
+	if after := svc.Settings().Agents["codex"]; after.Model != "deep-1" || after.Effort != "high" {
+		t.Errorf("settings %+v", after)
+	}
+
+	if after, _ := titleItems(svc.StatusMenu()); after != title || !strings.HasSuffix(after, "Deep 1 (high)") {
+		t.Errorf("status %q, before the ghost request %q", after, title)
+	}
+}
+
+// TestGhostLowEffortKiro is TestGhostLowEffortCodex for a model that
+// takes its level through Kiro's effort option: the ghost session sets
+// low, and nothing touches the box's session.
+func TestGhostLowEffortKiro(t *testing.T) {
+	skipKiroLayout(t)
+
+	svc, record := fakeService(t, "kiro", fakeacp.Script{ModelStyle: "kiro38", SessionCaps: []string{"delete"}, Turns: []fakeacp.Turn{
+		ghostReply("1"),
+	}}, "think-1")
+
+	set := svc.Settings()
+	a := set.Agents["kiro"]
+	a.Effort = "high"
+	set.Agents["kiro"] = a
+	svc.Configure(set, "")
+
+	box, err := svc.Open(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer box.Close()
+
+	if got := NewGhost(svc).Complete(t.Context(), GhostRequest{Before: "SELECT "}, true); got.Text != "1" {
+		t.Fatalf("ghost %+v", got)
+	}
+
+	var efforts []string
+
+	for _, raw := range params(t, record, "session/set_config_option") {
+		if strings.Contains(raw, `"configId":"effortLevel"`) {
+			var p struct {
+				Value string `json:"value"`
+			}
+			_ = json.Unmarshal([]byte(raw), &p)
+			efforts = append(efforts, sessionOf(t, raw)+" "+p.Value)
+		}
+	}
+
+	if got := strings.Join(efforts, "|"); got != "fake-session-1 high|fake-session-2 low" {
+		t.Errorf("effortLevel %q", got)
+	}
+
+	if box.Effort() != "high" || svc.Settings().Agents["kiro"].Effort != "high" {
+		t.Errorf("box effort %q, settings %+v", box.Effort(), svc.Settings().Agents["kiro"])
+	}
+}

@@ -110,7 +110,7 @@ func Keys() []Key {
 		},
 		{
 			Name: "agents", Title: "Agents", Kind: "table",
-			Description: "Profiles by key: command (a list such as [\"/usr/local/bin/kiro-cli\", \"acp\"]), model, and effort (none, minimal, low, medium, high, xhigh, max or ultra) for a model with levels; kiro, agy and codex override the built-in ones.",
+			Description: "Profiles by key: command (a list such as [\"/usr/local/bin/kiro-cli\", \"acp\"]), model, and effort (none, minimal, low, medium, high, xhigh, max or ultra) for a model with levels (ghost text always uses low); kiro, agy and codex override the built-in ones.",
 			Values:      "tables `[ui.compose.agents.<key>]`",
 			Check: func(v any) error {
 				if _, w := parseAgents(v); len(w) > 0 {
