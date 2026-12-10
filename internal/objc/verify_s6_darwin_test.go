@@ -2,12 +2,49 @@
 
 package objc
 
-import "testing"
+import (
+	"runtime"
+	"slices"
+	"sync"
+	"testing"
+
+	"github.com/ebitengine/purego"
+)
 
 // P2-46 (S6-2): Calling objc.Main(fn) before initDispatch() finishes setting
 // mainSource must not set pendingSignaled or leave the queue permanently wedged
 // once initDispatch() completes.
 func TestMainBeforeInitDispatchWedgesQueue(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	cf, err := lib(coreFoundation)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		runInMode        func(mode uintptr, seconds float64, returnAfterSourceHandled bool) int32
+		removeSource     func(rl, source, mode uintptr)
+		sourceInvalidate func(source uintptr)
+		cfRelease        func(cf uintptr)
+	)
+
+	purego.RegisterLibFunc(&runInMode, cf, "CFRunLoopRunInMode")
+	purego.RegisterLibFunc(&removeSource, cf, "CFRunLoopRemoveSource")
+	purego.RegisterLibFunc(&sourceInvalidate, cf, "CFRunLoopSourceInvalidate")
+	purego.RegisterLibFunc(&cfRelease, cf, "CFRelease")
+
+	commonModes, err := Const(coreFoundation, "kCFRunLoopCommonModes")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defaultMode, err := Const(coreFoundation, "kCFRunLoopDefaultMode")
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	pendingMu.Lock()
 	savedSource := mainSource
 	savedRunLoop := mainRunLoop
@@ -15,6 +52,7 @@ func TestMainBeforeInitDispatchWedgesQueue(t *testing.T) {
 	savedWarned := pendingWarned
 	savedDropWarned := pendingDropWarned
 	mainSource = 0
+	mainRunLoop = 0
 	pending = nil
 	pendingDropped = 0
 	pendingSignaled = false
@@ -22,7 +60,17 @@ func TestMainBeforeInitDispatchWedgesQueue(t *testing.T) {
 	pendingDropWarned = false
 	pendingMu.Unlock()
 
+	var created []struct{ rl, src uintptr }
+
 	defer func() {
+		for _, c := range created {
+			if c.src != 0 {
+				removeSource(c.rl, c.src, uintptr(commonModes))
+				sourceInvalidate(c.src)
+				cfRelease(c.src)
+			}
+		}
+
 		pendingMu.Lock()
 		mainSource = savedSource
 		mainRunLoop = savedRunLoop
@@ -34,33 +82,114 @@ func TestMainBeforeInitDispatchWedgesQueue(t *testing.T) {
 		pendingMu.Unlock()
 	}()
 
-	var ran1, ran2 bool
+	curRL := cfRunLoopGetCurrent()
 
-	// Simulated pre-Load() call: len(pending) becomes 1, signalMain() sees mainSource == 0.
-	Main(func() { ran1 = true })
+	// Part A: Main() queued before initDispatchOn completes must be signaled by initDispatchOn.
+	var order []int
+	Main(func() { order = append(order, 1) })
 
-	// Simulated initDispatch() completion: assigns mainSource without signaling pending > 0.
+	if err := initDispatchOn(curRL); err != nil {
+		t.Fatalf("initDispatchOn (pre-queued): %v", err)
+	}
+
 	pendingMu.Lock()
-	mainSource = savedSource
+	srcA, rlA := mainSource, mainRunLoop
 	pendingMu.Unlock()
 
-	// Subsequent call after Load() must still signal and drain both closures.
-	Main(func() { ran2 = true })
+	created = append(created, struct{ rl, src uintptr }{rlA, srcA})
 
-	WithPool(func() {
-		rl := Msg(Cls("NSRunLoop"), "mainRunLoop")
-		mode, err := Const(Foundation, "NSDefaultRunLoopMode")
-		if err != nil || mode == Nil {
-			mode = String("kCFRunLoopDefaultMode")
+	for range 5 {
+		if len(order) == 1 {
+			break
 		}
-		for range 5 {
-			until := Msg(Cls("NSDate"), "dateWithTimeIntervalSinceNow:", 0.01)
-			Send[bool](rl, "runMode:beforeDate:", mode, until)
-		}
-	})
+		runInMode(uintptr(defaultMode), 0.02, true)
+	}
 
-	if !ran1 || !ran2 {
-		t.Fatalf("main queue permanently wedged: ran1=%v ran2=%v (pending len=%d)", ran1, ran2, len(pending))
+	if !slices.Equal(order, []int{1}) {
+		t.Fatalf("pre-initDispatch closure not drained: order=%v, want [1]", order)
+	}
+
+	// Part B: Main() queued while mainSource == 0, then mainSource/mainRunLoop
+	// become visible, then a second Main() runs: queue must not wedge.
+	pendingMu.Lock()
+	mainSource = 0
+	mainRunLoop = 0
+	pendingSignaled = false
+	pendingMu.Unlock()
+
+	order = nil
+	Main(func() { order = append(order, 1) })
+
+	pendingMu.Lock()
+	mainSource = srcA
+	mainRunLoop = rlA
+	pendingMu.Unlock()
+
+	Main(func() { order = append(order, 2) })
+
+	for range 5 {
+		if len(order) == 2 {
+			break
+		}
+		runInMode(uintptr(defaultMode), 0.02, true)
+	}
+
+	if !slices.Equal(order, []int{1, 2}) {
+		t.Fatalf("late publication wedged queue: order=%v, want [1 2]", order)
+	}
+
+	// Part C: Concurrent Main() producers racing with initDispatchOn().
+	pendingMu.Lock()
+	mainSource = 0
+	mainRunLoop = 0
+	pendingSignaled = false
+	pendingMu.Unlock()
+
+	const n = 32
+	var (
+		mu    sync.Mutex
+		count int
+		wg    sync.WaitGroup
+	)
+
+	for range n {
+		wg.Go(func() {
+			Main(func() {
+				mu.Lock()
+				count++
+				mu.Unlock()
+			})
+		})
+	}
+
+	if err := initDispatchOn(curRL); err != nil {
+		t.Fatalf("initDispatchOn (concurrent): %v", err)
+	}
+
+	pendingMu.Lock()
+	srcC, rlC := mainSource, mainRunLoop
+	pendingMu.Unlock()
+
+	created = append(created, struct{ rl, src uintptr }{rlC, srcC})
+
+	wg.Wait()
+
+	for range 20 {
+		mu.Lock()
+		done := count == n
+		mu.Unlock()
+		if done {
+			break
+		}
+		runInMode(uintptr(defaultMode), 0.02, true)
+	}
+
+	mu.Lock()
+	got := count
+	mu.Unlock()
+
+	if got != n {
+		t.Fatalf("concurrent pre-init Main drained %d/%d closures", got, n)
 	}
 }
 

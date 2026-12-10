@@ -696,7 +696,7 @@ func measureAt(family string, size float64, text string, mono bool) float64 {
 			return
 		}
 
-		s := objc.String(text)
+		s := nsString(text)
 		if s == objc.Nil {
 			return
 		}
@@ -982,7 +982,7 @@ func (t *Table) addColumn(idx int, c TableColumn, fittedW float64) {
 	objc.Msg(header, "setAlignment:", c.Align.textAlignment(textAlignmentNatural))
 
 	if c.ToolTip != "" {
-		objc.Msg(col, "setHeaderToolTip:", objc.String(c.ToolTip))
+		objc.Msg(col, "setHeaderToolTip:", nsString(c.ToolTip))
 	}
 
 	if c.MinWidth > 0 {
@@ -1206,7 +1206,7 @@ func (t *Table) columnID(col objc.ID) string {
 // identifierString returns the retained NSString for s cached in *p.
 func identifierString(p *objc.ID, s string) objc.ID {
 	if *p == objc.Nil {
-		*p = objc.Retain(objc.String(s))
+		*p = objc.Retain(nsString(s))
 	}
 
 	return *p
@@ -1749,7 +1749,7 @@ func (t *Table) DecimalMetrics(sep string) (digitW, sepW float64, ok bool) {
 		two := objc.Send[Size](objc.String("00"), "sizeWithAttributes:", fs.measureRegular).Width
 		w = pair - two
 		if w <= 0 {
-			w = objc.Send[Size](objc.String(sep), "sizeWithAttributes:", fs.measureRegular).Width
+			w = objc.Send[Size](nsString(sep), "sizeWithAttributes:", fs.measureRegular).Width
 		}
 	})
 

@@ -270,7 +270,7 @@ func PasteboardString() string {
 
 // OpenURL opens url with the default handler (browser for https).
 func OpenURL(url string) bool {
-	u := objc.Msg(objc.Cls("NSURL"), "URLWithString:", objc.String(url))
+	u := objc.Msg(objc.Cls("NSURL"), "URLWithString:", nsString(url))
 	if u == objc.Nil {
 		return false
 	}
@@ -325,7 +325,7 @@ const modalResponseOK int64 = 1
 func SaveFile(title, defaultName string) (string, bool) { return SaveFileIn(title, "", defaultName) }
 
 func fileURL(path string) objc.ID {
-	if path == "" {
+	if path == "" || strings.IndexByte(path, 0) >= 0 {
 		return objc.Nil
 	}
 

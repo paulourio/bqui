@@ -29,7 +29,7 @@ const (
 // 8-byte slot, which left keyCode reading 0 on arm64. There both go in one
 // slot with that layout; amd64 takes a slot each.
 func NewKeyEvent(typ, flags uint64, window int64, chars string, code uint16) objc.ID {
-	args := []any{typ, Point{}, flags, float64(0), window, objc.Nil, objc.String(chars), objc.String(chars)}
+	args := []any{typ, Point{}, flags, float64(0), window, objc.Nil, nsString(chars), nsString(chars)}
 	if runtime.GOARCH == "arm64" {
 		args = append(args, uint64(code)<<16) // isARepeat NO at byte 0, keyCode at byte 2
 	} else {

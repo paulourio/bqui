@@ -51,8 +51,11 @@ type cfRunLoopSourceContext struct {
 var (
 	mainRunLoop uintptr
 	mainSource  uintptr
+	drainTramp  uintptr
+	trampOnce   sync.Once
 
 	cfRunLoopGetMain      func() uintptr
+	cfRunLoopGetCurrent   func() uintptr
 	cfRunLoopSourceCreate func(allocator uintptr, order int64, ctx *cfRunLoopSourceContext) uintptr
 	cfRunLoopAddSource    func(rl, source, mode uintptr)
 	cfRunLoopSourceSignal func(source uintptr)
@@ -84,28 +87,42 @@ var (
 var errRunLoopSource = errors.New("objc: CFRunLoopSourceCreate returned nil")
 
 func initDispatch() error {
+	if err := registerDispatchCF(); err != nil {
+		return err
+	}
+
+	return initDispatchOn(cfRunLoopGetMain())
+}
+
+func registerDispatchCF() error {
 	cf, err := lib(coreFoundation)
 	if err != nil {
 		return err
 	}
 
-	commonModes, err := Const(coreFoundation, "kCFRunLoopCommonModes")
-	if err != nil {
-		return fmt.Errorf("objc: kCFRunLoopCommonModes: %w", err)
-	}
-
 	purego.RegisterLibFunc(&cfRunLoopGetMain, cf, "CFRunLoopGetMain")
+	purego.RegisterLibFunc(&cfRunLoopGetCurrent, cf, "CFRunLoopGetCurrent")
 	purego.RegisterLibFunc(&cfRunLoopSourceCreate, cf, "CFRunLoopSourceCreate")
 	purego.RegisterLibFunc(&cfRunLoopAddSource, cf, "CFRunLoopAddSource")
 	purego.RegisterLibFunc(&cfRunLoopSourceSignal, cf, "CFRunLoopSourceSignal")
 	purego.RegisterLibFunc(&cfRunLoopWakeUp, cf, "CFRunLoopWakeUp")
 
-	tramp := purego.NewCallback(drainMain)
-	rl := cfRunLoopGetMain()
+	return nil
+}
+
+func initDispatchOn(rl uintptr) error {
+	commonModes, err := Const(coreFoundation, "kCFRunLoopCommonModes")
+	if err != nil {
+		return fmt.Errorf("objc: kCFRunLoopCommonModes: %w", err)
+	}
+
+	trampOnce.Do(func() {
+		drainTramp = purego.NewCallback(drainMain)
+	})
 
 	ctx := cfRunLoopSourceContext{
 		version: 0,
-		perform: tramp,
+		perform: drainTramp,
 	}
 
 	src := cfRunLoopSourceCreate(0, 0, &ctx)

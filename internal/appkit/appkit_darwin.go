@@ -152,7 +152,7 @@ func SymbolImage(name, description string) objc.ID {
 		}
 
 		img := objc.Msg(objc.Cls("NSImage"), "imageWithSystemSymbolName:accessibilityDescription:",
-			objc.String(name), objc.Nil)
+			nsString(name), objc.Nil)
 		if img != objc.Nil && len(symbolImageCache) < maxCachedSymbols {
 			symbolImageCache[name] = objc.Retain(img)
 		}
@@ -161,7 +161,7 @@ func SymbolImage(name, description string) objc.ID {
 	}
 
 	return objc.Msg(objc.Cls("NSImage"), "imageWithSystemSymbolName:accessibilityDescription:",
-		objc.String(name), objc.String(description))
+		nsString(name), nsString(description))
 }
 
 // ColorSymbolImage returns an SF Symbols image drawn in color at pointSize,

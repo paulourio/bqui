@@ -81,6 +81,10 @@ func flippedGraphicsContext(ctxClass, rep objc.ID) objc.ID {
 		return objc.Nil
 	}
 
+	if !objc.Send[bool](rep, "isKindOfClass:", objc.Cls("NSBitmapImageRep")) {
+		return objc.Nil
+	}
+
 	bmpCtx := objc.Msg(ctxClass, "graphicsContextWithBitmapImageRep:", rep)
 	if bmpCtx == objc.Nil {
 		return objc.Nil

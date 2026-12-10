@@ -20,7 +20,7 @@ func NewPlainWindow(title string, frame Rect) objc.ID {
 
 	w := objc.Msg(objc.Msg(windowClass(), "alloc"),
 		"initWithContentRect:styleMask:backing:defer:", frame, style, backingStoreBuffered, false)
-	objc.Msg(w, "setTitle:", objc.String(title))
+	objc.Msg(w, "setTitle:", nsString(title))
 	objc.Msg(w, "setReleasedWhenClosed:", false)
 
 	return w

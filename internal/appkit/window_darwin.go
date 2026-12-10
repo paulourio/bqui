@@ -29,7 +29,7 @@ func NewWindow(title string, frame Rect) objc.ID {
 
 	w := objc.Msg(objc.Msg(windowClass(), "alloc"),
 		"initWithContentRect:styleMask:backing:defer:", frame, style, backingStoreBuffered, false)
-	objc.Msg(w, "setTitle:", objc.String(title))
+	objc.Msg(w, "setTitle:", nsString(title))
 	objc.Msg(w, "setReleasedWhenClosed:", false)
 	// bqui saves and restores its windows itself (store.Layout); AppKit's
 	// state restoration would also keep a record of each window.
@@ -178,7 +178,7 @@ func SetToolbarToolTip(window objc.ID, id, tip string) {
 
 	for _, it := range objc.ArrayItems(objc.Msg(tb, "items")) {
 		if objc.GoString(objc.Msg(it, "itemIdentifier")) == id {
-			objc.Msg(it, "setToolTip:", objc.String(tip))
+			objc.Msg(it, "setToolTip:", nsString(tip))
 		}
 	}
 }
@@ -301,7 +301,7 @@ func DetachContent(window objc.ID) {
 func SetToolbar(window objc.ID, identifier string, items []*ToolbarItem) {
 	// The window keeps the toolbar, and the toolbar keeps its delegate,
 	// items and identifiers: they all go with the window.
-	tb := objc.Msg(objc.Msg(objc.Cls("NSToolbar"), "alloc"), "initWithIdentifier:", objc.String(identifier))
+	tb := objc.Msg(objc.Msg(objc.Cls("NSToolbar"), "alloc"), "initWithIdentifier:", nsString(identifier))
 	st := &toolbarState{items: make(map[string]*ToolbarItem)}
 
 	for _, it := range items {
@@ -357,7 +357,7 @@ func toolbarIdentifier(it *ToolbarItem) objc.ID {
 	case ToolbarButton, ToolbarCustomView, ToolbarSearch:
 	}
 
-	return objc.Retain(objc.String(it.ID))
+	return objc.Retain(nsString(it.ID))
 }
 
 func buildToolbarItem(it *ToolbarItem, ident objc.ID) objc.ID {

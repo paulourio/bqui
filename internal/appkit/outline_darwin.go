@@ -767,7 +767,7 @@ func outlinePasteboardWriter(self objc.ID, _ objc.SEL, _, item objc.ID) objc.ID 
 		if text := o.opts.DragText(id); text != "" {
 			o.dragged = true
 
-			return objc.String(text) // autoreleased; NSString is an NSPasteboardWriting
+			return nsString(text) // autoreleased; NSString is an NSPasteboardWriting
 		}
 	}
 
@@ -786,7 +786,7 @@ func (o *Outline) dragPayload(id uint64) string {
 
 func (o *Outline) newDragPasteboardItem(id uint64) objc.ID {
 	pbItem := objc.Msg(objc.New("NSPasteboardItem"), "autorelease")
-	objc.Send[bool](pbItem, "setString:forType:", objc.String(o.dragPayload(id)), objc.StaticString(OutlineDragType))
+	objc.Send[bool](pbItem, "setString:forType:", nsString(o.dragPayload(id)), objc.StaticString(OutlineDragType))
 
 	return pbItem
 }

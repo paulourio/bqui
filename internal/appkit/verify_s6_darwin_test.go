@@ -34,12 +34,15 @@ func TestInvalidUTF8NonNullableSelectors(t *testing.T) {
 		}
 
 		// 3. fileURL(bad) -> +[NSURL fileURLWithPath:nsString(bad)], and fileURL("")
-		// returns Nil without crashing OpenFileWith("", ...) or RevealInFinder("").
+		// or embedded-NUL paths return Nil without crashing OpenFileWith or RevealInFinder.
 		if u := fileURL(bad); u == objc.Nil {
 			t.Errorf("fileURL(%q) returned Nil", bad)
 		}
 		if u := fileURL(""); u != objc.Nil {
 			t.Errorf("fileURL(\"\") = %#x, want Nil", u)
+		}
+		if u := fileURL("\x00foo"); u != objc.Nil {
+			t.Errorf("fileURL(\"\\x00foo\") = %#x, want Nil", u)
 		}
 		if _, _, ok := OpenFileWith("", ""); ok {
 			t.Error("OpenFileWith(\"\", \"\") = true, want false")
@@ -54,10 +57,17 @@ func TestInvalidUTF8NonNullableSelectors(t *testing.T) {
 		tb := NewTabBar([]string{bad}, func(int) {})
 		_ = tb
 
-		// 6. Controls with invalid UTF-8 titles.
+		// 6. Controls, windows, and toolbars with invalid UTF-8 strings.
 		_ = Button(bad, func() {})
 		_ = Checkbox(bad, false, nil)
 		_ = Radio(bad, false, nil)
+
+		win := NewWindow(bad, MakeRect(0, 0, 200, 120))
+		defer objc.Msg(win, "close")
+		SetToolbar(win, bad, []*ToolbarItem{{ID: bad, Kind: ToolbarButton, Label: bad, ToolTip: bad}})
+
+		plain := NewPlainWindow(bad, MakeRect(0, 0, 200, 120))
+		defer objc.Msg(plain, "close")
 	})
 }
 
@@ -138,10 +148,13 @@ func TestOutlineRedrawDropsBodyLinksTooltipsAndTextBold(t *testing.T) {
 		o.RedrawVisible()
 
 		bodyCell := objc.Msg(o.View, "viewAtColumn:row:makeIfNecessary:", int64(1), int64(0), false)
-		bodyTF := objc.Msg(bodyCell, "textField")
-		bodyAttr := objc.Msg(bodyTF, "attributedStringValue")
-		gotLink := objc.GoString(objc.Msg(bodyAttr, "attribute:atIndex:effectiveRange:", linkKey(), uint64(0), uintptr(0)))
-		gotTip := objc.GoString(objc.Msg(bodyAttr, "attribute:atIndex:effectiveRange:", toolTipKey(), uint64(0), uintptr(0)))
+		bc := o.bodies[bodyCell]
+		if bc == nil || bc.tv == objc.Nil {
+			t.Fatalf("missing bodyCell entry for cell %#x", bodyCell)
+		}
+		bodyAttr := objc.Msg(bc.tv, "textStorage")
+		gotLink := objc.GoString(objc.Msg(bodyAttr, "attribute:atIndex:effectiveRange:", linkKey(), uint64(0), objc.Nil))
+		gotTip := objc.GoString(objc.Msg(bodyAttr, "attribute:atIndex:effectiveRange:", toolTipKey(), uint64(0), objc.Nil))
 		if gotLink != "var:99" || gotTip != "stage 99" {
 			t.Errorf("after RedrawVisible on Body cell: link=%q tip=%q, want link=\"var:99\" tip=\"stage 99\"", gotLink, gotTip)
 		}
