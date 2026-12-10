@@ -170,6 +170,56 @@ func BenchmarkWithPool(b *testing.B) {
 	}
 }
 
+// BenchmarkMainDrain: one objc.Main and the drain pass that runs it, as
+// the stall watchdog's ping costs.
+func BenchmarkMainDrain(b *testing.B) {
+	resetBenchPending(b)
+
+	fn := func() {}
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		Main(fn)
+		drainMain(0)
+	}
+}
+
+// BenchmarkMainDrainBatch64: 64 objc.Main calls drained in one pass, per
+// closure, as a burst of UI updates costs.
+func BenchmarkMainDrainBatch64(b *testing.B) {
+	resetBenchPending(b)
+
+	const batch = 64
+
+	fn := func() {}
+
+	b.ReportAllocs()
+
+	for b.Loop() {
+		for range batch {
+			Main(fn)
+		}
+
+		drainMain(0)
+	}
+
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*batch), "ns/closure")
+}
+
+// resetBenchPending empties the main queue before and after a benchmark.
+func resetBenchPending(b *testing.B) {
+	reset := func() {
+		pendingMu.Lock()
+		pending = nil
+		pendingDropped = 0
+		pendingMu.Unlock()
+	}
+
+	reset()
+	b.Cleanup(reset)
+}
+
 func BenchmarkRegistryGet(b *testing.B) {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
