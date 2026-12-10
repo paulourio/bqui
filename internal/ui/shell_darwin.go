@@ -241,6 +241,7 @@ type Shell struct {
 	runAgain       runAgainState
 
 	docPath           string   // the path the editor's model is named after
+	hadDocPath        bool     // true once a file-backed document was shown
 	docDiagURIs       []string // recent file:// URIs seen from bqpls or the page (<= maxDiagRememberedURIs)
 	lastScratchURI    string
 	hasTestDiags      bool

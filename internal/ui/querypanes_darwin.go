@@ -597,7 +597,8 @@ func (s *Shell) offerPastRun(auto bool) {
 		return
 	}
 
-	if s.Workspace.FileID() == "" {
+	ws := s.workspace()
+	if ws.FileID() == "" {
 		return
 	}
 
@@ -607,11 +608,11 @@ func (s *Shell) offerPastRun(auto bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), runsTimeout)
 		defer cancel()
 
-		runs, _, err := s.Workspace.FileRuns(ctx, "")
+		runs, _, err := ws.FileRuns(ctx, "")
 
 		var user string
 		if auto && err == nil && len(runs) > 0 {
-			user, _ = s.Workspace.RunUser(ctx) // unknown: no run opens by itself
+			user, _ = ws.RunUser(ctx) // unknown: no run opens by itself
 		}
 
 		s.main(func() {

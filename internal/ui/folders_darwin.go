@@ -315,6 +315,7 @@ func (s *Shell) switchLibraryInPlace(lib *store.Library) error {
 		return err
 	}
 
+	s.closePicker()
 	s.closeParked()
 	s.Results.Reset()
 	s.clearPanes()

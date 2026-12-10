@@ -77,11 +77,13 @@ func (p *WorkbooksPane) lookupTemp(r app.TempRef, open func(what string, info ap
 
 	s.progress("Finding " + what + " in the last run…")
 
+	ws := s.workspace()
+
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), tempLookupTimeout)
 		defer cancel()
 
-		runs, _, err := s.Workspace.FileRuns(ctx, "")
+		runs, _, err := ws.FileRuns(ctx, "")
 
 		var info app.ObjectInfo
 

@@ -106,7 +106,8 @@ func newRunsPane(s *Shell, onChange func()) *RunsPane {
 // thread), cancelling a load still in flight.
 func (p *RunsPane) Reload() {
 	p.gen++
-	gen, filter, file := p.gen, p.filter, p.s.Workspace.Tab().File
+	ws := p.s.workspace()
+	gen, filter, file := p.gen, p.filter, ws.Tab().File
 
 	if p.cancel != nil {
 		p.cancel()
@@ -119,7 +120,7 @@ func (p *RunsPane) Reload() {
 	go func() {
 		defer cancel()
 
-		runs, more, _ := p.s.Workspace.FileRuns(ctx, filter)
+		runs, more, _ := ws.FileRuns(ctx, filter)
 
 		p.s.main(func() {
 			if gen != p.gen {

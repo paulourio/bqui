@@ -238,6 +238,7 @@ func (u *UnifiedSidebar) sections() []sidebar.Item[app.ItemKind] {
 // show rebuilds the rows through the filter, reloads the outline and
 // restores its expansion and selection.
 func (u *UnifiedSidebar) show() {
+	u.pending = false
 	rows := sidebar.Build(u.sections(), u.query)
 	roots, kids := sidebar.Outline(rows)
 

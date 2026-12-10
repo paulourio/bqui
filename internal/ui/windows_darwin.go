@@ -115,7 +115,7 @@ func (s *Shell) busy() bool {
 		return true
 	}
 
-	return s.Results != nil && (s.Results.DerivePending() || s.Results.sort.job != nil || s.Results.sort.cancel != nil)
+	return s.Results != nil && (s.Results.DerivePending() || (s.Results.sort.job != nil && runGoing(s.Results.sort.job)) || s.Results.sort.cancel != nil)
 }
 
 // shouldClose answers windowShouldClose:. A busy window asks first. The

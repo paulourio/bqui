@@ -64,7 +64,7 @@ func (s *Shell) RefreshInformationSchema() {
 			s.refresh.done++
 			s.refresh.last = msg
 
-			if storeOK {
+			if storeOK && s.App != nil {
 				s.forgetMetadata("")
 				s.refreshOthers(func(w *Shell) func(context.Context) (catalog.RefreshStats, error) {
 					return w.Editor.Bridge.RefreshCatalog

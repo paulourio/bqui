@@ -70,13 +70,13 @@ func (s *Shell) SidebarFit() (minWidth, need float64) {
 // SelectSidebar opens section i (SidebarExplorer or SidebarWorkbooks) of the
 // unified sidebar and records it.
 func (s *Shell) SelectSidebar(i int) {
-	s.unified.ShowSection(i)
-	s.recordSidebar(i)
-	s.syncDocTablesVisible()
-
 	if i == SidebarWorkbooks || (s.Workbooks != nil && !s.Workbooks.read && s.unified.sectionOpen("queries")) {
 		s.Workbooks.Reload()
 	}
+
+	s.unified.ShowSection(i)
+	s.recordSidebar(i)
+	s.syncDocTablesVisible()
 }
 
 // restoreWorkspace puts the persisted tab into the editor.
@@ -94,7 +94,12 @@ func (s *Shell) restoreWorkspace() {
 // folder's .bqlang/config.toml.
 func (s *Shell) syncDocPath() {
 	if path := s.Workspace.DocPath(); path != s.docPath {
+		if s.docPath != "" || path != "" {
+			s.hadDocPath = true
+		}
+
 		s.docPath = path
+		s.lastScratchURI = ""
 		s.resetCostWatch()
 		s.clearEditorRun()
 		s.renderEditorNote()

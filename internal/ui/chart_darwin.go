@@ -1006,7 +1006,12 @@ func (p *ChartPane) picksLoaded(gen int, fileID string, data []byte, ok bool, er
 func (s *Shell) chartSource(r *app.Run) chartSource {
 	snap := r.Snapshot()
 
-	if id, ok := s.runFiles[snap.ID]; ok {
+	id, ok := s.runFiles[snap.ID]
+	if !ok {
+		id = s.resultsFileOf(snap.ID)
+	}
+
+	if id != "" {
 		path := s.Workspace.Sidecars().PathOf(id)
 		if path == "" {
 			path = s.Workspace.Tab().File

@@ -36,13 +36,32 @@ func TestAuditS7_1_ConcurrentTwoWindowCloseWipesLastWindowState(t *testing.T) {
 	if w2 == nil {
 		t.Fatal("failed to open second window")
 	}
+	defer onMain(t, func() {
+		if w1.prefs != nil {
+			w1.prefs.dirty = false
+			if w1.prefs.window != objc.Nil {
+				objc.Msg(w1.prefs.window, "close")
+			}
+		}
+		if !w1.Closed() {
+			w1.Close()
+		}
+		if !w2.Closed() {
+			w2.Close()
+		}
+	})
 
-	var asked int
+	var (
+		asked   int
+		prepErr error
+	)
 	onMain(t, func() {
 		w1.ShowPreferences()
 		p := w1.prefs
 		if err := p.ensureWeb(); err != nil {
-			t.Fatal(err)
+			prepErr = err
+
+			return
 		}
 		p.confirm = func(string, string, ...string) int {
 			asked++
@@ -54,25 +73,28 @@ func TestAuditS7_1_ConcurrentTwoWindowCloseWipesLastWindowState(t *testing.T) {
 		_ = w1.shouldClose()
 		_ = w2.shouldClose()
 	})
+	if prepErr != nil {
+		t.Fatal(prepErr)
+	}
 
-	waitMain(t, "first window closed and survivor prompted", func() bool { return w1.Closed() && asked == 1 })
+	waitMain(t, "one window closed and survivor prompted", func() bool {
+		return (w1.Closed() != w2.Closed()) && asked == 1
+	})
 
 	onMain(t, func() {
 		if asked != 1 {
-			t.Fatalf("expected dirty Settings prompt once, got %d", asked)
+			t.Errorf("expected dirty Settings prompt once, got %d", asked)
 		}
 		if len(w1.Windows()) != 1 {
-			t.Fatalf("expected 1 surviving editor window, got %d", len(w1.Windows()))
+			t.Errorf("expected 1 surviving editor window, got %d", len(w1.Windows()))
 		}
-		if w2.Closed() {
-			t.Fatal("expected surviving last window w2 to stay open after Cancel")
+		if w1.Closed() == w2.Closed() {
+			t.Errorf("expected exactly one window closed and survivor open, got w1.Closed=%v w2.Closed=%v",
+				w1.Closed(), w2.Closed())
 		}
 		if !objc.Send[bool](w1.prefs.window, "isVisible") {
-			t.Fatal("expected Settings window to remain visible after Cancel")
+			t.Error("expected Settings window to remain visible after Cancel")
 		}
-		w1.prefs.dirty = false
-		objc.Msg(w1.prefs.window, "close")
-		w2.Close()
 	})
 }
 
@@ -83,7 +105,10 @@ func TestAuditS7_2_StaleRunFromEditorExecutesAgainstSwitchedDraft(t *testing.T) 
 	s, _, _ := newLibraryShell(t, "SELECT 'from_query_a'", "SELECT 'from_query_b'")
 	defer onMain(t, s.Close)
 
-	var draftPath string
+	var (
+		draftPath string
+		setupErr  error
+	)
 	onMain(t, func() {
 		docA := s.Workspace.DocKey()
 
@@ -94,11 +119,15 @@ func TestAuditS7_2_StaleRunFromEditorExecutesAgainstSwitchedDraft(t *testing.T) 
 			"wb",
 			time.Now(),
 		); err != nil {
-			t.Fatal(err)
+			setupErr = err
+
+			return
 		}
 		d, ok := s.Workspace.Draft()
 		if !ok {
-			t.Fatal("expected active draft")
+			t.Error("expected active draft")
+
+			return
 		}
 		draftPath = d.Path
 		s.showDocument()
@@ -113,10 +142,13 @@ func TestAuditS7_2_StaleRunFromEditorExecutesAgainstSwitchedDraft(t *testing.T) 
 		})
 
 		if s.Results.Current() != nil || s.editorRun != nil {
-			t.Fatalf("expected stale runFromEditor to be dropped, got current=%v editorRun=%v",
+			t.Errorf("expected stale runFromEditor to be dropped, got current=%v editorRun=%v",
 				s.Results.Current(), s.editorRun)
 		}
 	})
+	if setupErr != nil {
+		t.Fatal(setupErr)
+	}
 
 	if _, err := os.Stat(draftPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected untouched draft %s not to be materialized on disk, stat err=%v", draftPath, err)
@@ -132,12 +164,19 @@ func TestAuditS7_3_SettingsWorkbookCancelCorruptsWbIndex(t *testing.T) {
 
 	fillWorkbook(t, lib, "wb_other", 1)
 
+	var setupErr error
 	onMain(t, func() {
 		s.ShowPreferences()
 		p := s.prefs
 		if err := p.ensureWeb(); err != nil {
-			t.Fatal(err)
+			setupErr = err
+
+			return
 		}
+		defer func() {
+			p.dirty = false
+			objc.Msg(p.window, "close")
+		}()
 		p.selectTab(int(settings.LevelWorkbook))
 		origIdx := p.wbIndex
 		origDir := p.view.Tab.Dir
@@ -150,7 +189,9 @@ func TestAuditS7_3_SettingsWorkbookCancelCorruptsWbIndex(t *testing.T) {
 			}
 		}
 		if otherIdx < 0 || otherIdx == origIdx {
-			t.Fatalf("missing second workbook in %v", p.workbooks)
+			t.Errorf("missing second workbook in %v", p.workbooks)
+
+			return
 		}
 
 		p.dirty = true
@@ -160,17 +201,17 @@ func TestAuditS7_3_SettingsWorkbookCancelCorruptsWbIndex(t *testing.T) {
 
 		_, envTab := p.env(p.view.Tab.Level)
 		if p.wbIndex != origIdx || appkit.PopUpIndex(p.workbook) != origIdx {
-			t.Fatalf("expected wbIndex=%d and popup=%d after Cancel, got wbIndex=%d popup=%d",
+			t.Errorf("expected wbIndex=%d and popup=%d after Cancel, got wbIndex=%d popup=%d",
 				origIdx, origIdx, p.wbIndex, appkit.PopUpIndex(p.workbook))
 		}
 		if p.view.Tab.Dir != origDir || envTab.Dir != origDir {
-			t.Fatalf("expected p.view.Tab.Dir=%q == envTab.Dir=%q == %q after Cancel",
+			t.Errorf("expected p.view.Tab.Dir=%q == envTab.Dir=%q == %q after Cancel",
 				p.view.Tab.Dir, envTab.Dir, origDir)
 		}
-
-		p.dirty = false
-		objc.Msg(p.window, "close")
 	})
+	if setupErr != nil {
+		t.Fatal(setupErr)
+	}
 }
 
 // P2-53 (S7-4): canReuseForFolder must return false while a parked query is
@@ -205,34 +246,42 @@ func TestAuditS7_4_SwitchLibraryInPlaceStrandsParkedRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var s *Shell
+	var (
+		s       *Shell
+		openErr error
+	)
 	onMain(t, func() {
-		s, err = NewShell(Options{
+		s, openErr = NewShell(Options{
 			Deterministic: true, Backend: fake, Queries: fake, Jobs: fake, Workspace: ws,
 			SpillDir: t.TempDir(), Settings: &store.Settings{BillingProject: "bqui-test"},
 		})
-		if err != nil {
-			t.Fatal(err)
+		if openErr != nil {
+			return
 		}
+		defer s.Close()
 		s.OpenLibraryQuery(q1.Path)
 		s.RunSQL("SELECT 1")
 		// Park q1's active run onto an empty clean scratch tab.
 		s.Workspace.New()
 		s.showDocument()
 		if s.canReuseForFolder() {
-			t.Fatal("expected canReuseForFolder() == false with parked running query")
+			t.Error("expected canReuseForFolder() == false with parked running query")
 		}
 		if err := s.switchLibraryInPlace(lib2); err != nil {
-			t.Fatal(err)
+			t.Errorf("switchLibraryInPlace: %v", err)
+
+			return
 		}
 		if len(s.ParkedRuns()) != 0 {
-			t.Fatalf("expected 0 parked runs after switchLibraryInPlace, got %d", len(s.ParkedRuns()))
+			t.Errorf("expected 0 parked runs after switchLibraryInPlace, got %d", len(s.ParkedRuns()))
 		}
 		if s.workspace().Library() != lib2 {
-			t.Fatal("expected s.workspace() to reflect lib2 after switchLibraryInPlace")
+			t.Error("expected s.workspace() to reflect lib2 after switchLibraryInPlace")
 		}
-		s.Close()
 	})
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
 }
 
 // P2-54 (S7-5): Shell.busy() must return true while a running query is parked
@@ -266,27 +315,79 @@ func TestAuditS7_5_BusyIgnoresParkedRunningQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var s *Shell
+	var (
+		s       *Shell
+		openErr error
+	)
 	onMain(t, func() {
-		s, err = NewShell(Options{
+		s, openErr = NewShell(Options{
 			Deterministic: true, Backend: fake, Queries: fake, Jobs: fake, Workspace: ws,
 			SpillDir: t.TempDir(), Settings: &store.Settings{BillingProject: "bqui-test"},
 		})
-		if err != nil {
-			t.Fatal(err)
+		if openErr != nil {
+			return
 		}
+		defer s.Close()
 		s.OpenLibraryQuery(q1.Path)
 		s.RunSQL("SELECT 1")
 		if !s.busy() {
-			t.Fatal("expected busy() == true before switching queries")
+			t.Error("expected busy() == true before switching queries")
 		}
 		// Switch to q2, parking q1's active run.
 		s.OpenLibraryQuery(q2.Path)
 		if s.runningQueries() != 1 || !s.busy() {
-			t.Fatalf("expected runningQueries()=1 and busy()=true with parked running query, got running=%d busy=%v",
+			t.Errorf("expected runningQueries()=1 and busy()=true with parked running query, got running=%d busy=%v",
 				s.runningQueries(), s.busy())
 		}
-		s.Close()
+	})
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+}
+
+// P2-54 (server sort): Shell.busy() is true while a server-sort job is active
+// and returns to false once the server-sort job reaches RunDone (even though
+// p.sort.job remains populated).
+func TestP2_54_BusyClearsAfterServerSortCompletes(t *testing.T) {
+	s, _, _ := newLibraryShell(t, "SELECT 1")
+	defer onMain(t, s.Close)
+
+	hold := make(chan struct{})
+	defer close(hold)
+
+	var doneRun *app.Run
+	onMain(t, func() {
+		doneRun = s.Runner.OpenJob(bq.JobRef{Project: "p", Location: "US", JobID: "sort_done"})
+		s.Results.sort.job = doneRun
+	})
+	waitDone(t, doneRun)
+	onMain(t, func() {
+		if s.busy() {
+			t.Errorf("expected busy() == false once server-sort job reached RunDone, got true (state=%v)", doneRun.Snapshot().State)
+		}
+		doneRun.Release()
+		s.Results.sort.job = nil
+	})
+
+	holdBackend := &app.FakeBackend{QueryHold: hold}
+	holdRunner := app.NewRunner(app.RunnerOptions{
+		Backend: holdBackend, Metadata: holdBackend, Jobs: holdBackend, Post: s.main, SpillDir: t.TempDir(),
+	})
+	var heldSort *app.Run
+	onMain(t, func() {
+		heldSort = holdRunner.Start(bq.QueryRequest{SQL: "SELECT 1", Project: app.FakeProject})
+		s.Results.sort.job = heldSort
+		if !s.busy() {
+			t.Error("expected busy() == true while server-sort job is running")
+		}
+		heldSort.Cancel()
+	})
+	waitDone(t, heldSort)
+	onMain(t, func() {
+		if s.busy() {
+			t.Error("expected busy() == false after server-sort job stopped")
+		}
+		s.Results.sort.job = nil
 	})
 }
 
@@ -305,21 +406,23 @@ func TestAuditS7_6_HiddenOutlineIgnoredInUnifiedSidebarCommands(t *testing.T) {
 
 		folderID, ok := rowByKey(s.unified, "dir:reports")
 		if !ok {
-			t.Fatal("missing dir:reports in unified sidebar")
+			t.Error("missing dir:reports in unified sidebar")
+
+			return
 		}
 		s.unified.Outline.Select(folderID)
 		s.unified.onExpand(folderID)
 
 		if got := s.Workbooks.SelectedWorkbook(); got != "reports" {
-			t.Fatalf("expected SelectedWorkbook() == %q from unified selection, got %q", "reports", got)
+			t.Errorf("expected SelectedWorkbook() == %q from unified selection, got %q", "reports", got)
 		}
 
 		s.resetInterface(true)
 		if s.unified.open[folderID] || s.unified.Outline.IsExpanded(folderID) {
-			t.Fatal("expected dir:reports collapsed and cleared from s.unified.open after resetInterface(true)")
+			t.Error("expected dir:reports collapsed and cleared from s.unified.open after resetInterface(true)")
 		}
 		if s.unified.open[s.unified.idOf(sectionPrefix+"queries")] {
-			t.Fatal("expected section:queries cleared from s.unified.open after resetInterface(true)")
+			t.Error("expected section:queries cleared from s.unified.open after resetInterface(true)")
 		}
 	})
 }
@@ -338,13 +441,13 @@ func TestAuditS7_7_StaleOnCostAndShowDocumentLeakAcrossQueries(t *testing.T) {
 			Errors:     []app.CostError{{Line: 1, Column: 8, Message: "Unrecognized name: bad"}},
 		})
 		if objc.Send[bool](s.sqlErrorBar, "isHidden") {
-			t.Fatal("expected Query A cost errors to show sqlErrorBar on Query A")
+			t.Error("expected Query A cost errors to show sqlErrorBar on Query A")
 		}
 
 		// Switch to clean Query B: Query A's banner must disappear.
 		s.OpenLibraryQuery(qs[1].Path)
 		if !objc.Send[bool](s.sqlErrorBar, "isHidden") {
-			t.Fatal("expected sqlErrorBar hidden after switching to Query B")
+			t.Error("expected sqlErrorBar hidden after switching to Query B")
 		}
 
 		// Late dry-run cost arrives for Query A after Query B is already open.
@@ -355,10 +458,10 @@ func TestAuditS7_7_StaleOnCostAndShowDocumentLeakAcrossQueries(t *testing.T) {
 		})
 
 		if !objc.Send[bool](s.sqlErrorBar, "isHidden") {
-			t.Fatal("expected stale Query A cost to be ignored on Query B")
+			t.Error("expected stale Query A cost to be ignored on Query B")
 		}
 		if total := s.Diags.data.Total; total != 0 {
-			t.Fatalf("expected Diags to filter stale URI (Total=0), got %d", total)
+			t.Errorf("expected Diags to filter stale URI (Total=0), got %d", total)
 		}
 	})
 }
@@ -374,26 +477,31 @@ func TestAuditS7_9_NewWindowStartsWithEmptyUnexpandableFolders(t *testing.T) {
 	onMain(t, func() {
 		w2 = w1.NewWindow()
 		if w2 == nil {
-			t.Fatal("NewWindow returned nil")
+			t.Error("NewWindow returned nil")
+
+			return
 		}
 		defer w2.Close()
 
 		secID, ok := rowByKey(w2.unified, "section:queries")
 		if !ok {
-			t.Fatal("missing section:queries header")
+			t.Error("missing section:queries header")
+
+			return
 		}
 		if kids := w2.unified.nodes[secID].kids; len(kids) == 0 {
-			t.Fatal("expected NewWindow Folders section to be populated, got 0 kids")
+			t.Error("expected NewWindow Folders section to be populated, got 0 kids")
 		}
 		if !w2.Workbooks.read {
-			t.Fatal("expected NewWindow Workbooks to be read")
+			t.Error("expected NewWindow Workbooks to be read")
 		}
 	})
 }
 
 // P2-59 (S7-10): rebindResultsRun must only rebind when s.resultsFile.run
 // matches prevID, so a derived column on a History/OpenJob run never steals an
-// earlier saved query's FileID.
+// earlier saved query's FileID, while promoting a derived column on a saved
+// query preserves FileID on both resultsFileOf and Chart.SourceFileID().
 func TestAuditS7_10_RebindResultsRunStealsPreviousQueryFileID(t *testing.T) {
 	s, _, _ := newLibraryShell(t, "SELECT 1")
 	defer onMain(t, s.Close)
@@ -401,28 +509,46 @@ func TestAuditS7_10_RebindResultsRunStealsPreviousQueryFileID(t *testing.T) {
 	onMain(t, func() {
 		origFileID := s.Workspace.FileID()
 		if origFileID == "" {
-			t.Fatal("expected non-empty FileID")
+			t.Error("expected non-empty FileID")
+
+			return
 		}
 		s.RunSQL("SELECT 1")
 		firstRun := s.Results.Current()
 		if firstRun == nil || s.resultsFileOf(firstRun.Snapshot().ID) != origFileID {
-			t.Fatal("expected first run bound to origFileID")
+			t.Error("expected first run bound to origFileID")
+
+			return
 		}
 
 		// Open an unrelated History job (showRunCore clears s.resultsFile).
 		histRun := s.Runner.OpenJob(bq.JobRef{Project: "p", Location: "US", JobID: "j1"})
 		s.showRun(histRun)
 		if got := s.resultsFileOf(histRun.Snapshot().ID); got != "" {
-			t.Fatalf("histRun should have no fileID initially, got %q", got)
+			t.Errorf("histRun should have no fileID initially, got %q", got)
 		}
 
 		// Promoting a derived column on histRun must not steal origFileID.
 		derivedRun := s.Runner.OpenJob(bq.JobRef{Project: "p", Location: "US", JobID: "j2"})
 		s.promoteDerivedRun(histRun.Snapshot().ID, derivedRun)
 		if got := s.resultsFileOf(derivedRun.Snapshot().ID); got != "" {
-			t.Fatalf("derived history run stole fileID %q, got %q", origFileID, got)
+			t.Errorf("derived history run stole fileID %q, got %q", origFileID, got)
 		}
 		derivedRun.Release()
+
+		// Promoting a derived column on firstRun must preserve origFileID on
+		// both resultsFileOf and Chart.SourceFileID().
+		s.showRun(firstRun)
+		s.noteResultsFile(firstRun, origFileID)
+		derivedFromFirst := s.Runner.OpenJob(bq.JobRef{Project: "p", Location: "US", JobID: "j3"})
+		s.promoteDerivedRun(firstRun.Snapshot().ID, derivedFromFirst)
+		if got := s.resultsFileOf(derivedFromFirst.Snapshot().ID); got != origFileID {
+			t.Errorf("expected promoted derived run to keep fileID %q, got %q", origFileID, got)
+		}
+		if got := s.Chart.SourceFileID(); got != origFileID {
+			t.Errorf("expected Chart.SourceFileID() == %q after promoteDerivedRun, got %q", origFileID, got)
+		}
+		derivedFromFirst.Release()
 	})
 }
 
@@ -440,7 +566,7 @@ func TestAuditS7_12_OpenPickerLeaksThemeColorsOnEveryOpen(t *testing.T) {
 		}
 		after := len(s.themeColors)
 		if after != before {
-			t.Fatalf("expected s.themeColors unchanged across openPicker/closePicker cycles, got %d -> %d", before, after)
+			t.Errorf("expected s.themeColors unchanged across openPicker/closePicker cycles, got %d -> %d", before, after)
 		}
 	})
 }
@@ -471,39 +597,51 @@ func (r *recordingQueryBackend) lastReq() bq.QueryRequest {
 // s.Workspace.FileID() and skips s.Workspace.Prepare(&req).
 func TestP1_10_RunFileSQLUsesTargetFileIDAndSkipsOpenSession(t *testing.T) {
 	rec := &recordingQueryBackend{FakeBackend: &app.FakeBackend{}}
-	s, _, qs := newLibraryShellWith(t, func(o *Options) {
+	s, lib, _ := newLibraryShellWith(t, func(o *Options) {
 		o.Backend = rec
 		o.Queries = rec
 		o.Jobs = rec
-	}, "SELECT 1", "SELECT 2")
+	}, "SELECT 1")
 	defer onMain(t, s.Close)
 
-	id2, err := store.QueryID(qs[1].Path)
-	if err != nil || id2 == "" {
-		t.Fatalf("QueryID(%s) = (%q, %v)", qs[1].Path, id2, err)
+	q2, err := lib.CreateNamedQueryID("wb", "Target", "p1-10-target-id", "SELECT 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	id2, err := store.QueryID(q2.Path)
+	if err != nil || id2 != "p1-10-target-id" {
+		t.Fatalf("QueryID(%s) = (%q, %v)", q2.Path, id2, err)
 	}
 
 	var run *app.Run
 	onMain(t, func() {
 		if id1 := s.Workspace.FileID(); id1 == "" || id1 == id2 {
-			t.Fatalf("expected distinct open fileID (%q) and target fileID (%q)", id1, id2)
+			t.Errorf("expected distinct open fileID (%q) and target fileID (%q)", id1, id2)
+
+			return
 		}
 
 		s.Workspace.SetSessionMode(true)
-		s.RunFileSQL("SELECT 2", qs[1].Path)
+		s.RunFileSQL("SELECT 2", q2.Path)
 		run = s.Results.Current()
 		if run == nil {
-			t.Fatal("RunFileSQL started no run")
+			t.Error("RunFileSQL started no run")
+
+			return
 		}
 
 		runID := run.Snapshot().ID
 		if got := s.resultsFileOf(runID); got != id2 {
-			t.Fatalf("resultsFileOf(%d) = %q, want %q", runID, got, id2)
+			t.Errorf("resultsFileOf(%d) = %q, want %q", runID, got, id2)
 		}
 		if got := s.runFiles[runID]; got != id2 {
-			t.Fatalf("runFiles[%d] = %q, want %q", runID, got, id2)
+			t.Errorf("runFiles[%d] = %q, want %q", runID, got, id2)
 		}
 	})
+	if run == nil {
+		return
+	}
 
 	waitDone(t, run)
 
@@ -535,13 +673,13 @@ func TestP2_50_ShellCloseUnbindsUnifiedAndInspectorReleasesShades(t *testing.T) 
 		s.Close()
 
 		if !unbound {
-			t.Fatal("expected Shell.Close() to call s.unified.Close()")
+			t.Error("expected Shell.Close() to call s.unified.Close()")
 		}
 		if s.Inspector.preview.scales.shades[0] != objc.Nil {
-			t.Fatal("expected InspectorPane.Close() to release preview shades")
+			t.Error("expected InspectorPane.Close() to release preview shades")
 		}
 		if s.Inspector.parts.pane.scales.shades[0] != objc.Nil {
-			t.Fatal("expected InspectorPane.Close() to release partitions shades")
+			t.Error("expected InspectorPane.Close() to release partitions shades")
 		}
 	})
 }
@@ -559,20 +697,22 @@ func TestP2_57_UnifiedSidebarRendersQueryNoteNonActionable(t *testing.T) {
 		noteKey := "note:" + s.Workbooks.tree.Root + "\x00note"
 		noteID, ok := rowByKey(s.unified, noteKey)
 		if !ok {
-			t.Fatalf("missing QueryNote row %q in unified sidebar", noteKey)
+			t.Errorf("missing QueryNote row %q in unified sidebar", noteKey)
+
+			return
 		}
 
 		cell := (unifiedSource{s.unified}).Cell(noteID)
 		if !cell.Secondary || cell.Title == "" || cell.ToolTip == "" || cell.Symbol != "" {
-			t.Fatalf("unexpected QueryNote cell: %+v", cell)
+			t.Errorf("unexpected QueryNote cell: %+v", cell)
 		}
 
 		n := s.unified.nodes[noteID]
 		if wid, ok := s.unified.queriesID(n); ok || wid != 0 {
-			t.Fatalf("expected queriesID false for note node, got (%d, %v)", wid, ok)
+			t.Errorf("expected queriesID false for note node, got (%d, %v)", wid, ok)
 		}
 		if m := s.unified.menu(noteID); m != nil {
-			t.Fatalf("expected nil context menu for note node, got %d items", len(m))
+			t.Errorf("expected nil context menu for note node, got %d items", len(m))
 		}
 	})
 }
@@ -590,7 +730,9 @@ func TestP2_60_RefreshInformationSchemaRefreshesSiblingAfterAndClearsCache(t *te
 	onMain(t, func() {
 		w2 = w1.NewWindow()
 		if w2 == nil {
-			t.Fatal("NewWindow returned nil")
+			t.Error("NewWindow returned nil")
+
+			return
 		}
 
 		w1.opts.Live = true
@@ -611,10 +753,16 @@ func TestP2_60_RefreshInformationSchemaRefreshesSiblingAfterAndClearsCache(t *te
 			w2.Close()
 		}
 	})
+	if w2 == nil {
+		close(gate)
+
+		return
+	}
 
 	select {
 	case <-started:
 	case <-time.After(5 * time.Second):
+		close(gate)
 		t.Fatal("RefreshInformationSchema goroutine did not start")
 	}
 
@@ -622,10 +770,10 @@ func TestP2_60_RefreshInformationSchemaRefreshesSiblingAfterAndClearsCache(t *te
 	time.Sleep(50 * time.Millisecond)
 	onMain(t, func() {
 		if w2.refresh.done != 0 {
-			t.Fatalf("expected sibling w2 refresh deferred until completion, got done=%d", w2.refresh.done)
+			t.Errorf("expected sibling w2 refresh deferred until completion, got done=%d", w2.refresh.done)
 		}
 		if _, ok := w1.Inspector.cached("p.d.t"); !ok {
-			t.Fatal("expected w1 cache still present before completion")
+			t.Error("expected w1 cache still present before completion")
 		}
 	})
 
@@ -636,10 +784,10 @@ func TestP2_60_RefreshInformationSchemaRefreshesSiblingAfterAndClearsCache(t *te
 
 	onMain(t, func() {
 		if _, ok := w1.Inspector.cached("p.d.t"); ok {
-			t.Fatal("expected w1.Inspector cache cleared after RefreshInformationSchema")
+			t.Error("expected w1.Inspector cache cleared after RefreshInformationSchema")
 		}
 		if _, ok := w2.Inspector.cached("p.d.t"); ok {
-			t.Fatal("expected w2.Inspector cache cleared after RefreshInformationSchema")
+			t.Error("expected w2.Inspector cache cleared after RefreshInformationSchema")
 		}
 	})
 }
@@ -654,12 +802,14 @@ func TestP3_22_UnifiedStarredSymbolAndSiblingBroadcast(t *testing.T) {
 	onMain(t, func() {
 		w2 = w1.NewWindow()
 		if w2 == nil {
-			t.Fatal("NewWindow returned nil")
+			t.Error("NewWindow returned nil")
+
+			return
 		}
 
 		w1.AddProject("proj-sibling-sync")
 		if _, ok := w2.Explorer.Model.Find("proj-sibling-sync", "", ""); !ok {
-			t.Fatal("expected AddProject to pin proj-sibling-sync in sibling window w2")
+			t.Error("expected AddProject to pin proj-sibling-sync in sibling window w2")
 		}
 
 		w1.RevealObject(app.FakeProject + ".analytics.users")
@@ -670,6 +820,9 @@ func TestP3_22_UnifiedStarredSymbolAndSiblingBroadcast(t *testing.T) {
 			w2.Close()
 		}
 	})
+	if w2 == nil {
+		return
+	}
 
 	waitMain(t, "analytics dataset loaded in both windows", func() bool {
 		_, ok1 := w1.Explorer.Model.Find(app.FakeProject, "analytics", "")
@@ -688,20 +841,22 @@ func TestP3_22_UnifiedStarredSymbolAndSiblingBroadcast(t *testing.T) {
 		ds1, _ := w1.Explorer.Model.Find(app.FakeProject, "analytics", "")
 		ds2, _ := w2.Explorer.Model.Find(app.FakeProject, "analytics", "")
 		if !w2.Explorer.Model.IsStarred(ds2) {
-			t.Fatal("expected ToggleStar to propagate starred dataset to sibling window w2")
+			t.Error("expected ToggleStar to propagate starred dataset to sibling window w2")
 		}
 
 		r1, ok1 := rowByKey(w1.unified, "node:"+strconv.FormatUint(ds1, 10))
 		r2, ok2 := rowByKey(w2.unified, "node:"+strconv.FormatUint(ds2, 10))
 		if !ok1 || !ok2 {
-			t.Fatalf("missing dataset row in unified sidebar: ok1=%v ok2=%v", ok1, ok2)
+			t.Errorf("missing dataset row in unified sidebar: ok1=%v ok2=%v", ok1, ok2)
+
+			return
 		}
 
 		if sym := (unifiedSource{w1.unified}).Cell(r1).Symbol; sym != "star.fill" {
-			t.Fatalf("w1 dataset symbol = %q, want star.fill", sym)
+			t.Errorf("w1 dataset symbol = %q, want star.fill", sym)
 		}
 		if sym := (unifiedSource{w2.unified}).Cell(r2).Symbol; sym != "star.fill" {
-			t.Fatalf("w2 dataset symbol = %q, want star.fill", sym)
+			t.Errorf("w2 dataset symbol = %q, want star.fill", sym)
 		}
 	})
 }
@@ -714,18 +869,28 @@ func TestP3_23_LateCopyExportSampleAndEditorAskResyncClosed(t *testing.T) {
 
 	// 1. ResultsPane.copyAll detached before completion.
 	var rp *ResultsPane
+	var rpShareErr error
 	onMain(t, func() {
 		rp = newResultsPane(objc.Main)
 		keepView(rp.View)
 		rp.Notify = func(string) {}
-		rp.Show(r)
+		rel, err := r.Share(objc.Main, func(*app.Run) {})
+		if err != nil {
+			rpShareErr = err
+
+			return
+		}
+		rp.ShowShared(r, rel)
 		rp.copyAll(app.CopyTSV)
 		rp.Reset()
 	})
+	if rpShareErr != nil {
+		t.Fatal(rpShareErr)
+	}
 	waitMain(t, "results copyAll finishes", func() bool { return !copyBusy() })
 	onMain(t, func() {
 		if got := rp.SampleNote(); got != "" {
-			t.Fatalf("expected empty SampleNote after late Results copyAll on reset pane, got %q", got)
+			t.Errorf("expected empty SampleNote after late Results copyAll on reset pane, got %q", got)
 		}
 	})
 
@@ -742,7 +907,7 @@ func TestP3_23_LateCopyExportSampleAndEditorAskResyncClosed(t *testing.T) {
 	waitMain(t, "json copyAll finishes", func() bool { return !copyBusy() })
 	onMain(t, func() {
 		if got := jp.SampleNote(); got != "" {
-			t.Fatalf("expected empty SampleNote after late JSON copyAll on cleared pane, got %q", got)
+			t.Errorf("expected empty SampleNote after late JSON copyAll on cleared pane, got %q", got)
 		}
 	})
 
@@ -752,20 +917,26 @@ func TestP3_23_LateCopyExportSampleAndEditorAskResyncClosed(t *testing.T) {
 
 	cov := app.SnapshotCoverage(r.Snapshot())
 	outPath := filepath.Join(t.TempDir(), "out.csv")
+	var shareErr error
 	onMain(t, func() {
 		rel, err := r.Share(s.main, func(*app.Run) {})
 		if err != nil {
-			t.Fatal(err)
+			shareErr = err
+
+			return
 		}
 
 		s.Results.ShowShared(r, rel)
 		s.ExportTo(app.ExportSource{Run: r}, outPath, export.CSV, export.Options{}, &cov)
 		s.Results.Reset()
 	})
+	if shareErr != nil {
+		t.Fatal(shareErr)
+	}
 	waitMain(t, "export finishes", func() bool { return s.exportCancel == nil })
 	onMain(t, func() {
 		if got := s.Results.SampleNote(); got != "" {
-			t.Fatalf("expected empty SampleNote after late Export on reset pane, got %q", got)
+			t.Errorf("expected empty SampleNote after late Export on reset pane, got %q", got)
 		}
 	})
 

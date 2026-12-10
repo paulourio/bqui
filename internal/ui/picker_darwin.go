@@ -205,7 +205,7 @@ func (s *Shell) openPicker() {
 	objc.Msg(w.window, "setFrame:display:", rect, false)
 	w.focus()
 	opts := picker.Options{
-		Workspace: s.Workspace,
+		Workspace: s.workspace(),
 		Catalog:   s.stores.Current(),
 		Explorer:  s.Explorer.Model.SearchSnapshot(),
 		Jobs:      s.opts.Jobs,
