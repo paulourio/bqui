@@ -39,6 +39,20 @@ func Own(owner, obj ID) ID {
 	return obj
 }
 
+// Disown ends Own(owner, obj) early: owner stops keeping obj alive, and
+// obj goes when the current autorelease pool drains unless something else
+// keeps it (so an action may disown its own target). For objects that
+// AppKit keeps past their use, such as the items of a replaced main menu.
+// obj must be an object owner owns through Own.
+func Disown(owner, obj ID) {
+	if owner == Nil || obj == Nil {
+		return
+	}
+
+	Autorelease(Retain(obj))
+	setAssociatedObject(owner, uintptr(obj), Nil, associationRetain)
+}
+
 var (
 	finalizers    Registry[func()]
 	sentinelClass = LazyClass("BQUIDeallocSentinel", "NSObject", nil, func() []Method {

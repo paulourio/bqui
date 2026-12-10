@@ -436,6 +436,14 @@ func SetTarget(t ID, fn func(sender ID)) bool {
 // TargetCount is how many targets made by NewTarget are alive (tests).
 func TargetCount() int { return targets.Len() }
 
+// IsTarget reports whether t is a live target made by NewTarget or
+// NewModalTarget.
+func IsTarget(t ID) bool {
+	_, ok := targets.Get(t)
+
+	return ok
+}
+
 // TargetsReleased is how many targets have been destroyed (leak checks).
 func TargetsReleased() int { return targets.Released() }
 
