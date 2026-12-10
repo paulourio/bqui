@@ -201,6 +201,81 @@ func TestFileRuns(t *testing.T) {
 	}
 }
 
+func TestRecentFileRuns(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openTest(t)
+	since := time.Date(2026, 12, 9, 14, 0, 0, 0, time.UTC)
+
+	for _, r := range []Run{
+		{FileID: "a", JobID: "j_before", Started: since.Add(-time.Millisecond)},
+		{FileID: "a", JobID: "j_at", Started: since},
+		{FileID: "a", JobID: "", Started: since.Add(time.Minute)}, // no job
+		{FileID: "a", JobID: "j_later", Started: since.Add(2 * time.Minute)},
+		{FileID: "b", JobID: "j_other", Started: since.Add(3 * time.Minute)},
+		{FileID: "a", JobID: "j_last", Started: since.Add(4 * time.Minute)},
+	} {
+		r.Project, r.State = "p", "done"
+		if err := db.RecordRun(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ids := func(limit int) []string {
+		runs, err := db.RecentFileRuns(ctx, "a", since, limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var out []string
+		for _, r := range runs {
+			out = append(out, r.JobID)
+		}
+
+		return out
+	}
+
+	if got, want := ids(3), []string{"j_last", "j_later", "j_at"}; !slices.Equal(got, want) {
+		t.Errorf("limit 3 = %v, want %v", got, want)
+	}
+
+	if got, want := ids(2), []string{"j_last", "j_later"}; !slices.Equal(got, want) {
+		t.Errorf("limit 2 = %v, want %v", got, want)
+	}
+}
+
+func TestRunScriptFlag(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openTest(t)
+	base := time.Date(2026, 12, 9, 9, 0, 0, 0, time.UTC)
+
+	for i, script := range []bool{true, false} {
+		r := Run{Started: base.Add(time.Duration(i) * time.Minute), Project: "p", JobID: "j" + strconv.Itoa(i), State: "done", FileID: "a", Script: script}
+		if err := db.RecordRun(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	check := func(name string, runs []Run, err error) {
+		t.Helper()
+
+		if err != nil || len(runs) != 2 {
+			t.Fatalf("%s = %+v %v", name, runs, err)
+		}
+
+		// Newest first: j1 (not a script), then j0 (a script).
+		if runs[0].Script || !runs[1].Script {
+			t.Errorf("%s script flags = %v %v, want false true", name, runs[0].Script, runs[1].Script)
+		}
+	}
+
+	runs, err := db.FileRuns(ctx, "a", "", 10)
+	check("FileRuns", runs, err)
+	runs, err = db.SearchRuns(ctx, "", 10)
+	check("SearchRuns", runs, err)
+	runs, err = db.RecentFileRuns(ctx, "a", base, 10)
+	check("RecentFileRuns", runs, err)
+}
+
 func TestFileRunsSearch(t *testing.T) {
 	ctx := context.Background()
 	db, _ := openTest(t)
