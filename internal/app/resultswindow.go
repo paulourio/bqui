@@ -128,6 +128,7 @@ var resultsWindowRoles = map[string]CommandRole{
 	"bqui.inspectorSchema":       RoleNone,
 	"bqui.inspectorDetails":      RoleNone,
 	"bqui.inspectorPreview":      RoleNone,
+	"bqui.inspectorPartitions":   RoleNone,
 	"bqui.inspectorOpenWindow":   RoleNone,
 	"bqui.run":                   RoleNone,
 	"bqui.runStatement":          RoleNone,

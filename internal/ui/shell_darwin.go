@@ -1106,6 +1106,7 @@ func (s *Shell) onRunUpdate(r *app.Run) {
 	shown, _ := s.follow(r)
 	s.restoreHeldFocus(r)
 	s.Inspector.PreviewPane().Update(r)
+	s.Inspector.PartitionsPane().Update(r)
 	s.pick.update(r, shown)
 	s.followHeld(r)
 

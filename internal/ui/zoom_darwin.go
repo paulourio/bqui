@@ -52,7 +52,7 @@ func (s *Shell) ZoomPane() app.ZoomPane {
 		return app.ZoomEditor
 	case in(s.Results.Table.View), in(s.JSON.Table.View):
 		return app.ZoomResults
-	case in(s.Inspector.preview.Table.View):
+	case in(s.Inspector.preview.Table.View), in(s.Inspector.parts.pane.Table.View):
 		return app.ZoomPreview
 	}
 

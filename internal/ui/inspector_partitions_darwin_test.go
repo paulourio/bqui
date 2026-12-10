@@ -1,0 +1,207 @@
+//go:build darwin
+
+package ui
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/objc"
+)
+
+// showPartitions inspects the fake's object name and opens the
+// Partitions tab.
+func showPartitions(t *testing.T, s *Shell, fake *app.FakeBackend, kind app.NodeKind, name string) {
+	t.Helper()
+
+	ref := bq.TableRef{Project: app.FakeProject, Dataset: "analytics", Table: name}
+
+	tbl, err := fake.GetTable(context.Background(), ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	onMain(t, func() {
+		s.Inspector.ShowTable(app.ObjectInfo{Kind: kind, Project: ref.Project, Dataset: ref.Dataset, Name: ref.Table}, tbl)
+
+		if !s.Inspector.SegmentEnabled(segPartitions) {
+			t.Fatalf("the Partitions tab is disabled for %s", name)
+		}
+
+		s.Inspector.SelectSegment(segPartitions)
+		objc.Msg(objc.Msg(s.Window, "contentView"), "layoutSubtreeIfNeeded")
+	})
+}
+
+// partitionsDone waits for the Partitions tab's listing to finish and
+// returns it.
+func partitionsDone(t *testing.T, s *Shell, what string) app.RunSnapshot {
+	t.Helper()
+
+	var snap app.RunSnapshot
+
+	waitPreview(t, what, func() bool {
+		var ok bool
+		snap, ok = s.Inspector.PartitionsPane().Snapshot()
+
+		return ok && (snap.State == app.RunDone || snap.State == app.RunFailed)
+	})
+
+	return snap
+}
+
+func firstPartition(t *testing.T, snap app.RunSnapshot) any {
+	t.Helper()
+
+	if snap.Grid == nil {
+		t.Fatalf("no grid: %v %v", snap.State, snap.Err)
+	}
+
+	row, err := snap.Grid.Row(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return row[0]
+}
+
+// A partitioned table lists its partitions newest first, from its
+// INFORMATION_SCHEMA; showing it again shows the same listing without a
+// query, and Refresh runs it again. A table without partitioning has no
+// Partitions tab.
+func TestInspectorPartitionsOfTable(t *testing.T) {
+	fake := &app.FakeBackend{}
+	s := newPreviewShell(t, fake)
+
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	showPartitions(t, s, fake, app.KindTable, "events")
+	snap := partitionsDone(t, s, "the listing of events")
+
+	if snap.State != app.RunDone || firstPartition(t, snap) != "2026-12-10" {
+		t.Fatalf("listing = %v %v, first %v", snap.State, snap.Err, firstPartition(t, snap))
+	}
+
+	if n, _, _ := snap.Grid.Size(); n != app.FakePartitions {
+		t.Errorf("rows = %d, want %d", n, app.FakePartitions)
+	}
+
+	onMain(t, func() {
+		msg, tables, _, source := s.Inspector.PartitionsState()
+		if msg != "" || len(tables) != 1 || source != partitionsSchemaSource || appkit.IsVisible(s.Inspector.PartitionsPicker()) {
+			t.Errorf("state = %q %v %q, picker shown %v", msg, tables, source, appkit.IsVisible(s.Inspector.PartitionsPicker()))
+		}
+	})
+
+	users := bq.TableRef{Project: app.FakeProject, Dataset: "analytics", Table: "users"}
+	tbl, _ := fake.GetTable(context.Background(), users)
+
+	onMain(t, func() {
+		s.Inspector.ShowTable(app.ObjectInfo{Kind: app.KindTable, Project: users.Project, Dataset: users.Dataset, Name: users.Table}, tbl)
+
+		if s.Inspector.SegmentEnabled(segPartitions) || s.Inspector.Segment() == segPartitions {
+			t.Errorf("users is not partitioned: tab enabled %v, shown %v", s.Inspector.SegmentEnabled(segPartitions), s.Inspector.Segment())
+		}
+	})
+
+	showPartitions(t, s, fake, app.KindTable, "events")
+
+	if again := partitionsDone(t, s, "events again"); again.ID != snap.ID {
+		t.Errorf("showing events again ran listing %d, want the kept %d", again.ID, snap.ID)
+	}
+
+	onMain(t, func() { s.Inspector.RefreshPartitions() })
+
+	if fresh := partitionsDone(t, s, "the refreshed listing"); fresh.ID == snap.ID || fresh.State != app.RunDone {
+		t.Errorf("refresh kept listing %d (%v)", fresh.ID, fresh.State)
+	}
+}
+
+// A view reading several partitioned tables offers them in a pop-up; an
+// hourly table's partitions read as hours.
+func TestInspectorPartitionsViewPicker(t *testing.T) {
+	fake := &app.FakeBackend{}
+	s := newPreviewShell(t, fake)
+
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	showPartitions(t, s, fake, app.KindView, "v_joined")
+
+	if first := firstPartition(t, partitionsDone(t, s, "the hourly listing")); first != "2026-12-10 23:00" {
+		t.Fatalf("first hourly partition = %v", first)
+	}
+
+	onMain(t, func() {
+		_, tables, chosen, _ := s.Inspector.PartitionsState()
+		want := []string{app.FakeProject + ".analytics.sessions_hourly", app.FakeProject + ".analytics.events"}
+
+		if len(tables) != 2 || tables[0] != want[0] || tables[1] != want[1] || chosen != 0 {
+			t.Fatalf("tables %v, chosen %d; want %v", tables, chosen, want)
+		}
+
+		if !appkit.IsVisible(s.Inspector.PartitionsPicker()) {
+			t.Error("the pop-up of base tables is hidden")
+		}
+
+		appkit.ChoosePopUpItem(s.Inspector.PartitionsPicker(), 1)
+	})
+
+	waitPreview(t, "the daily listing", func() bool {
+		snap, ok := s.Inspector.PartitionsPane().Snapshot()
+
+		return ok && snap.State == app.RunDone && strings.HasSuffix(snap.Title, ".events")
+	})
+
+	var snap app.RunSnapshot
+
+	onMain(t, func() { snap, _ = s.Inspector.PartitionsPane().Snapshot() })
+
+	if first := firstPartition(t, snap); first != "2026-12-10" {
+		t.Errorf("first daily partition = %v", first)
+	}
+}
+
+// A view's base table the caller cannot read is listed from the copy of
+// INFORMATION_SCHEMA.PARTITIONS the user file names; without one, the
+// listing says which key to set.
+func TestInspectorPartitionsAuthorizedView(t *testing.T) {
+	fake := &app.FakeBackend{}
+	s := newPreviewShell(t, fake)
+
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	showPartitions(t, s, fake, app.KindView, "v_authorized")
+
+	if snap := partitionsDone(t, s, "the failed listing"); snap.State != app.RunFailed ||
+		!strings.Contains(snap.Err.Error(), "information_schema_partitions_table") {
+		t.Fatalf("listing = %v, %v", snap.State, snap.Err)
+	}
+
+	err := app.SetUserKeys(s.opts.Config.UserConfigPath(), "ui.catalog", []app.UserKey{
+		{Name: "information_schema_partitions_table", Value: app.FakePartitionsCopy},
+		{Name: "information_schema_partitions_partition", Value: "updated_at"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	onMain(t, func() {
+		s.applyUserSettings()
+		s.Inspector.RefreshPartitions()
+	})
+
+	snap := partitionsDone(t, s, "the listing from the copy")
+	if snap.State != app.RunDone || !strings.HasSuffix(snap.Title, ", from "+app.FakePartitionsCopy) {
+		t.Fatalf("listing = %v %v %q", snap.State, snap.Err, snap.Title)
+	}
+
+	onMain(t, func() {
+		if _, _, _, source := s.Inspector.PartitionsState(); !strings.HasPrefix(source, "From "+app.FakePartitionsCopy) {
+			t.Errorf("source = %q", source)
+		}
+	})
+}

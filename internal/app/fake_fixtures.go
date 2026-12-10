@@ -14,21 +14,36 @@ import (
 // text says.
 const fakeFixtureMarker = "-- fake-fixture: "
 
-// fakeRows are a child job's own result rows: one column, one value per
-// row.
+// fakeRows are a job's own result rows (a script's child job, a
+// partitions listing): one value per field in each row, nil for NULL.
 type fakeRows struct {
-	column, typ string
-	values      []string
+	fields []*bigquery.TableFieldSchema
+	values [][]any
+}
+
+// oneColumn is rows of one column, one value per row.
+func oneColumn(column, typ string, values ...string) *fakeRows {
+	r := &fakeRows{fields: []*bigquery.TableFieldSchema{{Name: column, Type: typ}}}
+	for _, v := range values {
+		r.values = append(r.values, []any{v})
+	}
+
+	return r
 }
 
 func (r *fakeRows) schema() *bigquery.TableSchema {
-	return &bigquery.TableSchema{Fields: []*bigquery.TableFieldSchema{{Name: r.column, Type: r.typ}}}
+	return &bigquery.TableSchema{Fields: r.fields}
 }
 
 func (r *fakeRows) tableRows() []*bigquery.TableRow {
 	out := make([]*bigquery.TableRow, 0, len(r.values))
-	for _, v := range r.values {
-		out = append(out, &bigquery.TableRow{F: []*bigquery.TableCell{{V: v}}})
+	for _, row := range r.values {
+		cells := make([]*bigquery.TableCell, len(row))
+		for i, v := range row {
+			cells[i] = &bigquery.TableCell{V: v}
+		}
+
+		out = append(out, &bigquery.TableRow{F: cells})
 	}
 
 	return out
@@ -85,16 +100,16 @@ func fakeLoopHandled() []fakeStmt {
 
 	for _, i := range []string{"1", "3", "5"} {
 		out = append(out,
-			fakeStmt{sql: "SELECT i AS odd", pos: at(6, 3), end: at(6, 18), rows: &fakeRows{"odd", "INTEGER", []string{i}}},
+			fakeStmt{sql: "SELECT i AS odd", pos: at(6, 3), end: at(6, 18), rows: oneColumn("odd", "INTEGER", i)},
 			fakeStmt{
 				sql: "SELECT ERROR(CONCAT('boom ', CAST(i AS STRING))) AS e", pos: at(8, 5), end: at(8, 58),
 				fail: &bigquery.ErrorProto{Reason: "invalidQuery", Message: "boom " + i},
 			},
-			fakeStmt{sql: "SELECT @@error.message AS handled", pos: at(10, 5), end: at(10, 38), rows: &fakeRows{"handled", "STRING", []string{"boom " + i}}},
+			fakeStmt{sql: "SELECT @@error.message AS handled", pos: at(10, 5), end: at(10, 38), rows: oneColumn("handled", "STRING", "boom "+i)},
 		)
 	}
 
-	return append(out, fakeStmt{sql: "SELECT 'after' AS done", pos: at(13, 1), end: at(13, 23), rows: &fakeRows{"done", "STRING", []string{"after"}}})
+	return append(out, fakeStmt{sql: "SELECT 'after' AS done", pos: at(13, 1), end: at(13, 23), rows: oneColumn("done", "STRING", "after")})
 }
 
 // fakeLoop150 replays a 150-turn FOR loop: the loop's own query (an
@@ -105,12 +120,12 @@ func fakeLoop150() []fakeStmt {
 
 	for n := 1; n <= 150; n++ {
 		out = append(out,
-			fakeStmt{sql: "SELECT r.n AS i", pos: at(3, 3), end: at(3, 18), rows: &fakeRows{"i", "INTEGER", []string{strconv.Itoa(n)}}},
+			fakeStmt{sql: "SELECT r.n AS i", pos: at(3, 3), end: at(3, 18), rows: oneColumn("i", "INTEGER", strconv.Itoa(n))},
 			fakeStmt{sql: "(SELECT COUNT(*) FROM UNNEST([r.n])) > 0", pos: at(4, 6), end: at(4, 46), expression: true},
 		)
 	}
 
-	return append(out, fakeStmt{sql: "SELECT 'done' AS d", pos: at(8, 1), end: at(8, 19), rows: &fakeRows{"d", "STRING", []string{"done"}}})
+	return append(out, fakeStmt{sql: "SELECT 'done' AS d", pos: at(8, 1), end: at(8, 19), rows: oneColumn("d", "STRING", "done")})
 }
 
 // fakeDynamicSQL replays four EXECUTE IMMEDIATE statements (live check
@@ -123,9 +138,9 @@ func fakeDynamicSQL() []fakeStmt {
 	}
 
 	return []fakeStmt{
-		dyn("SELECT 1 AS a", 2, 1, &fakeRows{"a", "INTEGER", []string{"1"}}),
-		dyn("SELECT 2 AS b", 3, 1, &fakeRows{"b", "INTEGER", []string{"2"}}),
-		dyn("SELECT 1 AS loop_1", 6, 3, &fakeRows{"loop_1", "INTEGER", []string{"1"}}),
-		dyn("SELECT 2 AS loop_2", 6, 3, &fakeRows{"loop_2", "INTEGER", []string{"2"}}),
+		dyn("SELECT 1 AS a", 2, 1, oneColumn("a", "INTEGER", "1")),
+		dyn("SELECT 2 AS b", 3, 1, oneColumn("b", "INTEGER", "2")),
+		dyn("SELECT 1 AS loop_1", 6, 3, oneColumn("loop_1", "INTEGER", "1")),
+		dyn("SELECT 2 AS loop_2", 6, 3, oneColumn("loop_2", "INTEGER", "2")),
 	}
 }

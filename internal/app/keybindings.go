@@ -76,6 +76,7 @@ var Commands = []Command{
 	{"bqui.inspectorSchema", "Schema"},
 	{"bqui.inspectorDetails", "Details"},
 	{"bqui.inspectorPreview", "Preview"},
+	{"bqui.inspectorPartitions", "Partitions"},
 	{"bqui.inspectorOpenWindow", "Open in New Window"},
 	{"bqui.zoomIn", "Zoom In"},
 	{"bqui.zoomOut", "Zoom Out"},
@@ -160,6 +161,7 @@ var defaultKeys = []defaultKey{
 	{"ctrl+alt+cmd+1", "bqui.inspectorSchema", false},
 	{"ctrl+alt+cmd+2", "bqui.inspectorDetails", false},
 	{"ctrl+alt+cmd+3", "bqui.inspectorPreview", false},
+	{"ctrl+alt+cmd+4", "bqui.inspectorPartitions", false},
 	// ⌘1 to ⌘9 open the first nine queries of the open query's workbook.
 	{"cmd+1", "bqui.openQuery1", false},
 	{"cmd+2", "bqui.openQuery2", false},

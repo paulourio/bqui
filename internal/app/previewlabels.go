@@ -9,9 +9,10 @@ import (
 )
 
 // Labels bqui adds to the jobs a preview runs (a view's query, or a
-// table's LIMIT query without the Storage Read API).
+// table's LIMIT query without the Storage Read API) and to a partitions
+// listing's query.
 const (
-	LabelOp     = "bqui-op"     // the operation: "preview"
+	LabelOp     = "bqui-op"     // the operation: "preview" or "partitions"
 	LabelObject = "bqui-object" // the previewed object, as labelValue writes it
 
 	// maxLabelValue and maxJobLabels are BigQuery's label limits: 63
@@ -26,10 +27,15 @@ const (
 // the job already holds maxJobLabels labels, bqui-object first, so a
 // user file at the limit keeps every label it sets.
 func PreviewLabels(user map[string]string, ref bq.TableRef) map[string]string {
+	return objectLabels(user, ref, "preview")
+}
+
+// objectLabels is PreviewLabels with bqui-op = op.
+func objectLabels(user map[string]string, ref bq.TableRef, op string) map[string]string {
 	out := make(map[string]string, len(user)+2)
 	maps.Copy(out, user)
 
-	for _, l := range [][2]string{{LabelOp, "preview"}, {LabelObject, labelValue(ref.String())}} {
+	for _, l := range [][2]string{{LabelOp, op}, {LabelObject, labelValue(ref.String())}} {
 		if _, set := out[l[0]]; set || len(out) < maxJobLabels {
 			out[l[0]] = l[1]
 		}

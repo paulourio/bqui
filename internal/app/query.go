@@ -1396,6 +1396,15 @@ func (rn *Runner) previewOnce(ctx context.Context, r *Run, ref bq.TableRef, req 
 		r.update(func(s *RunSnapshot) { s.Title = PreviewFilteredTitle(ref, filters) })
 	}
 
+	req.SQL = previewFilteredSQL(ref, r.maxRows, filters)
+
+	return rn.queryWithin(ctx, r, req, timeout)
+}
+
+// queryWithin runs req as r's query, cancelling its job (and failing with
+// ErrPreviewTimeout) if it has not returned after timeout. Its rows then
+// load like any run's.
+func (rn *Runner) queryWithin(ctx context.Context, r *Run, req bq.QueryRequest, timeout time.Duration) error {
 	var timedOut atomic.Bool
 
 	timer := time.AfterFunc(timeout, func() {
@@ -1407,7 +1416,6 @@ func (rn *Runner) previewOnce(ctx context.Context, r *Run, ref bq.TableRef, req 
 	// preview's (a slow window used to cancel rows already shown).
 	r.queried = func() { timer.Stop() }
 
-	req.SQL = previewFilteredSQL(ref, r.maxRows, filters)
 	err := rn.execute(ctx, r, req)
 
 	timer.Stop()

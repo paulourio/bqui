@@ -41,6 +41,7 @@ func (s *Shell) viewMenu() appkit.Menu {
 			s.inspectorTabItem(appkit.MenuItem{Title: "Schema", Symbol: "list.bullet.rectangle", ID: "bqui.inspectorSchema"}, segSchema),
 			s.inspectorTabItem(appkit.MenuItem{Title: "Details", Symbol: "info.circle", ID: "bqui.inspectorDetails"}, segDetails),
 			s.inspectorTabItem(appkit.MenuItem{Title: "Preview", Symbol: "eye", ID: "bqui.inspectorPreview"}, segPreview),
+			s.inspectorTabItem(appkit.MenuItem{Title: "Partitions", Symbol: "square.split.2x2", ID: "bqui.inspectorPartitions"}, segPartitions),
 			{},
 			{
 				Title: openWindowTitle, Symbol: "macwindow.badge.plus", ID: "bqui.inspectorOpenWindow",

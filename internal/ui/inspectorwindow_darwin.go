@@ -225,8 +225,11 @@ func (a *App) openInspectorWindow(spec inspectorOpenSpec) *InspectorWindow {
 		Storage:        a.opts.Storage,
 		PreviewStorage: a.opts.PreviewStorage,
 		Post:           w.main,
-		OnUpdate:       func(r *app.Run) { w.pane.PreviewPane().Update(r) },
-		SpillDir:       a.opts.SpillDir,
+		OnUpdate: func(r *app.Run) {
+			w.pane.PreviewPane().Update(r)
+			w.pane.PartitionsPane().Update(r)
+		},
+		SpillDir: a.opts.SpillDir,
 	})
 	w.runner.SetMaxSpillBytes(a.userSpillLimit())
 	w.runner.SetPreviewBase(func(bq.TableRef) (bq.QueryRequest, error) { return a.previewRequest("") })
@@ -606,6 +609,8 @@ func (w *InspectorWindow) runCommand(id string) {
 		w.pane.SelectSegment(segDetails)
 	case "bqui.inspectorPreview":
 		w.pane.SelectSegment(segPreview)
+	case "bqui.inspectorPartitions":
+		w.pane.SelectSegment(segPartitions)
 	case "bqui.inspectorOpenWindow":
 		w.OpenCopy()
 	}
@@ -625,6 +630,8 @@ func (w *InspectorWindow) commandEnabled(id string) bool {
 		return w.pane.TabEnabled(segDetails)
 	case "bqui.inspectorPreview":
 		return w.pane.TabEnabled(segPreview)
+	case "bqui.inspectorPartitions":
+		return w.pane.TabEnabled(segPartitions)
 	case "bqui.inspectorOpenWindow":
 		return w.pane.CanOpenWindow()
 	}
