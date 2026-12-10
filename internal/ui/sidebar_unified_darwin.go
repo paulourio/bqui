@@ -948,7 +948,15 @@ func (s *Shell) SidebarRowForNode(node uint64) (uint64, bool) {
 // unless the user is working in the sidebar (it has focus and a selection). A
 // rebuild reselects it only over an empty or Folders selection, so an Explorer
 // or Current Query row the user picked stays selected.
+//
+// Other panes call it from work deferred to a later turn of the main loop
+// (the Queries pane's blur), which their own outline guards, not this one: the
+// window that closed meanwhile may have freed this outline already.
 func (u *UnifiedSidebar) selectOpen() bool {
+	if !u.Outline.Alive() {
+		return false
+	}
+
 	path := u.s.Workspace.Tab().File
 	if d, ok := u.s.Workspace.Draft(); ok {
 		path = d.Path
