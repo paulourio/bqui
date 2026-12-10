@@ -198,8 +198,14 @@ func TestResultsColumnStyles(t *testing.T) {
 			t.Errorf("short currency precision 2 cell %q, want R$1.57M", got)
 		}
 
-		if !p.RunHeaderMenuItem(colSize, "Precision", "Auto") {
-			t.Fatal("Precision ▸ Auto not offered")
+		// Yes/No cannot use a precision, so picking it clears the 2: none
+		// stays hidden for the next format.
+		if !p.RunHeaderMenuItem(colSize, "Format", "Yes/No") || !p.RunHeaderMenuItem(colSize, "Format", "Short Currency (R$)") {
+			t.Fatal("Yes/No or Short Currency not offered")
+		}
+
+		if got := p.Table.VisibleText(0, colKey(colSize)).Text; got != wantShort {
+			t.Errorf("short currency after Yes/No %q, want %q (precision cleared)", got, wantShort)
 		}
 
 		if !p.RunHeaderMenuItem(colSize, "Format", "Currency (R$)") {

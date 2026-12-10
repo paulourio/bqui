@@ -868,7 +868,8 @@ func (p *ResultsPane) RenameColumn(name, title string) {
 // formatMenuItem is the Format submenu: Default, then only the formats
 // that suit the column's type, in sections (the numbers, or the four
 // Date & Time sections), and for TIMESTAMP a Time Zone submenu. Picking a
-// format keeps the zone, and picking a zone keeps the format. It is
+// format keeps the zone, and the precision when the format can use one.
+// Picking a zone keeps the format. It is
 // disabled on a column no format suits (STRING, BYTES, JSON, …).
 func (p *ResultsPane) formatMenuItem(i int, st colstyle.Style) appkit.MenuItem {
 	it := appkit.MenuItem{Title: formatTitle, Symbol: "textformat.123"}
@@ -885,6 +886,11 @@ func (p *ResultsPane) formatMenuItem(i int, st colstyle.Style) appkit.MenuItem {
 			Run: func() {
 				next := p.styleOf(i)
 				next.Format.Kind = k
+
+				if !colstyle.PrecisionEnabled(k, typ) {
+					next.Format.Precision = colstyle.PrecisionAuto // never kept hidden
+				}
+
 				p.setStyle(i, next)
 			},
 			Checked: func() bool { return st.Format.Kind == k },
