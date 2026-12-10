@@ -1998,14 +1998,19 @@ func (s *Shell) collectFolderTrashPaths(lib *store.Library, dirPrefix string, qs
 
 func (s *Shell) trashFolderAndSidecars(dirPath string, queryPaths []string) error {
 	return s.Workspace.Sidecars().Remove(dirPath, func() error {
+		// List the sidecars before the folder goes: which older names a
+		// query owns depends on the files beside it.
+		var sidecars []string
+		for _, p := range queryPaths {
+			sidecars = append(sidecars, store.TrashQueryFiles(p)[1:]...)
+		}
+
 		if err := appkit.Trash(dirPath); err != nil {
 			return err
 		}
 
-		for _, p := range queryPaths {
-			if sc := store.SidecarPath(p); sc != "" {
-				_ = appkit.Trash(sc)
-			}
+		for _, sc := range sidecars {
+			_ = appkit.Trash(sc)
 		}
 
 		return nil

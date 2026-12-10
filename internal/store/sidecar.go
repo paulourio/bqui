@@ -27,7 +27,9 @@ import (
 // Sections this version does not know are kept when it writes the file again.
 // A query with no section has no sidecar file (and .bqlang/ is not created).
 // Legacy <query>.bqui.json files next to .sql files are read as a fallback and
-// migrated into .bqlang/bqui/queries/ on the next write or move.
+// migrated into .bqlang/bqui/queries/ on the next write or move. So are the
+// <stem>.json sidecars a non-.sql query had before sidecarStem kept its
+// extension (see preExtSidecarPaths).
 const (
 	// SidecarExt is the JSON extension under .bqlang/bqui/queries/.
 	SidecarExt = ".json"
@@ -100,18 +102,53 @@ func sidecarAnchorRel(queryPath string) (anchor, rel string) {
 	return dir, filepath.Base(canon)
 }
 
-// ReadSidecar reads the sidecar of the query file at queryPath (checking
-// .bqlang/bqui/queries/ first, then a legacy .bqui.json file beside the query);
-// exists is false when neither exists. A file over MaxSidecarBytes or not valid
-// JSON fails with ErrSidecarUnreadable.
-func ReadSidecar(queryPath string) (s Sidecar, exists bool, err error) {
-	primary := SidecarPath(queryPath)
-	s, exists, err = readSidecarFile(primary)
-	if exists || err != nil {
-		return s, exists, err
+// preExtSidecarPaths returns the sidecar and legacy sidecar paths a non-.sql
+// query had before sidecarStem kept its extension: those of the .sql file of
+// its stem (top.bql had top.json). ok is false for a .sql query, and when
+// that .sql file exists, since the files are then its own.
+func preExtSidecarPaths(queryPath string) (primary, legacy string, ok bool) {
+	base := filepath.Base(queryPath)
+	if strings.HasSuffix(base, sqlExt) {
+		return "", "", false
 	}
 
-	return readSidecarFile(LegacySidecarPath(queryPath))
+	stem := queryStem(base)
+	if stem == "" || stem == base {
+		return "", "", false
+	}
+
+	sql := filepath.Join(filepath.Dir(queryPath), stem+sqlExt)
+	if pathExists(sql) {
+		return "", "", false
+	}
+
+	return SidecarPath(sql), LegacySidecarPath(sql), true
+}
+
+// sidecarSources returns the paths the sidecar of queryPath is read from, in
+// order: its sidecar, its legacy sidecar, then the pre-extension ones of a
+// non-.sql query (see preExtSidecarPaths).
+func sidecarSources(queryPath string) []string {
+	paths := []string{SidecarPath(queryPath), LegacySidecarPath(queryPath)}
+	if primary, legacy, ok := preExtSidecarPaths(queryPath); ok {
+		paths = append(paths, primary, legacy)
+	}
+
+	return paths
+}
+
+// ReadSidecar reads the sidecar of the query file at queryPath from the first
+// of sidecarSources that exists; exists is false when none does. A file over
+// MaxSidecarBytes or not valid JSON fails with ErrSidecarUnreadable.
+func ReadSidecar(queryPath string) (s Sidecar, exists bool, err error) {
+	for _, path := range sidecarSources(queryPath) {
+		s, exists, err = readSidecarFile(path)
+		if exists || err != nil {
+			return s, exists, err
+		}
+	}
+
+	return Sidecar{}, false, nil
 }
 
 func readSidecarFile(path string) (s Sidecar, exists bool, err error) {
@@ -232,22 +269,21 @@ func EncodeSidecar(s Sidecar) ([]byte, error) {
 }
 
 // WriteSidecar writes the sidecar of the query file at queryPath under
-// <anchor>/.bqlang/bqui/queries/ atomically and deletes any legacy .bqui.json
-// file; an empty s removes both and prunes empty metadata subfolders. The
-// query's own folder must exist: a write never creates orphaned metadata for a
-// folder moved to the Trash.
+// <anchor>/.bqlang/bqui/queries/ atomically and deletes the older copies
+// sidecarSources reads (a legacy .bqui.json file, a pre-extension name); an
+// empty s removes them all and prunes empty metadata subfolders. The query's
+// own folder must exist: a write never creates orphaned metadata for a folder
+// moved to the Trash.
 func WriteSidecar(queryPath string, s Sidecar) error {
 	anchor, _ := sidecarAnchorRel(queryPath)
-	path := SidecarPath(queryPath)
-	legacy := LegacySidecarPath(queryPath)
+	sources := sidecarSources(queryPath)
+	path, older := sources[0], sources[1:]
 
 	if s.IsEmpty() {
-		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("store: remove sidecar: %w", err)
-		}
-
-		if err := os.Remove(legacy); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("store: remove legacy sidecar: %w", err)
+		for _, p := range sources {
+			if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("store: remove sidecar: %w", err)
+			}
 		}
 
 		pruneBquiMetaDirs(anchor, filepath.Dir(path))
@@ -281,7 +317,9 @@ func WriteSidecar(queryPath string, s Sidecar) error {
 		return err
 	}
 
-	_ = os.Remove(legacy)
+	for _, p := range older {
+		_ = os.Remove(p)
+	}
 
 	return nil
 }
@@ -314,24 +352,21 @@ func nameTakenExcept(dir, stem string, exts []string, sameAsQueryPath string) bo
 	return false
 }
 
-// moveSidecar renames from's sidecar (migrating a legacy .bqui.json if needed)
-// to to's sidecar path under .bqlang/bqui/queries/; none is not an error.
+// moveSidecar renames from's sidecar (the first of sidecarSources that exists,
+// so a legacy or pre-extension one migrates) to to's sidecar path under
+// .bqlang/bqui/queries/, and removes the older copies after it; none is not an
+// error.
 func moveSidecar(from, to string) error {
 	fromAnchor, _ := sidecarAnchorRel(from)
-	fromPrimary := SidecarPath(from)
-	fromLegacy := LegacySidecarPath(from)
+	sources := sidecarSources(from)
 	toPrimary := SidecarPath(to)
 
-	var src string
-
-	switch {
-	case pathExists(fromPrimary):
-		src = fromPrimary
-	case pathExists(fromLegacy):
-		src = fromLegacy
-	default:
+	i := slices.IndexFunc(sources, pathExists)
+	if i < 0 {
 		return nil
 	}
+
+	src := sources[i]
 
 	if src == toPrimary {
 		return nil
@@ -349,10 +384,11 @@ func moveSidecar(from, to string) error {
 		return fmt.Errorf("store: move sidecar: %w", err)
 	}
 
-	if src == fromPrimary {
-		_ = os.Remove(fromLegacy)
-		pruneBquiMetaDirs(fromAnchor, filepath.Dir(fromPrimary))
+	for _, p := range sources[i+1:] {
+		_ = os.Remove(p)
 	}
+
+	pruneBquiMetaDirs(fromAnchor, filepath.Dir(sources[0]))
 
 	return nil
 }
@@ -386,12 +422,18 @@ func moveSidecarDir(anchor, fromRelDir, toRelDir string) error {
 	return nil
 }
 
-// copySidecar copies from's sidecar (primary or legacy) to to's sidecar under
-// .bqlang/bqui/queries/; none is not an error.
+// copySidecar copies from's sidecar (the first of sidecarSources that exists)
+// to to's sidecar under .bqlang/bqui/queries/; none is not an error.
 func copySidecar(from, to string) error {
-	b, err := fsbound.ReadFile(SidecarPath(from), MaxSidecarBytes)
-	if errors.Is(err, fs.ErrNotExist) {
-		b, err = fsbound.ReadFile(LegacySidecarPath(from), MaxSidecarBytes)
+	var (
+		b   []byte
+		err error
+	)
+
+	for _, src := range sidecarSources(from) {
+		if b, err = fsbound.ReadFile(src, MaxSidecarBytes); !errors.Is(err, fs.ErrNotExist) {
+			break
+		}
 	}
 
 	switch {
@@ -410,16 +452,13 @@ func copySidecar(from, to string) error {
 }
 
 // TrashQueryFiles returns the files Move to Trash removes for the query at
-// path: the query file itself, its .bqlang/bqui/queries/ sidecar when present,
-// and any legacy .bqui.json file beside it.
+// path: the query file itself, then each of its sidecarSources that exists.
 func TrashQueryFiles(path string) []string {
 	files := []string{path}
-	if p := SidecarPath(path); pathExists(p) {
-		files = append(files, p)
-	}
-
-	if leg := LegacySidecarPath(path); pathExists(leg) {
-		files = append(files, leg)
+	for _, p := range sidecarSources(path) {
+		if pathExists(p) {
+			files = append(files, p)
+		}
 	}
 
 	return files
