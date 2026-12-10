@@ -44,6 +44,7 @@ type uiFontSizes struct {
 	Results, History   float64 // grid cell fonts
 	ResultsLevel       int     // the results pane's zoom level
 	ExplorerCell       float64 // a tree row's text, from a reused cell
+	SidebarHead        float64 // a sidebar section head's title (Folders)
 	ExplorerRowsLoaded bool
 	// The sidebar's minimum and current widths, and its Explorer and
 	// Workbooks switch's width.
@@ -211,9 +212,7 @@ func uiFontMeasure(s *ui.Shell, editor float64) uiFontSizes {
 		if h := s.SidebarRowHeight(); h > 0 {
 			z.ExplorerRow = h
 			z.ExplorerRowsLoaded = true
-
-			cell := objc.Msg(s.SidebarOutline().View, "viewAtColumn:row:makeIfNecessary:", int64(0), int64(0), true)
-			z.ExplorerCell = fontSize(objc.Msg(cell, "textField"))
+			z.SidebarHead, z.ExplorerCell = s.SidebarFonts()
 		}
 	})
 
@@ -278,9 +277,9 @@ func uiFontChecks(rep *Report, r uiFontResult) {
 	}
 
 	rep.check("ui-font-size-text", g.UI == uiFontBig && near(g.Cost, b.Cost*ratio) && near(g.Header, wantHeader) &&
-		near(g.ExplorerCell, b.ExplorerCell*ratio),
-		"at %d: status label %.2f → %.2f, column title %.2f → %.2f (want %.2f), tree row %.2f → %.2f (×%.3f)",
-		uiFontBig, b.Cost, g.Cost, b.Header, g.Header, wantHeader, b.ExplorerCell, g.ExplorerCell, ratio)
+		b.ExplorerCell > 0 && near(g.ExplorerCell, b.ExplorerCell*ratio) && b.SidebarHead > 0 && near(g.SidebarHead, b.SidebarHead*ratio),
+		"at %d: status label %.2f → %.2f, column title %.2f → %.2f (want %.2f), tree row %.2f → %.2f, section head %.2f → %.2f (×%.3f)",
+		uiFontBig, b.Cost, g.Cost, b.Header, g.Header, wantHeader, b.ExplorerCell, g.ExplorerCell, b.SidebarHead, g.SidebarHead, ratio)
 
 	rep.check("ui-font-size-editor-grids", g.Editor == uiFontBig && near(g.History, grid) &&
 		near(g.Results, grid+float64(g.ResultsLevel)) && g.ResultsLevel == 2,
@@ -314,7 +313,7 @@ func uiFontChecks(rep *Report, r uiFontResult) {
 		uiFontTooBig, f.UI, f.Cost, f.Editor)
 
 	k := r.Back
-	same := near(k.Cost, b.Cost) && near(k.Header, b.Header) && near(k.ExplorerCell, b.ExplorerCell) && k.HeaderHeight == b.HeaderHeight &&
+	same := near(k.Cost, b.Cost) && near(k.Header, b.Header) && near(k.ExplorerCell, b.ExplorerCell) && near(k.SidebarHead, b.SidebarHead) && k.HeaderHeight == b.HeaderHeight &&
 		k.ExplorerRow == b.ExplorerRow && k.PlanRow == b.PlanRow && k.Bar == b.Bar && k.Editor == b.Editor &&
 		k.Results == b.Results && k.History == b.History
 	rep.check("ui-font-size-round-trip", same, "back at the default: %+v (was %+v)", k, b)

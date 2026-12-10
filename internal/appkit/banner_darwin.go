@@ -15,6 +15,14 @@ type Banner struct {
 	links objc.ID      // vertical stack of link rows
 	rows  []bannerLink // reused across calls, grown on demand
 	runs  []func()     // the shown links' actions, by row
+
+	box *TintBox // View, drawn in the banner's color
+}
+
+// setColors draws the banner's box in the system color tint (see
+// TintBox.SetColors).
+func (b *Banner) setColors(tint objc.ID, border bool, fill float64) {
+	b.box.SetColors(tint, border, fill)
 }
 
 // BannerLink is one row of a note: Label is a clickable link that runs Run,
@@ -52,15 +60,10 @@ func NewBanner() *Banner {
 	b := &Banner{}
 
 	red := SystemColor("systemRedColor")
-	box := objc.New("NSBox")
-	objc.Msg(box, "setBoxType:", boxTypeCustom)
-	objc.Msg(box, "setTitlePosition:", bannerNoTitle)
-	objc.Msg(box, "setBorderColor:", red)
-	objc.Msg(box, "setBorderWidth:", 1.0)
-	objc.Msg(box, "setCornerRadius:", bannerRadius)
-	objc.Msg(box, "setFillColor:", objc.Msg(red, "colorWithAlphaComponent:", bannerFill))
-	objc.Msg(box, "setContentViewMargins:", Size{Width: 0, Height: 0})
-	UseAutoLayout(box)
+	b.box = NewTintBox(bannerRadius)
+	box := b.box.View
+	b.View = box
+	b.setColors(red, true, bannerFill)
 
 	icon := objc.Msg(objc.Cls("NSImageView"), "imageViewWithImage:", SymbolImage("exclamationmark.triangle.fill", "Error"))
 	objc.Msg(icon, "setContentTintColor:", red)
@@ -134,9 +137,7 @@ func (b *Banner) ShowStyled(title, detail, hint string, warning bool) {
 		color = SystemColor("systemOrangeColor")
 	}
 
-	objc.Msg(b.View, "setBorderColor:", color)
-	objc.Msg(b.View, "setBorderWidth:", 1.0)
-	objc.Msg(b.View, "setFillColor:", objc.Msg(color, "colorWithAlphaComponent:", bannerFill))
+	b.setColors(color, true, bannerFill)
 	objc.Msg(b.title, "setTextColor:", color)
 	objc.Msg(b.title, "setFont:", objc.Msg(objc.Cls("NSFont"), "boldSystemFontOfSize:", UISize(bannerTitleSize)))
 	objc.Msg(b.icon, "setImage:", SymbolImage("exclamationmark.triangle.fill", "Error"))
@@ -149,8 +150,7 @@ func (b *Banner) ShowStyled(title, detail, hint string, warning bool) {
 // fill, a gray icon and plain text. For expected, transient states (SQL
 // being typed) where red would read as a serious failure.
 func (b *Banner) ShowNote(title, detail, hint string) {
-	objc.Msg(b.View, "setBorderWidth:", 0.0)
-	objc.Msg(b.View, "setFillColor:", objc.Msg(SystemColor("labelColor"), "colorWithAlphaComponent:", noteFill))
+	b.setColors(SystemColor("labelColor"), false, noteFill)
 	objc.Msg(b.title, "setTextColor:", SystemColor("labelColor"))
 	objc.Msg(b.title, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:weight:", UISize(bannerTitleSize), fontWeightMedium))
 	objc.Msg(b.icon, "setImage:", SymbolImage("exclamationmark.circle", "Note"))

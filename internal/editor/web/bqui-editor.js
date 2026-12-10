@@ -1760,6 +1760,16 @@
       fixedOverflowWidgets: true,
       padding: { top: 8 },
       renderLineHighlight: 'all',
+      // Scrollers in the manner of macOS overlay ones: a thin rounded
+      // slider (index.html rounds it) instead of Monaco's 14 px square
+      // bar, and no shadow under the top edge once scrolled.
+      scrollbar: {
+        useShadows: false,
+        verticalScrollbarSize: 11,
+        horizontalScrollbarSize: 11,
+        verticalSliderSize: 7,
+        horizontalSliderSize: 7,
+      },
       glyphMargin: true,
       // Monaco's default ("offWhenInlineCompletions") makes each automatic
       // list wait on the ghost-text provider and drops it when typing moved
