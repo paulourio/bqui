@@ -84,6 +84,7 @@ func newUnifiedSidebar(s *Shell) *UnifiedSidebar {
 		OnReclick:           u.onReclick,
 		OnBlur:              func() { u.selectOpen() },
 		PersistentSelection: true,
+		SourceList:          true,
 		Menu:                u.menu,
 		OnKey:               u.onKey,
 		Copy:                u.copyText,
@@ -1030,6 +1031,33 @@ func (s *Shell) unifiedReveal(node uint64) {
 	u.quiet = true
 	u.Outline.Select(id)
 	s.main(func() { u.quiet = false })
+}
+
+// SidebarFonts returns the point size of the first section head's title
+// and of the first other row's text, as the sidebar draws them (0 for
+// one it does not show), for tests and smoke checks.
+func (s *Shell) SidebarFonts() (head, row float64) {
+	ov := s.unified.Outline.View
+
+	for r := range objc.Send[int64](ov, "numberOfRows") {
+		node, ok := s.unified.nodes[objc.Uint64(objc.Msg(ov, "itemAtRow:", r))]
+		if !ok || (node.header && head > 0) || (!node.header && row > 0) {
+			continue
+		}
+
+		cell := objc.Msg(ov, "viewAtColumn:row:makeIfNecessary:", int64(0), r, true)
+		if node.header {
+			head = objc.Send[float64](appkit.GroupHeadFont(cell), "pointSize")
+		} else {
+			row = objc.Send[float64](objc.Msg(objc.Msg(cell, "textField"), "font"), "pointSize")
+		}
+
+		if head > 0 && row > 0 {
+			break
+		}
+	}
+
+	return head, row
 }
 
 // SidebarRowHeight is the height of the sidebar's first row that is not a

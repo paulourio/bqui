@@ -204,6 +204,8 @@ func (o *Outline) applyRowHeight() {
 		return
 	}
 
+	defer o.fitGroupRows() // a source list's group rows, after the others
+
 	if !uiScaled() {
 		objc.Msg(o.View, "setRowSizeStyle:", o.rowStyle0)
 		objc.Msg(o.View, "setRowHeight:", o.rowHeight0)
