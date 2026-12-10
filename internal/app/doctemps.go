@@ -107,9 +107,11 @@ func (f *TempFinder) Temps(stmts []lsp.StatementInfo) DocTemps {
 
 	f.memo = memo
 
-	if n := len(stmts); n > 0 && stmts[n-1].Kind == lsp.StatementKindQuery {
-		line, col := positionIn(stmts[n-1], 0)
-		out.Result = &TempRef{Statement: n - 1, Line: line, Column: col}
+	if n := len(stmts); n > 0 {
+		if last := stmts[n-1]; last.Kind == lsp.StatementKindQuery { //nolint:gosec // G602 false positive: n > 0 above
+			line, col := positionIn(last, 0)
+			out.Result = &TempRef{Statement: n - 1, Line: line, Column: col}
+		}
 	}
 
 	return out

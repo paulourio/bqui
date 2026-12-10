@@ -128,6 +128,13 @@ linters:
       - std-error-handling
       - common-false-positives
     rules:
+      # An app bundle must be readable by everyone (0755 folders and
+      # executables, 0644 files), and fetchassets writes vendored files
+      # into the repository with git's own checkout modes.
+      - path: '^(internal/bundle/bundle|tools/fetchassets/main)\.go$'
+        linters:
+          - gosec
+        text: '^G30[126]:'
       - path: '_test\.go'
         linters:
           - bodyclose
