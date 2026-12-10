@@ -5,6 +5,7 @@ package objc
 import (
 	"fmt"
 	"runtime"
+	"strings"
 	"sync"
 	"unsafe"
 
@@ -52,17 +53,41 @@ func RegisterClass(name, super string, protocols []string, methods []Method) (Cl
 	}
 
 	defs := make([]pobjc.MethodDef, 0, len(methods))
+	goSels := map[string]bool{}
 
-	natives := map[string]Native{}
+	type native struct {
+		sel string
+		n   Native
+	}
+
+	var natives []native
 
 	for _, m := range methods {
 		if n, ok := m.Fn.(Native); ok {
-			natives[m.Sel] = n
+			natives = append(natives, native{m.Sel, n})
 
 			continue
 		}
 
+		goSels[m.Sel] = true
 		defs = append(defs, pobjc.MethodDef{Cmd: Sel(m.Sel), Fn: m.Fn})
+	}
+
+	// Resolve the natives before the class exists, so a bad one leaves no
+	// half-built class registered under name.
+	impls := make([]nativeImpl, 0, len(natives))
+
+	for _, m := range natives {
+		if goSels[m.sel] {
+			return 0, fmt.Errorf("objc: register class %s: %s is both a Go and a native method", name, m.sel)
+		}
+
+		impl, err := resolveNative(Cls(super), m.sel, m.n)
+		if err != nil {
+			return 0, fmt.Errorf("objc: register class %s: %w", name, err)
+		}
+
+		impls = append(impls, impl)
 	}
 
 	cls, err := pobjc.RegisterClass(name, pobjc.GetClass(super), protos, nil, defs)
@@ -70,47 +95,86 @@ func RegisterClass(name, super string, protocols []string, methods []Method) (Cl
 		return 0, fmt.Errorf("objc: register class %s: %w", name, err)
 	}
 
-	for sel, n := range natives {
-		if err := addNativeMethod(cls, sel, n); err != nil {
-			return 0, fmt.Errorf("objc: register class %s: %w", name, err)
+	for _, impl := range impls {
+		if !cls.AddMethod(Sel(impl.sel), pobjc.IMP(impl.imp), impl.types) {
+			return 0, fmt.Errorf("objc: register class %s: class_addMethod %s refused", name, impl.sel)
 		}
 	}
 
 	return cls, nil
 }
 
-// addNativeMethod gives class cls a method sel running n's implementation,
-// with n's type encoding.
-func addNativeMethod(cls Class, sel string, n Native) error {
-	var fns [4]uintptr
+// nativeImpl is a resolved Native: the selector to add, and the
+// implementation and type encoding it reuses.
+type nativeImpl struct {
+	sel   string
+	imp   uintptr
+	types string
+}
 
-	for i, sym := range []string{"class_getInstanceMethod", "method_getImplementation", "method_getTypeEncoding", "class_addMethod"} {
+// resolveNative looks up n's implementation for selector sel of a new
+// subclass of super. When super already has sel, n's method must have its
+// signature (type encodings equal but for the frame offsets): an IMP
+// answering BOOL where AppKit reads a CGFloat would hand it garbage.
+func resolveNative(super ID, sel string, n Native) (nativeImpl, error) {
+	var fns [3]uintptr
+
+	for i, sym := range []string{"class_getInstanceMethod", "method_getImplementation", "method_getTypeEncoding"} {
 		p, err := Symbol(LibObjC, sym)
 		if err != nil {
-			return err
+			return nativeImpl{}, err
 		}
 
 		fns[i] = p
 	}
 
-	src := Cls(n.Class)
-	if src == Nil {
-		return fmt.Errorf("objc: native %s: no class %s", sel, n.Class)
+	method := func(cls ID, sel string) uintptr {
+		m, _, _ := purego.SyscallN(fns[0], uintptr(cls), uintptr(Sel(sel)))
+
+		return m
+	}
+	encoding := func(m uintptr) string {
+		types, _, _ := purego.SyscallN(fns[2], m)
+
+		return cString(types)
 	}
 
-	m, _, _ := purego.SyscallN(fns[0], uintptr(src), uintptr(Sel(n.Sel)))
+	src := Cls(n.Class)
+	if src == Nil {
+		return nativeImpl{}, fmt.Errorf("native %s: no class %s", sel, n.Class)
+	}
+
+	m := method(src, n.Sel)
 	if m == 0 {
-		return fmt.Errorf("objc: native %s: %s has no method %s", sel, n.Class, n.Sel)
+		return nativeImpl{}, fmt.Errorf("native %s: %s has no method %s", sel, n.Class, n.Sel)
+	}
+
+	types := encoding(m)
+
+	if super != Nil {
+		if inherited := method(super, sel); inherited != 0 {
+			if want := encoding(inherited); signature(want) != signature(types) {
+				return nativeImpl{}, fmt.Errorf("native %s: %s %s has signature %q, the inherited method %q",
+					sel, n.Class, n.Sel, types, want)
+			}
+		}
 	}
 
 	imp, _, _ := purego.SyscallN(fns[1], m)
-	types, _, _ := purego.SyscallN(fns[2], m)
 
-	if r, _, _ := purego.SyscallN(fns[3], uintptr(cls), uintptr(Sel(sel)), imp, types); r&0xff == 0 {
-		return fmt.Errorf("objc: class_addMethod %s refused", sel)
-	}
+	return nativeImpl{sel: sel, imp: imp, types: types}, nil
+}
 
-	return nil
+// signature is a type encoding without its frame offsets ("B16@0:8" is
+// "B@:"), which differ between declarations of one signature.
+func signature(types string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return -1
+		}
+
+		return r
+	}, types)
 }
 
 // AddForwardedMethod gives class cls a method sel whose calls the runtime

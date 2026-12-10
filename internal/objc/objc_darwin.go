@@ -357,9 +357,12 @@ var superFuncs sync.Map
 // objc_msgSendSuper_stret is not wired.
 //
 // An integer or bool result with up to four integer-typed arguments (see
-// packInts) skips purego's reflection and allocates nothing but the
-// boxing of args, as Msg does: AppKit calls some overrides for every row
-// a table prepares.
+// packInts) skips purego's reflection, as Msg does: AppKit calls some
+// overrides for every row a table prepares. Such a call allocates nothing
+// without arguments, but an argument that does not fit an interface
+// without boxing (an ID, say) costs about two allocations: its box and
+// the variadic slice, which escapes to the reflective path. SendSuperIDs
+// allocates nothing.
 func SendSuperOf[T any](self, super ID, cmd SEL, args ...any) T {
 	if !safeSend && intResult[T]() {
 		var a [maxFastArgs]uintptr
