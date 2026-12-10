@@ -324,3 +324,75 @@ func TestHistoryHeaderAccessibility(t *testing.T) {
 		})
 	}
 }
+
+// TestFoldedTreeSwitchesWithoutMeasuring: while the job tree is folded to
+// its fixed strip, a tab switch takes no fitting pass of the tab content
+// (about 6 ms on a test Mac); unfolding clamps instead. The tree unfolds
+// to its width or the bound beside the tab shown then, whichever is
+// less, and the window's splits stay put.
+func TestFoldedTreeSwitchesWithoutMeasuring(t *testing.T) {
+	s, layout := treeShell(t)
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	onMain(t, func() {
+		old := appkit.UIFontSize()
+		appkit.SetUIFontSize(24)
+		rescaleWindows([]*Shell{s}, old)
+	})
+	defer onMain(t, func() {
+		old := appkit.UIFontSize()
+		appkit.SetUIFontSize(theme.DefaultUIFontSize)
+		rescaleWindows([]*Shell{s}, old)
+	})
+	layout()
+
+	onMain(t, func() {
+		s.SelectTab(TabResults)
+		dragJobDivider(s.JobList().Divider(), 1000) // to the bound beside Results
+	})
+	layout()
+
+	var (
+		start   []float64
+		dragged float64
+	)
+
+	onMain(t, func() {
+		start, dragged = windowSplits(s), s.JobList().Width()
+		s.JobList().SetFolded(true)
+	})
+	layout()
+
+	onMain(t, func() {
+		list := s.JobList()
+		before := list.measured
+
+		for _, tab := range []int{TabJSON, TabDiags, TabHistory, TabChart} {
+			s.SelectTab(tab)
+		}
+
+		if n := list.measured - before; n != 0 {
+			t.Errorf("four tab switches with the tree folded measured the tab content %d times, want 0", n)
+		}
+
+		list.SetFolded(false)
+	})
+	layout()
+
+	onMain(t, func() {
+		list := s.JobList()
+		want := min(dragged, list.MaxWidth())
+
+		if want >= dragged-0.5 {
+			t.Errorf("Chart's bound %.1f does not limit the dragged %.1f: the test does not reach the clamp", list.MaxWidth(), dragged)
+		}
+
+		if got := list.Width(); math.Abs(got-want) > 0.5 {
+			t.Errorf("unfolded beside Chart at %.1f, want %.1f (dragged %.1f, bound %.1f)", got, want, dragged, list.MaxWidth())
+		}
+
+		if got := windowSplits(s); fmt.Sprint(got) != fmt.Sprint(start) {
+			t.Errorf("unfolding beside Chart moved the window's splits: %v, then %v", start, got)
+		}
+	})
+}

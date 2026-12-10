@@ -112,6 +112,7 @@ type JobList struct {
 	dragStartW         float64
 	// place is the tree's placement beside the tabs (placeBeside).
 	place        treePlace
+	measured     int // contentNeed calls (tests: a folded tree measures nothing)
 	observedHost objc.ID
 	isFolded     bool
 
@@ -315,6 +316,7 @@ func (l *JobList) contentNeed() float64 {
 		return 0
 	}
 
+	l.measured++
 	objc.Msg(l.place.needProbe, "setActive:", true)
 	defer objc.Msg(l.place.needProbe, "setActive:", false)
 
@@ -403,6 +405,10 @@ func (l *JobList) syncFold() {
 	}
 }
 
+// fitSuperview re-clamps the unfolded tree after its pane or the tab
+// beside it changed (a resize, a tab switch). A folded tree is a fixed
+// strip and measures nothing: unfolding clamps (syncFold), so a tab
+// switch while folded costs no fitting pass.
 func (l *JobList) fitSuperview() {
 	if l.isFolded {
 		return
