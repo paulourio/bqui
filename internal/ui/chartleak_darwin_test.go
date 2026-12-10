@@ -3,6 +3,10 @@
 package ui
 
 import (
+	"cmp"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -79,17 +83,20 @@ func TestWindowCyclesFreeTargets(t *testing.T) {
 
 	cycle()
 
-	var before, after int
+	var (
+		before, after           int
+		sitesBefore, sitesAfter map[string]int
+	)
 
-	onMain(t, func() { before = objc.TargetCount() })
+	onMain(t, func() { before, sitesBefore = objc.TargetCount(), objc.TargetSites() })
 
 	for range 6 {
 		cycle()
 	}
 
 	time.Sleep(time.Second)
-	onMain(t, func() { after = objc.TargetCount() })
-	t.Logf("targets %d → %d over 6 windows", before, after)
+	onMain(t, func() { after, sitesAfter = objc.TargetCount(), objc.TargetSites() })
+	t.Logf("targets %d → %d over 6 windows; grown sites %v", before, after, grownSites(sitesBefore, sitesAfter))
 
 	if after > before+40 {
 		t.Fatalf("targets %d → %d over 6 windows", before, after)
@@ -176,4 +183,30 @@ func TestChartPaneClearAndCloseDropLayoutAndRun(t *testing.T) {
 			t.Fatalf("after Close: shown=%v layout.chart=%v run=%v, want all nil", p.shown, p.layout.chart, p.run)
 		}
 	})
+}
+
+// grownSites lists the sites whose count grew from before to after, as
+// "site +n", largest growth first.
+func grownSites(before, after map[string]int) []string {
+	type growth struct {
+		site string
+		n    int
+	}
+
+	var grown []growth
+
+	for site, n := range after {
+		if d := n - before[site]; d > 0 {
+			grown = append(grown, growth{site, d})
+		}
+	}
+
+	slices.SortFunc(grown, func(a, b growth) int { return cmp.Or(b.n-a.n, strings.Compare(a.site, b.site)) })
+
+	out := make([]string, len(grown))
+	for i, g := range grown {
+		out[i] = fmt.Sprintf("%s +%d", g.site, g.n)
+	}
+
+	return out
 }

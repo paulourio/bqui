@@ -4,6 +4,7 @@ package objc
 
 import (
 	"fmt"
+	"reflect"
 	"runtime"
 	"strings"
 	"sync"
@@ -437,3 +438,22 @@ func TargetCount() int { return targets.Len() }
 
 // TargetsReleased is how many targets have been destroyed (leak checks).
 func TargetsReleased() int { return targets.Released() }
+
+// TargetSites counts the live targets by the Go function each runs, named
+// without the module path (leak checks: which closures outlive the
+// windows that made them).
+func TargetSites() map[string]int {
+	out := map[string]int{}
+
+	for _, fn := range targets.Values() {
+		name := "?"
+		if f := runtime.FuncForPC(reflect.ValueOf(fn).Pointer()); f != nil {
+			name = f.Name()
+			name = name[strings.LastIndex(name, "/")+1:]
+		}
+
+		out[name]++
+	}
+
+	return out
+}
