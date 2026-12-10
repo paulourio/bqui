@@ -64,6 +64,9 @@ var (
 	pendingDropped    uint64
 	pendingWarned     bool
 	pendingDropWarned bool
+	// pendingSignaled is set when mainSource was signaled after the last
+	// drainMain began, so a later drain pass will run what is queued.
+	pendingSignaled bool
 
 	maxPending  = defaultMaxPending
 	warnPending = defaultWarnPending
@@ -159,7 +162,8 @@ func Main(fn func()) {
 	}
 
 	pending = append(pending, fn)
-	schedule = len(pending) == 1
+	schedule = !pendingSignaled
+	pendingSignaled = true
 
 	if !pendingWarned && len(pending) >= warnPending {
 		pendingWarned = true
@@ -178,60 +182,68 @@ func Main(fn func()) {
 	}
 }
 
+// drainMain runs queued closures in FIFO order, each in its own autorelease
+// pool, until the queue is empty or drainBudget has passed; the rest waits
+// for the next pass. Closures stay in the shared queue until they start, and
+// the source is signaled while more wait, so when one enters a nested run
+// loop (a menu's tracking loop, a modal panel), that loop's drain pass runs
+// the closures queued behind it, before those queued later.
 func drainMain(_ uintptr) {
 	pendingMu.Lock()
-	fns := pending
-	pending = nil
+	pendingSignaled = false
 	dropped := pendingDropped
 	pendingDropped = 0
 	pendingWarned = false
 	pendingDropWarned = false
-	budget := drainBudget
+	deadline := time.Now().Add(drainBudget)
 	lim := maxPending
+	fn, signal := popMainLocked(time.Time{})
 	pendingMu.Unlock()
 
 	if dropped > 0 {
 		_, _ = fmt.Fprintf(dispatchWarnOut, "bqui: objc: main dispatch queue dropped %d closures while full (limit=%d)\n", dropped, lim)
 	}
 
-	if len(fns) == 0 {
-		return
-	}
-
-	deadline := time.Now().Add(budget)
-	i := 0
-
-	for ; i < len(fns); i++ {
-		WithPool(fns[i])
-		fns[i] = nil
-
-		if i+1 < len(fns) && time.Now().After(deadline) {
-			i++
-
-			break
+	for fn != nil {
+		if signal {
+			signalMain()
 		}
-	}
 
-	if i < len(fns) {
-		rest := fns[i:]
+		WithPool(fn)
 
 		pendingMu.Lock()
-		merged := make([]func(), 0, min(len(rest)+len(pending), maxPending))
-		merged = append(merged, rest...)
-
-		for _, fn := range pending {
-			if len(merged) >= maxPending {
-				pendingDropped++
-
-				continue
-			}
-
-			merged = append(merged, fn)
-		}
-
-		pending = merged
+		fn, signal = popMainLocked(deadline)
 		pendingMu.Unlock()
+	}
 
+	if signal {
 		signalMain()
 	}
+}
+
+// popMainLocked removes the next closure from the queue. It returns nil when
+// the queue is empty or deadline (zero for none) has passed. signal reports
+// that the caller must signal mainSource because closures remain: once per
+// pass, unless a nested pass consumed the signal. pendingMu must be held.
+func popMainLocked(deadline time.Time) (fn func(), signal bool) {
+	if len(pending) == 0 {
+		return nil, false
+	}
+
+	if deadline.IsZero() || time.Now().Before(deadline) {
+		fn = pending[0]
+		pending[0] = nil
+		pending = pending[1:]
+
+		if len(pending) == 0 {
+			pending = nil
+
+			return fn, false
+		}
+	}
+
+	signal = !pendingSignaled
+	pendingSignaled = true
+
+	return fn, signal
 }

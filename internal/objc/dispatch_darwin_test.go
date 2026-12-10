@@ -10,7 +10,12 @@ import (
 	"github.com/ebitengine/purego"
 )
 
-func TestMainDrainsInCommonModes(t *testing.T) {
+// commonTestMode registers a run loop mode in kCFRunLoopCommonModes, as
+// AppKit's menu-tracking and modal-panel modes are, and returns its name.
+// Call it inside a pool.
+func commonTestMode(t *testing.T) ID {
+	t.Helper()
+
 	cf, err := lib(coreFoundation)
 	if err != nil {
 		t.Fatal(err)
@@ -19,10 +24,44 @@ func TestMainDrainsInCommonModes(t *testing.T) {
 	var addCommonMode func(rl, mode uintptr)
 	purego.RegisterLibFunc(&addCommonMode, cf, "CFRunLoopAddCommonMode")
 
-	WithPool(func() {
-		mode := String("BQUITestCommonTrackingMode")
-		addCommonMode(mainRunLoop, uintptr(mode))
+	mode := String("BQUITestCommonTrackingMode")
+	addCommonMode(mainRunLoop, uintptr(mode))
 
+	return mode
+}
+
+// runMainLoop runs the main run loop in mode, as a menu's tracking loop
+// does, for d or until stop reports true.
+func runMainLoop(mode ID, d time.Duration, stop func() bool) {
+	rl := Msg(Cls("NSRunLoop"), "mainRunLoop")
+	deadline := time.Now().Add(d)
+
+	for time.Now().Before(deadline) && !stop() {
+		WithPool(func() {
+			until := Msg(Cls("NSDate"), "dateWithTimeIntervalSinceNow:", 0.02)
+			Send[bool](rl, "runMode:beforeDate:", mode, until)
+		})
+	}
+}
+
+// resetPending empties the main queue for a test and again when it ends.
+func resetPending(t *testing.T) {
+	t.Helper()
+
+	reset := func() {
+		pendingMu.Lock()
+		pending = nil
+		pendingDropped = 0
+		pendingMu.Unlock()
+	}
+
+	reset()
+	t.Cleanup(reset)
+}
+
+func TestMainDrainsInCommonModes(t *testing.T) {
+	WithPool(func() {
+		mode := commonTestMode(t)
 		done := make(chan struct{})
 
 		go func() {
@@ -30,41 +69,110 @@ func TestMainDrainsInCommonModes(t *testing.T) {
 			Main(func() { close(done) })
 		}()
 
-		rl := Msg(Cls("NSRunLoop"), "mainRunLoop")
-		deadline := time.Now().Add(2 * time.Second)
-
-		for time.Now().Before(deadline) {
+		closed := func() bool {
 			select {
 			case <-done:
-				return
+				return true
 			default:
+				return false
 			}
-
-			until := Msg(Cls("NSDate"), "dateWithTimeIntervalSinceNow:", 0.05)
-			Send[bool](rl, "runMode:beforeDate:", mode, until)
 		}
 
-		select {
-		case <-done:
-		default:
+		runMainLoop(mode, 2*time.Second, closed)
+
+		if !closed() {
 			t.Fatal("objc.Main did not drain in custom kCFRunLoopCommonModes mode")
 		}
 	})
 }
 
+// nestedLoopFor is how long a closure in the tests below runs a nested run
+// loop, as an open menu or a modal panel does.
+const nestedLoopFor = 300 * time.Millisecond
+
+// TestMainRunsQueuedClosuresDuringNestedRunLoop queues A, which runs a
+// nested run loop, and B right behind it, so one drain pass sees both. B
+// must run while A's loop runs, as the stall watchdog's ping must run
+// while a closure holds a context menu open.
+func TestMainRunsQueuedClosuresDuringNestedRunLoop(t *testing.T) {
+	resetPending(t)
+
+	WithPool(func() {
+		mode := commonTestMode(t)
+
+		var (
+			order []string
+			start time.Time
+			bWait time.Duration
+		)
+
+		Main(func() {
+			order = append(order, "A")
+			start = time.Now()
+
+			runMainLoop(mode, nestedLoopFor, func() bool { return false })
+
+			order = append(order, "A returns")
+		})
+		Main(func() {
+			order = append(order, "B")
+			bWait = time.Since(start)
+		})
+
+		runMainLoop(mode, 2*time.Second, func() bool { return len(order) == 3 })
+
+		want := []string{"A", "B", "A returns"}
+		if !slices.Equal(order, want) {
+			t.Fatalf("order = %v, want %v (B must run inside A's nested run loop)", order, want)
+		}
+
+		if bWait > nestedLoopFor/2 {
+			t.Errorf("B waited %v inside A's %v nested run loop", bWait, nestedLoopFor)
+		}
+	})
+}
+
+// TestMainKeepsFIFOAcrossNestedRunLoop: A queues D, then runs a nested run
+// loop; B and C, queued before D, must still start before D.
+func TestMainKeepsFIFOAcrossNestedRunLoop(t *testing.T) {
+	resetPending(t)
+
+	WithPool(func() {
+		mode := commonTestMode(t)
+
+		var order []string
+
+		Main(func() {
+			order = append(order, "A")
+			Main(func() { order = append(order, "D") })
+
+			runMainLoop(mode, nestedLoopFor, func() bool { return len(order) == 4 })
+
+			order = append(order, "A returns")
+		})
+		Main(func() { order = append(order, "B") })
+		Main(func() { order = append(order, "C") })
+
+		runMainLoop(mode, 2*time.Second, func() bool { return len(order) == 5 })
+
+		want := []string{"A", "B", "C", "D", "A returns"}
+		if !slices.Equal(order, want) {
+			t.Fatalf("order = %v, want %v", order, want)
+		}
+	})
+}
+
 func TestMainTimeSlicingPreservesFIFOAndReleasesBackingArray(t *testing.T) {
+	resetPending(t)
+
 	pendingMu.Lock()
 	origBudget := drainBudget
 	drainBudget = 5 * time.Millisecond
-	pending = nil
-	pendingDropped = 0
 	pendingMu.Unlock()
 
 	defer func() {
 		pendingMu.Lock()
 		drainBudget = origBudget
-		pending = nil
-		pendingDropped = 0
 		pendingMu.Unlock()
 	}()
 
