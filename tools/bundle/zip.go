@@ -12,6 +12,11 @@ import (
 // zipBundle writes the .app directory to a zip (the bundle directory at the
 // root, Unix modes kept so the executable stays executable), atomically.
 func zipBundle(app, out string) (err error) {
+	app = filepath.Clean(app)
+	if app == "." || app == string(filepath.Separator) || filepath.Dir(app) == app {
+		return fmt.Errorf("zip: invalid bundle path %q", app)
+	}
+
 	tmp := out + ".partial"
 
 	f, err := os.Create(tmp)

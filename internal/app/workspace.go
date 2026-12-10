@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -100,9 +101,11 @@ type Workspace struct {
 	saveErr    error
 	saveCount  int
 
-	snaps    *snapshotWriter // nil without a DB
-	runNotes map[int]runNote // editor runs still going, by run ID
-	onWrite  func()          // after each write of the open file (SetOnWrite)
+	snaps     *snapshotWriter // nil without a DB
+	runs      *runWriter      // nil without a DB
+	sessionAt time.Time       // when session mode was last reset/started
+	runNotes  map[int]runNote // editor runs still going, by run ID
+	onWrite   func()          // after each write of the open file (SetOnWrite)
 	// afterWrite runs between a write's file write and its relink (tests
 	// switch documents there, as the main thread can).
 	afterWrite func()
@@ -150,6 +153,9 @@ func OpenWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 
 	w := &Workspace{opts: opts, tab: store.Tab{ID: id, Title: "Untitled", SQL: opts.InitialSQL}}
 	w.snaps = newSnapshotWriter(opts.DB, opts.Logger)
+	w.runs = newRunWriter(opts.DB, opts.Logger)
+	opts.Sidecars.registerSnapshotWriter(w.snaps)
+	opts.Sidecars.registerRunWriter(w.runs)
 
 	if opts.DB == nil {
 		return w, w.adopt()
@@ -217,14 +223,14 @@ func (w *Workspace) reopenRestoredTab(l *store.Library) (bool, error) {
 		return false, nil
 	}
 
-	line, col := w.tab.CursorLine, w.tab.CursorCol
+	line, col, lastJob := w.tab.CursorLine, w.tab.CursorCol, w.tab.LastJob
 	if _, err := w.Open(w.tab.File); err != nil {
 		return true, err
 	}
 
-	// Reopening the same file keeps the restored cursor.
+	// Reopening the same file keeps the restored cursor and last job.
 	w.mu.Lock()
-	w.tab.CursorLine, w.tab.CursorCol = line, col
+	w.tab.CursorLine, w.tab.CursorCol, w.tab.LastJob = line, col, lastJob
 	w.mu.Unlock()
 
 	return true, nil
@@ -477,6 +483,10 @@ func (w *Workspace) Moved(line, col int) {
 
 	w.tab.CursorLine, w.tab.CursorCol = line, col
 
+	if w.draft != nil {
+		return
+	}
+
 	if !w.pending {
 		w.cursorOnly = true
 	}
@@ -619,8 +629,21 @@ func (w *Workspace) Sibling(tabID, workbook string) (*Workspace, error) {
 func (w *Workspace) Forget() error {
 	w.mu.Lock()
 	w.pending = false
+	if w.timer != nil {
+		w.timer.Stop()
+	}
 	id := w.tab.ID
 	w.mu.Unlock()
+
+	if w.snaps != nil {
+		w.snaps.wait(time.Second)
+		w.opts.Sidecars.unregisterSnapshotWriter(w.snaps)
+	}
+
+	if w.runs != nil {
+		w.runs.wait(time.Second)
+		w.opts.Sidecars.unregisterRunWriter(w.runs)
+	}
 
 	if w.opts.DB == nil {
 		return nil
@@ -645,7 +668,7 @@ func (w *Workspace) Flush() error {
 	}
 
 	w.mu.Lock()
-	if !w.pending || w.opts.DB == nil {
+	if !w.pending || w.opts.DB == nil || w.draft != nil {
 		w.pending = false
 		w.mu.Unlock()
 
@@ -800,6 +823,7 @@ func (w *Workspace) New() {
 	w.leaveLocked()
 	w.clearDraftLocked()
 	w.tab.SQL, w.tab.File, w.tab.Title, w.tab.CursorLine, w.tab.CursorCol = "", "", "Untitled", 0, 0
+	w.tab.LastJob = ""
 	w.fileText, w.fileID = "", ""
 	w.scheduleLocked()
 }
@@ -840,6 +864,7 @@ func (w *Workspace) Open(path string) (string, error) {
 	w.leaveLocked()
 	w.clearDraftLocked()
 	w.tab.SQL, w.tab.File, w.tab.Title, w.tab.CursorLine, w.tab.CursorCol = body, path, title, 0, 0
+	w.tab.LastJob = ""
 	w.fileText, w.fileID = body, id
 	w.opts.Sidecars.Bind(id, path)
 	w.scheduleLocked()
@@ -942,9 +967,13 @@ func (w *Workspace) SetSessionMode(on bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
+	wasOn := w.tab.SessionMode
 	w.tab.SessionMode = on
 	if !on {
 		w.tab.SessionID = ""
+		w.sessionAt = time.Now()
+	} else if !wasOn {
+		w.sessionAt = time.Now()
 	}
 
 	w.scheduleLocked()
@@ -976,20 +1005,23 @@ func (w *Workspace) Finished(snap RunSnapshot, project, fileID string) {
 	}
 
 	w.mu.Lock()
+	sameDoc := w.draft == nil && fileID == w.fileID
+	if sameDoc {
+		if snap.Result != nil && snap.Result.SessionID != "" && w.tab.SessionMode &&
+			(w.sessionAt.IsZero() || !snap.Started.Before(w.sessionAt)) {
+			w.tab.SessionID = snap.Result.SessionID
+		}
 
-	if snap.Result != nil && snap.Result.SessionID != "" && w.tab.SessionMode {
-		w.tab.SessionID = snap.Result.SessionID
+		// A server sort's or derived-column's job is not the query's last job (LatestQueryRun).
+		if snap.Job != nil && !IsResort(snap.SQL) && !IsDerive(snap.SQL) {
+			w.tab.LastJob = snap.Job.Project + ":" + snap.Job.Location + "." + snap.Job.JobID
+		}
+
+		w.scheduleLocked()
 	}
-
-	// A server sort's or derived-column's job is not the query's last job (LatestQueryRun).
-	if snap.Job != nil && !IsResort(snap.SQL) && !IsDerive(snap.SQL) {
-		w.tab.LastJob = snap.Job.Project + ":" + snap.Job.Location + "." + snap.Job.JobID
-	}
-
-	w.scheduleLocked()
 	w.mu.Unlock()
 
-	if w.opts.DB == nil {
+	if w.runs == nil {
 		return
 	}
 
@@ -1017,14 +1049,113 @@ func (w *Workspace) Finished(snap RunSnapshot, project, fileID string) {
 		r.Error = snap.Err.Error()
 	}
 
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
-		defer cancel()
+	w.runs.enqueue(r)
+}
 
-		if err := w.opts.DB.RecordRun(ctx, r); err != nil {
-			w.opts.Logger.Warn("recording run failed", "err", err)
+// FinishRuns waits up to d for queued run history writes at quit and logs
+// a warning if any remain pending.
+func (w *Workspace) FinishRuns(d time.Duration) {
+	writers := w.opts.Sidecars.allRunWriters()
+	if w.runs != nil && !slices.Contains(writers, w.runs) {
+		writers = append(writers, w.runs)
+	}
+
+	if len(writers) == 0 {
+		return
+	}
+
+	deadline := time.Now().Add(d)
+	pending := 0
+
+	for _, rw := range writers {
+		if !rw.wait(max(0, time.Until(deadline))) {
+			rw.mu.Lock()
+			pending += len(rw.queue)
+			rw.mu.Unlock()
 		}
-	}()
+	}
+
+	if pending > 0 {
+		w.opts.Logger.Warn("run history writes still pending at quit; they are dropped", "pending", pending)
+	}
+}
+
+const maxPendingRuns = 64
+
+type runWriter struct {
+	db  *store.DB
+	log *slog.Logger
+
+	mu    sync.Mutex
+	queue []store.Run
+	done  chan struct{}
+}
+
+func newRunWriter(db *store.DB, log *slog.Logger) *runWriter {
+	if db == nil {
+		return nil
+	}
+
+	return &runWriter{db: db, log: log}
+}
+
+func (rw *runWriter) enqueue(r store.Run) {
+	rw.mu.Lock()
+	if len(rw.queue) >= maxPendingRuns {
+		rw.queue = rw.queue[1:]
+		rw.log.Warn("run history backlog full; dropping oldest record", "limit", maxPendingRuns)
+	}
+
+	rw.queue = append(rw.queue, r)
+	if rw.done == nil {
+		rw.done = make(chan struct{})
+		go rw.drain(rw.done)
+	}
+	rw.mu.Unlock()
+}
+
+func (rw *runWriter) drain(done chan struct{}) {
+	for {
+		rw.mu.Lock()
+		if len(rw.queue) == 0 {
+			rw.done = nil
+			rw.mu.Unlock()
+			close(done)
+
+			return
+		}
+
+		r := rw.queue[0]
+		rw.queue = rw.queue[1:]
+		rw.mu.Unlock()
+
+		ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
+		if err := rw.db.RecordRun(ctx, r); err != nil {
+			rw.log.Warn("recording run failed", "err", err)
+		}
+		cancel()
+	}
+}
+
+func (rw *runWriter) wait(d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+
+	for {
+		rw.mu.Lock()
+		done := rw.done
+		rw.mu.Unlock()
+
+		if done == nil {
+			return true
+		}
+
+		select {
+		case <-done:
+		case <-timer.C:
+			return false
+		}
+	}
 }
 
 // RunUser is the account bqui last ran BigQuery as: the newest recorded

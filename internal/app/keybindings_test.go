@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/paulourio/bqui"
 )
 
 func mustShortcut(t *testing.T, s string) Shortcut {
@@ -549,5 +551,51 @@ func TestRetiredCommandAlias(t *testing.T) {
 
 	if len(warnings) != 1 || !strings.Contains(warnings[0], "bqui.noSuchCommand") {
 		t.Fatalf("warnings = %q, want one for the unknown command", warnings)
+	}
+}
+
+func TestBundledDocsAndCommandsParity(t *testing.T) {
+	settingsDoc, err := bqui.Docs.ReadFile("docs/settings.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	kbDoc, err := bqui.Docs.ReadFile("docs/keybindings.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	kmOn := DefaultKeymap(Tabs{Lineage: true})
+	for key, wantCmd := range map[string]string{
+		"ctrl+cmd+4": "bqui.showLineage",
+		"ctrl+cmd+5": "bqui.showDiagnostics",
+		"ctrl+cmd+6": "bqui.showExecutionDetails",
+	} {
+		cmd, _, ok := lookup(t, kmOn, key, 0)
+		if !ok || cmd != wantCmd {
+			t.Fatalf("DefaultKeymap(Lineage: true) %s = (%q, %v), want %q", key, cmd, ok, wantCmd)
+		}
+	}
+
+	sText := string(settingsDoc)
+	if !strings.Contains(sText, "⌃⌘4 shows Lineage") ||
+		!strings.Contains(sText, "Diagnostics moves to ⌃⌘5") ||
+		!strings.Contains(sText, "Execution Details moves to ⌃⌘6") {
+		t.Errorf("bundled docs/settings.md bottom-tab shortcut prose out of sync with DefaultKeymap")
+	}
+
+	var showWorkbooksTitle string
+	for _, c := range Commands {
+		if c.ID == "bqui.showWorkbooks" {
+			showWorkbooksTitle = c.Title
+		}
+	}
+
+	if showWorkbooksTitle != "Folders" {
+		t.Errorf("Commands[bqui.showWorkbooks].Title = %q, want \"Folders\"", showWorkbooksTitle)
+	}
+
+	if !strings.Contains(string(kbDoc), "| `bqui.showWorkbooks` | View > Sidebar > Folders") {
+		t.Errorf("bundled docs/keybindings.md missing View > Sidebar > Folders for bqui.showWorkbooks")
 	}
 }

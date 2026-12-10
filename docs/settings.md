@@ -217,7 +217,7 @@ bqui shows no Lineage tab, menu item or window, and it parses nothing
 to draw them. Saving the file applies the switch at once: turning it off
 closes the lineage windows and forgets the graphs and their view states.
 The ⌃⌘ keys of the bottom tabs follow the tabs' positions, so with the
-switch on ⌃⌘4 shows Lineage and Execution Details moves to ⌃⌘5.
+switch on ⌃⌘4 shows Lineage, Diagnostics moves to ⌃⌘5, and Execution Details moves to ⌃⌘6.
 
 ## `[ui.catalog]`
 

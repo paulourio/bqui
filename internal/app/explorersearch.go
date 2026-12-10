@@ -55,9 +55,10 @@ type explorerSearch struct {
 	cancel   context.CancelFunc
 	inFlight bool
 
-	added   map[uint64]bool // nodes the search added
-	hits    map[uint64]bool // nodes that are results, added or not
-	holders map[uint64]bool // unloaded containers the search marked searched
+	added    map[uint64]bool     // nodes the search added
+	hits     map[uint64]bool     // nodes that are results, added or not
+	holders  map[uint64]bool     // unloaded containers the search marked searched
+	lastHits []catalog.SearchHit // latest hits for re-overlaying after async loads
 }
 
 // SetCatalogSearch lets the filter search the catalog index as well as
@@ -146,6 +147,7 @@ func (e *Explorer) searchCatalog() {
 
 	pred := catalogPredicate(e.query)
 	if s.cs == nil || utf8.RuneCountInString(e.filter) < searchMinChars || pred.Empty() {
+		s.lastHits = nil
 		e.applyHits(nil)
 		e.searchStatus(SearchStatus{})
 
@@ -202,10 +204,19 @@ func (e *Explorer) applySearch(gen int, u catalog.SearchUpdate) {
 		e.search.inFlight = false
 	}
 
+	e.search.lastHits = slices.Clone(u.Hits)
 	e.applyHits(u.Hits)
 	e.refilter()
 	e.changed(RootID)
 	e.searchStatus(SearchStatus{Active: true, Phase: u.Phase, Matches: len(e.search.hits), Coverage: u.Coverage, Err: u.Err})
+}
+
+func (e *Explorer) reapplySearchHits() {
+	if e.filter == "" || len(e.search.lastHits) == 0 {
+		return
+	}
+
+	e.applyHits(e.search.lastHits)
 }
 
 // applyHits places hits in the tree and removes the added nodes no hit
@@ -283,11 +294,29 @@ func (e *Explorer) placeHit(h catalog.SearchHit) []uint64 {
 	}
 
 	obj := e.child(ds, func(o ObjectInfo) bool { return o.Kind == info.Kind && o.Name == info.Name })
+	if obj == 0 && info.Kind == KindTable {
+		if grp, shard, found := e.findShardChild(ds, info); found {
+			return []uint64{proj, ds, grp, shard}
+		}
+	}
+
 	if obj == 0 {
 		obj = e.addSearchNode(ds, title, detail, info)
 	}
 
 	return []uint64{proj, ds, obj}
+}
+
+func (e *Explorer) findShardChild(ds uint64, info ObjectInfo) (groupID, shardID uint64, ok bool) {
+	for _, k := range e.tree.Children(ds) {
+		if goInfo, exists := e.info[k]; exists && goInfo.Kind == KindShardGroup {
+			if found := e.child(k, func(o ObjectInfo) bool { return o.Kind == info.Kind && o.Name == info.Name }); found != 0 {
+				return k, found, true
+			}
+		}
+	}
+
+	return 0, 0, false
 }
 
 // hitObject is the explorer node for a table-like, routine or model hit.
@@ -358,8 +387,13 @@ func (e *Explorer) addSearchNode(parent uint64, title, detail string, info Objec
 // container's listing included), unless a load already replaced it.
 func (e *Explorer) removeSearchNode(id uint64) {
 	delete(e.search.added, id)
+	delete(e.search.hits, id)
+	delete(e.search.holders, id)
 
 	if _, ok := e.tree.Node(id); !ok {
+		delete(e.info, id)
+		delete(e.state, id)
+
 		return
 	}
 
@@ -373,6 +407,7 @@ func (e *Explorer) removeSearchNode(id uint64) {
 		delete(e.info, k)
 		delete(e.state, k)
 		delete(e.search.added, k)
+		delete(e.search.hits, k)
 		delete(e.search.holders, k)
 	}
 

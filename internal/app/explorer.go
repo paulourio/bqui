@@ -364,6 +364,10 @@ func (e *Explorer) Expandable(id uint64) bool {
 		return false
 	}
 
+	if n.Kind == KindShardGroup {
+		return len(n.Children) > 0
+	}
+
 	return e.state[id] != loaded || len(n.Children) > 0
 }
 
@@ -387,7 +391,8 @@ func (e *Explorer) Expand(id uint64) {
 	}
 
 	e.state[id] = loading
-	e.tree.Clear(id)
+	e.clearChildren(id)
+	delete(e.search.holders, id)
 	e.tree.Add(id, KindPlaceholder, "Loading…", "")
 	e.refilter()
 	e.changed(id)
@@ -419,12 +424,8 @@ func (e *Explorer) Refresh(id uint64) {
 		return
 	}
 
-	for k := range e.info {
-		if e.isDescendant(k, id) {
-			delete(e.info, k)
-			delete(e.state, k)
-		}
-	}
+	e.clearChildren(id)
+	delete(e.search.holders, id)
 
 	e.exp.init()
 	e.reexpandUnder(e.info[id].FullID())
@@ -435,14 +436,33 @@ func (e *Explorer) Refresh(id uint64) {
 	e.Expand(id)
 }
 
-func (e *Explorer) isDescendant(k, ancestor uint64) bool {
-	for n, ok := e.tree.Node(k); ok && n.ID != RootID; n, ok = e.tree.Node(n.Parent) {
-		if n.Parent == ancestor {
-			return true
+func (e *Explorer) clearChildren(id uint64) {
+	var forget func(k uint64)
+
+	forget = func(k uint64) {
+		for _, c := range e.tree.Children(k) {
+			forget(c)
 		}
+
+		if o, ok := e.info[k]; ok && o.Kind == KindDataset {
+			e.loadedMu.Lock()
+			delete(e.loadedByDS, o.Project+"."+o.Dataset)
+			e.loadedMu.Unlock()
+		}
+
+		delete(e.info, k)
+		delete(e.state, k)
+		delete(e.search.added, k)
+		delete(e.search.hits, k)
+		delete(e.search.holders, k)
 	}
 
-	return false
+	for _, c := range e.tree.Children(id) {
+		forget(c)
+	}
+
+	e.tree.Clear(id)
+	e.cache.refs = nil
 }
 
 // SetFilter shows only nodes that match q under the explorer grammar (see
@@ -567,9 +587,19 @@ func (e *Explorer) textFilter() {
 
 func (e *Explorer) fail(id uint64, err error) func() {
 	return func() {
-		e.tree.Clear(id)
+		if id == RootID {
+			return
+		}
+
+		if _, ok := e.tree.Node(id); !ok || e.state[id] != loading {
+			return
+		}
+
+		e.clearChildren(id)
+		delete(e.search.holders, id)
 		e.tree.Add(id, KindPlaceholder, "⚠︎ "+shortError(err), err.Error())
 		e.state[id] = failed
+		e.reapplySearchHits()
 		e.refilter()
 		e.changed(id)
 	}
@@ -588,10 +618,23 @@ func (e *Explorer) loadProject(ctx context.Context, id uint64, o ObjectInfo, see
 	})
 
 	return func() {
-		e.tree.Clear(id)
+		if id == RootID {
+			return
+		}
+
+		if _, ok := e.tree.Node(id); !ok || e.state[id] != loading {
+			return
+		}
+
+		e.clearChildren(id)
+		delete(e.search.holders, id)
 
 		for _, d := range sets {
 			k := e.tree.Add(id, KindDataset, d.Ref.Dataset, d.Location)
+			if k == 0 {
+				continue
+			}
+
 			e.info[k] = ObjectInfo{ID: k, Kind: KindDataset, Project: o.Project, Dataset: d.Ref.Dataset}
 		}
 
@@ -602,6 +645,7 @@ func (e *Explorer) loadProject(ctx context.Context, id uint64, o ObjectInfo, see
 		}
 
 		e.state[id] = loaded
+		e.reapplySearchHits()
 		e.refilter()
 		e.changed(id)
 	}
@@ -639,46 +683,72 @@ func (e *Explorer) loadDataset(ctx context.Context, id uint64, o ObjectInfo, see
 	entries := buildDatasetEntries(o, l)
 
 	return func() {
-		e.tree.Clear(id)
-
-		loadedTables := make([]ObjectInfo, 0, len(entries))
-
-		for _, en := range entries {
-			k := e.tree.Add(id, en.info.Kind, en.title, en.detail)
-			en.info.ID = k
-			e.info[k] = en.info
-
-			if en.info.HasTableSchema() {
-				loadedTables = append(loadedTables, en.info)
-			}
-
-			if en.info.Kind == KindShardGroup {
-				for _, shard := range en.info.Shards {
-					sk := e.tree.Add(k, KindTable, shard, "")
-					e.info[sk] = ObjectInfo{ID: sk, Kind: KindTable, Project: o.Project, Dataset: o.Dataset, Name: shard, TableType: "TABLE"}
-				}
-
-				e.state[k] = loaded
-			}
-		}
-
-		e.loadedMu.Lock()
-		if e.loadedByDS == nil {
-			e.loadedByDS = make(map[string][]ObjectInfo)
-		}
-		e.loadedByDS[o.Project+"."+o.Dataset] = loadedTables
-		e.loadedMu.Unlock()
-
-		if len(entries) == 0 {
-			e.tree.Add(id, KindPlaceholder, "No tables", "")
-		} else if len(l.tables) >= maxListedObjects || len(l.routines) >= maxListedObjects || len(l.models) >= maxListedObjects {
-			addTruncatedPlaceholder(e.tree, id, "objects", maxListedObjects)
-		}
-
-		e.state[id] = loaded
-		e.refilter()
-		e.changed(id)
+		e.applyDatasetListing(id, o, l, entries)
 	}
+}
+
+func (e *Explorer) applyDatasetListing(id uint64, o ObjectInfo, l datasetListing, entries []entry) {
+	if id == RootID {
+		return
+	}
+
+	if _, ok := e.tree.Node(id); !ok || e.state[id] != loading {
+		return
+	}
+
+	e.clearChildren(id)
+	delete(e.search.holders, id)
+
+	loadedTables := make([]ObjectInfo, 0, len(entries))
+
+	for _, en := range entries {
+		k := e.tree.Add(id, en.info.Kind, en.title, en.detail)
+		if k == 0 {
+			continue
+		}
+
+		en.info.ID = k
+		e.info[k] = en.info
+
+		if en.info.HasTableSchema() {
+			loadedTables = append(loadedTables, en.info)
+		}
+
+		if en.info.Kind == KindShardGroup {
+			e.addShardChildren(k, o, en.info.Shards)
+		}
+	}
+
+	e.loadedMu.Lock()
+	if e.loadedByDS == nil {
+		e.loadedByDS = make(map[string][]ObjectInfo)
+	}
+	e.loadedByDS[o.Project+"."+o.Dataset] = loadedTables
+	e.loadedMu.Unlock()
+
+	if len(entries) == 0 {
+		e.tree.Add(id, KindPlaceholder, "No tables", "")
+	} else if len(l.tables) >= maxListedObjects || len(l.routines) >= maxListedObjects || len(l.models) >= maxListedObjects {
+		addTruncatedPlaceholder(e.tree, id, "objects", maxListedObjects)
+	}
+
+	e.state[id] = loaded
+	e.reapplySearchHits()
+	e.refilter()
+	e.changed(id)
+}
+
+func (e *Explorer) addShardChildren(groupID uint64, o ObjectInfo, shards []string) {
+	for _, shard := range shards {
+		sk := e.tree.Add(groupID, KindTable, shard, "")
+		if sk == 0 {
+			continue
+		}
+
+		e.info[sk] = ObjectInfo{ID: sk, Kind: KindTable, Project: o.Project, Dataset: o.Dataset, Name: shard, TableType: "TABLE"}
+	}
+
+	e.state[groupID] = loaded
 }
 
 type entry struct {

@@ -172,15 +172,29 @@ func (w *Workspace) SnapshotKeepCount() int {
 // FinishSnapshots waits up to d for queued snapshot writes at quit and
 // logs a warning naming how many were still pending (and so are dropped).
 func (w *Workspace) FinishSnapshots(d time.Duration) {
-	if w.snaps == nil || w.snaps.wait(d) {
+	writers := w.opts.Sidecars.snapshotWriters()
+	if w.snaps != nil && !slices.Contains(writers, w.snaps) {
+		writers = append(writers, w.snaps)
+	}
+
+	if len(writers) == 0 {
 		return
 	}
 
-	w.snaps.mu.Lock()
-	n := w.snaps.pending
-	w.snaps.mu.Unlock()
+	deadline := time.Now().Add(d)
+	pending := 0
 
-	w.opts.Logger.Warn("snapshot writes still pending at quit; they are dropped", "pending", n)
+	for _, s := range writers {
+		if !s.wait(max(0, time.Until(deadline))) {
+			s.mu.Lock()
+			pending += s.pending
+			s.mu.Unlock()
+		}
+	}
+
+	if pending > 0 {
+		w.opts.Logger.Warn("snapshot writes still pending at quit; they are dropped", "pending", pending)
+	}
 }
 
 // WaitSnapshots waits up to d for queued snapshot writes (quit, tests). It

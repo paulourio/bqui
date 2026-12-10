@@ -32,15 +32,15 @@ func TestRunInstallAppCreatesBundle(t *testing.T) {
 func TestAcquireSingleInstanceBypassFlags(t *testing.T) {
 	t.Parallel()
 
-	if inst, fwd := acquireSingleInstance("/tmp/smoke", false, false, "default"); inst != nil || fwd {
+	if inst, fwd := acquireSingleInstance("/tmp/smoke", false, false, "default", nil); inst != nil || fwd {
 		t.Fatalf("smokeDir should bypass: (%v, %v)", inst, fwd)
 	}
 
-	if inst, fwd := acquireSingleInstance("", true, false, "default"); inst != nil || fwd {
+	if inst, fwd := acquireSingleInstance("", true, false, "default", nil); inst != nil || fwd {
 		t.Fatalf("fake should bypass: (%v, %v)", inst, fwd)
 	}
 
-	if inst, fwd := acquireSingleInstance("", false, true, "default"); inst != nil || fwd {
+	if inst, fwd := acquireSingleInstance("", false, true, "default", nil); inst != nil || fwd {
 		t.Fatalf("newInstance should bypass: (%v, %v)", inst, fwd)
 	}
 }

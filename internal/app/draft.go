@@ -91,8 +91,15 @@ func (w *Workspace) OpenDraft(ref bq.JobRef, workbook, sql string, now time.Time
 
 	w.leaveLocked()
 	w.clearDraftLocked()
+	w.pending = false
+	w.cursorOnly = false
+	if w.timer != nil {
+		w.timer.Stop()
+	}
+
 	w.draft, w.draftText = &d, sql
 	w.tab.SQL, w.tab.File, w.tab.Title, w.tab.CursorLine, w.tab.CursorCol = sql, "", d.Name, 0, 0
+	w.tab.LastJob = ""
 	w.fileText, w.fileID = "", ""
 
 	return nil
@@ -232,6 +239,7 @@ func (w *Workspace) DiscardDraft() string {
 	w.shown++
 	w.draft, w.draftText = nil, ""
 	w.tab.SQL, w.tab.File, w.tab.Title, w.tab.CursorLine, w.tab.CursorCol = "", "", "Untitled", 0, 0
+	w.tab.LastJob = ""
 
 	if _, ok := w.libraryQuery(path); !ok {
 		return ""

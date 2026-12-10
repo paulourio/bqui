@@ -209,6 +209,7 @@ func (q *queue) run() int {
 
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	defer signal.Stop(sigs)
 
 	w := waiting{since: now, lastLog: now, said: map[string]bool{}}
 
@@ -241,7 +242,15 @@ func (q *queue) run() int {
 			return q.runOn(host, f, sigs)
 		}
 
-		time.Sleep(q.tm.poll)
+		timer := time.NewTimer(q.tm.poll)
+		select {
+		case sig := <-sigs:
+			timer.Stop()
+			q.sp.Dequeue(q.t.ID)
+
+			return 128 + signum(sig)
+		case <-timer.C:
+		}
 	}
 }
 
@@ -534,19 +543,27 @@ func describeSlots(sp Spool, hosts []string, slots map[string]Slot) string {
 	return strings.Join(parts, "; ")
 }
 
-// runAll takes every slot's lock in order, waiting for each, then runs
-// the command unchanged while it holds them all.
+// runAll takes every slot's lock in order, waiting for each while listening for
+// signals, then runs the command unchanged while it holds them all.
 func (q *queue) runAll(sigs chan os.Signal) int {
 	var files []*os.File
+	closeFiles := func() {
+		for _, f := range files {
+			_ = f.Close()
+		}
+	}
 
 	for _, h := range q.o.hosts {
-		f, ok, err := q.sp.TryLock(h)
-		if err == nil && !ok {
-			q.say("waiting for test Mac %s; %s", h, describeSlots(q.sp, []string{h}, map[string]Slot{h: {Host: h, Busy: true}}))
-			f, err = q.sp.LockWait(h)
+		f, sigCode, err := q.lockHost(h, sigs)
+		if sigCode != 0 {
+			closeFiles()
+			q.sp.Dequeue(q.t.ID)
+
+			return sigCode
 		}
 
 		if err != nil {
+			closeFiles()
 			q.sp.Dequeue(q.t.ID)
 			fmt.Fprintln(os.Stderr, "vmslot:", err)
 
@@ -560,6 +577,42 @@ func (q *queue) runAll(sigs chan os.Signal) int {
 	q.sp.Dequeue(q.t.ID)
 
 	return q.start(q.o.command, "", files, sigs)
+}
+
+func (q *queue) lockHost(h string, sigs chan os.Signal) (*os.File, int, error) {
+	said := false
+
+	for {
+		select {
+		case sig := <-sigs:
+			return nil, 128 + signum(sig), nil
+		default:
+		}
+
+		f, ok, err := q.sp.TryLock(h)
+		if err != nil {
+			return nil, 0, err
+		}
+
+		if ok {
+			return f, 0, nil
+		}
+
+		if !said {
+			said = true
+
+			q.say("waiting for test Mac %s; %s", h, describeSlots(q.sp, []string{h}, map[string]Slot{h: {Host: h, Busy: true}}))
+		}
+
+		timer := time.NewTimer(q.tm.poll)
+		select {
+		case sig := <-sigs:
+			timer.Stop()
+
+			return nil, 128 + signum(sig), nil
+		case <-timer.C:
+		}
+	}
 }
 
 func (q *queue) runOn(host string, f *os.File, sigs chan os.Signal) int {
@@ -604,6 +657,10 @@ func (q *queue) start(argv []string, host string, files []*os.File, sigs chan os
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	if err := cmd.Start(); err != nil {
+		for _, f := range files {
+			_ = f.Close()
+		}
+
 		fmt.Fprintln(os.Stderr, "vmslot:", err)
 
 		return 127

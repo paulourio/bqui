@@ -117,7 +117,7 @@ func main() {
 	maybeInstallApp(*installApp, *installAppDir)
 	syncInstalledBundle(*smokeDir)
 
-	instHost := mustStartSingleInstanceHost(*smokeDir, *fake, *newInstance, cliOpenTarget)
+	instHost := mustStartSingleInstanceHost(*smokeDir, *fake, *newInstance, cliOpenTarget, initialFiles)
 	defer instHost.Close()
 
 	launched := time.Now()
@@ -247,6 +247,7 @@ func main() {
 				bqui.StopUserUsage()
 				_ = bqui.Flush()
 				workspace.FinishSnapshots(time.Second)
+				workspace.FinishRuns(time.Second)
 				workspace.ChartPicks().Wait(time.Second)
 				columnStyles.Wait(time.Second)
 				usage.Wait(time.Second)
@@ -742,7 +743,7 @@ func resolveCLITargets(library *string) (explicitLib bool, cliOpenTarget string,
 		*library = arg0
 		explicitLib = true
 
-		return explicitLib, cliOpenTarget, nil
+		return explicitLib, cliOpenTarget, flag.Args()[1:]
 	}
 
 	return explicitLib, cliOpenTarget, flag.Args()
