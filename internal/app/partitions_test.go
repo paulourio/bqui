@@ -3,6 +3,8 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -145,7 +147,7 @@ func TestViewBaseTablesThroughRequiredFilter(t *testing.T) {
 
 	dr := &requireFilterDryRun{}
 
-	got, err := viewBaseTables(context.Background(), dr, view, meta, bq.QueryRequest{Project: "p"})
+	got, _, err := viewBaseTables(context.Background(), dr, view, meta, bq.QueryRequest{Project: "p"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,9 +161,105 @@ func TestViewBaseTablesThroughRequiredFilter(t *testing.T) {
 	meta.Schema.Fields = meta.Schema.Fields[1:]
 	dr = &requireFilterDryRun{}
 
-	got, err = viewBaseTables(context.Background(), dr, view, meta, bq.QueryRequest{Project: "p"})
+	got, _, err = viewBaseTables(context.Background(), dr, view, meta, bq.QueryRequest{Project: "p"})
 	if err != nil || len(got) != 1 || got[0] != want[0] || len(dr.sqls) != 1 {
 		t.Fatalf("tables = %v, %v after %q", got, err, dr.sqls)
+	}
+}
+
+// manyTables is a view's dry run naming n base tables, t0 to t(n-1),
+// and their metadata: day-partitioned when partitioned says so, and
+// failing with err when err has an entry for it.
+type manyTables struct {
+	*FakeBackend // the rest of a backend, unused
+
+	n           int
+	partitioned func(i int) bool
+	errs        map[string]error
+}
+
+func (m manyTables) ReferencedTables(context.Context, bq.QueryRequest) ([]bq.TableRef, error) {
+	refs := make([]bq.TableRef, m.n)
+	for i := range refs {
+		refs[i] = bq.TableRef{Project: "p", Dataset: "d", Table: fmt.Sprintf("t%d", i)}
+	}
+
+	return refs, nil
+}
+
+func (m manyTables) GetTable(_ context.Context, ref bq.TableRef) (*bigquery.Table, error) {
+	if err := m.errs[ref.Table]; err != nil {
+		return nil, err
+	}
+
+	i, _ := strconv.Atoi(strings.TrimPrefix(ref.Table, "t"))
+	if m.partitioned != nil && m.partitioned(i) {
+		return &bigquery.Table{Type: "TABLE", TimePartitioning: &bigquery.TimePartitioning{Type: "DAY", Field: "dt"}}, nil
+	}
+
+	return &bigquery.Table{Type: "TABLE"}, nil
+}
+
+func manyTablesRunner(m manyTables) *Runner {
+	m.FakeBackend = &FakeBackend{}
+
+	return NewRunner(RunnerOptions{Backend: m, Metadata: m, Post: func(fn func()) { fn() }})
+}
+
+var viewMeta = &bigquery.Table{Type: "VIEW", Schema: &bigquery.TableSchema{Fields: []*bigquery.TableFieldSchema{
+	{Name: "dt", Type: "DATE"},
+}}}
+
+// The plan looks up at most maxViewBaseTables tables and offers at most
+// maxPartitionTargets; a partitioned table past either cut is left out,
+// never one before it.
+func TestPartitionTargetsBounds(t *testing.T) {
+	t.Parallel()
+
+	view := bq.TableRef{Project: "p", Dataset: "d", Table: "v"}
+	last := func(n int) func(int) bool { return func(i int) bool { return i == n-1 } }
+
+	for _, tc := range []struct {
+		name    string
+		m       manyTables
+		targets int
+		err     error
+	}{
+		{"partitioned past maxPartitionTargets found", manyTables{n: maxPartitionTargets + 2, partitioned: last(maxPartitionTargets + 2)}, 1, nil},
+		{"last of maxViewBaseTables found", manyTables{n: maxViewBaseTables, partitioned: last(maxViewBaseTables)}, 1, nil},
+		{"one past maxViewBaseTables left out", manyTables{n: maxViewBaseTables + 1, partitioned: last(maxViewBaseTables + 1)}, 0, ErrNotPartitioned},
+		{"maxPartitionTargets offered", manyTables{n: maxPartitionTargets, partitioned: func(int) bool { return true }}, maxPartitionTargets, nil},
+		{"one past maxPartitionTargets cut", manyTables{n: maxPartitionTargets + 1, partitioned: func(int) bool { return true }}, maxPartitionTargets, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := manyTablesRunner(tc.m).PartitionTargets(context.Background(), view, viewMeta, bq.QueryRequest{Project: "p"})
+			if !errors.Is(err, tc.err) || len(got) != tc.targets {
+				t.Fatalf("targets = %d, %v; want %d, %v", len(got), err, tc.targets, tc.err)
+			}
+		})
+	}
+}
+
+// A base table whose lookup fails for another reason than access is
+// skipped; the plan fails only when nothing else is left.
+func TestPartitionTargetsSkipFailedLookup(t *testing.T) {
+	t.Parallel()
+
+	view := bq.TableRef{Project: "p", Dataset: "d", Table: "v"}
+	boom := errors.New("backend error")
+	m := manyTables{n: 2, partitioned: func(i int) bool { return i == 1 }, errs: map[string]error{"t0": boom}}
+
+	got, err := manyTablesRunner(m).PartitionTargets(context.Background(), view, viewMeta, bq.QueryRequest{Project: "p"})
+	if err != nil || len(got) != 1 || got[0].Table.Table != "t1" {
+		t.Fatalf("targets = %+v, %v; want t1 alone", got, err)
+	}
+
+	m.errs["t1"] = boom
+
+	if _, err = manyTablesRunner(m).PartitionTargets(context.Background(), view, viewMeta, bq.QueryRequest{Project: "p"}); !errors.Is(err, boom) {
+		t.Fatalf("err = %v, want the lookup's", err)
 	}
 }
 
@@ -219,6 +317,48 @@ func TestPartitionsFromSnapshot(t *testing.T) {
 	s = wait(t, rn.Partitions(hidden, base, PartitionSnapshot{ID: FakePartitionsCopy, Partition: "snapshot_day"}))
 	if s.Err == nil || !strings.Contains(s.Err.Error(), "no partition column snapshot_day") {
 		t.Errorf("err = %v", s.Err)
+	}
+}
+
+// deniedSchemaBackend refuses every INFORMATION_SCHEMA.PARTITIONS
+// query, as BigQuery does for a caller with tables.get on a table but no
+// metadata access to its dataset.
+type deniedSchemaBackend struct{ *capturingBackend }
+
+func (d deniedSchemaBackend) Query(ctx context.Context, req bq.QueryRequest) (*bq.QueryResult, error) {
+	res, err := d.capturingBackend.Query(ctx, req)
+	if strings.Contains(req.SQL, "INFORMATION_SCHEMA.PARTITIONS") {
+		return nil, &bq.QueryError{Status: 403, Reason: "accessDenied", Message: "Access Denied"}
+	}
+
+	return res, err
+}
+
+// A readable table whose INFORMATION_SCHEMA is denied lists from the
+// copy when one is configured, and fails as denied when none is.
+func TestPartitionsFallBackToSnapshot(t *testing.T) {
+	t.Parallel()
+
+	fake := &FakeBackend{}
+	be := &capturingBackend{FakeBackend: fake}
+	rn := NewRunner(RunnerOptions{
+		Backend: deniedSchemaBackend{be}, Metadata: fake, Post: func(fn func()) { fn() }, SpillDir: t.TempDir(),
+	})
+	base := bq.QueryRequest{Project: FakeProject, Location: "US"}
+	events := PartitionTarget{Table: fakeRef("events"), Unit: UnitDay, Column: "created_at", Readable: true}
+
+	s := wait(t, rn.Partitions(events, base, PartitionSnapshot{ID: FakePartitionsCopy, Partition: "updated_at"}))
+	if s.State != RunDone || s.Err != nil || !strings.HasSuffix(s.Title, ", from "+FakePartitionsCopy) {
+		t.Fatalf("snapshot = %v %v %q", s.State, s.Err, s.Title)
+	}
+
+	if req := be.last(t); !strings.Contains(req.SQL, "FROM `"+FakePartitionsCopy+"`") || len(be.reqs) != 2 {
+		t.Errorf("%d requests, last %s", len(be.reqs), req.SQL)
+	}
+
+	s = wait(t, rn.Partitions(events, base, PartitionSnapshot{}))
+	if s.State != RunFailed || !unreadable(s.Err) {
+		t.Errorf("without a copy: %v %v", s.State, s.Err)
 	}
 }
 
