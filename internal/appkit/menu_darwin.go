@@ -149,10 +149,42 @@ func SetMainMenu(app objc.ID, menus []Menu) {
 		objc.Release(item)
 	}
 
-	// The app keeps the bar: replacing it frees the old bar with its
-	// items and, through Own, their targets.
+	// The app keeps the bar. Replacing it frees the old bar, but macOS 26
+	// keeps some of its items (and, through Own, their targets and the
+	// window their closures hold) for an unbounded time: their targets go
+	// now.
+	old := objc.Retain(objc.Msg(app, "mainMenu"))
 	objc.Msg(app, "setMainMenu:", bar)
 	objc.Release(bar)
+
+	if old != objc.Nil {
+		releaseTargets(old)
+		objc.Release(old)
+	}
+}
+
+// releaseTargets takes the Go targets (objc.NewTarget and command
+// targets) off the items of menu and its submenus and lets them go
+// (objc.Disown). Other targets, such as the windows AppKit lists in the
+// Window menu, stay.
+func releaseTargets(menu objc.ID) {
+	for _, it := range objc.ArrayItems(objc.Msg(menu, "itemArray")) {
+		if sub := objc.Msg(it, "submenu"); sub != objc.Nil {
+			releaseTargets(sub)
+		}
+
+		t := objc.Msg(it, "target")
+		if t == objc.Nil {
+			continue
+		}
+
+		if _, cmd := commands.Get(t); !cmd && !objc.IsTarget(t) {
+			continue
+		}
+
+		objc.Msg(it, "setTarget:", objc.Nil)
+		objc.Disown(it, t)
+	}
 }
 
 // PopUpMenu opens items as a native dropdown menu just below view (such as

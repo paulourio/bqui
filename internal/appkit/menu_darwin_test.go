@@ -88,3 +88,64 @@ func TestMenuItemImage(t *testing.T) {
 		}
 	})
 }
+
+// TestReplacedMainMenuFreesItemTargets replaces a main menu while one of
+// its items is still retained elsewhere, as macOS 26 keeps some items of
+// a replaced bar: every Go target of the old bar (plain, modal and
+// command targets, in submenus too) goes with the replacement anyway.
+// With targets tied only to their items' lifetime, the held item keeps
+// its target and the counts stay up.
+func TestReplacedMainMenuFreesItemTargets(t *testing.T) {
+	onMain(t, func() {
+		app := objc.Msg(objc.Cls("NSApplication"), "sharedApplication")
+		saved := objc.Retain(objc.Msg(app, "mainMenu"))
+
+		defer func() {
+			objc.Msg(app, "setMainMenu:", saved)
+			objc.Release(saved)
+		}()
+
+		run := func() {}
+		plain := []Menu{{Title: "App", Role: MenuApp, Items: []MenuItem{{Title: "About"}}}}
+
+		objc.WithPool(func() { SetMainMenu(app, plain) })
+
+		targets, cmds := objc.TargetCount(), commands.Len()
+
+		var held objc.ID
+
+		objc.WithPool(func() {
+			SetMainMenu(app, []Menu{
+				{Title: "App", Role: MenuApp, Items: []MenuItem{{Title: "About", Run: run}}},
+				{Title: "Cmds", Items: []MenuItem{
+					{Title: "Plain", Run: run},
+					{Title: "Gated", Run: run, Enabled: func() bool { return true }},
+					{Title: "Modal", Run: run, WorksWhenModal: true},
+					{Title: "More", Submenu: &Menu{Items: []MenuItem{{Title: "Nested", Run: run}}}},
+				}},
+			})
+
+			if got := objc.TargetCount() - targets; got != 4 {
+				t.Errorf("the bar made %d targets, want 4 (About, Plain, Modal, Nested)", got)
+			}
+
+			more := objc.Msg(objc.Msg(objc.Msg(objc.Msg(app, "mainMenu"), "itemAtIndex:", int64(1)), "submenu"), "itemAtIndex:", int64(3))
+			held = objc.Retain(objc.Msg(objc.Msg(more, "submenu"), "itemAtIndex:", int64(0)))
+		})
+		defer objc.Release(held)
+
+		objc.WithPool(func() { SetMainMenu(app, plain) })
+
+		if got := objc.TargetCount(); got != targets {
+			t.Errorf("live targets %d after the bar was replaced, want %d", got, targets)
+		}
+
+		if got := commands.Len(); got != cmds {
+			t.Errorf("live command targets %d after the bar was replaced, want %d", got, cmds)
+		}
+
+		if tg := objc.Msg(held, "target"); tg != objc.Nil {
+			t.Errorf("the held item still has target %#x", tg)
+		}
+	})
+}
