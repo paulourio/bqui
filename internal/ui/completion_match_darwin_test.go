@@ -155,6 +155,12 @@ func TestCompletionNewWordNoConsoleError(t *testing.T) {
 
 	before, _ := p.Editor.Diagnostics()
 
+	// Align on type answers from Go and re-indents the new line after
+	// the list was asked for, and Monaco closes a list whose line's
+	// indentation changed; when that answer lands depends on the page's
+	// timers (later behind other windows), so it is off here.
+	onMain(t, func() { p.Editor.SetOptions(map[string]any{"bquiAlignOnType": false}) })
+
 	type status struct {
 		State int    `json:"state"`
 		Items int    `json:"items"`
@@ -214,7 +220,8 @@ func TestCompletionNewWordNoConsoleError(t *testing.T) {
 			}
 		}
 
-		t.Fatalf("%s: no list within 30 s (last %+v)", what, st)
+		errs, _ := p.Editor.Diagnostics()
+		t.Fatalf("%s: no list within 30 s (last %+v; console errors %q)", what, st, errs[len(before):])
 	}
 
 	step(`m.setValue('SELECT a FROM d.ord_x WHERE b = 1\n');
