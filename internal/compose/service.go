@@ -55,6 +55,47 @@ type Service struct {
 	// gen counts settings changes, resets and stops: a ghost-text session
 	// or failure from an older generation is dropped.
 	gen int
+
+	claimMu sync.Mutex
+	active  *activeClaim
+}
+
+type activeClaim struct {
+	discard func()
+}
+
+func (s *Service) claimActive(c *activeClaim) {
+	if c == nil {
+		return
+	}
+
+	s.claimMu.Lock()
+
+	prev := s.active
+	if prev == c {
+		s.claimMu.Unlock()
+
+		return
+	}
+
+	s.active = c
+	s.claimMu.Unlock()
+
+	if prev != nil && prev.discard != nil {
+		prev.discard()
+	}
+}
+
+func (s *Service) releaseActive(c *activeClaim) {
+	if c == nil {
+		return
+	}
+
+	s.claimMu.Lock()
+	if s.active == c {
+		s.active = nil
+	}
+	s.claimMu.Unlock()
 }
 
 // running is a prepared profile and its supervisor.

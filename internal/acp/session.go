@@ -76,6 +76,22 @@ type Session struct {
 // NewSession runs session/new. An auth failure (-32000) stops the process
 // and returns KindAuth with the agent's message.
 func (a *Agent) NewSession(ctx context.Context, p SessionParams) (*Session, error) {
+	return a.newSession(ctx, p, false)
+}
+
+func (a *Agent) newSession(ctx context.Context, p SessionParams, reserved bool) (*Session, error) {
+	if !reserved {
+		a.mu.Lock()
+		if a.closing || !a.Alive() {
+			a.mu.Unlock()
+
+			return nil, a.diedError(nil)
+		}
+
+		a.sessions++
+		a.mu.Unlock()
+	}
+
 	servers := make([]MCPServer, len(p.MCPServers))
 	for i, srv := range p.MCPServers {
 		if srv.Args == nil {
@@ -96,10 +112,14 @@ func (a *Agent) NewSession(ctx context.Context, p SessionParams) (*Session, erro
 
 	var res newSessionResult
 	if err := a.call(ctx, "session/new", params, &res); err != nil {
+		a.releaseOpening(reserved)
+
 		return nil, err
 	}
 
 	if res.SessionID == "" {
+		a.releaseOpening(reserved)
+
 		return nil, &Error{Kind: KindMalformed, Agent: a.name, Message: "session/new returned no sessionId"}
 	}
 
@@ -119,11 +139,22 @@ func (a *Agent) NewSession(ctx context.Context, p SessionParams) (*Session, erro
 	s.noteConfig(res.ConfigOptions)
 
 	a.mu.Lock()
-	a.sessions++
 	a.open[s.id] = s
 	a.mu.Unlock()
 
 	return s, nil
+}
+
+func (a *Agent) releaseOpening(reserved bool) {
+	a.mu.Lock()
+	a.sessions--
+	a.lastUse = time.Now()
+	idle, onIdle := a.sessions == 0 && a.active == 0, a.onIdle
+	a.mu.Unlock()
+
+	if !reserved && idle && onIdle != nil {
+		onIdle()
+	}
 }
 
 // noteConfig keeps the model config option of a session/new or
@@ -348,17 +379,22 @@ func (s *Session) Close(ctx context.Context) {
 
 func (s *Session) close(ctx context.Context) {
 	s.agent.mu.Lock()
-	s.agent.sessions--
 	delete(s.agent.open, s.id)
-	s.agent.lastUse = time.Now()
-	idle, onIdle := s.agent.sessions == 0 && s.agent.active == 0, s.agent.onIdle
 	s.agent.mu.Unlock()
 
-	// The supervisor hears of the last close after the session is deleted,
-	// so stopping the process never cuts the delete short.
-	if idle && onIdle != nil {
-		defer onIdle()
-	}
+	// Hold the session count until session/delete finishes, so checkIdle
+	// never kills the process mid-delete or races a concurrent Open.
+	defer func() {
+		s.agent.mu.Lock()
+		s.agent.sessions--
+		s.agent.lastUse = time.Now()
+		idle, onIdle := s.agent.sessions == 0 && s.agent.active == 0, s.agent.onIdle
+		s.agent.mu.Unlock()
+
+		if idle && onIdle != nil {
+			onIdle()
+		}
+	}()
 
 	if !s.agent.Alive() {
 		return

@@ -225,6 +225,7 @@ func New(opts Options) (*Bridge, error) {
 				b.log.Error("bqpls panicked", "panic", r, "stack", string(debug.Stack()))
 			}
 
+			_ = sr.Close()
 			_ = sw.Close()
 
 			if !b.closed.Load() {
@@ -292,9 +293,25 @@ func (b *Bridge) Close() error {
 	b.setState(ServerStopped, "Closed")
 
 	b.wake()
-	<-b.sendDone
+
+	var (
+		err         error
+		serveExited bool
+	)
+
+	select {
+	case <-b.sendDone:
+	case err = <-b.serveDone:
+		serveExited = true
+		_ = b.toServer.Close()
+		<-b.sendDone
+	}
+
 	_ = b.toServer.Close()
-	err := <-b.serveDone
+	if !serveExited {
+		err = <-b.serveDone
+	}
+
 	_ = b.fromServer.Close()
 
 	if cerr := b.srv.Close(); err == nil {

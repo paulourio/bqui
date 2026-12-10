@@ -112,8 +112,9 @@ type Agent struct {
 	turns    map[string]*turn    // session ID → the running turn
 	open     map[string]*Session // session ID → the open session, for config updates
 	lastUse  time.Time
-	active   int // turns in progress, including cancelled ones still draining
-	sessions int // sessions not yet closed
+	active   int  // turns in progress, including cancelled ones still draining
+	sessions int  // sessions open or opening
+	closing  bool // true once checkIdle commits to stopping the agent
 	// onIdle, set by the supervisor, hears that the last session closed.
 	onIdle func()
 	initOK bool
@@ -316,21 +317,6 @@ func (a *Agent) Alive() bool {
 
 // StderrTail returns the last lines the agent wrote to stderr.
 func (a *Agent) StderrTail() []string { return a.stderr.tail(stderrTailLines) }
-
-// idleSince reports when the agent was last used, and false while a turn
-// is in progress or a session is open.
-func (a *Agent) setOnIdle(fn func()) {
-	a.mu.Lock()
-	a.onIdle = fn
-	a.mu.Unlock()
-}
-
-func (a *Agent) idleSince() (time.Time, bool) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-
-	return a.lastUse, a.active == 0 && a.sessions == 0
-}
 
 // Close stops the process group: SIGTERM, then SIGKILL after TermGrace.
 func (a *Agent) Close() {

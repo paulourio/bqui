@@ -114,7 +114,12 @@ func DefaultSources() (Sources, error) {
 // exists but cannot be read or has an unexpected shape is an error, so a
 // Kiro update that changes the format is reported rather than skipped.
 func LoadToken(ctx context.Context, src Sources) (Token, error) {
-	var cliProfile string
+	var (
+		cliProfile string
+		fallback   Token
+	)
+
+	now := time.Now()
 
 	if src.CLIStore != "" {
 		tok, profile, err := readCLIStore(ctx, src.CLIStore)
@@ -122,11 +127,16 @@ func LoadToken(ctx context.Context, src Sources) (Token, error) {
 		switch {
 		case err != nil && !errors.Is(err, os.ErrNotExist):
 			return Token{}, err
-		case tok.Access != "":
+		case tok.Usable(now, 0):
 			return tok, nil
+		case tok.Access != "":
+			fallback = tok
 		}
 
 		cliProfile = profile
+		if cliProfile == "" {
+			cliProfile = tok.ProfileARN
+		}
 	}
 
 	if src.IDEFile != "" {
@@ -135,8 +145,10 @@ func LoadToken(ctx context.Context, src Sources) (Token, error) {
 		switch {
 		case err != nil && !errors.Is(err, os.ErrNotExist):
 			return Token{}, err
-		case tok.Access != "":
+		case tok.Usable(now, 0):
 			return tok, nil
+		case tok.Access != "" && fallback.Access == "":
+			fallback = tok
 		}
 	}
 
@@ -146,6 +158,10 @@ func LoadToken(ctx context.Context, src Sources) (Token, error) {
 		}
 
 		return withProfile(Token{Access: src.APIKey, Source: SourceAPIKey}, cliProfile)
+	}
+
+	if fallback.Access != "" {
+		return fallback, nil
 	}
 
 	return Token{}, ErrNoLogin
@@ -165,9 +181,14 @@ func readCLIStore(ctx context.Context, path string) (Token, string, error) {
 		return Token{}, "", fmt.Errorf("kiroapi: %w", err)
 	}
 
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return Token{}, "", fmt.Errorf("kiroapi: %w", err)
+	}
+
 	dsn := (&url.URL{
 		Scheme:   "file",
-		Path:     path,
+		Path:     absPath,
 		RawQuery: fmt.Sprintf("mode=ro&_pragma=busy_timeout(%d)", busyTimeoutMS),
 	}).String()
 
@@ -184,41 +205,63 @@ func readCLIStore(ctx context.Context, path string) (Token, string, error) {
 		return Token{}, "", err
 	}
 
+	var expired Token
+
+	now := time.Now()
+
 	for _, key := range cliTokenKeys {
-		raw, err := boundedValue(ctx, db, authTable, key)
+		tok, ok, err := readCLIKey(ctx, db, key, profile)
 		if err != nil {
-			return Token{}, "", err
+			return Token{}, profile, err
 		}
 
-		if raw == "" {
+		if !ok {
 			continue
 		}
 
-		var v cliToken
-		if err = json.Unmarshal([]byte(raw), &v); err != nil {
-			return Token{}, "", fmt.Errorf("kiroapi: Kiro CLI login %s has an unexpected format: %w", key, err)
+		if tok.Usable(now, 0) {
+			return tok, profile, nil
 		}
 
-		if v.AccessToken == "" || v.ExpiresAt == "" {
-			return Token{}, "", fmt.Errorf("kiroapi: Kiro CLI login %s lacks access_token or expires_at", key)
+		if expired.Access == "" {
+			expired = tok
 		}
-
-		exp, err := time.Parse(time.RFC3339Nano, v.ExpiresAt)
-		if err != nil {
-			return Token{}, "", fmt.Errorf("kiroapi: Kiro CLI login %s: expires_at: %w", key, err)
-		}
-
-		arn := v.ProfileARN
-		if arn == "" {
-			arn = profile
-		}
-
-		tok, err := withProfile(Token{Access: v.AccessToken, Expires: exp, Source: SourceCLI}, arn)
-
-		return tok, profile, err
 	}
 
-	return Token{}, profile, nil
+	return expired, profile, nil
+}
+
+func readCLIKey(ctx context.Context, db *sql.DB, key, profile string) (Token, bool, error) {
+	raw, err := boundedValue(ctx, db, authTable, key)
+	if err != nil || raw == "" {
+		return Token{}, false, err
+	}
+
+	var v cliToken
+	if err = json.Unmarshal([]byte(raw), &v); err != nil {
+		return Token{}, false, fmt.Errorf("kiroapi: Kiro CLI login %s has an unexpected format: %w", key, err)
+	}
+
+	if v.AccessToken == "" || v.ExpiresAt == "" {
+		return Token{}, false, fmt.Errorf("kiroapi: Kiro CLI login %s lacks access_token or expires_at", key)
+	}
+
+	exp, err := time.Parse(time.RFC3339Nano, v.ExpiresAt)
+	if err != nil {
+		return Token{}, false, fmt.Errorf("kiroapi: Kiro CLI login %s: expires_at: %w", key, err)
+	}
+
+	arn := v.ProfileARN
+	if arn == "" {
+		arn = profile
+	}
+
+	tok, err := withProfile(Token{Access: v.AccessToken, Expires: exp, Source: SourceCLI}, arn)
+	if err != nil {
+		return Token{}, false, err
+	}
+
+	return tok, true, nil
 }
 
 // readProfile returns the ARN in the state table, or "" when absent.

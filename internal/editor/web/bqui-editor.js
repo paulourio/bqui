@@ -888,8 +888,12 @@
       }
       case 'setPath': {
         // p: { path }. The shown file was renamed or moved: keep its text,
-        // undo-free, and its view state under the new file URI.
+        // undo-free, and its view state under the new file URI. Compose and
+        // ghost text leave the old model before flushing so unreviewed edits
+        // are never saved or orphaned on the old model.
         if (!p.path) break;
+        state.ghost.leaving();
+        if (state.compose && state.compose.beforeSetPath) state.compose.beforeSetPath();
         // Edits still in the debounce go first, as the whole text: textSent
         // below starts a new sync epoch, and Go can ask only the shown text
         // again.
@@ -901,6 +905,7 @@
         if (view) ed.restoreViewState(view);
         state.quiet = false;
         state.textSent();
+        if (state.compose) state.compose.shown();
         break;
       }
       case 'ghostAI':
