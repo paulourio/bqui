@@ -15,7 +15,7 @@ import (
 type CatalogIndex struct {
 	On                bool     // index
 	InformationSchema bool     // information_schema
-	Locations         []string // information_schema_locations: the INFORMATION_SCHEMA refresh's locations ("" list: the datasets' own)
+	Locations         []string // information_schema_locations: the locations INFORMATION_SCHEMA is read in ("" list: the datasets' own)
 	ExcludeProjects   []string // exclude_projects
 	ColumnsTable      string   // information_schema_columns_table: a copy of INFORMATION_SCHEMA.COLUMNS ("": none)
 	ColumnsPartition  string   // information_schema_columns_partition: that copy's partition column
@@ -69,6 +69,9 @@ func CatalogIndexConfig(in CatalogIndexInput) catalog.IndexConfig {
 	cfg := catalog.DefaultIndexConfig()
 	cfg.Enabled = in.Settings.On
 	cfg.UseInformationSchema = in.Settings.InformationSchema
+	// The COLUMNS load reads the same locations as the TABLES refresh;
+	// without them it reads every location of every indexed project.
+	cfg.InfoSchemaLocations = slices.Clone(in.Settings.Locations)
 	cfg.ExcludeProjects = slices.Clone(in.Settings.ExcludeProjects)
 	cfg.BillingProject = in.Billing
 	cfg.Location = in.Location

@@ -257,8 +257,9 @@ var coreUISettings = []Setting{
 			"Each query bills at least 10 MB on demand, or uses slots, and stops at 100 MiB billed.",
 		bqconfig.KindBool, false, nil, asBool),
 	uiKey("ui.catalog.information_schema_locations", "INFORMATION_SCHEMA Locations",
-		"The locations whose INFORMATION_SCHEMA the refresh from INFORMATION_SCHEMA reads, such as [\"US\"] or [\"europe-west2\"]. "+
-			"Empty: the locations of the datasets you have listed. The refresh bills at least 10 MB per location, and stops at 100 MiB billed per query.",
+		"The locations whose INFORMATION_SCHEMA the refresh and the partitioning and clustering load read, such as [\"US\"] or [\"europe-west2\"]. "+
+			"Empty: the locations of the datasets you have listed, in every indexed project. "+
+			"Each bills at least 10 MB per location and project, and stops at 100 MiB billed per query.",
 		bqconfig.KindGlobs, nil, nil, asLocations),
 	uiKey("ui.catalog.exclude_projects", "Projects Not Indexed",
 		"Projects the index skips, as patterns such as *-dev or *-sandbox. A project you open in the explorer still loads.",

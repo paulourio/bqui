@@ -152,7 +152,9 @@ func TestCatalogIndexLocations(t *testing.T) {
 
 func TestCatalogIndexConfig(t *testing.T) {
 	cfg := CatalogIndexConfig(CatalogIndexInput{
-		Settings: CatalogIndex{On: true, InformationSchema: true, ExcludeProjects: []string{"*-dev"}},
+		Settings: CatalogIndex{
+			On: true, InformationSchema: true, ExcludeProjects: []string{"*-dev"}, Locations: []string{"US", "europe-west2"},
+		},
 		Billing:  "bill",
 		Location: "US",
 		Pinned:   []string{"a", "bill", "b"},
@@ -173,6 +175,11 @@ func TestCatalogIndexConfig(t *testing.T) {
 		t.Fatalf("priority datasets %v, want %v", cfg.PriorityDatasets, wantDS)
 	}
 
+	// The COLUMNS load reads only the locations the user chose.
+	if want := []string{"US", "europe-west2"}; !reflect.DeepEqual(cfg.InfoSchemaLocations, want) {
+		t.Fatalf("INFORMATION_SCHEMA locations %v, want %v", cfg.InfoSchemaLocations, want)
+	}
+
 	if !reflect.DeepEqual(cfg.ExcludeProjects, []string{"*-dev"}) || cfg.InfoSchemaLabels[LabelRunBy] != RunByBqui {
 		t.Fatalf("exclude %v, labels %v", cfg.ExcludeProjects, cfg.InfoSchemaLabels)
 	}
@@ -185,7 +192,7 @@ func TestCatalogIndexConfig(t *testing.T) {
 
 func TestCatalogIndexConfigOffAndUnlabeled(t *testing.T) {
 	cfg := CatalogIndexConfig(CatalogIndexInput{})
-	if cfg.Enabled || cfg.InfoSchemaLabels != nil || len(cfg.PriorityProjects) != 0 {
+	if cfg.Enabled || cfg.InfoSchemaLabels != nil || len(cfg.PriorityProjects) != 0 || cfg.InfoSchemaLocations != nil {
 		t.Fatalf("empty input: %+v", cfg)
 	}
 }
