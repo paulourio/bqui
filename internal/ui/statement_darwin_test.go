@@ -95,7 +95,7 @@ func TestGraphTabFold(t *testing.T) {
 
 	onMain(t, func() {
 		win = appkit.NewWindow("Graph tab", appkit.MakeRect(100, 100, 900, 400))
-		tab = newGraphTab(newStatementPane(nil), appkit.NewView(), nil, nil)
+		tab = newGraphTab(newStatementPane(nil), appkit.NewView(), nil)
 		objc.Msg(win, "setContentView:", tab.View)
 		objc.Msg(win, "orderFront:", objc.Nil)
 		objc.Msg(tab.View, "layoutSubtreeIfNeeded")
@@ -105,8 +105,7 @@ func TestGraphTabFold(t *testing.T) {
 
 	near := func(a, b float64) bool { return math.Abs(a-b) < 2 }
 
-	// The saved width applies on the main-loop turn after the first
-	// layout.
+	// The saved width applies once the tab has its first size.
 	if !pumpUntil(t, func() bool { return near(tab.StatementWidth(), app.StatementWidth) }) {
 		onMain(t, func() { t.Errorf("start: width %v, want %v", tab.StatementWidth(), app.StatementWidth) })
 
@@ -140,7 +139,7 @@ func TestGraphTabNarrow(t *testing.T) {
 
 	onMain(t, func() {
 		win = appkit.NewWindow("Narrow graph tab", appkit.MakeRect(100, 100, 420, 300))
-		tab = newGraphTab(newStatementPane(nil), appkit.NewView(), nil, nil)
+		tab = newGraphTab(newStatementPane(nil), appkit.NewView(), nil)
 		objc.Msg(win, "setContentView:", tab.View)
 		objc.Msg(win, "orderFront:", objc.Nil)
 		objc.Msg(tab.View, "layoutSubtreeIfNeeded")
@@ -160,18 +159,18 @@ func TestGraphTabNarrow(t *testing.T) {
 			t.Errorf("the clamped width replaced the saved one: %v", tab.width)
 		}
 
-		objc.Msg(tab.split, "setPosition:ofDividerAtIndex:", 180.0, int64(0))
+		dragStatementDivider(t, tab, 180-tab.StatementWidth())
 
-		if math.Abs(tab.width-180) > 2 {
+		if math.Abs(tab.width-180) > 2 || math.Abs(tab.StatementWidth()-180) > 2 {
 			t.Errorf("a divider move in a narrow window was not recorded: width %v", tab.width)
 		}
 	})
 }
 
-// TestGraphTabShrinks: when the split narrows after its first size (a job
+// TestGraphTabShrinks: when the tab narrows after its first size (a job
 // tree unfolds beside the tabs, the window shrinks), the pane gives way so
 // the graph keeps its minimum, and it takes its saved width back once the
-// split widens again. AppKit alone takes the width from the graph.
+// tab widens again.
 func TestGraphTabShrinks(t *testing.T) {
 	var (
 		tab *graphTab
@@ -180,7 +179,7 @@ func TestGraphTabShrinks(t *testing.T) {
 
 	onMain(t, func() {
 		win = appkit.NewWindow("Shrinking graph tab", appkit.MakeRect(100, 100, 900, 300))
-		tab = newGraphTab(newStatementPane(nil), appkit.NewView(), nil, nil)
+		tab = newGraphTab(newStatementPane(nil), appkit.NewView(), nil)
 		objc.Msg(win, "setContentView:", tab.View)
 		objc.Msg(win, "orderFront:", objc.Nil)
 		objc.Msg(tab.View, "layoutSubtreeIfNeeded")
@@ -218,8 +217,8 @@ func TestGraphTabShrinks(t *testing.T) {
 			t.Errorf("the shrink replaced the saved width: %v", tab.width)
 		}
 
-		// Folding and unfolding in the narrow split comes back at the
-		// width the split has room for, and keeps the saved one.
+		// Folding and unfolding in the narrow tab comes back at the
+		// width the tab has room for, and keeps the saved one.
 		before := tab.StatementWidth()
 		tab.setFolded(true)
 		tab.setFolded(false)
@@ -254,19 +253,19 @@ func TestGraphTabStatementPanePerWindow(t *testing.T) {
 
 	onMain(t, func() {
 		win1 = appkit.NewWindow("W1", appkit.MakeRect(100, 100, 900, 300))
-		tab1 = newGraphTab(newStatementPane(nil), appkit.NewView(), st.Window("main"), nil)
+		tab1 = newGraphTab(newStatementPane(nil), appkit.NewView(), st.Window("main"))
 		objc.Msg(win1, "setContentView:", tab1.View)
 		objc.Msg(win1, "orderFront:", objc.Nil)
 		objc.Msg(tab1.View, "layoutSubtreeIfNeeded")
 
 		win2 = appkit.NewWindow("W2", appkit.MakeRect(100, 100, 900, 300))
-		tab2 = newGraphTab(newStatementPane(nil), appkit.NewView(), st.Window("w2"), nil)
+		tab2 = newGraphTab(newStatementPane(nil), appkit.NewView(), st.Window("w2"))
 		objc.Msg(win2, "setContentView:", tab2.View)
 		objc.Msg(win2, "orderFront:", objc.Nil)
 		objc.Msg(tab2.View, "layoutSubtreeIfNeeded")
 
 		winRW = appkit.NewWindow("RW", appkit.MakeRect(100, 100, 900, 300))
-		tabRW = newGraphTab(newStatementPane(nil), appkit.NewView(), nil, nil)
+		tabRW = newGraphTab(newStatementPane(nil), appkit.NewView(), nil)
 		objc.Msg(winRW, "setContentView:", tabRW.View)
 		objc.Msg(winRW, "orderFront:", objc.Nil)
 		objc.Msg(tabRW.View, "layoutSubtreeIfNeeded")
@@ -320,13 +319,13 @@ func TestGraphTabStatementPanePerWindow(t *testing.T) {
 
 	onMain(t, func() {
 		rwin1 = appkit.NewWindow("R1", appkit.MakeRect(100, 100, 900, 300))
-		reopen1 = newGraphTab(newStatementPane(nil), appkit.NewView(), st.Window("main"), nil)
+		reopen1 = newGraphTab(newStatementPane(nil), appkit.NewView(), st.Window("main"))
 		objc.Msg(rwin1, "setContentView:", reopen1.View)
 		objc.Msg(rwin1, "orderFront:", objc.Nil)
 		objc.Msg(reopen1.View, "layoutSubtreeIfNeeded")
 
 		rwin2 = appkit.NewWindow("R2", appkit.MakeRect(100, 100, 900, 300))
-		reopen2 = newGraphTab(newStatementPane(nil), appkit.NewView(), st.Window("w2"), nil)
+		reopen2 = newGraphTab(newStatementPane(nil), appkit.NewView(), st.Window("w2"))
 		objc.Msg(rwin2, "setContentView:", reopen2.View)
 		objc.Msg(rwin2, "orderFront:", objc.Nil)
 		objc.Msg(reopen2.View, "layoutSubtreeIfNeeded")
@@ -363,7 +362,7 @@ func TestStatementPaneFoldedStageScroll(t *testing.T) {
 
 	onMain(t, func() {
 		win = appkit.NewWindow("Folded statement stage", appkit.MakeRect(100, 100, 900, 180))
-		tab = newGraphTab(newStatementPane(nil), appkit.NewView(), nil, nil)
+		tab = newGraphTab(newStatementPane(nil), appkit.NewView(), nil)
 		objc.Msg(win, "setContentView:", tab.View)
 		objc.Msg(win, "orderFront:", objc.Nil)
 		objc.Msg(tab.View, "layoutSubtreeIfNeeded")
