@@ -51,7 +51,6 @@ type cfRunLoopSourceContext struct {
 var (
 	mainRunLoop uintptr
 	mainSource  uintptr
-	drainTramp  uintptr
 
 	cfRunLoopGetMain      func() uintptr
 	cfRunLoopSourceCreate func(allocator uintptr, order int64, ctx *cfRunLoopSourceContext) uintptr
@@ -101,31 +100,48 @@ func initDispatch() error {
 	purego.RegisterLibFunc(&cfRunLoopSourceSignal, cf, "CFRunLoopSourceSignal")
 	purego.RegisterLibFunc(&cfRunLoopWakeUp, cf, "CFRunLoopWakeUp")
 
-	drainTramp = purego.NewCallback(drainMain)
-	mainRunLoop = cfRunLoopGetMain()
+	tramp := purego.NewCallback(drainMain)
+	rl := cfRunLoopGetMain()
 
 	ctx := cfRunLoopSourceContext{
 		version: 0,
-		perform: drainTramp,
+		perform: tramp,
 	}
 
-	mainSource = cfRunLoopSourceCreate(0, 0, &ctx)
-	if mainSource == 0 {
+	src := cfRunLoopSourceCreate(0, 0, &ctx)
+	if src == 0 {
 		return errRunLoopSource
 	}
 
-	cfRunLoopAddSource(mainRunLoop, mainSource, uintptr(commonModes))
+	cfRunLoopAddSource(rl, src, uintptr(commonModes))
+
+	pendingMu.Lock()
+	mainRunLoop = rl
+	mainSource = src
+	signal := len(pending) > 0 && !pendingSignaled
+	if signal {
+		pendingSignaled = true
+	}
+	pendingMu.Unlock()
+
+	if signal {
+		signalMain()
+	}
 
 	return nil
 }
 
 func signalMain() {
-	if mainSource == 0 || mainRunLoop == 0 {
+	pendingMu.Lock()
+	src, rl := mainSource, mainRunLoop
+	pendingMu.Unlock()
+
+	if src == 0 || rl == 0 {
 		return
 	}
 
-	cfRunLoopSourceSignal(mainSource)
-	cfRunLoopWakeUp(mainRunLoop)
+	cfRunLoopSourceSignal(src)
+	cfRunLoopWakeUp(rl)
 }
 
 // Main schedules fn to run on the AppKit main thread. It is safe to call from
@@ -167,8 +183,10 @@ func Main(fn func()) {
 	}
 
 	pending = append(pending, fn)
-	schedule = !pendingSignaled
-	pendingSignaled = true
+	if mainSource != 0 && mainRunLoop != 0 && !pendingSignaled {
+		schedule = true
+		pendingSignaled = true
+	}
 
 	if !pendingWarned && len(pending) >= warnPending {
 		pendingWarned = true
@@ -252,8 +270,10 @@ func popMainLocked(end uint64, deadline time.Time) (fn func(), signal bool) {
 		}
 	}
 
-	signal = !pendingSignaled
-	pendingSignaled = true
+	if mainSource != 0 && mainRunLoop != 0 && !pendingSignaled {
+		signal = true
+		pendingSignaled = true
+	}
 
 	return fn, signal
 }

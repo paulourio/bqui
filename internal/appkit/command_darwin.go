@@ -85,7 +85,7 @@ var (
 			// A disabled item follows its state too (Show/Hide titles).
 			if c, ok := commands.Get(self); ok && c.title != nil {
 				if t := c.title(); t != objc.GoString(objc.Msg(item, "title")) {
-					objc.Msg(item, "setTitle:", objc.String(t))
+					objc.Msg(item, "setTitle:", nsString(t))
 				}
 			}
 

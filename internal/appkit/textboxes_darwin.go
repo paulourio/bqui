@@ -199,10 +199,14 @@ func (t *TextView) BoxInView() bool {
 
 // ScrollToRange scrolls the text so that a range is visible.
 func (t *TextView) ScrollToRange(r Range16) {
-	if !t.CanLayout() {
+	if !t.CanLayout() || r.Start < 0 || r.End < 0 || r.End < r.Start {
 		return
 	}
 
+	n := objc.Send[uint64](objc.Msg(t.View, "textStorage"), "length")
+	start := min(uint64(r.Start), n)
+	end := min(uint64(r.End), n)
+
 	t.pendingY, t.hasPendingY = 0, false
-	objc.Msg(t.View, "scrollRangeToVisible:", objc.Range{Location: uint64(r.Start), Length: uint64(r.End - r.Start)}) //nolint:gosec // a box range
+	objc.Msg(t.View, "scrollRangeToVisible:", objc.Range{Location: start, Length: end - start})
 }

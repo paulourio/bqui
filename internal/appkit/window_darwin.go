@@ -380,11 +380,11 @@ func buildToolbarItem(it *ToolbarItem, ident objc.ID) objc.ID {
 		return objc.Nil // system items are created by AppKit
 	}
 
-	objc.Msg(item, "setLabel:", objc.String(it.Label))
-	objc.Msg(item, "setPaletteLabel:", objc.String(it.Label))
+	objc.Msg(item, "setLabel:", nsString(it.Label))
+	objc.Msg(item, "setPaletteLabel:", nsString(it.Label))
 
 	if it.ToolTip != "" {
-		objc.Msg(item, "setToolTip:", objc.String(it.ToolTip))
+		objc.Msg(item, "setToolTip:", nsString(it.ToolTip))
 	}
 
 	if it.VisibilityPriority != 0 {
@@ -411,7 +411,7 @@ func buildToolbarItem(it *ToolbarItem, ident objc.ID) objc.ID {
 func NewSearchPanel(title string, frame Rect) objc.ID {
 	style := WindowStyleTitled | WindowStyleClosable | WindowStyleResizable
 	panel := objc.Msg(objc.Msg(objc.Cls("NSPanel"), "alloc"), "initWithContentRect:styleMask:backing:defer:", frame, style, backingStoreBuffered, false)
-	objc.Msg(panel, "setTitle:", objc.String(title))
+	objc.Msg(panel, "setTitle:", nsString(title))
 	objc.Msg(panel, "setReleasedWhenClosed:", false)
 	objc.Msg(panel, "setRestorable:", false)
 	objc.Msg(panel, "setExcludedFromWindowsMenu:", true)

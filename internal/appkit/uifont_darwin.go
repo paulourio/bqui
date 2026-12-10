@@ -61,6 +61,9 @@ func SetUIFontSize(size float64) bool {
 	}
 
 	releaseHeaderAttrs()
+	releaseSpanAttrs()
+	releaseBoldFonts()
+	clear(textHeights)
 
 	return true
 }

@@ -156,7 +156,7 @@ func (m cellMeasure) width(text string, c CellText) float64 {
 		attrs = m.mono
 	}
 
-	return math.Ceil(objc.Send[Size](objc.String(text), "sizeWithAttributes:", attrs).Width) + cellTextInset
+	return math.Ceil(objc.Send[Size](nsString(text), "sizeWithAttributes:", attrs).Width) + cellTextInset
 }
 
 // RemeasureRowHeights recomputes every automatic row height from

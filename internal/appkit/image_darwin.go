@@ -44,26 +44,54 @@ func RenderImage(size Size, scale float64, draw func()) objc.ID {
 
 	objc.Msg(rep, "setSize:", size)
 
+	return renderWithRep(size, rep, draw)
+}
+
+func renderWithRep(size Size, rep objc.ID, draw func()) objc.ID {
 	// The context says it is flipped, as a Canvas is: text reads that to
 	// draw upright under the flip below (it would draw upside down).
 	ctxClass := objc.Cls("NSGraphicsContext")
-	cg := objc.Msg(objc.Msg(ctxClass, "graphicsContextWithBitmapImageRep:", rep), "CGContext")
+	flipped := flippedGraphicsContext(ctxClass, rep)
+	if flipped == objc.Nil {
+		return objc.Nil
+	}
+
 	objc.Msg(ctxClass, "saveGraphicsState")
-	objc.Msg(ctxClass, "setCurrentContext:", objc.Msg(ctxClass, "graphicsContextWithCGContext:flipped:", cg, true))
+	defer objc.Msg(ctxClass, "restoreGraphicsState")
+
+	objc.Msg(ctxClass, "setCurrentContext:", flipped)
 
 	flip := objc.Msg(objc.Cls("NSAffineTransform"), "transform")
 	objc.Msg(flip, "translateXBy:yBy:", 0.0, size.Height)
 	objc.Msg(flip, "scaleXBy:yBy:", 1.0, -1.0)
 	objc.Msg(flip, "concat")
 
-	draw()
-
-	objc.Msg(ctxClass, "restoreGraphicsState")
+	if draw != nil {
+		draw()
+	}
 
 	img := objc.Msg(objc.Msg(objc.Cls("NSImage"), "alloc"), "initWithSize:", size)
 	objc.Msg(img, "addRepresentation:", rep)
 
 	return img
+}
+
+func flippedGraphicsContext(ctxClass, rep objc.ID) objc.ID {
+	if ctxClass == objc.Nil || rep == objc.Nil {
+		return objc.Nil
+	}
+
+	bmpCtx := objc.Msg(ctxClass, "graphicsContextWithBitmapImageRep:", rep)
+	if bmpCtx == objc.Nil {
+		return objc.Nil
+	}
+
+	cg := objc.Send[uintptr](bmpCtx, "CGContext")
+	if cg == 0 {
+		return objc.Nil
+	}
+
+	return objc.Msg(ctxClass, "graphicsContextWithCGContext:flipped:", cg, true)
 }
 
 // nsCompositingOperationSourceOver is NSCompositingOperationSourceOver.

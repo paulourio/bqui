@@ -2,25 +2,34 @@
 
 package appkit
 
-import "github.com/paulourio/bqui/internal/objc"
+import (
+	"sync"
+
+	"github.com/paulourio/bqui/internal/objc"
+)
+
+type searchKeyHandler struct {
+	delegate objc.ID
+	handle   func(string) bool
+}
 
 var (
-	searchKeyHandlers objc.Registry[func(string) bool]
+	searchKeyHandlers objc.Registry[searchKeyHandler]
 	searchKeysClass   = objc.LazyClass("BQUIPickerSearchKeys", "NSObject", []string{"NSSearchFieldDelegate"}, func() []objc.Method {
 		return []objc.Method{{Sel: "control:textView:doCommandBySelector:", Fn: func(_ objc.ID, _ objc.SEL, field, _ objc.ID, cmd objc.SEL) bool {
-			handle, ok := searchKeyHandlers.Get(field)
+			entry, ok := searchKeyHandlers.Get(field)
 			if !ok {
 				return false
 			}
 			switch cmd {
 			case objc.Sel("moveUp:"):
-				return handle("up")
+				return entry.handle("up")
 			case objc.Sel("moveDown:"):
-				return handle("down")
+				return entry.handle("down")
 			case objc.Sel("insertNewline:"):
-				return handle("open")
+				return entry.handle("open")
 			case objc.Sel("cancelOperation:"):
-				return handle("close")
+				return entry.handle("close")
 			}
 			return false
 		}}}
@@ -28,14 +37,25 @@ var (
 )
 
 // SearchNavigation intercepts the field editor's navigation commands.
-// The caller removes the delegate when its window closes.
+// field owns the delegate; the returned unbind function is idempotent.
 func SearchNavigation(field objc.ID, handle func(string) bool) func() {
+	if field == objc.Nil {
+		return func() {}
+	}
+
 	delegate := objc.Msg(objc.Msg(searchKeysClass(), "alloc"), "init")
-	searchKeyHandlers.Bind(field, handle)
-	objc.Msg(field, "setDelegate:", delegate)
+	searchKeyHandlers.Bind(field, searchKeyHandler{delegate: delegate, handle: handle})
+	objc.Msg(field, "setDelegate:", objc.Own(field, delegate))
+
+	var once sync.Once
+
 	return func() {
-		objc.Msg(field, "setDelegate:", objc.Nil)
-		searchKeyHandlers.Delete(field)
-		objc.Release(delegate)
+		once.Do(func() {
+			if entry, ok := searchKeyHandlers.Get(field); ok && entry.delegate == delegate {
+				objc.Msg(field, "setDelegate:", objc.Nil)
+				searchKeyHandlers.Delete(field)
+				objc.Disown(field, delegate)
+			}
+		})
 	}
 }

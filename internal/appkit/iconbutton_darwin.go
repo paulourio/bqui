@@ -53,11 +53,13 @@ type iconKey struct {
 	tip  string
 }
 
-// iconImages holds the image of each icon and tooltip, shared by the
-// buttons of every window: a redrawn image's draw target lives as long as
-// the app (see redrawnImage), so it is made once per icon, not once per
-// button. The keys are the icons named in code, which bounds the map.
-// Main thread only.
+// maxIconImages bounds iconImages so dynamic tooltips cannot grow the cache
+// without limit.
+const maxIconImages = 256
+
+// iconImages holds the image of each icon and tooltip, shared by buttons.
+// When full, cached entries are released (existing buttons retain their own
+// NSImage) and rebuilt on demand. Main thread only.
 var iconImages = map[iconKey]objc.ID{}
 
 // iconImage returns icon's button image, or nil when the symbol is unknown.
@@ -70,6 +72,14 @@ func iconImage(icon Icon, tip string) objc.ID {
 	src := SymbolImage(icon.Symbol, tip)
 	if src == objc.Nil {
 		return objc.Nil
+	}
+
+	if len(iconImages) >= maxIconImages {
+		for _, cached := range iconImages {
+			objc.Release(cached)
+		}
+
+		clear(iconImages)
 	}
 
 	// Auto Layout sizes a button's alignment rect, which AppKit derives
@@ -170,7 +180,7 @@ func SetTitledIconCompact(b objc.ID, icon Icon, title string, compact bool) {
 	}
 
 	objc.Msg(b, "setFont:", titledIconFont())
-	objc.Msg(b, "setTitle:", objc.String(shown))
+	objc.Msg(b, "setTitle:", nsString(shown))
 	objc.Msg(b, "setImagePosition:", pos)
 	SetToolTip(b, tip)
 
@@ -277,7 +287,7 @@ func SetIconTip(b objc.ID, icon Icon, tip string) {
 		objc.Msg(b, "setImage:", img)
 	}
 
-	objc.Msg(b, "setToolTip:", objc.String(tip))
+	SetToolTip(b, tip)
 }
 
 // Icon button glyph tints: dynamic system colors, so they follow the

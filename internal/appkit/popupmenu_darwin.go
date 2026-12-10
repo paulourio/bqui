@@ -2,36 +2,21 @@
 
 package appkit
 
-import (
-	"slices"
+import "github.com/paulourio/bqui/internal/objc"
 
-	"github.com/paulourio/bqui/internal/objc"
-)
-
-// popUp is a MenuPopUp's Go state: the one target its items share and,
-// for its current menu and the one before it (each with its submenus),
-// the Run of each item by index (the item's tag, numbered across the
-// menu and its submenus). An item chosen from a menu that was replaced
-// while it was open runs its own Run, not the new menu's at that index.
+// popUp is a MenuPopUp's Go state: the one target its items share. Each
+// live NSMenu (and submenu) owns its own Run slice in popUpMenus until
+// AppKit deallocates that NSMenu, so an item chosen from a menu that was
+// replaced one or more times while open still runs its own Run without
+// holding unretained NSMenu pointers.
 type popUp struct {
-	target     objc.ID
-	cur, prev  []objc.ID // a menu and its submenus (not retained: only compared)
-	runs, prRs []func()
+	target objc.ID
 }
 
-// runsOf is the Runs of menu (nil for a menu older than the previous).
-func (st *popUp) runsOf(menu objc.ID) []func() {
-	switch {
-	case slices.Contains(st.cur, menu):
-		return st.runs
-	case slices.Contains(st.prev, menu):
-		return st.prRs
-	}
-
-	return nil
-}
-
-var popUps objc.Registry[*popUp]
+var (
+	popUps     objc.Registry[*popUp]
+	popUpMenus objc.Registry[[]func()]
+)
 
 // popUpFontSize is a MenuPopUp's text size at the default interface size.
 const popUpFontSize = 11.0
@@ -50,7 +35,10 @@ func MenuPopUp(pullsDown bool) objc.ID {
 
 	st := &popUp{}
 	st.target = objc.TargetFor(p, func(item objc.ID) {
-		runs := st.runsOf(objc.Msg(item, "menu"))
+		runs, ok := popUpMenus.Get(objc.Msg(item, "menu"))
+		if !ok {
+			return
+		}
 		if i := int(objc.Send[int64](item, "tag")); i >= 0 && i < len(runs) && runs[i] != nil {
 			runs[i]()
 		}
@@ -76,20 +64,21 @@ func SetPopUpMenu(p objc.ID, items []MenuItem, selected int) {
 	menu := newMenu("")
 	objc.Msg(menu, "setAutoenablesItems:", false)
 
-	st.prev, st.prRs = st.cur, st.runs
-	st.cur, st.runs = []objc.ID{menu}, make([]func(), 0, len(items))
+	runs := make([]func(), 0, len(items))
+	menus := make([]objc.ID, 1, 4)
+	menus[0] = menu
 
 	for _, it := range items {
-		mi := st.item(it)
+		mi := st.item(it, &runs)
 
 		if it.Submenu != nil {
 			sub := newMenu(it.Submenu.Title)
 			objc.Msg(sub, "setAutoenablesItems:", false)
-			st.cur = append(st.cur, sub)
+			menus = append(menus, sub)
 
 			for _, si := range it.Submenu.Items {
 				si.Submenu = nil
-				smi := st.item(si)
+				smi := st.item(si, &runs)
 				objc.Msg(sub, "addItem:", smi)
 				objc.Release(smi)
 			}
@@ -102,6 +91,10 @@ func SetPopUpMenu(p objc.ID, items []MenuItem, selected int) {
 		objc.Release(mi)
 	}
 
+	for _, m := range menus {
+		popUpMenus.Bind(m, runs)
+	}
+
 	objc.Msg(p, "setMenu:", menu)
 	objc.Release(menu) // the button keeps it
 
@@ -110,16 +103,15 @@ func SetPopUpMenu(p objc.ID, items []MenuItem, selected int) {
 	}
 }
 
-// item makes it's NSMenuItem (+1), its Run tagged by its index in
-// st.runs.
-func (st *popUp) item(it MenuItem) objc.ID {
+// item makes it's NSMenuItem (+1), its Run tagged by its index in runs.
+func (st *popUp) item(it MenuItem, runs *[]func()) objc.ID {
 	mi := objc.Msg(objc.Msg(objc.Cls("NSMenuItem"), "alloc"), "initWithTitle:action:keyEquivalent:",
 		nsString(it.Title), objc.Sel(objc.ActionSelector), objc.String(""))
 
 	if it.Submenu == nil {
 		objc.Msg(mi, "setTarget:", st.target)
-		objc.Msg(mi, "setTag:", int64(len(st.runs)))
-		st.runs = append(st.runs, it.Run)
+		objc.Msg(mi, "setTag:", int64(len(*runs)))
+		*runs = append(*runs, it.Run)
 	} else {
 		objc.Msg(mi, "setAction:", objc.SEL(0)) // a submenu's item opens it
 	}
@@ -135,7 +127,7 @@ func (st *popUp) item(it MenuItem) objc.ID {
 	}
 
 	if it.ToolTip != "" {
-		objc.Msg(mi, "setToolTip:", objc.String(it.ToolTip))
+		objc.Msg(mi, "setToolTip:", nsString(it.ToolTip))
 	}
 
 	return mi

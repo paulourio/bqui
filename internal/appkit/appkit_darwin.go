@@ -191,7 +191,7 @@ func redrawnImage(src objc.ID, description string, mirror bool) objc.ID {
 	size := objc.Send[Size](src, "size")
 
 	// The rep draws by sending its delegate the selector with itself as
-	// the argument; the target lives as long as the image (forever).
+	// the argument; rep owns draw and releases src when rep is deallocated.
 	draw := objc.NewTarget(func(objc.ID) {
 		if mirror {
 			t := objc.Msg(objc.Cls("NSAffineTransform"), "transform")
@@ -204,13 +204,15 @@ func redrawnImage(src objc.ID, description string, mirror bool) objc.ID {
 	})
 	rep := objc.Msg(objc.Msg(objc.Cls("NSCustomImageRep"), "alloc"),
 		"initWithDrawSelector:delegate:", objc.Sel(objc.ActionSelector), draw)
+	objc.Own(rep, draw)
+	objc.Tie(rep, func() { objc.Release(src) })
 	objc.Msg(rep, "setSize:", size)
 
 	img := objc.Msg(objc.Msg(objc.Msg(objc.Cls("NSImage"), "alloc"), "initWithSize:", size), "autorelease")
 	objc.Msg(img, "addRepresentation:", rep)
 	objc.Release(rep)
 	objc.Msg(img, "setTemplate:", true)
-	objc.Msg(img, "setAccessibilityDescription:", objc.String(description))
+	objc.Msg(img, "setAccessibilityDescription:", stringOrNil(description))
 
 	return img
 }
@@ -387,7 +389,7 @@ func SetContentMinSize(window objc.ID, w, h float64) {
 
 // SetIdentifier sets the NSUserInterfaceItemIdentifier of a view or item.
 func SetIdentifier(v objc.ID, id string) {
-	objc.Msg(v, "setIdentifier:", objc.String(id))
+	objc.Msg(v, "setIdentifier:", nsString(id))
 }
 
 // OSVersion returns NSProcessInfo's human-readable OS version string.
