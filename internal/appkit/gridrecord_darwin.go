@@ -11,10 +11,26 @@ import "github.com/paulourio/bqui/internal/objc"
 // record's last line stays RowSeparator's.
 type RecordSource interface {
 	TableSource
+	// MultiLine reports whether a record can span several lines. While it
+	// is false the table draws as a plain one, which bands and rules
+	// single-line records the same way without the record row views'
+	// per-row work. A change takes effect at the next Reload.
+	MultiLine() bool
 	// RecordBand is the zebra band (0 or 1) of the record holding row.
 	RecordBand(row int) int
 	// CellRule reports whether the cell at (row, column) is ruled below.
 	CellRule(row int, column string) bool
+}
+
+// recordSource returns t's source as a RecordSource whose records can
+// span several lines (MultiLine), or false.
+func (t *Table) recordSource() (RecordSource, bool) {
+	rs, ok := t.src.(RecordSource)
+	if !ok || !rs.MultiLine() {
+		return nil, false
+	}
+
+	return rs, true
 }
 
 // rowRecord is what a record table's row view shows: its row's band and
@@ -88,7 +104,7 @@ func drawCellRules(self objc.ID) {
 		return
 	}
 
-	rs, ok := t.src.(RecordSource)
+	rs, ok := t.recordSource()
 	if !ok {
 		return
 	}
@@ -127,7 +143,7 @@ func drawCellRules(self objc.ID) {
 // redrawRecordRows reapplies the bands and redraws the rules of a record
 // table's prepared rows (after a zebra toggle or a column change).
 func (t *Table) redrawRecordRows(recolor bool) {
-	if _, ok := t.src.(RecordSource); !ok || t.View == objc.Nil {
+	if _, ok := t.recordSource(); !ok || t.View == objc.Nil {
 		return
 	}
 

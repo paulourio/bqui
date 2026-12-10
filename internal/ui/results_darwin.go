@@ -5,6 +5,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -892,6 +893,9 @@ type gridSource struct {
 	rulesGrid *results.Grid
 	rulesLine int64
 	rules     []bool
+	// multiGrid is the grid multi was worked out for.
+	multiGrid *results.Grid
+	multi     bool
 }
 
 // forget drops the memoized line: it would keep the last drawn grid
@@ -899,7 +903,7 @@ type gridSource struct {
 func (s *gridSource) forget() {
 	clear(s.memoCells[:cap(s.memoCells)]) // values point into the rows, even past len
 	s.memoGrid, s.memoCells = nil, s.memoCells[:0]
-	s.rulesGrid = nil
+	s.rulesGrid, s.multiGrid = nil, nil
 	if s.p != nil { // tests use a bare source
 		s.p.forgetStyleCaches()
 	}
@@ -1000,6 +1004,22 @@ func (s *gridSource) FitText(row int, column string) appkit.CellText {
 	}
 
 	return appkit.CellText{}
+}
+
+// MultiLine reports whether the grid has a repeated column, the only kind
+// that gives a row several lines. A flat result then draws as a plain
+// table: its bands and rules are the same, line for line.
+func (s *gridSource) MultiLine() bool {
+	g := s.p.grid
+	if g == nil {
+		return false
+	}
+
+	if s.multiGrid != g {
+		s.multiGrid, s.multi = g, slices.ContainsFunc(g.Columns(), func(c results.Column) bool { return c.Repeated })
+	}
+
+	return s.multi
 }
 
 // RecordBand alternates the zebra band by record in display order, so a

@@ -1403,7 +1403,7 @@ func (t *Table) rowView(tv objc.ID, row int) objc.ID {
 		objc.Msg(sep, "setHidden:", !t.src.RowSeparator(row))
 	}
 
-	if rs, ok := t.src.(RecordSource); ok {
+	if rs, ok := t.recordSource(); ok {
 		t.recordRowView(rv, rs, row)
 	}
 

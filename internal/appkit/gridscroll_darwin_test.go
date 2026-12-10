@@ -272,6 +272,8 @@ func TestGridScrollCounts(t *testing.T) {
 			t.Error("NSTableRowView no longer implements _setDefaultKeyViewLoop; gridRowViewClass overrides nothing")
 		}
 
+		// The swap reaches only plain tables' rows (Table.rowViewClass), so
+		// scrollWorkload's source must stay a plain TableSource.
 		control := func(steps int, move func(tbl *Table, i int)) scrollCounts {
 			prod := gridRowClass
 			defer func() { gridRowClass = prod }()

@@ -66,7 +66,7 @@ var recordRowViewClass = objc.LazyClass("BQUIRecordGridRowView", "BQUIGridRowVie
 // views: a cell-selecting table's rows draw the cell selection
 // (cellselect_darwin.go), a record table's take their record's band.
 func (t *Table) rowViewClass() (rowID, class objc.ID) {
-	_, record := t.src.(RecordSource)
+	_, record := t.recordSource()
 
 	switch {
 	case t.opts.CellSelection && record:

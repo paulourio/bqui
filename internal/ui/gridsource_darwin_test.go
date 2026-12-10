@@ -107,3 +107,73 @@ func TestGridSourceLineMemo(t *testing.T) {
 		}
 	})
 }
+
+// TestGridSourceMultiLine: only a grid with a repeated column is drawn
+// with record rows. A flat grid draws as a plain table, which is the same
+// only if its records band by line parity and rule nothing, in the
+// grid's order and sorted.
+func TestGridSourceMultiLine(t *testing.T) {
+	flatFields := []results.Field{{Name: "id", Type: results.TypeInt64}, {Name: "name", Type: results.TypeString}}
+	rows := make([][]any, 9)
+
+	for i := range rows {
+		rows[i] = []any{int64(i), "n" + strconv.Itoa(i)}
+	}
+
+	m := &results.MemoryStore{}
+	flat := results.NewGrid(flatFields, m)
+	results.AppendRows(flat, m, rows)
+	flat.Finish(nil) // a local sort needs every row
+
+	nested := memGrid(t, 9, "nested")
+
+	onMain(t, func() {
+		p := newResultsPane(objc.Main)
+		src := &gridSource{p: p}
+
+		use := func(g *results.Grid) {
+			p.grid, p.cols = g, g.Columns()
+			_, p.lines, _ = g.Size()
+		}
+
+		use(nested)
+
+		if !src.MultiLine() {
+			t.Error("a grid with a repeated column: MultiLine = false")
+		}
+
+		use(flat)
+
+		if src.MultiLine() {
+			t.Error("a flat grid: MultiLine = true")
+		}
+
+		checkFlat := func(order string) {
+			for row := range int(p.lines) {
+				if b := src.RecordBand(row); b != row&1 {
+					t.Errorf("%s: flat row %d: band %d, want the line parity %d", order, row, b, row&1)
+				}
+
+				for c := range len(p.cols) {
+					if src.CellRule(row, colPrefix+strconv.Itoa(c)) {
+						t.Errorf("%s: flat row %d column %d is ruled", order, row, c)
+					}
+				}
+			}
+		}
+
+		checkFlat("grid order")
+
+		v, err := results.SortView(t.Context(), flat, p.cols[0], true, results.DefaultSortLimits)
+		if err != nil {
+			t.Error(err) // not Fatal: Goexit on the main thread hangs the suite
+
+			return
+		}
+
+		p.sort.view = v
+		defer func() { p.sort.view = nil }()
+
+		checkFlat("sorted")
+	})
+}

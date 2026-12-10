@@ -19,6 +19,7 @@ func (recordSrc) CellText(_ int, column string) CellText { return CellText{Text:
 func (recordSrc) RowSeparator(row int) bool {
 	return row == len(recordOf)-1 || recordOf[row+1] != recordOf[row]
 }
+func (recordSrc) MultiLine() bool        { return true }
 func (recordSrc) RecordBand(row int) int { return recordOf[row] & 1 }
 func (s recordSrc) CellRule(row int, column string) bool {
 	return column == "a" && !s.RowSeparator(row)
@@ -27,7 +28,7 @@ func (s recordSrc) CellRule(row int, column string) bool {
 // TestRecordRowsBandAndRules checks that a record table colours each
 // record's lines with one zebra band, follows the zebra setting, and
 // rules only the cells the source reports, with and without cell
-// selection; a plain table keeps AppKit's per-line rows.
+// selection.
 func TestRecordRowsBandAndRules(t *testing.T) {
 	onMain(t, func() {
 		objc.Msg(objc.Cls("NSApplication"), "sharedApplication")
@@ -42,19 +43,62 @@ func TestRecordRowsBandAndRules(t *testing.T) {
 		for _, opts := range []TableOptions{{}, {CellSelection: true}} {
 			checkRecordRows(t, win, opts)
 		}
+	})
+}
 
-		plain := NewTable(echoSrc{rows: 3}, TableOptions{})
-		AddFilling(objc.Msg(win, "contentView"), plain.Scroll, 0)
-		plain.SetColumns([]TableColumn{{ID: "a", Width: 100}})
-		plain.Reload()
+// flatRecordSrc is recordSrc as a flat result (MultiLine false).
+type flatRecordSrc struct{ recordSrc }
 
-		if _, rules := plain.RecordRowState(0); rules {
-			t.Error("a plain table's row has a rules view")
-		}
+func (flatRecordSrc) MultiLine() bool { return false }
 
-		rv := objc.Msg(plain.View, "rowViewAtRow:makeIfNecessary:", int64(0), true)
-		if objc.Send[bool](rv, "isKindOfClass:", recordRowViewClass()) {
-			t.Error("a plain table's row view is a record row view")
+// TestRowViewClasses checks each table mode's row view class: only a
+// source whose records span several lines gets record rows (with a rules
+// view), and only cell-selecting rows stay unemphasized.
+func TestRowViewClasses(t *testing.T) {
+	onMain(t, func() {
+		objc.Msg(objc.Cls("NSApplication"), "sharedApplication")
+
+		win := NewWindow("row-classes", MakeRect(0, 0, 400, 300))
+		defer objc.Msg(win, "close")
+
+		for _, c := range []struct {
+			name string
+			src  TableSource
+			opts TableOptions
+			want string
+		}{
+			{"plain", echoSrc{rows: 6}, TableOptions{}, "BQUIGridRowView"},
+			{"plain cells", echoSrc{rows: 6}, TableOptions{CellSelection: true}, "BQUICellGridRowView"},
+			{"records", recordSrc{}, TableOptions{}, "BQUIRecordGridRowView"},
+			{"records cells", recordSrc{}, TableOptions{CellSelection: true}, "BQUICellRecordGridRowView"},
+			{"flat", flatRecordSrc{}, TableOptions{}, "BQUIGridRowView"},
+			{"flat cells", flatRecordSrc{}, TableOptions{CellSelection: true}, "BQUICellGridRowView"},
+		} {
+			tbl := NewTable(c.src, c.opts)
+			AddFilling(objc.Msg(win, "contentView"), tbl.Scroll, 0)
+			tbl.SetColumns([]TableColumn{{ID: "a", Width: 100}, {ID: "b", Width: 100}})
+			tbl.Reload()
+			objc.Msg(tbl.View, "layoutSubtreeIfNeeded")
+
+			for row := range 3 {
+				rv := objc.Msg(tbl.View, "rowViewAtRow:makeIfNecessary:", int64(row), true)
+				if got := objc.GoString(objc.Msg(objc.Msg(rv, "class"), "description")); got != c.want {
+					t.Errorf("%s row %d: class %s, want %s", c.name, row, got, c.want)
+				}
+
+				if _, rules := tbl.RecordRowState(row); rules != (c.want == "BQUIRecordGridRowView" || c.want == "BQUICellRecordGridRowView") {
+					t.Errorf("%s row %d: rules view %v", c.name, row, rules)
+				}
+
+				// AppKit's own isEmphasized keeps what it is set to.
+				objc.Msg(rv, "setEmphasized:", true)
+
+				if got := objc.Send[bool](rv, "isEmphasized"); got == c.opts.CellSelection {
+					t.Errorf("%s row %d: emphasized %v after setEmphasized:YES", c.name, row, got)
+				}
+			}
+
+			objc.Msg(tbl.Scroll, "removeFromSuperview")
 		}
 	})
 }
