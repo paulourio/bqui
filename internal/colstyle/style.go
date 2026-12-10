@@ -141,29 +141,22 @@ func PrecisionTitle(p Precision) string {
 	return strconv.Itoa(n)
 }
 
-func kindSupportsPrecision(k FormatKind) bool {
-	switch k {
-	case FormatDefault, FormatNumber, FormatQuantity, FormatCurrency, FormatPercent, FormatRatio:
-		return true
-	default:
-		return false
-	}
-}
-
 // PrecisionEnabled reports whether the Precision menu applies to a column
-// of type typ currently using format kind k. Non-numeric columns and
-// formats with their own unit or non-decimal rules (Data Size, Short
-// Currency, Compact SI, Yes/No, Duration) return false.
+// of type typ currently using format kind k: a numeric column in Default
+// (or a format that no longer suits typ) or in any numeric format but
+// Yes/No.
 func PrecisionEnabled(k FormatKind, typ string) bool {
 	if !slices.Contains(numeric, typ) {
 		return false
 	}
 
-	if k != FormatDefault && !Enabled(k, typ) {
-		k = FormatDefault
+	if k == FormatDefault || !Enabled(k, typ) {
+		return true
 	}
 
-	return kindSupportsPrecision(k)
+	_, ok := NumberSpec(k)
+
+	return ok
 }
 
 // Format is a column's display format: a Kind with one fixed form, for a

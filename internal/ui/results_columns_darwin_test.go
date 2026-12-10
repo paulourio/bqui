@@ -148,7 +148,7 @@ func TestResultsColumnStyles(t *testing.T) {
 		}
 
 		// Precision is a top-level menu after Format: enabled on numeric
-		// columns with non-unit formats, disabled on non-numeric columns.
+		// columns, disabled on non-numeric columns.
 		for _, i := range []int{colName, colAt, colOK} {
 			if menu := p.HeaderMenuTitles(i); !slices.Contains(menu, "[Precision]") || p.RunHeaderMenuItem(i, "Precision", "2") {
 				t.Errorf("column %d Precision is not disabled: %q", i, menu)
@@ -185,8 +185,21 @@ func TestResultsColumnStyles(t *testing.T) {
 			t.Errorf("short currency cell %q, want %q", got, wantShort)
 		}
 
-		if menu := p.HeaderMenuTitles(colSize); !slices.Contains(menu, "  ✓ Short Currency (R$)") || !slices.Contains(menu, "[Precision]") {
-			t.Errorf("menu after Short Currency (Precision should be disabled): %v", menu)
+		if menu := p.HeaderMenuTitles(colSize); !slices.Contains(menu, "  ✓ Short Currency (R$)") || slices.Contains(menu, "[Precision]") {
+			t.Errorf("menu after Short Currency (Precision should be enabled): %v", menu)
+		}
+
+		// Short Currency + Precision ▸ 2 shows two decimals, as on master.
+		if !p.RunHeaderMenuItem(colSize, "Precision", "2") {
+			t.Fatal("Short Currency's Precision ▸ 2 not offered")
+		}
+
+		if got := p.Table.VisibleText(0, colKey(colSize)).Text; got != "R$1.57M" {
+			t.Errorf("short currency precision 2 cell %q, want R$1.57M", got)
+		}
+
+		if !p.RunHeaderMenuItem(colSize, "Precision", "Auto") {
+			t.Fatal("Precision ▸ Auto not offered")
 		}
 
 		if !p.RunHeaderMenuItem(colSize, "Format", "Currency (R$)") {
@@ -544,8 +557,7 @@ func TestResultsDecimalAlign(t *testing.T) {
 			}
 		}
 
-		// Composing Data Size with Align ▸ Decimal degrades to right alignment (pad 0),
-		// and disables the top-level Precision menu.
+		// Composing Data Size with Align ▸ Decimal degrades to right alignment (pad 0).
 		if !p.RunHeaderMenuItem(1, "Format", "Data Size") {
 			t.Fatal("Data Size not offered")
 		}
@@ -554,8 +566,13 @@ func TestResultsDecimalAlign(t *testing.T) {
 			t.Errorf("Data Size + Align ▸ Decimal: got (%v, pad %v), want (Right, 0)", c.Align, c.TrailingPad)
 		}
 
-		if menu := p.HeaderMenuTitles(1); !slices.Contains(menu, "[Precision]") || p.RunHeaderMenuItem(1, "Precision", "2") {
-			t.Errorf("Data Size should disable Precision: %q", menu)
+		// Data Size + Precision ▸ 2 shows exactly two decimals: 0.125 → 0.13 B.
+		if !p.RunHeaderMenuItem(1, "Precision", "2") {
+			t.Fatal("Data Size's Precision ▸ 2 not offered")
+		}
+
+		if c := p.Table.VisibleText(0, colKey(1)); c.Text != "0.13 B" {
+			t.Errorf("Data Size precision 2 row 0 = %q, want \"0.13 B\"", c.Text)
 		}
 
 		// Top-level Precision ▸ 0..6 works complementarily with Format and Align ▸ Decimal.
@@ -622,13 +639,13 @@ func TestResultsDecimalAlign(t *testing.T) {
 			t.Errorf("pct precision 3 row 0: got (%q, %.4f), want (\"12.5%%\", %.4f)", c.Text, c.TrailingPad, 1*digitW)
 		}
 
-		// Switching back to a unit format hides decimals from the tooltip while keeping Precision disabled.
+		// Switching to a unit format keeps the precision, and the tooltip says so.
 		if !p.RunHeaderMenuItem(1, "Format", "Compact (SI)") {
 			t.Fatal("Compact (SI) not offered")
 		}
 
-		if got := p.Table.ColumnToolTip(colKey(1)); strings.Contains(got, "decimal") {
-			t.Errorf("Compact (SI) tooltip should omit decimals: %q", got)
+		if got := p.Table.ColumnToolTip(colKey(1)); !strings.HasSuffix(got, "Compact (SI), 3 decimals") {
+			t.Errorf("Compact (SI) tooltip should note 3 decimals: %q", got)
 		}
 
 		// Precision ▸ Auto restores the default cap (6 for Default + Align ▸ Decimal).

@@ -111,12 +111,11 @@ func (fm Formatter) NumberSpec(k FormatKind) (numfmt.Spec, bool) {
 	}
 }
 
-// FormatSpec is the number format for f using fm's currency symbol and
-// applying f.Precision when f.Kind supports precision. For FormatDefault,
-// ok is true only when an explicit Precision is set. For unit/duration
-// formats (Data Size, Short Currency, Compact SI, Duration), Precision is
-// ignored. ok is false for FormatDefault+Auto, Yes/No, Date & Time
-// formats, and unknown kinds.
+// FormatSpec is the number format for f using fm's currency symbol, with
+// f.Precision applied: at most that many decimals for Percentage, and
+// exactly that many for every other numeric format. FormatDefault has a
+// spec only with an explicit Precision. ok is false for FormatDefault
+// with Auto, Yes/No, Date & Time formats and unknown kinds.
 func (fm Formatter) FormatSpec(f Format) (numfmt.Spec, bool) {
 	if f.Kind == FormatDefault {
 		if dec, ok := f.Precision.Decimals(); ok {
@@ -131,7 +130,7 @@ func (fm Formatter) FormatSpec(f Format) (numfmt.Spec, bool) {
 		return numfmt.Spec{}, false
 	}
 
-	if dec, hasDec := f.Precision.Decimals(); hasDec && kindSupportsPrecision(f.Kind) {
+	if dec, hasDec := f.Precision.Decimals(); hasDec {
 		switch f.Kind {
 		case FormatPercent:
 			spec = spec.WithMaxDecimals(dec)

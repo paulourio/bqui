@@ -275,18 +275,19 @@ func TestFormatPrecision(t *testing.T) {
 		t.Error("Shows(Precision) mismatch")
 	}
 
-	// PrecisionEnabled: enabled on non-unit numeric formats, disabled on
-	// unit/value/date formats and non-numeric types.
-	for _, k := range []FormatKind{FormatDefault, FormatNumber, FormatQuantity, FormatCurrency, FormatPercent, FormatRatio} {
+	// PrecisionEnabled: enabled on every numeric format but Yes/No,
+	// disabled on non-numeric types.
+	for _, k := range []FormatKind{
+		FormatDefault, FormatNumber, FormatQuantity, FormatCurrency, FormatPercent, FormatRatio,
+		FormatBytes, FormatShortCurrency, FormatSI, FormatDuration,
+	} {
 		if !PrecisionEnabled(k, results.TypeFloat64) {
 			t.Errorf("PrecisionEnabled(%q, FLOAT64) = false, want true", k)
 		}
 	}
 
-	for _, k := range []FormatKind{FormatBytes, FormatShortCurrency, FormatSI, FormatDuration, FormatYesNo} {
-		if PrecisionEnabled(k, results.TypeInt64) {
-			t.Errorf("PrecisionEnabled(%q, INT64) = true, want false", k)
-		}
+	if PrecisionEnabled(FormatYesNo, results.TypeInt64) {
+		t.Error("PrecisionEnabled(Yes/No, INT64) = true, want false")
 	}
 
 	if PrecisionEnabled(FormatDefault, results.TypeString) || PrecisionEnabled(FormatDefault, results.TypeTimestamp) {
@@ -328,13 +329,20 @@ func TestFormatPrecision(t *testing.T) {
 		{enUS, Style{Format: Format{Kind: FormatCurrency, Precision: Decimals(0)}}, results.TypeFloat64, 1234.5, "R$1,235"},
 		{enUS, Style{Format: Format{Kind: FormatCurrency, Precision: Decimals(3)}}, results.TypeFloat64, 12.3456, "R$12.346"},
 		{enUS, Style{Format: Format{Kind: FormatQuantity, Precision: Decimals(2)}}, results.TypeFloat64, 1234.5, "1,234.50"},
-		// Unit, duration, and value formats ignore Precision.
-		{enUS, Style{Format: Format{Kind: FormatBytes, Precision: Decimals(3)}}, results.TypeInt64, int64(512), "512 B"},
-		{enUS, Style{Format: Format{Kind: FormatBytes, Precision: Decimals(3)}}, results.TypeInt64, int64(1572864), "1.5 MiB"},
-		{enUS, Style{Format: Format{Kind: FormatSI, Precision: Decimals(4)}}, results.TypeInt64, int64(500), "500"},
-		{enUS, Style{Format: Format{Kind: FormatSI, Precision: Decimals(4)}}, results.TypeInt64, int64(1500), "1.5k"},
-		{enUS, Style{Format: Format{Kind: FormatShortCurrency, Precision: Decimals(2)}}, results.TypeFloat64, 500.75, "R$501"},
-		{enUS, Style{Format: Format{Kind: FormatDuration, Precision: Decimals(2)}}, results.TypeInt64, int64(3723000), "1h 02m 03s"},
+		// Unit and duration formats show exactly Precision decimals, as
+		// on master; Precision 0 drops them.
+		{enUS, Style{Format: Format{Kind: FormatBytes, Precision: Decimals(2)}}, results.TypeFloat64, 0.5, "0.50 B"},
+		{enUS, Style{Format: Format{Kind: FormatBytes, Precision: Decimals(3)}}, results.TypeInt64, int64(1572864), "1.500 MiB"},
+		{enUS, Style{Format: Format{Kind: FormatBytes, Precision: Decimals(0)}}, results.TypeInt64, int64(1572864), "2 MiB"},
+		{enUS, Style{Format: Format{Kind: FormatSI, Precision: Decimals(4)}}, results.TypeInt64, int64(1500), "1.5000k"},
+		{enUS, Style{Format: Format{Kind: FormatShortCurrency, Precision: Decimals(2)}}, results.TypeInt64, int64(1234567), "R$1.23M"},
+		{enUS, Style{Format: Format{Kind: FormatDuration, Precision: Decimals(2)}}, results.TypeInt64, int64(1234567), "20m 34.57s"},
+		// Controls: Auto keeps each format's own decimals.
+		{enUS, Style{Format: Format{Kind: FormatBytes}}, results.TypeInt64, int64(1572864), "1.5 MiB"},
+		{enUS, Style{Format: Format{Kind: FormatSI}}, results.TypeInt64, int64(1500), "1.5k"},
+		{enUS, Style{Format: Format{Kind: FormatShortCurrency}}, results.TypeFloat64, 500.75, "R$501"},
+		{enUS, Style{Format: Format{Kind: FormatDuration}}, results.TypeInt64, int64(3723000), "1h 02m 03s"},
+		// Yes/No has no precision.
 		{enUS, Style{Format: Format{Kind: FormatYesNo, Precision: Decimals(2)}}, results.TypeInt64, int64(1), "Yes"},
 	}
 
@@ -345,7 +353,7 @@ func TestFormatPrecision(t *testing.T) {
 		}
 	}
 
-	// FormatSpec applies Precision to supported formats and ignores it on unit formats.
+	// FormatSpec applies Precision to every numeric format.
 	if spec, ok := enUS.FormatSpec(Format{Kind: FormatCurrency, Precision: Decimals(0)}); !ok {
 		t.Error("FormatSpec(Currency, 0) returned false")
 	} else if d, fixed := spec.Decimals(); !fixed || d != 0 {
@@ -354,8 +362,8 @@ func TestFormatPrecision(t *testing.T) {
 
 	if spec, ok := enUS.FormatSpec(Format{Kind: FormatSI, Precision: Decimals(4)}); !ok {
 		t.Error("FormatSpec(SI, 4) returned false")
-	} else if _, fixed := spec.Decimals(); fixed {
-		t.Errorf("FormatSpec(SI, 4) should ignore Precision, got %+v", spec)
+	} else if d, fixed := spec.Decimals(); !fixed || d != 4 {
+		t.Errorf("FormatSpec(SI, 4) decimals = (%d, %v), want (4, true)", d, fixed)
 	}
 
 	if _, ok := enUS.FormatSpec(Format{}); ok {

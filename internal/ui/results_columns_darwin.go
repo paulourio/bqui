@@ -911,9 +911,7 @@ func (p *ResultsPane) formatMenuItem(i int, st colstyle.Style) appkit.MenuItem {
 }
 
 // precisionMenuItem is the Precision submenu: Auto, then 0–6 decimals.
-// It is disabled on non-numeric columns and on formats with their own
-// unit or non-decimal rules (Data Size, Short Currency, Compact SI,
-// Yes/No, Duration).
+// It is disabled on non-numeric columns and on Yes/No.
 func (p *ResultsPane) precisionMenuItem(i int, st colstyle.Style) appkit.MenuItem {
 	it := appkit.MenuItem{Title: precisionTitle, Symbol: "number"}
 	if !colstyle.PrecisionEnabled(st.Format.Kind, p.cols[i].Type) {
