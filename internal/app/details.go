@@ -254,8 +254,11 @@ func (f Formatter) TableSections(t *bigquery.Table) []Section {
 	return nonEmpty(info, partitionSection(t), f.storageSection(t), f.viewSection(t), externalSection(t), f.lineageSection(t))
 }
 
+// partitionTitle heads the details' partitioning and clustering section.
+const partitionTitle = "Partitioning and clustering"
+
 func partitionSection(t *bigquery.Table) Section {
-	s := Section{Title: "Partitioning and clustering"}
+	s := Section{Title: partitionTitle}
 
 	if p := t.TimePartitioning; p != nil {
 		field := p.Field
@@ -619,12 +622,13 @@ type SchemaField struct {
 	Default     string
 	Collation   string
 	PolicyTags  []string
-	Partition   bool   // the time/range partitioning column
-	PartitionBy string // its granularity: DAY, HOUR, MONTH, YEAR or RANGE
-	ClusterRank int    // 1-based position in the clustering spec; 0 if not clustered
-	Clustered   int    // number of clustering columns
-	PKRank      int    // 1-based position in the primary key; 0 if not part of it
-	PKSize      int    // number of primary key columns
+	Partition   bool         // the time/range partitioning column
+	PartitionBy string       // its granularity: DAY, HOUR, MONTH, YEAR or RANGE
+	ClusterRank int          // 1-based position in the clustering spec; 0 if not clustered
+	Clustered   int          // number of clustering columns
+	Source      LayoutSource // where a view's P and C marks come from (LayoutOwn: a table's)
+	PKRank      int          // 1-based position in the primary key; 0 if not part of it
+	PKSize      int          // number of primary key columns
 	ForeignKeys []ForeignKeyRef
 	Group       bool // a heading over the fields in Children, not a field
 	Children    []SchemaField
@@ -711,11 +715,12 @@ func (f SchemaField) AttrDetail() string {
 			p += " (" + f.PartitionBy + ")"
 		}
 
-		lines = append(lines, p)
+		lines = append(lines, f.withSource(p))
 	}
 
 	if f.ClusterRank > 0 {
-		lines = append(lines, fmt.Sprintf("C%d: clustering column %d of %d", f.ClusterRank, f.ClusterRank, max(f.Clustered, f.ClusterRank)))
+		c := fmt.Sprintf("C%d: clustering column %d of %d", f.ClusterRank, f.ClusterRank, max(f.Clustered, f.ClusterRank))
+		lines = append(lines, f.withSource(c))
 	}
 
 	if len(f.PolicyTags) > 0 {
@@ -723,6 +728,15 @@ func (f SchemaField) AttrDetail() string {
 	}
 
 	return strings.Join(lines, "\n")
+}
+
+// withSource appends where a view's layout mark came from.
+func (f SchemaField) withSource(line string) string {
+	if s := f.Source.Phrase(); s != "" {
+		return line + ", " + s
+	}
+
+	return line
 }
 
 // SchemaTree converts a table schema into display rows, marking the

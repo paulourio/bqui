@@ -67,7 +67,7 @@ func (p *InspectorPane) tableLoader(info app.ObjectInfo) func(context.Context) (
 
 	return func(ctx context.Context) (*bigquery.Table, error) {
 		if v, ok := p.cached(key); ok {
-			if t, isTable := v.(*bigquery.Table); isTable {
+			if t, isTable := loadedTable(v); isTable {
 				return t, nil
 			}
 		}

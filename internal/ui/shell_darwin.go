@@ -720,6 +720,15 @@ func (s *Shell) JobsBackend() app.JobsBackend { return s.opts.Jobs }
 // Config is the shared configuration loader (smoke checks).
 func (s *Shell) Config() *bqconfig.Loader { return s.opts.Config }
 
+// lspNeedsConfigure reports whether bqls needs the options again when the
+// user file is read: the login shell resolved another gcloud, or the copy
+// of INFORMATION_SCHEMA.COLUMNS ([ui.catalog]) changed.
+func lspNeedsConfigure(sent bqconfig.LSPOptions, now *bqconfig.LSPOptions) bool {
+	return sent.GcloudPath != now.GcloudPath ||
+		sent.ExternalInfoSchemaColumnsID != now.ExternalInfoSchemaColumnsID ||
+		sent.ExternalInfoSchemaColumnsPartition != now.ExternalInfoSchemaColumnsPartition
+}
+
 // applyUserSettings applies the [ui] table of the user file to the editor and
 // has bqpls re-read the open query's configuration. It runs at launch and
 // whenever the app comes to the front, so edits made in another editor take
@@ -792,7 +801,7 @@ func (s *Shell) applyUserSettings() {
 
 	warnings = append(warnings, usageWarnings...)
 	warnings = append(warnings, s.applyComposeSettings(cfg.UI)...)
-	if lspo := s.lspOptions(); s.Editor != nil && s.Editor.Configured().GcloudPath != lspo.GcloudPath {
+	if lspo := s.lspOptions(); s.Editor != nil && lspNeedsConfigure(s.Editor.Configured(), lspo) {
 		s.Editor.ConfigureLSP(lspo)
 	}
 	warnings = append(warnings, s.fonts.warnings...)

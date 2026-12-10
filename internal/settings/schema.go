@@ -5,6 +5,7 @@
 package settings
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -202,6 +203,15 @@ var coreUISettings = []Setting{
 		"Who writes AI ghost text: the Compose agent, with the GoogleSQL guide and multi-line answers (compose), or Kiro's autocomplete API, "+
 			"faster but with 10,240 characters of context (kiro_api).",
 		bqconfig.KindEnum, "compose", []string{"compose", "kiro_api"}, oneOf("compose", "kiro_api")),
+	{
+		Path: "ui.completion.match", Title: "Completion Matching",
+		Description: "How the suggestion list matches what you typed, in priority order: prefix (the name starts with it), " +
+			"substring (the name contains it) and fuzzy (the name contains its characters in order). " +
+			"Suggestions that match an earlier mode come first; a mode left out of the list matches nothing.",
+		Kind: bqconfig.KindStringList, Default: []string{"prefix", "substring", "fuzzy"}, Combine: bqconfig.CombineNearest,
+		UserOnly: true, convert: asMatchModes,
+		docValues: "list of `\"prefix\"`, `\"substring\"` and `\"fuzzy\"`, in priority order",
+	},
 	completionDelay("bqpls_delay", "Local Completion Delay", "asking the local language server", "150ms", 0, 2*time.Second),
 	completionDelay("ai_delay", "AI Completion Delay", "asking Kiro's autocomplete API in automatic mode", "300ms", 100*time.Millisecond, 5*time.Second),
 	completionDelay("agent_delay", "Agent Completion Delay",
@@ -242,16 +252,27 @@ var coreUISettings = []Setting{
 			"It refreshes in the background with BigQuery list calls, at most 3 a second and 2 at a time, and only while the BigQuery API is enabled for the editor (bigquery_api_enabled).",
 		bqconfig.KindBool, true, nil, asBool),
 	uiKey("ui.catalog.information_schema", "Load Regions with INFORMATION_SCHEMA",
-		"Also load the tables of a whole region with one INFORMATION_SCHEMA.TABLES query, in the billing project, when many datasets there need refreshing. "+
+		"Also load the tables of a whole region with one INFORMATION_SCHEMA.TABLES query, in the billing project, when many datasets there need refreshing, "+
+			"and read every table's partitioning and clustering columns from INFORMATION_SCHEMA.COLUMNS, once per metadata lifetime for each project and location. "+
 			"Each query bills at least 10 MB on demand, or uses slots, and stops at 100 MiB billed.",
 		bqconfig.KindBool, false, nil, asBool),
 	uiKey("ui.catalog.information_schema_locations", "INFORMATION_SCHEMA Locations",
-		"The locations whose INFORMATION_SCHEMA the refresh from INFORMATION_SCHEMA reads, such as [\"US\"] or [\"europe-west2\"]. "+
-			"Empty: the locations of the datasets you have listed. The refresh bills at least 10 MB per location, and stops at 100 MiB billed per query.",
+		"The locations whose INFORMATION_SCHEMA the refresh and the partitioning and clustering load read, such as [\"US\"] or [\"europe-west2\"]. "+
+			"Empty: the locations of the datasets you have listed, in every indexed project. "+
+			"Each bills at least 10 MB per location and project, and stops at 100 MiB billed per query.",
 		bqconfig.KindGlobs, nil, nil, asLocations),
 	uiKey("ui.catalog.exclude_projects", "Projects Not Indexed",
 		"Projects the index skips, as patterns such as *-dev or *-sandbox. A project you open in the explorer still loads.",
 		bqconfig.KindGlobs, nil, nil, asProjectGlobs),
+	uiKey("ui.catalog.information_schema_columns_table", "INFORMATION_SCHEMA.COLUMNS Copy",
+		"A table or view, such as project.dataset.columns, holding a copy of INFORMATION_SCHEMA.COLUMNS across your projects. "+
+			"The editor reads each table's partitioning and clustering columns from it once per metadata lifetime, with one query billed at most 5 GiB, "+
+			"and trusts them over what it finds by probing views with dry runs. Empty: off.",
+		bqconfig.KindString, "", nil, asColumnsTable),
+	uiKey("ui.catalog.information_schema_columns_partition", "Partition Column of the COLUMNS Copy",
+		"The partition column of that copy, such as updated_at: only yesterday's partition is read, or the day before when yesterday's is empty. "+
+			"Empty: the copy is read whole.",
+		bqconfig.KindString, "", nil, asColumnName),
 	uiKey("ui.labels.automatic", "Automatic Job Labels",
 		"Add run-by = bqui and bqui-workbook = the query's workbook to the labels of each job bqui runs. "+
 			"A label you set with either key keeps your value.",
@@ -503,6 +524,77 @@ func asProjectGlobs(v any) (any, error) {
 	}
 
 	return out, nil
+}
+
+// asMatchModes reads [ui.completion] match: one or more of prefix,
+// substring and fuzzy, each once, in the order the list ranks them.
+func asMatchModes(v any) (any, error) {
+	var list []any
+
+	switch l := v.(type) {
+	case []any:
+		list = l
+	case []string:
+		for _, s := range l {
+			list = append(list, s)
+		}
+	default:
+		return nil, fmt.Errorf("use a list such as [\"prefix\", \"substring\", \"fuzzy\"], not %v", v)
+	}
+
+	if len(list) == 0 {
+		return nil, errors.New("use at least one of prefix, substring and fuzzy")
+	}
+
+	out := make([]string, 0, len(list))
+
+	for _, item := range list {
+		mode, ok := item.(string)
+		if !ok || (mode != "prefix" && mode != "substring" && mode != "fuzzy") {
+			return nil, fmt.Errorf("%v: use prefix, substring or fuzzy", item)
+		}
+
+		if slices.Contains(out, mode) {
+			return nil, fmt.Errorf("%s is listed twice", mode)
+		}
+
+		out = append(out, mode)
+	}
+
+	return out, nil
+}
+
+// asColumnsTable reads [ui.catalog] information_schema_columns_table, the
+// table bqlang's external_information_schema_columns_id names, with
+// bqlang's own check of that option.
+func asColumnsTable(v any) (any, error) {
+	return asExternalColumnsOption(v, func(o *bqconfig.LSPOptions, s string) { o.ExternalInfoSchemaColumnsID = s },
+		"use a table name such as project.dataset.columns")
+}
+
+// asColumnName reads [ui.catalog] information_schema_columns_partition, a
+// column name, with bqlang's own check of
+// external_information_schema_columns_partition.
+func asColumnName(v any) (any, error) {
+	return asExternalColumnsOption(v, func(o *bqconfig.LSPOptions, s string) { o.ExternalInfoSchemaColumnsPartition = s },
+		"use a column name such as updated_at")
+}
+
+func asExternalColumnsOption(v any, set func(*bqconfig.LSPOptions, string), hint string) (any, error) {
+	s, ok := v.(string)
+	if !ok {
+		return nil, fmt.Errorf("%s, not %v", hint, v)
+	}
+
+	s = strings.TrimSpace(s)
+	o := bqconfig.DefaultLSPOptions()
+	set(o, s)
+
+	if err := o.Validate(); err != nil {
+		return nil, fmt.Errorf("%q: %s", s, hint)
+	}
+
+	return s, nil
 }
 
 // maxLocations bounds [ui.catalog] information_schema_locations.
