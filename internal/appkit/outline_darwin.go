@@ -913,14 +913,22 @@ func outlineAcceptDrop(self objc.ID, _ objc.SEL, _, info, item objc.ID, index in
 }
 
 // later runs fn on the next turn of the main loop if o's view still
-// exists then: a window that closes meanwhile frees its views, and their
-// registry entries with them.
+// exists then (Alive).
 func (o *Outline) later(fn func()) {
 	objc.Main(func() {
-		if got, ok := outlineViews.Get(o.View); ok && got == o {
+		if o.Alive() {
 			fn()
 		}
 	})
+}
+
+// Alive reports whether o's view still exists: a window that closes frees
+// its views, and their registry entries with them. Work deferred to a
+// later turn of the main loop checks it before it messages the view.
+func (o *Outline) Alive() bool {
+	got, ok := outlineViews.Get(o.View)
+
+	return ok && got == o
 }
 
 // NewOutline creates an outline view fed by src.
