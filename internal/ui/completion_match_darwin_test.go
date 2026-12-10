@@ -143,72 +143,102 @@ func TestCompletionMatchTiers(t *testing.T) {
 // re-entered its refilter there and threw on the completion model the
 // inner call dropped; the page must log no console error, and a list must
 // still open afterwards.
+//
+// Go drives each step and polls the page by the clock: the probe window
+// sits behind the others, where WebKit throttles the page's timers to
+// about one tick a second, so a wait counted in page timers is unreliable.
+// A list counts as open when Monaco's completion model holds items and
+// the widget shows rows (the widget keeps the rows of a list that became
+// empty under its "No suggestions." message).
 func TestCompletionNewWordNoConsoleError(t *testing.T) {
 	p := openCompletionProbe(t)
 
 	before, _ := p.Editor.Diagnostics()
 
-	js := `(async function() {
+	// Align on type answers from Go and re-indents the new line after
+	// the list was asked for, and Monaco closes a list whose line's
+	// indentation changed; when that answer lands depends on the page's
+	// timers (later behind other windows), so it is off here.
+	onMain(t, func() { p.Editor.SetOptions(map[string]any{"bquiAlignOnType": false}) })
+
+	type status struct {
+		State int    `json:"state"`
+		Items int    `json:"items"`
+		Rows  int    `json:"rows"`
+		Text  string `json:"text"`
+	}
+
+	// step runs body in the page, then reads the suggest model's status.
+	step := func(body string) status {
+		t.Helper()
+
+		js := `(function() {
   const ed = monaco.editor.getEditors()[0], m = ed.getModel();
-  const rows = () => document.querySelectorAll('.suggest-widget.visible .monaco-list-row').length;
-  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-  async function listAfter(text) {
-    ed.trigger('keyboard', 'type', {text});
-    ed.trigger('keyboard', 'editor.action.triggerSuggest', {});
-    // A window behind the others gets throttled timers: bound the wait
-    // by the clock, not by a count of sleeps.
-    for (const t0 = Date.now(); !rows() && Date.now() - t0 < 4000;) await sleep(50);
-    return rows();
-  }
-  const out = {};
+  const sm = ed.getContribution('editor.contrib.suggestController').model;
+  let out;
   try {
-  m.setValue('SELECT a FROM d.ord_x WHERE b = 1\n');
-  ed.setPosition({lineNumber: 2, column: 1});
-  ed.focus();
-  out.opened = await listAfter('x');
-  ed.trigger('keyboard', 'type', {text: ' AND y'});
-  await sleep(1000);
-  out.reopened = await listAfter('\nSELECT 1 FROM d.or');
-  out.text = m.getValue();
-  ed.trigger('keyboard', 'hideSuggestWidget', {});
-  } catch (err) { out.err = String(err && err.stack || err); }
+    ` + body + `;
+    const cm = sm._completionModel;
+    out = {state: sm.state, items: cm ? cm.items.length : -1, text: m.getValue(),
+      rows: document.querySelectorAll('.suggest-widget.visible .monaco-list-row').length};
+  } catch (err) { out = {err: String(err && err.stack || err)}; }
   window.webkit.messageHandlers.bqui.postMessage(JSON.stringify({t:'app', m:'keyProbe', p: out}));
 })()`
 
-	onMain(t, func() { p.Editor.Web.Eval(js) })
+		onMain(t, func() { p.Editor.Web.Eval(js) })
 
-	var r struct {
-		Opened   int    `json:"opened"`
-		Reopened int    `json:"reopened"`
-		Text     string `json:"text"`
-		Err      string `json:"err"`
-	}
-
-	select {
-	case raw := <-p.Editor.keyProbe:
-		if err := json.Unmarshal(raw, &r); err != nil {
-			t.Fatalf("probe reply %s: %v", raw, err)
+		var st struct {
+			status
+			Err string `json:"err"`
 		}
-	case <-time.After(time.Minute):
-		errs, boot := p.Editor.Diagnostics()
-		t.Fatalf("page probe timed out; console errors %q, boot error %q", errs, boot)
+
+		select {
+		case raw := <-p.Editor.keyProbe:
+			if err := json.Unmarshal(raw, &st); err != nil {
+				t.Fatalf("probe reply %s: %v", raw, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("page probe timed out")
+		}
+
+		if st.Err != "" {
+			t.Fatalf("probe: %s", st.Err)
+		}
+
+		return st.status
 	}
 
-	if r.Err != "" {
-		t.Fatalf("probe: %s", r.Err)
+	// waitList polls until the list shows items, for at most 30 s.
+	waitList := func(what string) {
+		t.Helper()
+
+		var st status
+
+		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+			if st = step(""); st.Items > 0 && st.Rows > 0 {
+				return
+			}
+		}
+
+		errs, _ := p.Editor.Diagnostics()
+		t.Fatalf("%s: no list within 30 s (last %+v; console errors %q)", what, st, errs[len(before):])
 	}
 
-	if r.Opened == 0 {
-		t.Fatal("no list opened on x: the probe did not reach the open-list case")
+	step(`m.setValue('SELECT a FROM d.ord_x WHERE b = 1\n');
+    ed.setPosition({lineNumber: 2, column: 1});
+    ed.focus();
+    ed.trigger('keyboard', 'type', {text: 'x'});
+    ed.trigger('keyboard', 'editor.action.triggerSuggest', {})`)
+	waitList("list on x (the case under test needs it open)")
+
+	if st := step(`ed.trigger('keyboard', 'type', {text: ' AND y'})`); !strings.HasSuffix(st.Text, "\nx AND y") {
+		t.Errorf("text %q, want line 2 \"x AND y\"", st.Text)
 	}
 
-	if !strings.Contains(r.Text, "\nx AND y\n") {
-		t.Errorf("text %q, want line 2 \"x AND y\"", r.Text)
-	}
-
-	if r.Reopened == 0 {
-		t.Error("no list opened after the new word")
-	}
+	step(`ed.trigger('keyboard', 'type', {text: '\nSELECT 1 FROM d.or'});
+    ed.trigger('keyboard', 'editor.action.triggerSuggest', {})`)
+	waitList("list after the new word")
+	step(`ed.trigger('keyboard', 'hideSuggestWidget', {})`)
 
 	if after, _ := p.Editor.Diagnostics(); len(after) > len(before) {
 		t.Errorf("console errors: %q", after[len(before):])
