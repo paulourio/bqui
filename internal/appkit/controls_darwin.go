@@ -225,9 +225,26 @@ func (s *Segmented) FitWidths(padding, minWidth float64) {
 	s.SizeToFit()
 }
 
-// NewSearchField creates an NSSearchField that calls onChange as the user types.
+// searchFieldClass is NSSearchField that scrolls itself into view when it
+// takes focus (a click, Tab, or code), as in a row that scrolls sideways
+// (HScroll) and has the field out of sight.
+var searchFieldClass = objc.LazyClass("BQUISearchField", "NSSearchField", nil, func() []objc.Method {
+	return []objc.Method{
+		{Sel: "becomeFirstResponder", Fn: func(self objc.ID, cmd objc.SEL) bool {
+			ok := objc.SendSuperOf[bool](self, objc.Cls("NSSearchField"), cmd)
+			if ok {
+				objc.Send[bool](self, "scrollRectToVisible:", ViewBounds(self))
+			}
+
+			return ok
+		}},
+	}
+})
+
+// NewSearchField creates an NSSearchField that calls onChange as the user
+// types, and that scrolls itself into view when it takes focus.
 func NewSearchField(placeholder string, onChange func(text string)) objc.ID {
-	f := objc.Msg(objc.New("NSSearchField"), "autorelease") // see NewView
+	f := objc.Msg(objc.Msg(objc.Msg(searchFieldClass(), "alloc"), "init"), "autorelease") // see NewView
 	objc.Msg(f, "setPlaceholderString:", objc.String(placeholder))
 	objc.Msg(f, "setSendsSearchStringImmediately:", true)
 	FitUIFont(f)

@@ -605,26 +605,27 @@ func TestHistoryHeaderAndPrefsWindow(t *testing.T) {
 		appkit.AddFilling(objc.Msg(hw, "contentView"), s.History.View, 0)
 		appkit.SetString(s.History.count, "✕ "+strings.Repeat("query execution error detail ", 4))
 
-		subviews := objc.ArrayItems(objc.Msg(s.History.View, "subviews"))
-		if len(subviews) < 4 {
-			t.Fatalf("expected >=4 subviews in HistoryPane, got %d", len(subviews))
-		}
-
-		refresh := subviews[1]
-		search := subviews[3]
+		// The controls sit in the header's row, which scrolls sideways
+		// only when the tab is narrower than the controls' minimums: a long
+		// count truncates instead of widening the row.
+		row := objc.Msg(s.History.header, "documentView")
 
 		for _, w := range []float64{620, 440, 372} {
 			appkit.WindowResize(hw, w, 320)
-			pb := appkit.ViewBounds(s.History.View)
+			pb := appkit.ViewBounds(row)
 			if cw := appkit.ViewBounds(s.History.count).Size.Width; cw < 40 {
 				t.Errorf("HistoryPane@%.0f: count width = %v, want >= 40", w, cw)
 			}
 
+			if vw := appkit.ViewBounds(s.History.View).Size.Width; math.Abs(pb.Size.Width-vw) > 0.5 {
+				t.Errorf("HistoryPane@%.0f: header row %.1f wide in a %.1f pt tab, want no scrolling", w, pb.Size.Width, vw)
+			}
+
 			rects := []appkit.Rect{
-				appkit.ViewFrameIn(s.History.scope.View, s.History.View),
-				appkit.ViewFrameIn(refresh, s.History.View),
-				appkit.ViewFrameIn(s.History.count, s.History.View),
-				appkit.ViewFrameIn(search, s.History.View),
+				appkit.ViewFrameIn(s.History.scope.View, row),
+				appkit.ViewFrameIn(s.History.refresh, row),
+				appkit.ViewFrameIn(s.History.count, row),
+				appkit.ViewFrameIn(s.History.search, row),
 			}
 			assertRectsNonOverlappingAndContained(t, pb, rects, []string{"scope", "refresh", "count", "search"}, "HistoryPane")
 		}
@@ -912,22 +913,18 @@ func TestShellTabsToolbarSplitThemeAndImmediateJSON(t *testing.T) {
 			t.Errorf("SelectTab(TabHistory)@900x600 did not scroll offscreen tab into view: clip=%+v tabs=%+v", clipAtHist, tabsAtHist)
 		}
 
-		histSubviews := objc.ArrayItems(objc.Msg(s.History.View, "subviews"))
-		if len(histSubviews) < 4 {
-			t.Fatalf("expected >=4 subviews in HistoryPane, got %d", len(histSubviews))
-		}
-
 		if cw := appkit.ViewBounds(s.History.count).Size.Width; cw < 40 {
 			t.Errorf("History.count width at 900x600 = %v, want >= 40", cw)
 		}
 
+		histRow := objc.Msg(s.History.header, "documentView")
 		histRects := []appkit.Rect{
-			appkit.ViewFrameIn(s.History.scope.View, s.History.View),
-			appkit.ViewFrameIn(histSubviews[1], s.History.View),
-			appkit.ViewFrameIn(s.History.count, s.History.View),
-			appkit.ViewFrameIn(histSubviews[3], s.History.View),
+			appkit.ViewFrameIn(s.History.scope.View, histRow),
+			appkit.ViewFrameIn(s.History.refresh, histRow),
+			appkit.ViewFrameIn(s.History.count, histRow),
+			appkit.ViewFrameIn(s.History.search, histRow),
 		}
-		assertRectsNonOverlappingAndContained(t, appkit.ViewBounds(s.History.View), histRects, []string{"scope", "refresh", "count", "search"}, "HistoryPane@900x600")
+		assertRectsNonOverlappingAndContained(t, appkit.ViewBounds(histRow), histRects, []string{"scope", "refresh", "count", "search"}, "HistoryPane@900x600")
 
 		items := objc.ArrayItems(objc.Msg(s.Split, "splitViewItems"))
 		if len(items) != 3 {

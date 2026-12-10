@@ -23,15 +23,18 @@ const (
 )
 
 const (
-	historyLoadAhead      = 10 // rows from the end that trigger the next page
-	historyInset          = 8.0
-	historySearchW        = 220.0
-	historySearchMinW     = 52.0
-	historyCountMinW      = 40.0
-	historyTabFontSize    = 11.0
-	historyTabPadding     = 18.0
-	historyTabMinW        = 44.0
-	historySearchPrefPrio = float32(200)
+	historyLoadAhead   = 10 // rows from the end that trigger the next page
+	historyInset       = 8.0
+	historySearchW     = 220.0
+	historySearchMinW  = 52.0
+	historyCountMinW   = 40.0
+	historyTabFontSize = 11.0
+	historyTabPadding  = 18.0
+	historyTabMinW     = 44.0
+	// Before the header row scrolls (appkit.HScrollFitPrio), the search
+	// field narrows, then the count truncates.
+	historySearchPrefPrio = appkit.HScrollFitPrio - 2
+	historyCountPrio      = appkit.HScrollFitPrio - 1
 )
 
 // HistoryPane lists the open query's runs, or the project's jobs
@@ -44,6 +47,7 @@ type HistoryPane struct {
 
 	s       *Shell
 	scope   *appkit.Segmented
+	header  objc.ID // the header row's sideways scroll view
 	refresh objc.ID
 	count   objc.ID
 	search  objc.ID
@@ -134,7 +138,9 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 	p.scope.SetFont(historyTabFontSize)
 	p.scope.FitWidths(historyTabPadding, historyTabMinW)
 	p.count = appkit.SecondaryLabel("")
-	appkit.SetCompressionResistance(p.count, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
+	// The count truncates to its minimum before the row scrolls, after
+	// the search field has narrowed to its own.
+	appkit.SetCompressionResistance(p.count, appkit.OrientHorizontal, historyCountPrio)
 	p.search = appkit.NewSearchField("Search, as u:ann past:1d", p.SetFilter)
 	p.help = newSearchHelp(app.JobSearchHelp(), s.opts.Deterministic)
 	s.searchHelps = append(s.searchHelps, p.help)
@@ -151,9 +157,19 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 	p.note = appkit.SecondaryLabel("")
 	appkit.AddCenteredWrapping(p.jobs, p.note, 16)
 
+	// The header row scrolls sideways when the pane is narrower than the
+	// row, so the History tab asks no minimum width of the pane for it.
+	row := appkit.NewView()
+	for _, v := range []objc.ID{p.scope.View, p.refresh, p.count, p.search, p.help.Button} {
+		appkit.UseAutoLayout(v)
+		objc.Msg(row, "addSubview:", v)
+	}
+
+	p.header = appkit.HScroll(row)
+
 	p.View = appkit.NewView()
 
-	for _, v := range []objc.ID{p.scope.View, p.refresh, p.count, p.search, p.help.Button, p.jobs, p.Runs.View} {
+	for _, v := range []objc.ID{p.header, p.jobs, p.Runs.View} {
 		appkit.UseAutoLayout(v)
 		objc.Msg(p.View, "addSubview:", v)
 	}
@@ -161,10 +177,11 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 	searchPrefW := appkit.EqualConst(appkit.Anchor(p.search, "widthAnchor"), historySearchW)
 	objc.Msg(searchPrefW, "setPriority:", historySearchPrefPrio)
 
-	top, lead, trail := appkit.Anchor(p.View, "topAnchor"), appkit.Anchor(p.View, "leadingAnchor"), appkit.Anchor(p.View, "trailingAnchor")
+	rowLead, rowTrail := appkit.Anchor(row, "leadingAnchor"), appkit.Anchor(row, "trailingAnchor")
 	appkit.Activate(
-		appkit.Equal(appkit.Anchor(p.scope.View, "topAnchor"), top, historyInset/2),
-		appkit.Equal(appkit.Anchor(p.scope.View, "leadingAnchor"), lead, historyInset),
+		appkit.Equal(appkit.Anchor(p.scope.View, "topAnchor"), appkit.Anchor(row, "topAnchor"), historyInset/2),
+		appkit.Equal(appkit.Anchor(row, "bottomAnchor"), appkit.Anchor(p.scope.View, "bottomAnchor"), historyInset/2),
+		appkit.Equal(appkit.Anchor(p.scope.View, "leadingAnchor"), rowLead, historyInset),
 		appkit.Equal(appkit.Anchor(p.refresh, "centerYAnchor"), appkit.Anchor(p.scope.View, "centerYAnchor"), 0),
 		appkit.Equal(appkit.Anchor(p.refresh, "leadingAnchor"), appkit.Anchor(p.scope.View, "trailingAnchor"), historyInset),
 		appkit.Equal(appkit.Anchor(p.count, "centerYAnchor"), appkit.Anchor(p.scope.View, "centerYAnchor"), 0),
@@ -173,16 +190,23 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 		appkit.GreaterOrEqualConst(appkit.Anchor(p.count, "widthAnchor"), historyCountMinW),
 		appkit.Equal(appkit.Anchor(p.search, "centerYAnchor"), appkit.Anchor(p.scope.View, "centerYAnchor"), 0),
 		appkit.Equal(appkit.Anchor(p.help.Button, "centerYAnchor"), appkit.Anchor(p.scope.View, "centerYAnchor"), 0),
-		appkit.Equal(appkit.Anchor(p.help.Button, "trailingAnchor"), trail, -historyInset),
+		appkit.Equal(appkit.Anchor(p.help.Button, "trailingAnchor"), rowTrail, -historyInset),
 		appkit.Equal(appkit.Anchor(p.search, "trailingAnchor"), appkit.Anchor(p.help.Button, "leadingAnchor"), -historyInset/2),
 		appkit.GreaterOrEqualConst(appkit.Anchor(p.search, "widthAnchor"), historySearchMinW),
 		appkit.LessOrEqualConst(appkit.Anchor(p.search, "widthAnchor"), historySearchW),
 		searchPrefW,
-		appkit.Equal(appkit.Anchor(p.jobs, "topAnchor"), appkit.Anchor(p.scope.View, "bottomAnchor"), historyInset/2),
+	)
+
+	top, lead, trail := appkit.Anchor(p.View, "topAnchor"), appkit.Anchor(p.View, "leadingAnchor"), appkit.Anchor(p.View, "trailingAnchor")
+	appkit.Activate(
+		appkit.Equal(appkit.Anchor(p.header, "topAnchor"), top, 0),
+		appkit.Equal(appkit.Anchor(p.header, "leadingAnchor"), lead, 0),
+		appkit.Equal(appkit.Anchor(p.header, "trailingAnchor"), trail, 0),
+		appkit.Equal(appkit.Anchor(p.jobs, "topAnchor"), appkit.Anchor(p.header, "bottomAnchor"), 0),
 		appkit.Equal(appkit.Anchor(p.jobs, "leadingAnchor"), lead, 0),
 		appkit.Equal(appkit.Anchor(p.jobs, "trailingAnchor"), trail, 0),
 		appkit.Equal(appkit.Anchor(p.jobs, "bottomAnchor"), appkit.Anchor(p.View, "bottomAnchor"), 0),
-		appkit.Equal(appkit.Anchor(p.Runs.View, "topAnchor"), appkit.Anchor(p.scope.View, "bottomAnchor"), historyInset/2),
+		appkit.Equal(appkit.Anchor(p.Runs.View, "topAnchor"), appkit.Anchor(p.header, "bottomAnchor"), 0),
 		appkit.Equal(appkit.Anchor(p.Runs.View, "leadingAnchor"), lead, 0),
 		appkit.Equal(appkit.Anchor(p.Runs.View, "trailingAnchor"), trail, 0),
 		appkit.Equal(appkit.Anchor(p.Runs.View, "bottomAnchor"), appkit.Anchor(p.View, "bottomAnchor"), 0),
@@ -196,6 +220,10 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 // HelpButton returns the search field's "?" button and the help it shows
 // (smoke checks).
 func (p *HistoryPane) HelpButton() (objc.ID, string) { return p.help.Button, p.help.Text() }
+
+// Header returns the header row's sideways scroll view (tests and smoke
+// checks).
+func (p *HistoryPane) Header() objc.ID { return p.header }
 
 // HeaderViews returns the header controls for layout inspection (smoke checks).
 func (p *HistoryPane) HeaderViews() (scope *appkit.Segmented, refresh, count, search objc.ID) {
