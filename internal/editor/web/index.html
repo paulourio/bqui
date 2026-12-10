@@ -28,6 +28,9 @@
   :root { color-scheme: light dark; }
   html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; background: transparent; }
   #editor { position: absolute; inset: 0; }
+  /* Round the scroll sliders, as macOS draws its scrollers (the editor's
+     scrollbar options make them thin). */
+  #editor .monaco-scrollable-element > .scrollbar > .slider { border-radius: 4px; }
   /* Gutter dots on lines with SQL errors and warnings (see markGutter). */
   .bqui-glyph-error, .bqui-glyph-warning { display: flex; align-items: center; justify-content: center; }
   .bqui-glyph-error::before, .bqui-glyph-warning::before {
@@ -117,6 +120,7 @@
 <script src="bqui-compose.js"></script>
 <script src="bqui-ghost.js"></script>
 <script src="bqui-align.js"></script>
+<script src="bqui-match.js"></script>
 <script src="bqui-editor.js"></script>
 </body>
 </html>

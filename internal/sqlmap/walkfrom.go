@@ -119,7 +119,11 @@ func (w *walker) pathSource(pe *googlesql.ASTPathExpression, alias string, b int
 		s.Kind, s.Def, s.Cols = SrcCTE, c.def, c.cols
 	} else if _, ok := w.rangeVar(names[0], b); ok && len(names) > 1 {
 		s.Kind = SrcUnnest
+		refs := len(w.d.Refs)
 		w.ref(pe, b, InFrom)
+		if len(w.d.Refs) == refs+1 {
+			s.Elem = int32(refs) //nolint:gosec // bounded by MaxIndexNodes
+		}
 	}
 
 	w.addSource(s)
@@ -132,7 +136,7 @@ func (w *walker) tableSubquery(x *googlesql.ASTTableSubquery, b int32) {
 	for _, c := range sqlorder.Children(x) {
 		switch y := c.(type) {
 		case *googlesql.ASTQuery:
-			s.Def = w.query(y, b, false)
+			s.Def = w.query(y, b, w.outer, false)
 			s.Cols = w.outCols(s.Def)
 		case *googlesql.ASTAlias:
 			s.Alias, _ = y.GetAsString()
@@ -197,6 +201,7 @@ func (w *walker) join(x *googlesql.ASTJoin, b int32) {
 		}
 	}
 
+	w.d.Blocks[b].using = append(w.d.Blocks[b].using, j.Using...)
 	w.d.Joins = append(w.d.Joins, j)
 }
 

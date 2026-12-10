@@ -23,7 +23,7 @@ func TestUnnestCycleKnowsNothing(t *testing.T) {
 	}
 
 	for s := range d.Sources {
-		if got := m.knownCols(int32(s)); got != nil {
+		if got := m.knownCols(int32(s)).names; got != nil {
 			t.Errorf("source %d: knownCols = %v, want nil (unknown)", s, got)
 		}
 	}
@@ -54,9 +54,9 @@ func TestUnnestKnowsFields(t *testing.T) {
 		t.Fatalf("want a table and an UNNEST source, got %+v", d.Sources)
 	}
 
-	m.known[table] = []string{"arr.f", "other"}
+	m.known[table] = columnSet{names: []string{"arr.f", "other"}}
 
-	if got := m.knownCols(unnest); !slices.Equal(got, []string{"f"}) {
+	if got := m.knownCols(unnest).names; !slices.Equal(got, []string{"f"}) {
 		t.Errorf("knownCols(UNNEST) = %v, want [f]", got)
 	}
 }

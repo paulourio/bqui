@@ -43,6 +43,10 @@ func (f *fakeFinder) LatestPartition(ctx context.Context, _ bq.TableRef, base bq
 
 func (f *fakeFinder) Prefetch(bq.TableRef) {}
 
+func (f *fakeFinder) ViewLayout(context.Context, bq.TableRef) (*catalog.TableMeta, bool) {
+	return nil, false
+}
+
 func (f *fakeFinder) calls() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()

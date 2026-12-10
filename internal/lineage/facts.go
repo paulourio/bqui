@@ -17,7 +17,8 @@ type facts struct {
 
 // unit is one statement-like thing that may draw a box: a statement, a
 // condition or FOR query that reads tables, or a statement parsed from a
-// literal.
+// literal. At block exit a unit with only frame and vars ends the
+// lifetimes of local declarations without drawing a box.
 type unit struct {
 	op        Op
 	seq       int32  // 1-based pre-order number within the facts' text

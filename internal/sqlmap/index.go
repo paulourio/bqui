@@ -101,13 +101,23 @@ type Doc struct {
 
 // Block is one SELECT, or one pipe query.
 type Block struct {
-	Parent  int32 // enclosing block; -1 at the top
-	Span    Span
-	Pipe    bool    // a pipe query: its references are never boxed
-	Sources []int32 // its FROM items, in order
-	Items   []Item  // its select list
-	Group   int32   // its GROUP BY in Doc.Groups; -1 when none
-	HasAgg  bool    // an aggregate call (not analytic) sits in the block
+	Parent     int32     // enclosing block; -1 at the top
+	outer      int32     // visible outer scope for qualified and bare names; -1 when absent
+	outerScope scopeSize // outer FROM and USING names visible when this query opened
+	using      []string  // column names merged by this block’s USING clauses
+	Span       Span
+	Pipe       bool    // a pipe query: its references are never boxed
+	Sources    []int32 // its FROM items, in order
+	Items      []Item  // its select list
+	Group      int32   // its GROUP BY in Doc.Groups; -1 when none
+	HasAgg     bool    // an aggregate call (not analytic) sits in the block
+}
+
+// scopeSize records the FROM items and USING names already in scope.
+// Later items in the same FROM clause cannot supply an earlier reference.
+type scopeSize struct {
+	sources int
+	using   int
 }
 
 // Item is one select-list entry.
@@ -134,6 +144,7 @@ type Source struct {
 
 // Ref is a column-like path in an expression.
 type Ref struct {
+	scope  scopeSize // local sources visible at this reference
 	Block  int32
 	Src    int32  // the source a qualifier names; -1 when unqualified
 	Qual   string // the qualifier when it is a range variable in scope

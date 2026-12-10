@@ -84,6 +84,7 @@ func newUnifiedSidebar(s *Shell) *UnifiedSidebar {
 		OnReclick:           u.onReclick,
 		OnBlur:              func() { u.selectOpen() },
 		PersistentSelection: true,
+		SourceList:          true,
 		Menu:                u.menu,
 		OnKey:               u.onKey,
 		Copy:                u.copyText,
@@ -947,7 +948,15 @@ func (s *Shell) SidebarRowForNode(node uint64) (uint64, bool) {
 // unless the user is working in the sidebar (it has focus and a selection). A
 // rebuild reselects it only over an empty or Folders selection, so an Explorer
 // or Current Query row the user picked stays selected.
+//
+// Other panes call it from work deferred to a later turn of the main loop
+// (the Queries pane's blur), which their own outline guards, not this one: the
+// window that closed meanwhile may have freed this outline already.
 func (u *UnifiedSidebar) selectOpen() bool {
+	if !u.Outline.Alive() {
+		return false
+	}
+
 	path := u.s.Workspace.Tab().File
 	if d, ok := u.s.Workspace.Draft(); ok {
 		path = d.Path
@@ -1030,6 +1039,33 @@ func (s *Shell) unifiedReveal(node uint64) {
 	u.quiet = true
 	u.Outline.Select(id)
 	s.main(func() { u.quiet = false })
+}
+
+// SidebarFonts returns the point size of the first section head's title
+// and of the first other row's text, as the sidebar draws them (0 for
+// one it does not show), for tests and smoke checks.
+func (s *Shell) SidebarFonts() (head, row float64) {
+	ov := s.unified.Outline.View
+
+	for r := range objc.Send[int64](ov, "numberOfRows") {
+		node, ok := s.unified.nodes[objc.Uint64(objc.Msg(ov, "itemAtRow:", r))]
+		if !ok || (node.header && head > 0) || (!node.header && row > 0) {
+			continue
+		}
+
+		cell := objc.Msg(ov, "viewAtColumn:row:makeIfNecessary:", int64(0), r, true)
+		if node.header {
+			head = objc.Send[float64](appkit.GroupHeadFont(cell), "pointSize")
+		} else {
+			row = objc.Send[float64](objc.Msg(objc.Msg(cell, "textField"), "font"), "pointSize")
+		}
+
+		if head > 0 && row > 0 {
+			break
+		}
+	}
+
+	return head, row
 }
 
 // SidebarRowHeight is the height of the sidebar's first row that is not a

@@ -10,9 +10,16 @@ type openFrame struct {
 	mark   int   // journal length at entry
 	// A laned frame's lane finals: for each name written in a lane, the
 	// version current when that lane ended, in lane order.
-	finals map[nameKey][]int32
+	finals map[nameKey]laneFinals
 	order  []nameKey
 	loop   *loopCtx
+}
+
+// laneFinals counts every lane that wrote a name. A constant assignment
+// counts as a write but contributes no version node.
+type laneFinals struct {
+	writes int
+	ids    []int32
 }
 
 // undo restores cur[key] when a lane rolls back.
@@ -80,7 +87,7 @@ func (l *linker) moveTo(in int32, f *facts, local int32) {
 
 		switch {
 		case fr.kind.laned():
-			o.finals = make(map[nameKey][]int32)
+			o.finals = make(map[nameKey]laneFinals)
 		case fr.kind == FrameLoop:
 			o.loop = &loopCtx{writes: make(map[string]int)}
 		}
@@ -118,14 +125,18 @@ func (l *linker) leaveLane(lane openFrame) {
 
 		seen[u.key] = true
 
-		if _, ok := parent.finals[u.key]; !ok {
+		final, exists := parent.finals[u.key]
+		if !exists {
 			parent.order = append(parent.order, u.key)
 		}
 
 		// A variable the lane ended with a constant has no final version.
 		if id, ok := l.cur[u.key]; ok {
-			parent.finals[u.key] = append(parent.finals[u.key], id)
+			final.ids = append(final.ids, id)
 		}
+
+		final.writes++
+		parent.finals[u.key] = final
 	}
 
 	for i := len(l.journal) - 1; i >= lane.mark; i-- {
@@ -150,15 +161,17 @@ func (l *linker) leaveLane(lane openFrame) {
 // edge into it (merging them could close a cycle or lose their source).
 func (l *linker) merge(fr openFrame) {
 	for _, key := range fr.order {
-		finals := fr.finals[key]
-		lanes := len(finals)
+		final := fr.finals[key]
+		finals := final.ids
 
-		if pre, ok := l.cur[key]; ok && len(finals) < int(fr.fact.paths) {
+		if pre, ok := l.cur[key]; ok && final.writes < int(fr.fact.paths) {
 			finals = append(finals, pre)
 		}
 
 		switch len(finals) {
-		case 0: // only constants: the variable stays untraced
+		case 0: // every path replaced the value with a constant
+			l.forget(key)
+
 			continue
 		case 1:
 			l.set(key, finals[0])
@@ -188,7 +201,7 @@ func (l *linker) merge(fr openFrame) {
 		l.mergedIn[e] = fr.global // placed outside this frame
 
 		for k, t := range finals {
-			if k < lanes && l.outDeg[t] == 0 {
+			if k < len(final.ids) && l.outDeg[t] == 0 {
 				l.alias[t] = e
 			} else {
 				l.edge(t, e)

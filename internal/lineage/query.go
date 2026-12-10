@@ -333,7 +333,8 @@ func (w *walker) tableExpr(n node, sc *scope) {
 		w.each(x, func(c node) {
 			switch y := c.(type) {
 			case *googlesql.ASTQuery:
-				w.walkQuery(y, sc)
+				// FROM subqueries see outer ranges and visible CTEs.
+				w.walkQuery(y, &scope{parent: sc.parent, ctes: sc.ctes})
 			case *googlesql.ASTAlias:
 				sc.addRange(aliasName(y))
 			}
@@ -399,8 +400,8 @@ func (w *walker) joinPart(c node, sc *scope) {
 	}
 }
 
-// tablePath walks a table path or an UNNEST, and adds its range
-// variable: its alias, else its implicit alias.
+// tablePath registers an explicit alias on either form. Only a bare path
+// supplies an implicit alias.
 func (w *walker) tablePath(tp *googlesql.ASTTablePathExpression, sc *scope) {
 	var alias, implicit string
 
@@ -411,13 +412,7 @@ func (w *walker) tablePath(tp *googlesql.ASTTablePathExpression, sc *scope) {
 				implicit = implicitAlias(vec)
 			}
 		case *googlesql.ASTUnnestExpression:
-			w.each(x, func(e node) {
-				if implicit == "" {
-					implicit = w.pathAlias(e)
-				}
-
-				w.qnode(e, sc)
-			})
+			w.each(x, func(e node) { w.qnode(e, sc) })
 		case *googlesql.ASTAlias:
 			alias = aliasName(x)
 		case *googlesql.ASTPivotClause, *googlesql.ASTUnpivotClause:
@@ -438,20 +433,6 @@ func (w *walker) tablePath(tp *googlesql.ASTTablePathExpression, sc *scope) {
 	}
 
 	sc.addRange(alias)
-}
-
-// pathAlias is the implicit alias of an UNNEST argument that is a path:
-// its last name.
-func (w *walker) pathAlias(e node) string {
-	for _, c := range w.kids(e) {
-		if p, ok := c.(*googlesql.ASTPathExpression); ok {
-			if vec, err := p.ToIdentifierVector(); err == nil && len(vec) > 0 {
-				return implicitAlias(vec)
-			}
-		}
-	}
-
-	return ""
 }
 
 // tvf walks a table-valued function: TABLE arguments are reads, its own

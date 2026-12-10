@@ -4,13 +4,20 @@ package objc
 
 import (
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ebitengine/purego"
 )
 
-func TestMainDrainsInCommonModes(t *testing.T) {
+// commonTestMode registers a run loop mode in kCFRunLoopCommonModes, as
+// AppKit's menu-tracking and modal-panel modes are, and returns its name.
+// Call it inside a pool.
+func commonTestMode(t *testing.T) ID {
+	t.Helper()
+
 	cf, err := lib(coreFoundation)
 	if err != nil {
 		t.Fatal(err)
@@ -19,10 +26,50 @@ func TestMainDrainsInCommonModes(t *testing.T) {
 	var addCommonMode func(rl, mode uintptr)
 	purego.RegisterLibFunc(&addCommonMode, cf, "CFRunLoopAddCommonMode")
 
-	WithPool(func() {
-		mode := String("BQUITestCommonTrackingMode")
-		addCommonMode(mainRunLoop, uintptr(mode))
+	mode := String("BQUITestCommonTrackingMode")
+	addCommonMode(mainRunLoop, uintptr(mode))
 
+	return mode
+}
+
+// runMainLoop runs the main run loop in mode, as a menu's tracking loop
+// does, for d or until stop reports true. It runs one turn at a time
+// (runMode:beforeDate: returns after the first source it handles) and,
+// when turns is not nil, counts the turns in *turns.
+func runMainLoop(mode ID, d time.Duration, turns *int, stop func() bool) {
+	rl := Msg(Cls("NSRunLoop"), "mainRunLoop")
+	deadline := time.Now().Add(d)
+
+	for time.Now().Before(deadline) && !stop() {
+		WithPool(func() {
+			until := Msg(Cls("NSDate"), "dateWithTimeIntervalSinceNow:", 0.02)
+			Send[bool](rl, "runMode:beforeDate:", mode, until)
+		})
+
+		if turns != nil {
+			*turns++
+		}
+	}
+}
+
+// resetPending empties the main queue for a test and again when it ends.
+func resetPending(t *testing.T) {
+	t.Helper()
+
+	reset := func() {
+		pendingMu.Lock()
+		pending = nil
+		pendingDropped = 0
+		pendingMu.Unlock()
+	}
+
+	reset()
+	t.Cleanup(reset)
+}
+
+func TestMainDrainsInCommonModes(t *testing.T) {
+	WithPool(func() {
+		mode := commonTestMode(t)
 		done := make(chan struct{})
 
 		go func() {
@@ -30,41 +77,292 @@ func TestMainDrainsInCommonModes(t *testing.T) {
 			Main(func() { close(done) })
 		}()
 
-		rl := Msg(Cls("NSRunLoop"), "mainRunLoop")
-		deadline := time.Now().Add(2 * time.Second)
-
-		for time.Now().Before(deadline) {
+		closed := func() bool {
 			select {
 			case <-done:
-				return
+				return true
 			default:
+				return false
 			}
-
-			until := Msg(Cls("NSDate"), "dateWithTimeIntervalSinceNow:", 0.05)
-			Send[bool](rl, "runMode:beforeDate:", mode, until)
 		}
 
-		select {
-		case <-done:
-		default:
+		runMainLoop(mode, 2*time.Second, nil, closed)
+
+		if !closed() {
 			t.Fatal("objc.Main did not drain in custom kCFRunLoopCommonModes mode")
 		}
 	})
 }
 
+// nestedLoopFor is how long a closure in the tests below runs a nested run
+// loop, as an open menu or a modal panel does.
+const nestedLoopFor = 300 * time.Millisecond
+
+// TestMainRunsQueuedClosuresDuringNestedRunLoop queues A, which runs a
+// nested run loop, and B right behind it, so one drain pass sees both. B
+// must run while A's loop runs, as the stall watchdog's ping must run
+// while a closure holds a context menu open.
+func TestMainRunsQueuedClosuresDuringNestedRunLoop(t *testing.T) {
+	resetPending(t)
+
+	WithPool(func() {
+		mode := commonTestMode(t)
+
+		var (
+			order []string
+			start time.Time
+			bWait time.Duration
+		)
+
+		Main(func() {
+			order = append(order, "A")
+			start = time.Now()
+
+			runMainLoop(mode, nestedLoopFor, nil, func() bool { return false })
+
+			order = append(order, "A returns")
+		})
+		Main(func() {
+			order = append(order, "B")
+			bWait = time.Since(start)
+		})
+
+		runMainLoop(mode, 2*time.Second, nil, func() bool { return len(order) == 3 })
+
+		want := []string{"A", "B", "A returns"}
+		if !slices.Equal(order, want) {
+			t.Fatalf("order = %v, want %v (B must run inside A's nested run loop)", order, want)
+		}
+
+		if bWait > nestedLoopFor/2 {
+			t.Errorf("B waited %v inside A's %v nested run loop", bWait, nestedLoopFor)
+		}
+	})
+}
+
+// TestMainKeepsFIFOAcrossNestedRunLoop: A queues D, then runs a nested run
+// loop; B and C, queued before D, must still start before D.
+func TestMainKeepsFIFOAcrossNestedRunLoop(t *testing.T) {
+	resetPending(t)
+
+	WithPool(func() {
+		mode := commonTestMode(t)
+
+		var order []string
+
+		Main(func() {
+			order = append(order, "A")
+			Main(func() { order = append(order, "D") })
+
+			runMainLoop(mode, nestedLoopFor, nil, func() bool { return len(order) == 4 })
+
+			order = append(order, "A returns")
+		})
+		Main(func() { order = append(order, "B") })
+		Main(func() { order = append(order, "C") })
+
+		runMainLoop(mode, 2*time.Second, nil, func() bool { return len(order) == 5 })
+
+		want := []string{"A", "B", "C", "D", "A returns"}
+		if !slices.Equal(order, want) {
+			t.Fatalf("order = %v, want %v", order, want)
+		}
+	})
+}
+
+// TestMainFromClosureRunsNextTurn: a closure X that queues Y gets Y on a
+// later run-loop turn, as Main's doc promises, so AppKit's display and
+// commit observers run between them (the ui package's "later" helpers rely
+// on it).
+func TestMainFromClosureRunsNextTurn(t *testing.T) {
+	resetPending(t)
+
+	WithPool(func() {
+		mode := commonTestMode(t)
+		turns := 0
+		xTurn, yTurn := -1, -1
+
+		Main(func() {
+			xTurn = turns
+			Main(func() { yTurn = turns })
+		})
+
+		runMainLoop(mode, 2*time.Second, &turns, func() bool { return yTurn >= 0 })
+
+		if yTurn <= xTurn {
+			t.Errorf("X ran in turn %d and Y, queued by X, in turn %d; want a later turn", xTurn, yTurn)
+		}
+	})
+}
+
+// TestMainSelfRequeueRunsOncePerTurn: a closure that queues itself runs
+// once per run-loop turn, not in a loop inside one turn.
+func TestMainSelfRequeueRunsOncePerTurn(t *testing.T) {
+	resetPending(t)
+
+	WithPool(func() {
+		mode := commonTestMode(t)
+		turns := 0
+		runs := 0
+		firstTurn := -1
+		perFirstTurn := 0
+
+		var step func()
+
+		step = func() {
+			if firstTurn < 0 {
+				firstTurn = turns
+			}
+
+			if turns == firstTurn {
+				perFirstTurn++
+			}
+
+			runs++
+			if runs < 1000 {
+				Main(step)
+			}
+		}
+
+		Main(step)
+		runMainLoop(mode, 5*time.Second, &turns, func() bool { return runs >= 1000 })
+
+		if perFirstTurn > 1 {
+			t.Errorf("%d runs in one turn, want 1", perFirstTurn)
+		}
+
+		if runs < 1000 {
+			t.Errorf("%d of 1000 runs in %d turns", runs, turns)
+		}
+	})
+}
+
+// TestMainStressNoLostWakeup: many producers, some of whose closures run a
+// nested run loop or queue another; every closure must run, each
+// producer's in order, without a later Main to wake a stuck queue.
+func TestMainStressNoLostWakeup(t *testing.T) {
+	resetPending(t)
+
+	pendingMu.Lock()
+	origMax, origWarn := maxPending, warnPending
+	maxPending, warnPending = 1<<22, 1<<22
+	pendingMu.Unlock()
+
+	t.Cleanup(func() {
+		pendingMu.Lock()
+		maxPending, warnPending = origMax, origWarn
+		pendingMu.Unlock()
+	})
+
+	WithPool(func() {
+		mode := commonTestMode(t)
+
+		const (
+			producers = 8
+			each      = 4000
+		)
+
+		var (
+			ran     atomic.Int64
+			want    = int64(producers*each + producers*each/50)
+			last    [producers]int
+			badFIFO atomic.Int64
+			wg      sync.WaitGroup
+		)
+
+		for p := range producers {
+			last[p] = -1
+
+			wg.Go(func() {
+				for i := range each {
+					Main(func() {
+						if i != last[p]+1 {
+							badFIFO.Add(1)
+						}
+
+						last[p] = i
+
+						switch {
+						case i%50 == 0:
+							Main(func() { ran.Add(1) })
+						case i%997 == 0:
+							runMainLoop(mode, 3*time.Millisecond, nil, func() bool { return false })
+						}
+
+						ran.Add(1)
+					})
+
+					if i%200 == 0 {
+						time.Sleep(time.Duration(i%7) * 100 * time.Microsecond)
+					}
+				}
+			})
+		}
+
+		done := func() bool { return ran.Load() >= want }
+
+		runMainLoop(mode, 20*time.Second, nil, done)
+		wg.Wait()
+		runMainLoop(mode, 2*time.Second, nil, done)
+
+		pendingMu.Lock()
+		left := len(pending)
+		pendingMu.Unlock()
+
+		if ran.Load() != want || badFIFO.Load() != 0 {
+			t.Errorf("ran %d, want %d; FIFO breaks %d; %d left in queue", ran.Load(), want, badFIFO.Load(), left)
+		}
+	})
+}
+
+// TestMainSingleClosuresWithGaps: single closures from another goroutine,
+// with idle gaps between them, each run without a later Main to wake them.
+func TestMainSingleClosuresWithGaps(t *testing.T) {
+	resetPending(t)
+
+	WithPool(func() {
+		mode := commonTestMode(t)
+
+		for i := range 300 {
+			done := make(chan struct{})
+
+			go func() {
+				if i%3 == 0 {
+					time.Sleep(time.Duration(i%5) * 50 * time.Microsecond)
+				}
+
+				Main(func() { close(done) })
+			}()
+
+			closed := func() bool {
+				select {
+				case <-done:
+					return true
+				default:
+					return false
+				}
+			}
+
+			runMainLoop(mode, time.Second, nil, closed)
+
+			if !closed() {
+				t.Fatalf("closure %d did not run within 1s", i)
+			}
+		}
+	})
+}
+
 func TestMainTimeSlicingPreservesFIFOAndReleasesBackingArray(t *testing.T) {
+	resetPending(t)
+
 	pendingMu.Lock()
 	origBudget := drainBudget
 	drainBudget = 5 * time.Millisecond
-	pending = nil
-	pendingDropped = 0
 	pendingMu.Unlock()
 
 	defer func() {
 		pendingMu.Lock()
 		drainBudget = origBudget
-		pending = nil
-		pendingDropped = 0
 		pendingMu.Unlock()
 	}()
 

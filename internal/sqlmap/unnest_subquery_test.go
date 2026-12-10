@@ -33,7 +33,7 @@ func TestUnnestPairInSubqueryTerminates(t *testing.T) {
 			continue
 		}
 
-		if got := m.knownCols(int32(s)); got != nil {
+		if got := m.knownCols(int32(s)).names; got != nil {
 			t.Errorf("UNNEST source %d: knownCols = %v, want nil (unknown)", s, got)
 		}
 	}

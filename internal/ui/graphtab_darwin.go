@@ -3,8 +3,6 @@
 package ui
 
 import (
-	"math"
-
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
@@ -19,67 +17,96 @@ type statementPaneStore interface {
 }
 
 // graphTab is the Exec Graph tab: the statement pane and the graph side
-// by side in a split view. The pane folds away with its header button
-// and comes back with a button at the tab's bottom-leading corner; each
-// main window keeps its own width and fold state across launches
-// (app.Window.StatementPane).
+// by side, with a divider between them. The pane folds away with its
+// header button and comes back with a button at the tab's bottom-leading
+// corner; each main window keeps its own width and fold state across
+// launches (app.Window.StatementPane).
+//
+// The tab places the pane, the divider and the graph by frame, not with
+// a split view or constraints: nothing inside it reaches the window's
+// layout, so a divider drag or a pane's content never resizes the
+// sidebar, the inspector or the editor. An NSSplitView here let a drag
+// resize the sidebar (user feedback 2026-12-09).
 type graphTab struct {
-	View   objc.ID
-	split  objc.ID
-	stmt   *StatementPane
-	Unfold objc.ID            // shown while the pane is folded
-	state  statementPaneStore // nil: nothing is remembered
-	post   func(func())
+	View    objc.ID
+	graph   objc.ID
+	divider objc.ID
+	stmt    *StatementPane
+	Unfold  objc.ID            // shown while the pane is folded
+	state   statementPaneStore // nil: nothing is remembered
 
-	width    float64
+	width    float64 // the wanted width, saved; the pane shows statementFit of it
 	folded   bool
-	restored bool    // the saved width was applied once the split had a size
-	moving   bool    // restore is moving the divider: not the user's width
-	splitW   float64 // the split's width at the last record
-	pending  bool    // a divider move restore posted has not run yet
-	misses   int     // restore's moves in a row that left the pane off its width
+	restored bool // the tab has had a width and placed its panes
 }
 
-// Split view settings.
+// NSView autoresizing masks for the frame-placed panes.
 const (
-	splitDividerThin     = int64(2) // NSSplitViewDividerStyleThin
-	statementHolding     = float32(260)
-	graphHolding         = float32(250)
-	statementMinGraphW   = 200.0 // the graph keeps at least this much
-	statementStartHeight = 100.0
-	// maxRestoreMisses bounds restore's divider moves in a row that do
-	// not reach the width (a split too narrow for the pane's minimum, or
-	// a layout that resizes the split back each time the divider moves):
-	// past it restore stops moving the divider until the user moves it or
-	// unfolds the pane, instead of a move per layout pass forever.
-	maxRestoreMisses = 3
+	resizeMaxX   uint64 = 4  // NSViewMaxXMargin
+	resizeHeight uint64 = 16 // NSViewHeightSizable
 )
 
-// newGraphTab builds the tab; post is the window's main-thread dispatch.
-func newGraphTab(stmt *StatementPane, graph objc.ID, state statementPaneStore, post func(func())) *graphTab {
-	t := &graphTab{stmt: stmt, state: state, post: orMain(post), width: app.StatementWidth}
+// NSEvent masks a divider drag tracks.
+const (
+	leftMouseUpMask      = uint64(1) << 2
+	leftMouseDraggedMask = uint64(1) << 6
+	leftMouseUpType      = uint64(2)
+)
+
+var (
+	statementDividers     objc.Registry[*graphTab]
+	statementDividerClass = objc.LazyClass("BQUIStatementDivider", "NSView", nil, func() []objc.Method {
+		return []objc.Method{
+			{Sel: "acceptsFirstMouse:", Fn: func(objc.ID, objc.SEL, objc.ID) bool { return true }},
+			{Sel: "resetCursorRects", Fn: func(self objc.ID, _ objc.SEL) {
+				objc.Msg(self, "addCursorRect:cursor:", appkit.ViewBounds(self),
+					objc.Msg(objc.Cls("NSCursor"), "resizeLeftRightCursor"))
+			}},
+			{Sel: "drawRect:", Fn: func(self objc.ID, _ objc.SEL) {
+				b := appkit.ViewBounds(self)
+				objc.Msg(appkit.SystemColor("separatorColor"), "setFill")
+				objc.Msg(objc.Cls("NSBezierPath"), "fillRect:",
+					appkit.MakeRect(statementDividerGrab, 0, statementDividerW, b.Size.Height))
+			}},
+			{Sel: "mouseDown:", Fn: func(self objc.ID, _ objc.SEL, event objc.ID) {
+				if t, ok := statementDividers.Get(self); ok {
+					t.track(event)
+				}
+			}},
+		}
+	})
+)
+
+// newGraphTab builds the tab.
+func newGraphTab(stmt *StatementPane, graph objc.ID, state statementPaneStore) *graphTab {
+	t := &graphTab{stmt: stmt, graph: graph, state: state, width: app.StatementWidth}
 	if state != nil {
 		t.width, t.folded = state.StatementPane()
 	}
 
-	t.split = objc.Msg(objc.New("NSSplitView"), "autorelease")
-	objc.Msg(t.split, "setVertical:", true)
-	objc.Msg(t.split, "setDividerStyle:", splitDividerThin)
-	appkit.SetIdentifier(t.split, "graph-tab-split")
+	t.View = appkit.NewView()
+	appkit.SetIdentifier(t.View, "graph-tab")
 
-	// Starting frames in the saved proportion: AppKit scales them to the
-	// split's first size, and restore then sets the exact width.
-	for i, v := range []objc.ID{stmt.View, graph} {
+	t.divider = objc.Msg(objc.Msg(objc.Msg(statementDividerClass(), "alloc"), "initWithFrame:",
+		appkit.MakeRect(0, 0, 2*statementDividerGrab+statementDividerW, statementStartHeight)), "autorelease")
+	statementDividers.Bind(t.divider, t)
+	appkit.SetIdentifier(t.divider, "statement-divider")
+
+	// place sets every pane's x and width, so their masks leave the
+	// trailing margin flexible: a fixed one turns the last frames into
+	// constraints with a minimum width that follows the tab's last width
+	// (the pane plus the graph's minimum), which the job tree's clamp
+	// read as room the tab needs.
+	for _, v := range []objc.ID{stmt.View, graph, t.divider} {
 		objc.Msg(v, "setTranslatesAutoresizingMaskIntoConstraints:", true)
-		objc.Msg(v, "setFrame:", appkit.MakeRect(0, 0, []float64{t.width, t.width * 2}[i], statementStartHeight))
-		objc.Msg(t.split, "addSubview:", v)
+		objc.Msg(v, "setAutoresizingMask:", resizeMaxX|resizeHeight)
 	}
 
-	objc.Msg(t.split, "setHoldingPriority:forSubviewAtIndex:", statementHolding, int64(0))
-	objc.Msg(t.split, "setHoldingPriority:forSubviewAtIndex:", graphHolding, int64(1))
-
-	t.View = appkit.NewView()
-	appkit.AddFilling(t.View, t.split, 0)
+	// The divider last, so it takes the clicks on its grab area over
+	// the panes' edges.
+	for _, v := range []objc.ID{stmt.View, graph, t.divider} {
+		objc.Msg(t.View, "addSubview:", v)
+	}
 
 	t.Unfold = appkit.IconButton(appkit.Icon{Symbol: "sidebar.left"}, "Show Statement", func() { t.setFolded(false) })
 	appkit.SetIdentifier(t.Unfold, "statement-unfold")
@@ -92,103 +119,85 @@ func newGraphTab(stmt *StatementPane, graph objc.ID, state statementPaneStore, p
 
 	stmt.onFold = func() { t.setFolded(true) }
 	appkit.SetHidden(stmt.View, t.folded)
+	appkit.SetHidden(t.divider, t.folded)
 	appkit.SetHidden(t.Unfold, !t.folded)
 
-	appkit.OnFrameChange(t.split, t.restore)
-
-	center := objc.Msg(objc.Cls("NSNotificationCenter"), "defaultCenter")
-	objc.Msg(center, "addObserver:selector:name:object:", objc.TargetFor(t.split, func(objc.ID) { t.record() }),
-		objc.Sel(objc.ActionSelector), objc.String("NSSplitViewDidResizeSubviewsNotification"), t.split)
+	appkit.OnFrameChange(t.View, t.place)
 
 	return t
 }
 
-// restore applies the saved width whenever the split changes size:
-// AppKit lays the subviews out proportionally before the first size, and
-// on a resize it takes the width from the graph first (its holding
-// priority is lower), so a narrower split, such as one beside an
-// unfolded job tree, would leave the graph a sliver. From the first size
-// on, record keeps the user's divider moves, in narrow windows too.
-func (t *graphTab) restore() {
-	w := appkit.ViewBounds(t.split).Size.Width
-	if w <= 0 {
+// Starting height of the panes before the tab has a size.
+const statementStartHeight = 100.0
+
+// place sets the panes' frames for the tab's size: the pane at
+// statementFit of the saved width, the divider at its trailing edge and
+// the graph in the rest, or the graph alone while the pane is folded.
+func (t *graphTab) place() {
+	b := appkit.ViewBounds(t.View)
+	total, h := b.Size.Width, b.Size.Height
+
+	if total <= 0 {
 		return
 	}
 
-	first := !t.restored
+	t.restored = true
 
-	if !first && (t.folded || math.Abs(t.StatementWidth()-t.fitWidth()) < 0.5) {
-		t.splitW = w
-		t.misses = 0
-
-		return
-	}
-
-	// One move at a time, and none past maxRestoreMisses: each frame
-	// change would otherwise post another move, and a layout that keeps
-	// resizing the split flooded the main queue.
-	if t.pending || (!first && t.misses >= maxRestoreMisses) {
-		t.splitW = w
+	if t.folded {
+		objc.Msg(t.graph, "setFrame:", appkit.MakeRect(0, 0, total, h))
 
 		return
 	}
 
-	// Inside the layout pass that sized the split, AppKit would undo a
-	// new divider position: move it on the next main-loop turn, to the
-	// width the split has room for then.
-	t.pending = true
+	w := statementFit(total, t.width)
+	objc.Msg(t.stmt.View, "setFrame:", appkit.MakeRect(0, 0, w, h))
+	objc.Msg(t.divider, "setFrame:", appkit.MakeRect(w-statementDividerGrab, 0, 2*statementDividerGrab+statementDividerW, h))
+	objc.Msg(t.graph, "setFrame:", appkit.MakeRect(w+statementDividerW, 0, max(total-w-statementDividerW, 0), h))
 
-	t.post(func() {
-		t.pending = false
+	if win := objc.Msg(t.View, "window"); win != objc.Nil {
+		objc.Msg(win, "invalidateCursorRectsForView:", t.divider)
+	}
+}
 
-		if !t.folded {
-			at := t.fitWidth()
+// track follows a divider drag from its mouse-down event until the button
+// comes up, as NSSplitView does, and saves the width it ends at.
+func (t *graphTab) track(down objc.ID) {
+	if t.folded {
+		return
+	}
 
-			t.moving = true
-			objc.Msg(t.split, "setPosition:ofDividerAtIndex:", at, int64(0))
-			t.moving = false
+	nsApp := objc.Msg(objc.Cls("NSApplication"), "sharedApplication")
+	until := objc.Msg(objc.Cls("NSDate"), "distantFuture")
+	mode := objc.String("NSEventTrackingRunLoopMode")
+	startX := objc.Send[appkit.Point](down, "locationInWindow").X
+	startW := t.StatementWidth()
 
-			if math.Abs(t.StatementWidth()-at) < 0.5 {
-				t.misses = 0
-			} else {
-				t.misses++
-			}
+	for {
+		e := objc.Msg(nsApp, "nextEventMatchingMask:untilDate:inMode:dequeue:",
+			leftMouseDraggedMask|leftMouseUpMask, until, mode, true)
+		if e == objc.Nil {
+			break
 		}
 
-		t.splitW = appkit.ViewBounds(t.split).Size.Width
-		t.restored = true
-	})
-}
+		t.resize(startW + objc.Send[appkit.Point](e, "locationInWindow").X - startX)
 
-// fitWidth is the pane's width in the split: the saved width or, in a
-// split too narrow for it, what leaves the graph statementMinGraphW,
-// without forgetting the saved width.
-func (t *graphTab) fitWidth() float64 {
-	w := appkit.ViewBounds(t.split).Size.Width
-
-	return max(min(t.width, w-statementMinGraphW), app.MinStatementWidth)
-}
-
-// record remembers a divider the user moved. A resize of the split itself
-// (the window, or a job tree beside the tabs) is not a move: AppKit
-// resizes the subviews then, and restore sets the divider.
-func (t *graphTab) record() {
-	sw := appkit.ViewBounds(t.split).Size.Width
-	resized := sw != t.splitW
-	t.splitW = sw
-
-	if !t.restored || t.folded || t.moving || resized {
-		return
+		if objc.Send[uint64](e, "type") == leftMouseUpType {
+			break
+		}
 	}
 
-	w := appkit.ViewBounds(t.stmt.View).Size.Width
-	if w < app.MinStatementWidth {
-		return
-	}
-
-	t.width = w
-	t.misses = 0
 	t.save()
+}
+
+// resize shows the pane at w, or at what the tab has room for, and takes
+// that as the wanted width.
+func (t *graphTab) resize(w float64) {
+	if total := appkit.ViewBounds(t.View).Size.Width; total > 0 {
+		w = statementFit(total, w)
+	}
+
+	t.width = min(max(w, app.MinStatementWidth), app.MaxStatementWidth)
+	t.place()
 }
 
 func (t *graphTab) save() {
@@ -206,16 +215,12 @@ func (t *graphTab) setFolded(folded bool) {
 
 	t.folded = folded
 	appkit.SetHidden(t.stmt.View, folded)
+	appkit.SetHidden(t.divider, folded)
 	appkit.SetHidden(t.Unfold, !folded)
-	objc.Msg(t.split, "adjustSubviews")
+	t.place()
 
 	if !folded {
-		// Back at the saved width, or what the split has room for.
-		t.misses = 0
-		t.moving = true
-		objc.Msg(t.split, "setPosition:ofDividerAtIndex:", t.fitWidth(), int64(0))
-		t.moving = false
-		objc.Msg(t.split, "layoutSubtreeIfNeeded")
+		objc.Msg(t.stmt.View, "layoutSubtreeIfNeeded")
 		t.stmt.Revealed()
 	}
 
@@ -229,17 +234,13 @@ func (t *graphTab) Folded() bool { return t.folded }
 // StatementWidth is the statement pane's width on screen (smoke checks).
 func (t *graphTab) StatementWidth() float64 { return appkit.ViewBounds(t.stmt.View).Size.Width }
 
-// Restored reports whether the split view has received its initial size
-// and applied the saved divider position (smoke checks).
+// Restored reports whether the tab has had a size and placed its panes
+// (smoke checks).
 func (t *graphTab) Restored() bool { return t.restored }
 
-// SetStatementWidth moves the split divider to w (as if dragged by the
-// user), recording and saving the new width when restored (smoke checks).
+// SetStatementWidth sets the pane's width to w as a divider drag ending
+// there does, and saves it (smoke checks).
 func (t *graphTab) SetStatementWidth(w float64) {
-	if t.restored {
-		t.splitW = appkit.ViewBounds(t.split).Size.Width
-	}
-
-	objc.Msg(t.split, "setPosition:ofDividerAtIndex:", w, int64(0))
-	objc.Msg(t.split, "layoutSubtreeIfNeeded")
+	t.resize(w)
+	t.save()
 }

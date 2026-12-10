@@ -344,6 +344,21 @@ func (w *walker) forStmt(n *googlesql.ASTForInStatement) {
 	})
 }
 
+// blockBody walks the body or a handler with its own declarations. Its
+// final unit expires those names after any nested control frames merge.
+func (w *walker) blockBody(list node) {
+	outer := w.locals
+	w.locals = []ref{}
+
+	w.stmts(list)
+
+	if len(w.locals) > 0 {
+		w.keepUnit(unit{frame: w.frame, vars: w.locals})
+	}
+
+	w.locals = outer
+}
+
 // block: BEGIN … EXCEPTION draws a frame with a BEGIN lane and one lane
 // per handler; a plain BEGIN … END draws none.
 func (w *walker) block(n *googlesql.ASTBeginEndBlock) {
@@ -363,12 +378,9 @@ func (w *walker) block(n *googlesql.ASTBeginEndBlock) {
 		}
 	}
 
-	w.blocks++
-	defer func() { w.blocks-- }()
-
 	if handlers == nil {
 		if body != nil {
-			w.stmts(body)
+			w.blockBody(body)
 		}
 
 		return
@@ -376,7 +388,7 @@ func (w *walker) block(n *googlesql.ASTBeginEndBlock) {
 
 	w.framed(FrameException, "BEGIN", "", w.keyword(n, "BEGIN"), func(opened bool, fr int32) {
 		if body != nil {
-			w.lane(opened, fr, 0, "BEGIN", "", w.offset(body), func() { w.stmts(body) })
+			w.lane(opened, fr, 0, "BEGIN", "", w.offset(body), func() { w.blockBody(body) })
 		}
 
 		branch := 1
@@ -390,7 +402,7 @@ func (w *walker) block(n *googlesql.ASTBeginEndBlock) {
 			w.lane(opened, fr, branch, "EXCEPTION", "", off, func() {
 				for _, k := range w.kids(h) {
 					if isList(k) {
-						w.stmts(k)
+						w.blockBody(k)
 					}
 				}
 			})

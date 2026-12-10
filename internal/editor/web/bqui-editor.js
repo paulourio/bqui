@@ -360,6 +360,9 @@
     // holds once the reports sent so far arrive; alignOnType follows
     // [ui.editor] align_on_type (bqui-align.js).
     syncedAt: function () { return { epoch: -1, version: -1 }; }, alignOnType: true, align: null,
+    // completionMatch is [ui.completion] match: the modes a suggestion may
+    // match the typed word by, in priority order (bqui-match.js).
+    completionMatch: window.bquiMatch.modes(null),
   };
   var OBJECT_SCHEME = 'bqui-object';
   var OBJECT_LOOKUP_TIMEOUT_MS = 2000;
@@ -912,6 +915,7 @@
           delete opts.bquiAlignOnType;
         }
         if (opts.bquiCompletion) {
+          state.completionMatch = window.bquiMatch.modes(opts.bquiCompletion.match);
           state.ghost.configure(opts.bquiCompletion);
           delete opts.bquiCompletion;
         }
@@ -1760,6 +1764,16 @@
       fixedOverflowWidgets: true,
       padding: { top: 8 },
       renderLineHighlight: 'all',
+      // Scrollers in the manner of macOS overlay ones: a thin rounded
+      // slider (index.html rounds it) instead of Monaco's 14 px square
+      // bar, and no shadow under the top edge once scrolled.
+      scrollbar: {
+        useShadows: false,
+        verticalScrollbarSize: 11,
+        horizontalScrollbarSize: 11,
+        verticalSliderSize: 7,
+        horizontalSliderSize: 7,
+      },
       glyphMargin: true,
       // Monaco's default ("offWhenInlineCompletions") makes each automatic
       // list wait on the ghost-text provider and drops it when typing moved
@@ -1793,23 +1807,144 @@
     // most) must be asked again as the user types. The LSP client registers
     // its provider after initialize, so registration is wrapped for good; a
     // list is marked only when an LSP completion request went out for it.
+    //
+    // The wrapper also ranks every list by [ui.completion] match
+    // (bqui-match.js). A ranked list is marked incomplete, since its
+    // filterText is the word typed so far, so Monaco asks again on the next
+    // key; while the user only extends that word, the provider's last
+    // complete answer is ranked again instead of asking bqls anew.
     var registerCompletion = monaco.languages.registerCompletionItemProvider;
     monaco.languages.registerCompletionItemProvider = function (selector, provider) {
       if (!provider || typeof provider.provideCompletionItems !== 'function') {
         return registerCompletion.apply(this, arguments);
       }
       var wrapped = Object.create(provider);
+      var last = null; // the provider's last complete answer and where it was asked
       wrapped.provideCompletionItems = function (m, position, context, token) {
+        var reuse = reusableCompletion(last, m, position);
+        if (reuse) return rankCompletion(m, position, reuse);
+        last = null;
         var before = lspCompletion.lastSent;
         return Promise.resolve(provider.provideCompletionItems(m, position, context, token)).then(function (list) {
           var id = lspCompletion.lastSent;
           if (list && id !== before && lspCompletion.incomplete[id]) list.incomplete = true;
           delete lspCompletion.incomplete[id];
-          return list;
+          if (!list || !Array.isArray(list.suggestions)) return list;
+          if (!list.incomplete && !list.dispose) {
+            last = {
+              uri: m.uri.toString(), line: position.lineNumber, column: position.column,
+              head: m.getLineContent(position.lineNumber).slice(0, position.column - 1), suggestions: list.suggestions,
+            };
+          }
+          return rankCompletion(m, position, list);
         });
       };
       return registerCompletion.call(this, selector, wrapped);
     };
+
+    // reusableCompletion returns last's suggestions, their ranges stretched
+    // to the cursor, when the cursor is on last's line past where it was
+    // asked, the line up to that point is unchanged, and only word
+    // characters were typed since (null otherwise).
+    function reusableCompletion(last, m, position) {
+      if (!last || last.uri !== m.uri.toString() || last.line !== position.lineNumber || position.column < last.column) return null;
+      var line = m.getLineContent(position.lineNumber);
+      if (line.slice(0, last.column - 1) !== last.head) return null;
+      if (!/^[A-Za-z0-9_$]*$/.test(line.slice(last.column - 1, position.column - 1))) return null;
+      var reach = function (r) {
+        if (!r || r.endLineNumber !== position.lineNumber || r.endColumn >= position.column) return r;
+        return new monaco.Range(r.startLineNumber, r.startColumn, r.endLineNumber, position.column);
+      };
+      return {
+        suggestions: last.suggestions.map(function (s) {
+          var c = Object.assign({}, s);
+          c.range = s.range && s.range.insert ? { insert: reach(s.range.insert), replace: reach(s.range.replace) } : reach(s.range);
+          return c;
+        }),
+      };
+    }
+
+    // rankCompletion filters and orders list for the word each suggestion's
+    // range holds up to the cursor (bqui-match.js).
+    function rankCompletion(m, position, list) {
+      var line = m.getLineContent(position.lineNumber);
+      var res = window.bquiMatch.rank(state.completionMatch, list.suggestions, function (s) {
+        var r = s.range && s.range.insert ? s.range.insert : s.range;
+        if (!r || r.startLineNumber !== position.lineNumber || r.startColumn > position.column) return null;
+        return line.slice(r.startColumn - 1, position.column - 1);
+      });
+      var out = Object.assign({}, list, { suggestions: res.suggestions });
+      if (res.ranked) out.incomplete = true;
+      return out;
+    }
+
+    // Monaco's SuggestModel re-enters _onNewContext while the list is open
+    // and a typed text starts a new word (" AND y"): its shouldAutoTrigger
+    // tokenizes the line, the token event flushes the editor's pending
+    // content event, and that event refilters again inside the first call.
+    // The inner call retriggers, which drops the completion model the outer
+    // call goes on to read, and Monaco logs "undefined is not an object
+    // (evaluating 'this._completionModel.getItemsByProvider')". So a call
+    // that arrives during another only marks the context stale; once the
+    // outer call returns, the model refilters for the cursor as it is then,
+    // as Monaco's own _refilterCompletionItems would. The names are the
+    // vendored Monaco's (TestVendoredAssetsMatchPins); if they change, the
+    // page says so on the console, which the smoke's editor-console checks.
+    function guardSuggestRefilter(ed) {
+      var ctl = ed.getContribution('editor.contrib.suggestController');
+      var sm = ctl && ctl.model;
+      if (!sm || typeof sm._onNewContext !== 'function') {
+        console.error('bqui: Monaco suggest model not found; the refilter guard is off');
+        return;
+      }
+      var onNewContext = sm._onNewContext, busy = false, stale = false;
+      sm._onNewContext = function (ctx) {
+        if (busy) {
+          stale = true;
+          return;
+        }
+        busy = true;
+        try {
+          onNewContext.call(this, ctx);
+          // Each pass runs with the line tokenized, so a second is rare
+          // and a third would mean a loop: stop there.
+          for (var n = 0; stale && n < 3; n++) {
+            stale = false;
+            if (this._triggerState === undefined || !ed.hasModel()) break;
+            var opts = Object.assign({}, this._triggerState, { refilter: true });
+            onNewContext.call(this, new ctx.constructor(ed.getModel(), ed.getPosition(), opts));
+          }
+        } finally {
+          busy = false;
+          stale = false;
+        }
+      };
+    }
+    guardSuggestRefilter(ed);
+
+    // Monaco neither opens the list for a word that reads as a number
+    // (LineContext.shouldAutoTrigger) nor asks again for one while the list
+    // is open, so FROM 3040 would show nothing or a stale list. A typed
+    // digit that leaves such a word in a table path (after FROM, JOIN,
+    // INTO, UPDATE or TABLE, as far as this line shows) asks anew, when
+    // suggestions follow typing. Elsewhere a number stays a number:
+    // LIMIT 10 must not offer LOG10 for Enter to accept.
+    var TABLE_PATH_BEFORE = /\b(from|join|into|update|table)\s+`?[\w.:-]*$/i;
+    ed.onDidChangeModelContent(function (e) {
+      if (e.isFlush || e.isUndoing || e.isRedoing || e.changes.length !== 1) return;
+      var ch = e.changes[0];
+      if (ch.rangeLength !== 0 || !/^[0-9]$/.test(ch.text)) return;
+      var qs = ed.getOption(monaco.editor.EditorOption.quickSuggestions);
+      if (!qs || qs.other !== 'on') return;
+      var m = ed.getModel(), pos = ed.getPosition();
+      var w = m && pos ? m.getWordUntilPosition(pos) : null;
+      if (!w || !w.word || isNaN(Number(w.word))) return;
+      if (!TABLE_PATH_BEFORE.test(m.getLineContent(pos.lineNumber).slice(0, w.startColumn - 1))) return;
+      // A trigger while the list is open keeps the list it has: close it,
+      // then ask on the next turn.
+      ed.trigger('bqui', 'hideSuggestWidget', {});
+      setTimeout(function () { ed.trigger('bqui', 'editor.action.triggerSuggest', { auto: true }); }, 0);
+    });
 
     // Monaco's own LSP client drives completion, hover, signature help,
     // diagnostics, semantic tokens, formatting, code lenses, symbols, ...

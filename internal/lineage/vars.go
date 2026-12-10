@@ -33,7 +33,7 @@ func (w *walker) assign(n node, u *unit, sc *scope) bool {
 			value = v
 		}
 
-		u.block = w.blocks > 0
+		u.block = w.locals != nil
 	case *googlesql.ASTSingleAssignment:
 		if id, err := s.Variable(); err == nil && id != nil {
 			names = id
@@ -72,8 +72,19 @@ func (w *walker) varNames(n node, u *unit) {
 	}
 
 	add := func(id *googlesql.ASTIdentifier) {
-		if s, err := id.GetAsString(); err == nil && s != "" && len(u.vars) < MaxVarsPerUnit {
-			u.vars = append(u.vars, ref{name: cutText(s), offset: w.offset(id)})
+		s, err := id.GetAsString()
+		if err != nil || s == "" {
+			return
+		}
+
+		name := cutText(s)
+		if u.block {
+			// A later SET can trace even a name beyond the assignment cap.
+			w.locals = append(w.locals, ref{name: name})
+		}
+
+		if len(u.vars) < MaxVarsPerUnit {
+			u.vars = append(u.vars, ref{name: name, offset: w.offset(id)})
 		}
 	}
 
@@ -550,14 +561,17 @@ func (l *linker) writeVar(in int32, u *unit, v ref, out int32) {
 }
 
 // endVars forgets the traced values of the variables a unit that draws
-// nothing assigns: a constant now holds them.
+// nothing assigns or takes out of scope.
 func (l *linker) endVars(u *unit) {
 	for _, v := range u.vars {
-		key := varKey(v.name)
+		l.forget(varKey(v.name))
+	}
+}
 
-		if prev, had := l.cur[key]; had {
-			l.journal = append(l.journal, undo{key: key, prev: prev, had: true})
-			delete(l.cur, key)
-		}
+// forget removes a traced value, journaled so a lane can roll it back.
+func (l *linker) forget(key nameKey) {
+	if prev, had := l.cur[key]; had {
+		l.journal = append(l.journal, undo{key: key, prev: prev, had: true})
+		delete(l.cur, key)
 	}
 }

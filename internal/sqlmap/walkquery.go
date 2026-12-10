@@ -13,19 +13,22 @@ import (
 
 // query indexes a query and returns the block that defines its output
 // (the first SELECT of a set operation); -1 when there is none.
-func (w *walker) query(q *googlesql.ASTQuery, parent int32, top bool) int32 {
+func (w *walker) query(q *googlesql.ASTQuery, parent, outer int32, top bool) int32 {
 	if !w.enter() {
 		return -1
 	}
 	defer w.leave()
 
 	// A subquery's columns never count for the enclosing expression.
+	savedOuter := w.outer
+	w.outer = outer
 	saved := w.colls
 	w.colls = nil
 	w.ctes = append(w.ctes, map[string]cte{})
 
 	defer func() {
 		w.colls = saved
+		w.outer = savedOuter
 		w.ctes = w.ctes[:len(w.ctes)-1]
 	}()
 
@@ -73,7 +76,7 @@ func (w *walker) body(n node, parent int32) (int32, bool) {
 	case *googlesql.ASTSelect:
 		return w.selectBlock(x, parent), true
 	case *googlesql.ASTQuery:
-		return w.query(x, parent, false), false
+		return w.query(x, parent, w.outer, false), false
 	case *googlesql.ASTSetOperation:
 		if !w.enter() {
 			return -1, false
@@ -141,7 +144,7 @@ func (w *walker) with(n *googlesql.ASTWithClause, parent int32) {
 	}
 
 	for _, e := range entries {
-		def := w.query(e.q, parent, false)
+		def := w.query(e.q, parent, -1, false)
 		scope[e.name] = cte{def: def, cols: w.outCols(def)}
 	}
 }
