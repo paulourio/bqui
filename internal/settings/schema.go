@@ -5,6 +5,7 @@
 package settings
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -202,6 +203,15 @@ var coreUISettings = []Setting{
 		"Who writes AI ghost text: the Compose agent, with the GoogleSQL guide and multi-line answers (compose), or Kiro's autocomplete API, "+
 			"faster but with 10,240 characters of context (kiro_api).",
 		bqconfig.KindEnum, "compose", []string{"compose", "kiro_api"}, oneOf("compose", "kiro_api")),
+	{
+		Path: "ui.completion.match", Title: "Completion Matching",
+		Description: "How the suggestion list matches what you typed, in priority order: prefix (the name starts with it), " +
+			"substring (the name contains it) and fuzzy (the name contains its characters in order). " +
+			"Suggestions that match an earlier mode come first; a mode left out of the list matches nothing.",
+		Kind: bqconfig.KindStringList, Default: []string{"prefix", "substring", "fuzzy"}, Combine: bqconfig.CombineNearest,
+		UserOnly: true, convert: asMatchModes,
+		docValues: "list of `\"prefix\"`, `\"substring\"` and `\"fuzzy\"`, in priority order",
+	},
 	completionDelay("bqpls_delay", "Local Completion Delay", "asking the local language server", "150ms", 0, 2*time.Second),
 	completionDelay("ai_delay", "AI Completion Delay", "asking Kiro's autocomplete API in automatic mode", "300ms", 100*time.Millisecond, 5*time.Second),
 	completionDelay("agent_delay", "Agent Completion Delay",
@@ -509,6 +519,44 @@ func asProjectGlobs(v any) (any, error) {
 		}
 
 		out = append(out, p)
+	}
+
+	return out, nil
+}
+
+// asMatchModes reads [ui.completion] match: one or more of prefix,
+// substring and fuzzy, each once, in the order the list ranks them.
+func asMatchModes(v any) (any, error) {
+	var list []any
+
+	switch l := v.(type) {
+	case []any:
+		list = l
+	case []string:
+		for _, s := range l {
+			list = append(list, s)
+		}
+	default:
+		return nil, fmt.Errorf("use a list such as [\"prefix\", \"substring\", \"fuzzy\"], not %v", v)
+	}
+
+	if len(list) == 0 {
+		return nil, errors.New("use at least one of prefix, substring and fuzzy")
+	}
+
+	out := make([]string, 0, len(list))
+
+	for _, item := range list {
+		mode, ok := item.(string)
+		if !ok || (mode != "prefix" && mode != "substring" && mode != "fuzzy") {
+			return nil, fmt.Errorf("%v: use prefix, substring or fuzzy", item)
+		}
+
+		if slices.Contains(out, mode) {
+			return nil, fmt.Errorf("%s is listed twice", mode)
+		}
+
+		out = append(out, mode)
 	}
 
 	return out, nil

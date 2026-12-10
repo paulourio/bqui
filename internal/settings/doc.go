@@ -141,6 +141,13 @@ func docDefault(v any) string {
 		}
 
 		return "`[" + strings.Join(parts, ", ") + "]`"
+	case []string:
+		parts := make([]string, len(d))
+		for i, s := range d {
+			parts[i] = strconv.Quote(s)
+		}
+
+		return "`[" + strings.Join(parts, ", ") + "]`"
 	default:
 		return fmt.Sprintf("`%v`", d)
 	}

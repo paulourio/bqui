@@ -58,12 +58,20 @@ Removing a key returns the editor to its default.
 
 Ghost text, the grey suggestion after the cursor, is described in [ghost-text.md](ghost-text.md). The status bar's Compose pull-down and Query ▸ Ghost Text set `ai` and `ai_source`.
 
+`match` governs the suggestion list: tables, columns, functions and keywords. With the default, `FROM 3040` lists the tables whose names start with `3040`, then those that contain it, such as `sales_3040_daily`, then those that contain its characters in order. A table also matches through its full path, after the tables whose own name matches. Leave a mode out to turn it off:
+
+```toml
+[ui.completion]
+match = ["prefix", "substring"]
+```
+
 <!-- generated: ui.completion -->
 | Key | Values | Default | Description |
 |---|---|---|---|
 | `bqpls` | `"automatic"`, `"off"` | `"automatic"` | Show suggestions from the local SQL language server while typing. |
 | `ai` | `"off"`, `"on_request"`, `"automatic"` | `"off"` | Ask the AI source with ⌥\, also after a typing pause when local ghost text has nothing, or never. |
 | `ai_source` | `"compose"`, `"kiro_api"` | `"compose"` | Who writes AI ghost text: the Compose agent, with the GoogleSQL guide and multi-line answers (compose), or Kiro's autocomplete API, faster but with 10,240 characters of context (kiro_api). |
+| `match` | list of `"prefix"`, `"substring"` and `"fuzzy"`, in priority order | `["prefix", "substring", "fuzzy"]` | How the suggestion list matches what you typed, in priority order: prefix (the name starts with it), substring (the name contains it) and fuzzy (the name contains its characters in order). Suggestions that match an earlier mode come first; a mode left out of the list matches nothing. |
 | `bqpls_delay` | string | `"150ms"` | Typing pause before asking the local language server (0s to 2s). |
 | `ai_delay` | string | `"300ms"` | Typing pause before asking Kiro's autocomplete API in automatic mode (100ms to 5s). |
 | `agent_delay` | string | `"1s"` | Typing pause before asking the Compose agent in automatic mode, longer since each request spends agent credits (500ms to 10s). |
