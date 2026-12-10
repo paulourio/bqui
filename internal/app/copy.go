@@ -17,6 +17,9 @@ type CopyRequest struct {
 	Grid *results.Grid
 	// Lines are the grid lines a TSV or NDJSON copy covers, ascending.
 	Lines iter.Seq[int64]
+	// Columns, when set, makes a TSV copy a cell range: these leaf
+	// columns only, in this order, without the header.
+	Columns []int
 	// All marks a Copy All: its result carries Coverage, for the note
 	// that says when the loaded rows are a sample of the result.
 	All      bool
@@ -127,7 +130,17 @@ func buildLines(ctx context.Context, req CopyRequest, lim results.CopyLimits, by
 		kind, unit, units = results.CopyNDJSON, "row's JSON", "rows"
 	}
 
-	out, err := results.CopyLines(ctx, req.Grid, kind, req.Lines, lim)
+	var (
+		out results.CopyOut
+		err error
+	)
+
+	if kind == results.CopyTSV && req.Columns != nil {
+		out, err = results.CopyCells(ctx, req.Grid, req.Lines, req.Columns, lim)
+	} else {
+		out, err = results.CopyLines(ctx, req.Grid, kind, req.Lines, lim)
+	}
+
 	if err != nil {
 		return CopyResult{}
 	}

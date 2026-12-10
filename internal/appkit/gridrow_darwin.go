@@ -38,7 +38,7 @@ var gridRowViewClass = objc.LazyClass("BQUIGridRowView", "NSTableRowView", nil, 
 			objc.SendSuperOf[objc.ID](self, objc.Cls("NSTableRowView"), cmd, sub)
 
 			if f, ok := cellFills.Get(sub); ok {
-				showCellFill(f, objc.Send[bool](self, "isSelected"))
+				showCellFill(f, cellSelected(self, sub))
 			}
 		}},
 	}

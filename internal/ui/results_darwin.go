@@ -180,6 +180,8 @@ func newResultsPane(post func(func())) *ResultsPane {
 	p.Table = appkit.NewTable(p.src, appkit.TableOptions{
 		CopyAction: func() { p.copySelected(app.CopyTSV, -1) }, Menu: p.menu, OnDoubleClick: p.inspectLine,
 		HeaderMenu: p.headerMenu, OnHeaderClick: p.sortClicked,
+		// A click selects a cell; the row numbers select whole lines.
+		CellSelection: true, RowHeader: gutterID,
 		// Columns fit the header and the first lines as they arrive.
 		AutoFit: true, Fit: appkit.FitLimits{Pad: colPadding, Min: colMinWidth, Max: colMaxWidth},
 		OnCommandScroll: func(dy float64, precise bool) {

@@ -59,9 +59,25 @@ func CopyLines(ctx context.Context, g *Grid, kind CopyKind, lines iter.Seq[int64
 	if kind == CopyNDJSON {
 		c.ndjson(ctx, g, lines)
 	} else {
-		c.tsv(ctx, g, lines)
+		c.tsv(ctx, g, lines, nil, true)
 	}
 
+	return c.out()
+}
+
+// CopyCells renders a cell range: the cells of the leaf columns cols, in
+// that order, on the grid lines from lines, as TSV without the header
+// (what a spreadsheet pastes as the same range). Cells copy as in
+// CopyLines' TSV, and so do the limits; an index out of range copies
+// blank cells.
+func CopyCells(ctx context.Context, g *Grid, lines iter.Seq[int64], cols []int, lim CopyLimits) (CopyOut, error) {
+	c := copier{lim: lim}
+	c.tsv(ctx, g, lines, cols, false)
+
+	return c.out()
+}
+
+func (c *copier) out() (CopyOut, error) {
 	if c.err != nil {
 		return CopyOut{}, c.err
 	}
@@ -128,20 +144,21 @@ func (c *copier) add(prefix, unit []byte) bool {
 	return true
 }
 
-func (c *copier) tsv(ctx context.Context, g *Grid, lines iter.Seq[int64]) {
+// tsv writes lines as TSV: the columns pick (all when nil) and, with
+// header, their names first.
+func (c *copier) tsv(ctx context.Context, g *Grid, lines iter.Seq[int64], pick []int, header bool) {
 	cols := g.Columns()
-
-	var header []byte
-
-	for i, col := range cols {
-		if i > 0 {
-			header = append(header, '\t')
+	if pick == nil {
+		pick = make([]int, len(cols))
+		for i := range pick {
+			pick[i] = i
 		}
-
-		header = append(header, col.Name...)
 	}
 
-	header = append(header, '\n')
+	var head []byte
+	if header {
+		head = tsvHeader(cols, pick)
+	}
 
 	var (
 		cells []Cell
@@ -156,26 +173,54 @@ func (c *copier) tsv(ctx context.Context, g *Grid, lines iter.Seq[int64]) {
 		cells = lineCells(g, l, len(cols), cells)
 		line = line[:0]
 
-		for i, col := range cols {
-			if i > 0 {
+		for k, i := range pick {
+			if k > 0 {
 				line = append(line, '\t')
 			}
 
-			switch cell := cells[i]; cell.Kind {
-			case Value:
-				line = appendTSVField(line, FormatValue(col.Type, cell.V))
-			case Null:
-				line = append(line, "null"...)
-			case Blank, Empty:
+			if i >= 0 && i < len(cols) {
+				line = appendTSVCell(line, cols[i], cells[i])
 			}
 		}
 
 		line = append(line, '\n')
 
-		if !c.add(header, line) {
+		if !c.add(head, line) {
 			return
 		}
 	}
+}
+
+// tsvHeader is the names of the columns pick, tab-separated, with a
+// newline; an index out of range names nothing.
+func tsvHeader(cols []Column, pick []int) []byte {
+	var head []byte
+
+	for k, i := range pick {
+		if k > 0 {
+			head = append(head, '\t')
+		}
+
+		if i >= 0 && i < len(cols) {
+			head = append(head, cols[i].Name...)
+		}
+	}
+
+	return append(head, '\n')
+}
+
+// appendTSVCell appends a cell as a TSV field: the whole value, "null",
+// or nothing for a blank or empty-array cell.
+func appendTSVCell(line []byte, col Column, cell Cell) []byte {
+	switch cell.Kind {
+	case Value:
+		return appendTSVField(line, FormatValue(col.Type, cell.V))
+	case Null:
+		return append(line, "null"...)
+	case Blank, Empty:
+	}
+
+	return line
 }
 
 func (c *copier) ndjson(ctx context.Context, g *Grid, lines iter.Seq[int64]) {

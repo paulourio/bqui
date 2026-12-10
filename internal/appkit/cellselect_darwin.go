@@ -1,0 +1,458 @@
+//go:build darwin
+
+package appkit
+
+import "github.com/paulourio/bqui/internal/objc"
+
+// Cell selection (TableOptions.CellSelection). The rows of the selected
+// rectangle stay the NSTableView's row selection, so everything that reads
+// selected rows keeps working; the table keeps the columns, as display
+// indexes, in cellRange. A click on a cell, a drag, Shift-click and the
+// arrow keys go through trackCells and cellKey; a click on the row header,
+// ⌘A and selections made in code select whole rows (an inactive cellRange).
+// Selected rows draw an accent tint over their selected columns, with the
+// focus cell outlined, and keep their text colours (cellRowViewClass).
+
+// cellRange is a table's selected rectangle when active: rows
+// anchorRow..focusRow and display columns anchor..focus. The zero value
+// selects whole rows.
+type cellRange struct {
+	anchorRow, focusRow int
+	anchor, focus       int
+	active              bool
+}
+
+// colSpan is the selected display columns, ascending.
+func (r cellRange) colSpan() (lo, hi int) { return min(r.anchor, r.focus), max(r.anchor, r.focus) }
+
+// Mouse event types and the tracking run-loop mode.
+const (
+	eventLeftMouseDragged = uint64(6)
+	eventTrackingMode     = "NSEventTrackingRunLoopMode"
+)
+
+// Key codes of the arrow keys.
+const (
+	keyLeft  = 123
+	keyRight = 124
+	keyDown  = 125
+	keyUp    = 126
+)
+
+// Selection look: the tint over selected cells and the focus outline.
+const (
+	cellSelectionFill  = 0.25
+	cellFocusLineWidth = 2.0
+)
+
+const cellRowViewID = "BQUICellGridRow"
+
+// cellRowViewClass is the row view of cell-selecting grids: a grid row
+// that draws its selection over the selected columns only. isEmphasized
+// stays false so the cells keep their text colours on the tint (white text
+// would vanish on the unselected cells of a selected row).
+var cellRowViewClass = objc.LazyClass("BQUICellGridRowView", "BQUIGridRowView", nil, func() []objc.Method {
+	gridRowViewClass() // the superclass must exist first
+
+	return []objc.Method{
+		{Sel: "drawSelectionInRect:", Fn: func(self objc.ID, _ objc.SEL) { drawCellSelection(self) }},
+		{Sel: "isEmphasized", Fn: func(objc.ID, objc.SEL) bool { return false }},
+	}
+})
+
+// rowTable returns the table whose row view is rv.
+func rowTable(rv objc.ID) (*Table, bool) {
+	return tableByView.Get(objc.Msg(rv, "superview"))
+}
+
+// drawCellSelection fills a selected row's selected columns (or the whole
+// row) with the tint and outlines the focus cell.
+func drawCellSelection(rv objc.ID) {
+	t, ok := rowTable(rv)
+	if !ok {
+		return
+	}
+
+	b := objc.Send[Rect](rv, "bounds")
+	accent := SystemColor("controlAccentColor")
+
+	r := t.cellSel
+	if !r.active {
+		FillRoundedRect(b, 0, objc.Msg(accent, "colorWithAlphaComponent:", cellSelectionFill))
+
+		return
+	}
+
+	lo, hi := t.cellSpanRect(r)
+	if hi <= lo {
+		return
+	}
+
+	FillRoundedRect(MakeRect(lo, b.Origin.Y, hi-lo, b.Size.Height), 0,
+		objc.Msg(accent, "colorWithAlphaComponent:", cellSelectionFill))
+
+	if int(objc.Send[int64](t.View, "rowForView:", rv)) != r.focusRow {
+		return
+	}
+
+	if r.focus < 0 || r.focus >= t.columnCount() {
+		return
+	}
+
+	c := objc.Send[Rect](t.View, "rectOfColumn:", int64(r.focus))
+	inset := cellFocusLineWidth / 2
+	StrokeRoundedRect(MakeRect(c.Origin.X+inset, b.Origin.Y+inset, c.Size.Width-2*inset, b.Size.Height-2*inset),
+		0, cellFocusLineWidth, accent)
+}
+
+// cellSpanRect is the x range the selected columns cover.
+func (t *Table) cellSpanRect(r cellRange) (x0, x1 float64) {
+	lo, hi := r.colSpan()
+	n := t.columnCount()
+
+	if lo < 0 || hi >= n {
+		return 0, 0
+	}
+
+	a := objc.Send[Rect](t.View, "rectOfColumn:", int64(lo))
+	z := objc.Send[Rect](t.View, "rectOfColumn:", int64(hi))
+
+	return a.Origin.X, z.Origin.X + z.Size.Width
+}
+
+func (t *Table) columnCount() int {
+	return int(objc.Send[int64](t.View, "numberOfColumns"))
+}
+
+// displayColumnID is the ID of the column at display index i ("" if none).
+func (t *Table) displayColumnID(i int) string {
+	cols := objc.Msg(t.View, "tableColumns")
+	if i < 0 || uint64(i) >= objc.Send[uint64](cols, "count") {
+		return ""
+	}
+
+	return t.columnID(objc.Msg(cols, "objectAtIndex:", uint64(i)))
+}
+
+// isRowHeader reports whether display column i is the row header.
+func (t *Table) isRowHeader(i int) bool {
+	return t.opts.RowHeader != "" && t.displayColumnID(i) == t.opts.RowHeader
+}
+
+// selectable reports whether display column i can hold selected cells.
+func (t *Table) selectable(i int) bool {
+	if i < 0 || i >= t.columnCount() || t.isRowHeader(i) {
+		return false
+	}
+
+	col := objc.Msg(objc.Msg(t.View, "tableColumns"), "objectAtIndex:", uint64(i))
+
+	return !objc.Send[bool](col, "isHidden")
+}
+
+// stepColumn moves from display column i by dir (±1) to the next
+// selectable column; i itself when there is none.
+func (t *Table) stepColumn(i, dir int) int {
+	for j := i + dir; j >= 0 && j < t.columnCount(); j += dir {
+		if t.selectable(j) {
+			return j
+		}
+	}
+
+	return i
+}
+
+// firstSelectable is the first selectable display column (-1: none).
+func (t *Table) firstSelectable() int {
+	for i := range t.columnCount() {
+		if t.selectable(i) {
+			return i
+		}
+	}
+
+	return -1
+}
+
+// clampColumn keeps a column reached by a drag off the row header.
+func (t *Table) clampColumn(i, from int) int {
+	if t.selectable(i) {
+		return i
+	}
+
+	if i < from {
+		return t.stepColumn(i, 1)
+	}
+
+	return t.stepColumn(i, -1)
+}
+
+// setCellRange selects r: its rows in the NSTableView, its columns here,
+// and redraws the selected rows.
+func (t *Table) setCellRange(r cellRange) {
+	t.cellSel = r
+	lo, hi := min(r.anchorRow, r.focusRow), max(r.anchorRow, r.focusRow)
+
+	t.cellTracking = true // else SelectRows starts over with whole rows
+	t.SelectRows(lo, hi)
+	t.cellTracking = false
+
+	t.redrawSelection()
+}
+
+// wholeRows switches the selection to whole rows (rows stay as they are).
+func (t *Table) wholeRows() {
+	if t.cellSel.active {
+		t.cellSel = cellRange{}
+		t.redrawSelection()
+	}
+}
+
+// redrawSelection redraws the selected rows' highlight and cell fills.
+func (t *Table) redrawSelection() {
+	if !t.opts.CellSelection || t.View == objc.Nil {
+		return
+	}
+
+	rowRect := unionRect(objc.Send[Rect](t.View, "visibleRect"), objc.Send[Rect](t.View, "preparedContentRect"))
+	rows := objc.Send[nsRange](t.View, "rowsInRect:", rowRect)
+
+	for r := rows.Location; r < rows.Location+rows.Length; r++ {
+		rv := objc.Msg(t.View, "rowViewAtRow:makeIfNecessary:", int64(r), false) //nolint:gosec // a row index
+		if rv != objc.Nil && objc.Send[bool](rv, "isSelected") {
+			objc.Msg(rv, "setNeedsDisplay:", true)
+			syncRowFills(rv)
+		}
+	}
+}
+
+// cellAt is the row and display column under a window point, clamped to
+// the table's rows and selectable columns (from: the anchor column a drag
+// started at).
+func (t *Table) cellAt(event objc.ID, from int) (row, col int) {
+	at := objc.Send[Point](t.View, "convertPoint:fromView:", objc.Send[Point](event, "locationInWindow"), objc.Nil)
+	b := objc.Send[Rect](t.View, "bounds")
+	at.X = min(max(at.X, b.Origin.X), b.Origin.X+b.Size.Width-1)
+	at.Y = min(max(at.Y, b.Origin.Y), b.Origin.Y+b.Size.Height-1)
+
+	row = int(objc.Send[int64](t.View, "rowAtPoint:", at))
+	if row < 0 {
+		row = t.Rows() - 1
+	}
+
+	col = int(objc.Send[int64](t.View, "columnAtPoint:", at))
+	if col < 0 {
+		col = t.columnCount() - 1
+	}
+
+	return row, t.clampColumn(col, from)
+}
+
+// cellMouseDown handles a mouse-down in a cell-selecting table and
+// reports whether it did (else AppKit's mouseDown: runs): a single click
+// or Shift-click on a cell, then the drag to the mouse-up. A ⌘-click
+// goes to AppKit, which adds or removes its line, and so selects whole
+// lines: a cell selection is one rectangle.
+func (t *Table) cellMouseDown(event objc.ID) bool {
+	const others = ModControl | ModOption | ModCommand
+
+	mods := objc.Send[uint64](event, "modifierFlags")
+	if !t.opts.CellSelection || objc.Send[int64](event, "clickCount") != 1 {
+		return false
+	}
+
+	if mods&ModCommand != 0 {
+		t.wholeRows()
+	}
+
+	if mods&others != 0 {
+		return false
+	}
+
+	at := objc.Send[Point](t.View, "convertPoint:fromView:", objc.Send[Point](event, "locationInWindow"), objc.Nil)
+	row := int(objc.Send[int64](t.View, "rowAtPoint:", at))
+	col := int(objc.Send[int64](t.View, "columnAtPoint:", at))
+
+	if row < 0 || col < 0 {
+		return false
+	}
+
+	if t.isRowHeader(col) {
+		t.wholeRows()
+
+		return false // AppKit selects and drags whole rows
+	}
+
+	if !t.selectable(col) {
+		return false
+	}
+
+	objc.Msg(objc.Msg(t.View, "window"), "makeFirstResponder:", t.View)
+
+	r := cellRange{anchorRow: row, focusRow: row, anchor: col, focus: col, active: true}
+	if mods&ModShift != 0 && t.cellSel.active && t.Rows() > t.cellSel.anchorRow {
+		r.anchorRow, r.anchor = t.cellSel.anchorRow, t.cellSel.anchor
+	}
+
+	t.setCellRange(r)
+	t.trackCells(r)
+
+	return true
+}
+
+// trackCells follows a drag from r's anchor until the mouse goes up,
+// scrolling the table when the pointer leaves it.
+func (t *Table) trackCells(r cellRange) {
+	const mask = uint64(1)<<eventLeftMouseUp | uint64(1)<<eventLeftMouseDragged
+
+	app := SharedApplication()
+	until := objc.Msg(objc.Cls("NSDate"), "distantFuture")
+	mode := objc.StaticString(eventTrackingMode)
+
+	for {
+		ev := objc.Msg(app, "nextEventMatchingMask:untilDate:inMode:dequeue:", mask, until, mode, true)
+		if ev == objc.Nil || objc.Send[uint64](ev, "type") == eventLeftMouseUp {
+			return
+		}
+
+		objc.Msg(t.View, "autoscroll:", ev)
+
+		row, col := t.cellAt(ev, r.anchor)
+		if row < 0 || (row == r.focusRow && col == r.focus) {
+			continue
+		}
+
+		r.focusRow, r.focus = row, col
+		t.setCellRange(r)
+	}
+}
+
+// cellKey moves the focus cell with the arrow keys (Shift extends the
+// rectangle) and reports whether it handled the key. In whole-row mode
+// ←/→ start a cell selection on the selected row; ↑/↓ stay AppKit's.
+func (t *Table) cellKey(event objc.ID) bool {
+	const others = ModControl | ModOption | ModCommand
+
+	mods := objc.Send[uint64](event, "modifierFlags")
+	if !t.opts.CellSelection || mods&others != 0 || t.Rows() == 0 {
+		return false
+	}
+
+	code := objc.Send[uint16](event, "keyCode")
+	if code != keyLeft && code != keyRight && code != keyDown && code != keyUp {
+		return false
+	}
+
+	r := t.cellSel
+	if !r.active {
+		if code == keyDown || code == keyUp {
+			return false
+		}
+
+		col := t.firstSelectable()
+		if col < 0 {
+			return false
+		}
+
+		row := max(int(objc.Send[int64](t.View, "selectedRow")), 0)
+		t.setCellRange(cellRange{anchorRow: row, focusRow: row, anchor: col, focus: col, active: true})
+		t.revealFocus()
+
+		return true
+	}
+
+	switch code {
+	case keyLeft:
+		r.focus = t.stepColumn(r.focus, -1)
+	case keyRight:
+		r.focus = t.stepColumn(r.focus, 1)
+	case keyUp:
+		r.focusRow = max(r.focusRow-1, 0)
+	case keyDown:
+		r.focusRow = min(r.focusRow+1, t.Rows()-1)
+	}
+
+	if mods&ModShift == 0 {
+		r.anchorRow, r.anchor = r.focusRow, r.focus
+	}
+
+	t.setCellRange(r)
+	t.revealFocus()
+
+	return true
+}
+
+// revealFocus scrolls the focus cell into view.
+func (t *Table) revealFocus() {
+	objc.Msg(t.View, "scrollRowToVisible:", int64(t.cellSel.focusRow))
+	objc.Msg(t.View, "scrollColumnToVisible:", int64(t.cellSel.focus))
+}
+
+// selectionDidChange follows a change of the selected rows: OnSelect, and
+// the cell rectangle is kept only while the rows still hold its focus row
+// (any other change selects whole rows).
+func (t *Table) selectionDidChange() {
+	if t.opts.OnSelect != nil {
+		// Run after AppKit finishes delivering the selection change.
+		t.later(func() { t.opts.OnSelect(t.SelectedRows()) })
+	}
+
+	if !t.opts.CellSelection || t.cellTracking || !t.cellSel.active {
+		return
+	}
+
+	if !objc.Send[bool](t.View, "isRowSelected:", int64(t.cellSel.focusRow)) {
+		t.wholeRows()
+	}
+}
+
+// cellSelected reports whether a cell view's cell is selected: its row is,
+// and in a cell selection its column too.
+func cellSelected(row, cell objc.ID) bool {
+	if row == objc.Nil || !objc.Send[bool](row, "isSelected") {
+		return false
+	}
+
+	t, ok := rowTable(row)
+	if !ok || !t.opts.CellSelection || !t.cellSel.active {
+		return true
+	}
+
+	col := int(objc.Send[int64](t.View, "columnForView:", cell))
+	lo, hi := t.cellSel.colSpan()
+
+	return col >= lo && col <= hi
+}
+
+// SelectedColumns returns the IDs of a cell selection's columns in display
+// order (row header and hidden columns left out), or nil when the
+// selection is whole rows.
+func (t *Table) SelectedColumns() []string {
+	if !t.opts.CellSelection || !t.cellSel.active {
+		return nil
+	}
+
+	lo, hi := t.cellSel.colSpan()
+
+	var ids []string
+
+	for i := lo; i <= hi; i++ {
+		if t.selectable(i) {
+			ids = append(ids, t.displayColumnID(i))
+		}
+	}
+
+	return ids
+}
+
+// SelectCells selects the rectangle from (anchorRow, anchor) to
+// (focusRow, focus), columns by ID (tests and smoke checks).
+func (t *Table) SelectCells(anchorRow int, anchor string, focusRow int, focus string) {
+	a := int(objc.Send[int64](t.View, "columnWithIdentifier:", objc.String(anchor)))
+	f := int(objc.Send[int64](t.View, "columnWithIdentifier:", objc.String(focus)))
+
+	if !t.opts.CellSelection || a < 0 || f < 0 {
+		return
+	}
+
+	t.setCellRange(cellRange{anchorRow: anchorRow, focusRow: focusRow, anchor: a, focus: f, active: true})
+}

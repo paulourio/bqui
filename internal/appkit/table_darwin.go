@@ -90,6 +90,13 @@ type TableOptions struct {
 	OnDoubleClick func(row int)
 	// OnSelect receives the selected rows after the selection changes.
 	OnSelect func(rows []int)
+	// CellSelection selects cells (cellselect_darwin.go): a click picks
+	// one, Shift-click and drag extend a rectangle, the arrow keys move
+	// it. The rectangle's rows are the table's selected rows.
+	CellSelection bool
+	// RowHeader is the ID of the column whose clicks select whole rows in
+	// a cell-selecting table (the row-number gutter).
+	RowHeader string
 	// OnReclick receives a plain single click on the row that was already
 	// the only selected row. The selection does not change, so OnSelect
 	// does not run.
@@ -146,6 +153,11 @@ type Table struct {
 	fontSize float64
 	// family is the table's cell font family ("": the system's).
 	family string
+
+	// cellSel is the cell selection (CellSelection); cellTracking is set
+	// while the table changes the row selection for it.
+	cellSel      cellRange
+	cellTracking bool
 
 	// headerMenu is the column-title menu (HeaderMenu; owned by View).
 	headerMenu objc.ID
@@ -237,6 +249,20 @@ var (
 
 				return true
 			}},
+			{Sel: "keyDown:", Fn: func(self objc.ID, cmd objc.SEL, event objc.ID) {
+				if t, ok := tableByView.Get(self); ok && t.cellKey(event) {
+					return
+				}
+
+				objc.SendSuperOf[objc.ID](self, objc.Cls("NSTableView"), cmd, event)
+			}},
+			{Sel: "selectAll:", Fn: func(self objc.ID, cmd objc.SEL, sender objc.ID) {
+				if t, ok := tableByView.Get(self); ok {
+					t.wholeRows()
+				}
+
+				objc.SendSuperOf[objc.ID](self, objc.Cls("NSTableView"), cmd, sender)
+			}},
 			{Sel: "scrollWheel:", Fn: func(self objc.ID, cmd objc.SEL, event objc.ID) {
 				if t, ok := tableByView.Get(self); ok && t.commandScroll(objc.Send[uint64](event, "modifierFlags"),
 					objc.Send[float64](event, "scrollingDeltaY"), objc.Send[bool](event, "hasPreciseScrollingDeltas"),
@@ -248,6 +274,10 @@ var (
 			}},
 			{Sel: "mouseDown:", Fn: func(self objc.ID, cmd objc.SEL, event objc.ID) {
 				t, ok := tableByView.Get(self)
+				if ok && t.cellMouseDown(event) {
+					return
+				}
+
 				if !ok || t.opts.OnReclick == nil {
 					objc.SendSuperOf[objc.ID](self, objc.Cls("NSTableView"), cmd, event)
 
@@ -266,7 +296,7 @@ var (
 
 	// rowViewNS, gridCellNS and symbolCellNS are the retained identifier
 	// NSStrings.
-	rowViewNS, gridCellNS, symbolCellNS objc.ID
+	rowViewNS, cellRowViewNS, gridCellNS, symbolCellNS objc.ID
 	// labelColor and secondaryColor are the retained system text colors.
 	labelColor, secondaryColor objc.ID
 	// textHeights caches a single-line label's height per grid font;
@@ -741,9 +771,8 @@ func tableMethods() []objc.Method {
 		{Sel: "tableViewSelectionDidChange:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
 			defer enterDelegate()()
 
-			if t, ok := get(self); ok && t.opts.OnSelect != nil {
-				// Run after AppKit finishes delivering the selection change.
-				t.later(func() { t.opts.OnSelect(t.SelectedRows()) })
+			if t, ok := get(self); ok {
+				t.selectionDidChange()
 			}
 		}},
 	}
@@ -859,6 +888,7 @@ func keepScrollersOutOfKeyLoop(scroll objc.ID) {
 // SetColumns replaces all columns.
 func (t *Table) SetColumns(cols []TableColumn) {
 	checkReentrancy("table set columns")
+	t.cellSel = cellRange{}
 
 	oldCols := objc.Msg(objc.Msg(t.View, "tableColumns"), "copy")
 	defer objc.Release(oldCols)
@@ -1288,6 +1318,7 @@ func (t *Table) SelectedRows() []int {
 // DeselectAll clears the selection.
 func (t *Table) DeselectAll() {
 	checkReentrancy("table deselect")
+	t.cellSel = cellRange{}
 	objc.Msg(t.View, "deselectAll:", objc.Nil)
 }
 
@@ -1297,6 +1328,10 @@ func (t *Table) SelectRows(from, to int) {
 
 	if from < 0 || to < from {
 		return
+	}
+
+	if !t.cellTracking {
+		t.wholeRows()
 	}
 
 	set := objc.Msg(objc.Cls("NSIndexSet"), "indexSetWithIndexesInRange:",
@@ -1330,7 +1365,10 @@ const nsNotFound = uint64(1<<63 - 1)
 type nsRange = objc.Range
 
 func (t *Table) rowView(tv objc.ID, row int) objc.ID {
-	rowID := identifierString(&rowViewNS, rowViewID)
+	rowID, class := identifierString(&rowViewNS, rowViewID), gridRowClass()
+	if t.opts.CellSelection {
+		rowID, class = identifierString(&cellRowViewNS, cellRowViewID), cellRowViewClass()
+	}
 
 	rv := objc.MsgIDs(tv, "makeViewWithIdentifier:owner:", rowID, objc.Nil)
 	if rv == objc.Nil {
@@ -1340,7 +1378,7 @@ func (t *Table) rowView(tv objc.ID, row int) objc.ID {
 		const width = 100.0
 
 		h := objc.Send[float64](tv, "rowHeight")
-		rv = objc.Msg(objc.Msg(gridRowClass(), "alloc"), "initWithFrame:", MakeRect(0, 0, width, h))
+		rv = objc.Msg(objc.Msg(class, "alloc"), "initWithFrame:", MakeRect(0, 0, width, h))
 		objc.Msg(rv, "setIdentifier:", rowID)
 
 		y, mask := 0.0, autoresizeWidth|autoresizeMaxY

@@ -48,6 +48,11 @@ type copyResult struct {
 	ClickedRan, OutRan                bool
 	ClickedWant, OutWant              string
 	ClickedIn, ClickedOut, ClickedKey string
+	// A click on cell (1, c1) and ⌘C (OneCell), then Shift-click on
+	// (2, c2) and ⌘C (RangeCells); the Want fields are those cells cut
+	// from Copy Rows of lines 1 and 2.
+	OneCell, OneCellWant       string
+	RangeCells, RangeCellsWant string
 
 	// Copy ▸ Row as JSON of line 0 from a real right-click through the
 	// submenu (SubRan, SubPasted), and what it copies (SubWant).
@@ -168,10 +173,42 @@ func copyFlow(s *ui.Shell) copyResult {
 	r.CellPasted, _ = pasteAfter(s, func() { s.Results.RunMenuItem("Copy Cell Value", 0, "c1") })
 
 	clickedCopies(s, &r)
+	clickedCellCopies(s, &r)
 
 	onMain(func() { objc.Msg(s.Results.Table.View, "deselectAll:", objc.Nil) })
 
 	return r
+}
+
+// clickedCellCopies selects a cell and then a range with real clicks
+// and copies each with ⌘C: a cell copies its value, a range its cells
+// as TSV without the header.
+func clickedCellCopies(s *ui.Shell, r *copyResult) {
+	onMain(func() {
+		rows, _, _ := s.Results.CopyText("Copy Rows", 1, []int{1, 2})
+		lines := strings.Split(strings.TrimSuffix(rows, "\n"), "\n")
+
+		var want []string
+
+		for _, l := range lines[1:] { // past the header
+			if f := strings.Split(l, "\t"); len(f) > 2 {
+				want = append(want, f[1]+"\t"+f[2])
+			}
+		}
+
+		if len(want) == 2 {
+			r.OneCellWant = strings.SplitN(want[0], "\t", 2)[0]
+			r.RangeCellsWant = want[0] + "\n" + want[1] + "\n"
+		}
+
+		appkit.ClickRow(s.Results.Table, 1, "c1", 1, 0)
+	})
+
+	r.OneCell, _ = pasteAfter(s, func() { objc.Msg(s.Results.Table.View, "copy:", objc.Nil) })
+
+	onMain(func() { appkit.ClickRow(s.Results.Table, 2, "c2", 1, appkit.ModShift) })
+
+	r.RangeCells, _ = pasteAfter(s, func() { objc.Msg(s.Results.Table.View, "copy:", objc.Nil) })
 }
 
 // clickedCopies selects lines with real clicks and runs Copy Rows from a
@@ -269,6 +306,9 @@ func copyChecks(rep *Report, r copyResult) {
 
 	rep.check("results-copy-cell", r.CellWant != "" && r.CellPasted == r.CellWant, "pasted %.40q, want %.40q", r.CellPasted, r.CellWant)
 
+	rep.check("results-copy-clicked-cells",
+		r.OneCellWant != "" && r.OneCell == r.OneCellWant && r.RangeCells == r.RangeCellsWant,
+		"one cell %q (want %q); range %q (want %q)", r.OneCell, r.OneCellWant, r.RangeCells, r.RangeCellsWant)
 	rep.check("results-copy-clicked-rows",
 		slices.Equal(r.ClickedSel, []int{0, 1, 2, 3, 5}) && r.ClickedRan && r.OutRan &&
 			strings.Count(r.ClickedWant, "\n") == 6 && r.ClickedIn == r.ClickedWant && r.ClickedKey == r.ClickedWant &&
