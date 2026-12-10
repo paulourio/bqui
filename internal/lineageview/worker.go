@@ -29,9 +29,8 @@ func NewWorker(post func(func())) *Worker { return &Worker{post: post} }
 
 // Submit queues run, replacing a job that has not started.
 func (w *Worker) Submit(run func() (apply func())) {
-	j := &workerJob{epoch: w.epoch.Load(), run: run}
-
 	w.mu.Lock()
+	j := &workerJob{epoch: w.epoch.Load(), run: run}
 	if w.running {
 		w.pending = j
 		w.mu.Unlock()
@@ -71,9 +70,8 @@ func (w *Worker) loop(j *workerJob) {
 // Bump drops the results of every job submitted so far, and the waiting
 // job (a new document, or lineage switched off).
 func (w *Worker) Bump() {
-	w.epoch.Add(1)
-
 	w.mu.Lock()
+	w.epoch.Add(1)
 	w.pending = nil
 	w.mu.Unlock()
 }

@@ -15,7 +15,11 @@ func TestAnalyze(t *testing.T) {
 		{"SELECT a FROM t ORDER BY a, b + 1, c", Order{Sure: true, Keys: []Key{k(false, "a")}}},
 		{"SELECT s FROM t ORDER BY s.f DESC", Order{Sure: true, Keys: []Key{k(true, "s", "f")}}},
 		{"SELECT o.id, o.total FROM orders AS o ORDER BY o.total DESC, o.id", Order{Sure: true, Keys: []Key{k(true, "total"), k(false, "id")}}},
-		{"SELECT o.id FROM orders AS o JOIN c ON TRUE ORDER BY c.id", Order{Sure: true, Keys: []Key{k(false, "id")}}},
+		{"SELECT o.id FROM orders AS o JOIN c ON TRUE ORDER BY c.id", Order{Sure: true}},
+		{"SELECT o.id, c.total FROM orders AS o JOIN c ON TRUE ORDER BY c.total", Order{Sure: true, Keys: []Key{k(false, "total")}}},
+		{"SELECT o1.id, o2.id FROM t1 AS o1 JOIN t2 AS o2 ON TRUE ORDER BY o2.id", Order{Sure: true}},
+		{"SELECT o1.s, o2.name FROM t1 AS o1 JOIN t2 AS o2 ON TRUE ORDER BY o1.s.f", Order{Sure: true, Keys: []Key{k(false, "s", "f")}}},
+		{"SELECT o1.s, o2.name FROM t1 AS o1 JOIN t2 AS o2 ON TRUE ORDER BY o2.s.f", Order{Sure: true}},
 		{"SELECT s FROM t AS s ORDER BY s.f", Order{Sure: true, Keys: []Key{k(false, "s", "f")}}}, // s is also an output column: a struct
 		{"FROM t |> ORDER BY id DESC |> LIMIT 5", Order{Sure: true, Keys: []Key{k(true, "id")}}},
 		{"FROM t |> ORDER BY id |> WHERE x", Order{Sure: true}}, // a later step drops the order

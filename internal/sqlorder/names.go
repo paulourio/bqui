@@ -81,8 +81,8 @@ func (lq *lastQuery) namingList() (list googlesql.ASTNode, includeGroupBy, hasJo
 		}
 	}
 
-	sel, ok := lq.expr.(*googlesql.ASTSelect)
-	if !ok {
+	sel := firstSelect(lq.expr)
+	if sel == nil {
 		return nil, false, false
 	}
 
@@ -223,15 +223,9 @@ func (lq *lastQuery) ordinalName(ord int) (name string, known bool) {
 // columns, looking through parenthesized queries and the first branch of a
 // set operation (which names a UNION/INTERSECT/EXCEPT's columns).
 func (lq *lastQuery) ordinalList() (list googlesql.ASTNode, includeGroupBy bool) {
-	if sel, inc, _ := lq.namingList(); sel != nil {
-		return sel, inc
-	}
+	sel, inc, _ := lq.namingList()
 
-	if len(lq.pipes) > 0 {
-		return nil, false
-	}
-
-	return firstSelect(lq.expr), false
+	return sel, inc
 }
 
 // firstSelect unwraps parenthesized queries and set operations to find the
@@ -288,22 +282,189 @@ func setOpFirst(s *googlesql.ASTSetOperation) googlesql.ASTNode {
 // unqualify drops a range name from a key: in SELECT o.total … FROM
 // orders AS o ORDER BY o.total, the result's column is total, since a
 // range variable is not part of output names. A first part that is also
-// an output column (a struct) is kept.
-func (lq *lastQuery) unqualify(path []string) []string {
+// an output column (a struct) is kept. When the key's range variable is
+// not an output column and the query does not unambiguously project that
+// column under its unqualified name (for example, ORDER BY o2.id when
+// SELECT projects o1.id), it returns (nil, true).
+func (lq *lastQuery) unqualify(path []string) ([]string, bool) {
 	if len(path) < 2 || !lq.isRange(path[0]) {
-		return path
+		return path, false
 	}
 
-	if list, includeGroupBy, _ := lq.namingList(); list != nil {
-		names, _ := lq.outputNames(list, includeGroupBy)
-		for _, n := range names {
-			if strings.EqualFold(n, path[0]) {
-				return path
+	list, includeGroupBy, hasJoin := lq.namingList()
+	if list == nil {
+		if lq.fromHasJoin() {
+			return nil, true
+		}
+
+		return path[1:], false
+	}
+
+	names, star := lq.outputNames(list, includeGroupBy)
+	for _, n := range names {
+		if strings.EqualFold(n, path[0]) {
+			return path, false
+		}
+	}
+
+	// Pipe |> SELECT / |> AGGREGATE drops FROM range variables from scope,
+	// so path[0] cannot be a valid range qualifier there.
+	if len(lq.pipes) > 0 {
+		return nil, true
+	}
+
+	if unq, ok := lq.projectedRangePath(list, path, names, star, hasJoin); ok {
+		return unq, false
+	}
+
+	return nil, true
+}
+
+func (lq *lastQuery) projectedRangePath(list googlesql.ASTNode, path, names []string, star, hasJoin bool) ([]string, bool) {
+	col := path[1]
+
+	matches := 0
+	for _, n := range names {
+		if strings.EqualFold(n, col) {
+			matches++
+		}
+	}
+
+	if matches > 1 {
+		return nil, false
+	}
+
+	if matches == 1 {
+		return lq.matchSelectItemPath(list, path, hasJoin)
+	}
+
+	if !star {
+		return nil, false
+	}
+
+	if !hasJoin {
+		return path[1:], true
+	}
+
+	return lq.matchDotStarOnly(list, path)
+}
+
+func (lq *lastQuery) matchSelectItemPath(list googlesql.ASTNode, path []string, hasJoin bool) ([]string, bool) {
+	sl := selectListNode(list)
+	if sl == nil {
+		return nil, false
+	}
+
+	col := path[1]
+
+	for _, item := range children(sl) {
+		name, _ := lq.itemName(item)
+		if !strings.EqualFold(name, col) {
+			continue
+		}
+
+		return lq.matchItemExprPath(item, path, hasJoin)
+	}
+
+	return nil, false
+}
+
+func (lq *lastQuery) matchItemExprPath(item googlesql.ASTNode, path []string, hasJoin bool) ([]string, bool) {
+	var expr googlesql.ASTNode
+
+	for _, ic := range children(item) {
+		if _, isAlias := ic.(*googlesql.ASTAlias); !isAlias && expr == nil {
+			expr = ic
+		}
+	}
+
+	pe, ok := expr.(*googlesql.ASTPathExpression)
+	if !ok {
+		return nil, false
+	}
+
+	itemPath := lq.pathNames(pe)
+	switch {
+	case len(itemPath) >= 2 && len(path) >= len(itemPath) && samePath(itemPath, path[:len(itemPath)]):
+		return path[len(itemPath)-1:], true
+	case len(itemPath) == 1 && !hasJoin && strings.EqualFold(itemPath[0], path[1]):
+		return path[1:], true
+	default:
+		return nil, false
+	}
+}
+
+func (lq *lastQuery) matchDotStarOnly(list googlesql.ASTNode, path []string) ([]string, bool) {
+	sl := selectListNode(list)
+	if sl == nil {
+		return nil, false
+	}
+
+	dotStars := 0
+	matched := false
+
+	for _, item := range children(sl) {
+		for _, ic := range children(item) {
+			switch e := ic.(type) {
+			case *googlesql.ASTStar, *googlesql.ASTStarWithModifiers:
+				return nil, false
+			case *googlesql.ASTDotStar, *googlesql.ASTDotStarWithModifiers:
+				dotStars++
+
+				if dotStarMatches(lq, e, path[0]) {
+					matched = true
+				}
 			}
 		}
 	}
 
-	return path[1:]
+	if dotStars == 1 && matched {
+		return path[1:], true
+	}
+
+	return nil, false
+}
+
+func selectListNode(list googlesql.ASTNode) *googlesql.ASTSelectList {
+	for _, c := range children(list) {
+		if sl, ok := c.(*googlesql.ASTSelectList); ok {
+			return sl
+		}
+	}
+
+	return nil
+}
+
+func dotStarMatches(lq *lastQuery, ds googlesql.ASTNode, qualifier string) bool {
+	for _, dc := range children(ds) {
+		if pe, ok := dc.(*googlesql.ASTPathExpression); ok {
+			if p := lq.pathNames(pe); len(p) == 1 && strings.EqualFold(p[0], qualifier) {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func (lq *lastQuery) fromHasJoin() bool {
+	if sel, ok := lq.expr.(*googlesql.ASTSelect); ok {
+		return fromJoins(sel)
+	}
+
+	if fq, ok := lq.expr.(*googlesql.ASTFromQuery); ok {
+		for _, c := range children(fq) {
+			if from, ok := c.(*googlesql.ASTFromClause); ok {
+				for _, t := range children(from) {
+					if _, ok := t.(*googlesql.ASTJoin); ok {
+						return true
+					}
+				}
+			}
+		}
+	}
+
+	return false
 }
 
 // isRange reports whether name is a range variable of the query's FROM:

@@ -186,16 +186,26 @@ func (lq *lastQuery) sameKey(k keyNode, path []string, ordinal int) bool {
 // expression without alias) cannot move, so it refuses the edit.
 func (lq *lastQuery) reorderAggregate(keys []keyNode, cuts [][2]int, key string, path []string, kw keywords) ([]Edit, error) {
 	parts := []string{key}
+	seen := make(map[string]bool, len(keys))
 
 	for _, k := range keys {
 		switch {
 		case k.Path == nil:
 			return nil, &RefusalError{"the AGGREGATE orders by an expression without a name"}
 		case samePath(k.Path, path):
-		case k.suffix != "":
-			parts = append(parts, quotePath(k.Path)+" "+k.suffix)
 		default:
-			parts = append(parts, quotePath(k.Path))
+			lower := strings.ToLower(k.Path[0])
+			if seen[lower] {
+				return nil, errAmbiguous
+			}
+
+			seen[lower] = true
+
+			if k.suffix != "" {
+				parts = append(parts, quotePath(k.Path)+" "+k.suffix)
+			} else {
+				parts = append(parts, quotePath(k.Path))
+			}
 		}
 	}
 

@@ -216,22 +216,37 @@ func (w *walk) end(e End) bool {
 	return false
 }
 
-// tupleVar is the variable at position i of a tuple "{ { $290 }, { $140
-// } }" when that element is one variable, bare or in braces.
-func tupleVar(expr string, i int) (int, bool) {
+// tupleElem is the expression at position i of a tuple "{ { $290 }, { $140 } }",
+// unwrapped of a single pair of outer braces.
+func tupleElem(expr string, i int) (string, bool) {
+	if i < 0 {
+		return "", false
+	}
+
 	inner, ok := braces(strings.TrimSpace(expr))
 	if !ok {
-		return NoVar, false
+		return "", false
 	}
 
 	items := SplitTopLevel(inner)
 	if i >= len(items) {
-		return NoVar, false
+		return "", false
 	}
 
 	el := strings.TrimSpace(items[i])
 	if in, ok := braces(el); ok {
-		el = in
+		el = strings.TrimSpace(in)
+	}
+
+	return el, el != ""
+}
+
+// tupleVar is the variable at position i of a tuple "{ { $290 }, { $140
+// } }" when that element is one variable, bare or in braces.
+func tupleVar(expr string, i int) (int, bool) {
+	el, ok := tupleElem(expr, i)
+	if !ok {
+		return NoVar, false
 	}
 
 	return oneVar(el)
@@ -285,10 +300,36 @@ func (r *Resolver) explainLabel(e Explanation, depth int) string {
 	// A label longer than MaxLabelBytes is dropped, and the rules only
 	// shrink an expression this much; longer ones are not translated.
 	if last.Def.Kind == DefExpr && len(last.Def.Expr) <= maxTranslateBytes {
-		return r.Translate(last.Stage, last.Def.Expr, depth+1)
+		expr := last.Def.Expr
+		if idx := pendingUnpackIndex(e.Hops); idx >= 0 {
+			el, ok := tupleElem(expr, idx)
+			if !ok {
+				return ""
+			}
+
+			expr = el
+		}
+
+		return r.Translate(last.Stage, expr, depth+1)
 	}
 
 	return ""
+}
+
+func pendingUnpackIndex(hops []Hop) int {
+	for i := len(hops) - 2; i >= 0; i-- {
+		d := hops[i].Def
+		switch {
+		case d.Kind == DefUnpack:
+			return d.Index
+		case d.Kind == DefStageRead, d.Kind == DefExpr && d.Alias != NoVar:
+			continue
+		default:
+			return -1
+		}
+	}
+
+	return -1
 }
 
 // Translate rewrites an expression of stage with each variable replaced

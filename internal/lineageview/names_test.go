@@ -229,3 +229,23 @@ func TestLastParts(t *testing.T) {
 		}
 	}
 }
+
+func TestBoxTargetNameWithWithAndSpaces(t *testing.T) {
+	sc, err := NewScene(build(t,
+		"CREATE TABLE `my ds`.orders AS WITH c AS (SELECT id FROM src) SELECT id FROM c;",
+	), time.Time{}, 0, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var got string
+	for i := range int32(sc.Len()) {
+		if n := sc.Node(i); n != nil && n.Kind == lineage.KindBox {
+			got = sc.Title(i, NameFull)
+		}
+	}
+
+	if want := "1 · CREATE TABLE acme.my ds.orders"; got != want {
+		t.Fatalf("Title = %q, want %q", got, want)
+	}
+}

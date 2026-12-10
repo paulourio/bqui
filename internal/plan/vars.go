@@ -639,7 +639,7 @@ func quoteEnd(s string, i int) int {
 
 	for j := i + len(delim); j < len(s); j++ {
 		switch {
-		case s[j] == '\\' && q != '`':
+		case s[j] == '\\':
 			j++
 		case strings.HasPrefix(s[j:], delim):
 			return j + len(delim)

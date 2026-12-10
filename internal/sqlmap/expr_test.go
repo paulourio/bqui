@@ -89,6 +89,8 @@ func TestParseExpr(t *testing.T) {
 		{"less_or_equal($192, 5)", `LESS_OR_EQUAL($192, "5")`},
 		{"greater($150, 30.0)", `GREATER($150, "30")`},
 		{"equal($1, 'ham\\'let')", `EQUAL($1, "ham'let")`},
+		{`equal($1, 'a\tb\rc\x41\u00e9\101')`, "EQUAL($1, \"a\\tb\\rcAéA\")"},
+		{`equal($1, 'bad\z')`, "?"},
 		{`equal($1, DATE "2026-01-01")`, `EQUAL($1, "2026-01-01")`},
 		{"less($1, -3)", `LESS($1, "-3")`},
 		{"COUNT(DISTINCT $4)", "COUNT(DISTINCT $4)"},

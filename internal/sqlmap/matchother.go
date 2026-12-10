@@ -707,7 +707,8 @@ func pairFits(p, q joinPair) bool {
 }
 
 // window maps an ANALYTIC_FUNCTION step: calls with the same name and
-// window shape, and the same PARTITION BY columns when those trace.
+// window shape, and the same PARTITION BY, ORDER BY and argument columns
+// when those trace.
 func (st *stageMatch) window(i int) {
 	for _, d := range stepDefs(st.sv, i) {
 		x := ParseExpr(d.Expr)
@@ -715,12 +716,19 @@ func (st *stageMatch) window(i int) {
 			continue
 		}
 
-		parts, traced := st.m.traceAll(st.sv.Stage, x.Over.Part)
+		tr := st.m.t.expr(st.sv.Stage, d.Var, x)
+		if tr.Foreign || tr.Window == nil {
+			continue
+		}
+
+		w := tr.Window
+		traced := w.PartTraced || w.OrderTraced || (w.Arg.Complete && len(w.Arg.Cols) > 0)
+
 		if !traced && st.foreign {
 			continue
 		}
 
-		cands := st.m.windowCands(x, parts, traced)
+		cands := st.m.windowCands(w)
 
 		// The stage computes as many calls of this shape as the SQL
 		// holds: it computes them all (two identical windows over
@@ -734,20 +742,30 @@ func (st *stageMatch) window(i int) {
 	}
 }
 
-// windowCands are the analytic calls with x's name and window shape, and
-// its PARTITION BY columns when they trace.
-func (m *matcher) windowCands(x *Expr, parts [][]string, traced bool) []int {
-	dirs := orderDirs(x.Over.Order)
-
+// windowCands are the analytic calls with w's name and window shape,
+// traced columns, and compatible table sources.
+func (m *matcher) windowCands(w *WindowOrigin) []int {
 	var cands []int
 
 	for k, c := range m.d.Calls {
-		w := c.Window
-		if w == nil || c.Name != x.Name || w.PartN != len(x.Over.Part) || !slices.Equal(w.OrderDir, dirs) {
+		cw := c.Window
+		if cw == nil || c.Name != w.Name || cw.PartN != w.PartN || !slices.Equal(cw.OrderDir, w.OrderDir) {
 			continue
 		}
 
-		if traced && !slices.EqualFunc(w.PartArgs, parts, sameSet) {
+		if w.PartTraced && !slices.EqualFunc(cw.PartArgs, w.PartCols, sameSet) {
+			continue
+		}
+
+		if w.OrderTraced && !slices.EqualFunc(cw.OrderArgs, w.OrderCols, sameSet) {
+			continue
+		}
+
+		if w.Arg.Complete && len(w.Arg.Cols) > 0 && !sameSet(c.Args, w.Arg.Cols) {
+			continue
+		}
+
+		if !m.fitsTables(c.Span, c.Block, w.Tables) {
 			continue
 		}
 
@@ -772,20 +790,33 @@ func windowShape(x *Expr) string {
 }
 
 // traceAll traces each expression; traced is true when all are complete
-// columns.
-func (m *matcher) traceAll(stage int64, xs []*Expr) ([][]string, bool) {
-	out := make([][]string, 0, len(xs))
+// columns, and foreign is true if any traces to a foreign table.
+func (m *matcher) traceAll(stage int64, xs []*Expr) (cols [][]string, tables []string, traced, foreign bool) {
+	cols = make([][]string, 0, len(xs))
+	traced = len(xs) > 0
 
 	for _, x := range xs {
 		tr := m.t.expr(stage, plan.NoVar, x)
-		if !tr.Complete || len(tr.Cols) == 0 || tr.Agg != nil || tr.Foreign {
-			return nil, false
+		if tr.Foreign {
+			foreign = true
 		}
 
-		out = append(out, tr.Cols)
+		tables = append(tables, tr.Tables...)
+
+		if !tr.Complete || len(tr.Cols) == 0 || tr.Agg != nil || tr.Foreign {
+			traced = false
+
+			continue
+		}
+
+		cols = append(cols, tr.Cols)
 	}
 
-	return out, len(xs) > 0
+	if !traced {
+		cols = nil
+	}
+
+	return cols, sortUnique(tables), traced, foreign
 }
 
 func orderDirs(items []OrderItem) []bool {
@@ -802,41 +833,49 @@ func orderDirs(items []OrderItem) []bool {
 // come first in a stage that computes an analytic function.
 func (st *stageMatch) sort(i int, step plan.Step) {
 	for _, sub := range step.Substeps {
-		if lim, ok := ParseLimit(sub); ok {
-			if !st.foreign {
-				st.limit(i, lim) // "$2 DESC | LIMIT 10": the LIMIT is its own substep
-			}
+		st.sortSubstep(i, sub)
+	}
+}
 
-			continue
+func (st *stageMatch) sortSubstep(i int, sub string) {
+	if lim, ok := ParseLimit(sub); ok {
+		if !st.foreign {
+			st.limit(i, lim) // "$2 DESC | LIMIT 10": the LIMIT is its own substep
 		}
 
-		items, lim, ok := ParseSort(sub)
-		if !ok || st.foreign {
-			continue
-		}
+		return
+	}
 
-		keys := make([]*Expr, 0, len(items))
-		for _, it := range items {
-			keys = append(keys, it.X)
-		}
+	items, lim, ok := ParseSort(sub)
+	if !ok || st.foreign {
+		return
+	}
 
-		cols, traced := st.m.traceAll(st.sv.Stage, slices.DeleteFunc(keys, func(x *Expr) bool { return x == nil }))
-		if traced && len(cols) != len(items) {
-			traced = false
-		}
+	keys := make([]*Expr, 0, len(items))
+	for _, it := range items {
+		keys = append(keys, it.X)
+	}
 
-		wins, ords := st.sortCands(i, orderDirs(items), cols, traced)
+	cols, tables, traced, foreign := st.m.traceAll(st.sv.Stage, slices.DeleteFunc(keys, func(x *Expr) bool { return x == nil }))
+	if foreign {
+		return
+	}
 
-		switch {
-		case st.analytic && len(wins) == 1:
-			st.add(-1, wins[0])
-		case len(wins)+len(ords) == 1:
-			st.add(-1, slices.Concat(wins, ords)...)
-		}
+	if traced && len(cols) != len(items) {
+		traced = false
+	}
 
-		if lim != "" {
-			st.limit(i, lim)
-		}
+	wins, ords := st.sortCands(i, orderDirs(items), cols, tables, traced)
+
+	switch {
+	case st.analytic && len(wins) == 1:
+		st.add(-1, wins[0])
+	case len(wins)+len(ords) == 1:
+		st.add(-1, slices.Concat(wins, ords)...)
+	}
+
+	if lim != "" {
+		st.limit(i, lim)
 	}
 }
 
@@ -844,7 +883,7 @@ func (st *stageMatch) sort(i int, step plan.Step) {
 // directions.
 // When the sort keys trace (cols, traced), their columns must be the
 // ORDER BY items' or the window's PARTITION BY and ORDER BY columns.
-func (st *stageMatch) sortCands(i int, dirs []bool, cols [][]string, traced bool) (wins, ords []Box) {
+func (st *stageMatch) sortCands(i int, dirs []bool, cols [][]string, tables []string, traced bool) (wins, ords []Box) {
 	for _, c := range st.m.d.Calls {
 		w := c.Window
 		if w == nil || !slices.Equal(append(make([]bool, w.PartN), w.OrderDir...), dirs) {
@@ -855,11 +894,19 @@ func (st *stageMatch) sortCands(i int, dirs []bool, cols [][]string, traced bool
 			continue
 		}
 
+		if !st.m.fitsTables(c.Span, c.Block, tables) {
+			continue
+		}
+
 		wins = append(wins, box(c.Span, KWindow, i, !traced))
 	}
 
 	for _, o := range st.m.d.Orders {
 		if !slices.Equal(o.Dir, dirs) || (traced && !slices.EqualFunc(o.Items, cols, sameSet)) {
+			continue
+		}
+
+		if !st.m.fitsTables(o.Span, o.Block, tables) {
 			continue
 		}
 

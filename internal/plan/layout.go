@@ -59,10 +59,17 @@ type Layout struct {
 	// DroppedInputs counts the stage inputs left out: those that read a
 	// stage left out, and those past dag.MaxEdges.
 	DroppedInputs int
+	stages        int
 }
 
 // Stages counts the stage nodes laid out.
-func (l Layout) Stages() int { return len(l.Nodes) - len(l.Tables) }
+func (l Layout) Stages() int {
+	if l.stages > 0 {
+		return l.stages
+	}
+
+	return max(0, len(l.Nodes)-len(l.Tables))
+}
 
 // Layout is LayoutAt(1).
 func (p *Plan) Layout() Layout { return p.LayoutAt(1) }
@@ -210,6 +217,7 @@ func (p *Plan) fill(l *Layout, d dag.Layout, drop dag.Dropped, sizes []dag.Size)
 		l.Layers[layer][order] = id
 	}
 
+	l.stages = stages
 	l.Dropped = len(p.Stages) - stages
 
 	for _, r := range d.Routes {

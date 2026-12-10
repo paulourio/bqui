@@ -267,7 +267,7 @@ func (w *walker) qnode(n node, sc *scope) {
 	case *googlesql.ASTFromClause:
 		w.from(x, sc)
 	case *googlesql.ASTTablePathExpression, *googlesql.ASTTableSubquery, *googlesql.ASTJoin,
-		*googlesql.ASTParenthesizedJoin, *googlesql.ASTTVF:
+		*googlesql.ASTParenthesizedJoin, *googlesql.ASTTVF, *googlesql.ASTGraphTableQuery:
 		w.tableExpr(n, sc)
 	case *googlesql.ASTPipeJoin:
 		w.each(x, func(c node) { w.tableExpr(c, sc) })
@@ -345,9 +345,29 @@ func (w *walker) tableExpr(n node, sc *scope) {
 		w.each(x, func(c node) { w.joinPart(c, sc) })
 	case *googlesql.ASTTVF:
 		w.tvf(x, sc)
+	case *googlesql.ASTGraphTableQuery:
+		w.graphTable(x, sc)
 	default:
 		w.qnode(n, sc)
 	}
+}
+
+func (w *walker) graphTable(gt *googlesql.ASTGraphTableQuery, sc *scope) {
+	if !w.in() {
+		return
+	}
+	defer w.out()
+
+	w.each(gt, func(c node) {
+		switch y := c.(type) {
+		case *googlesql.ASTPathExpression:
+			w.resolvePath(y, sc)
+		case *googlesql.ASTAlias:
+			sc.addRange(aliasName(y))
+		default:
+			w.qnode(c, sc)
+		}
+	})
 }
 
 // join walks a join chain. A flat list a JOIN b JOIN c … parses
@@ -393,7 +413,7 @@ func (w *walker) joinPart(c node, sc *scope) {
 	switch c.(type) {
 	case *googlesql.ASTLocation, *googlesql.ASTPipeJoinLhsPlaceholder, *googlesql.ASTHint:
 	case *googlesql.ASTTablePathExpression, *googlesql.ASTTableSubquery, *googlesql.ASTJoin,
-		*googlesql.ASTParenthesizedJoin, *googlesql.ASTTVF:
+		*googlesql.ASTParenthesizedJoin, *googlesql.ASTTVF, *googlesql.ASTGraphTableQuery:
 		w.tableExpr(c, sc)
 	default:
 		w.qnode(c, sc)

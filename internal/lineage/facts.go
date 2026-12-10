@@ -38,6 +38,9 @@ type unit struct {
 	finalOff  int32
 	vars      []ref  // the script variables it assigns (DECLARE, SET, FOR), names as written
 	block     bool   // its variables are declared inside BEGIN … END
+	scoped    bool   // its variables shadow any outer variable of the same name until exit
+	exit      bool   // synthetic unit ending the lifetime of vars in a block or FOR scope
+	drop      string // temp table name dropped by DROP TABLE
 	uses      []span // where its own expressions may name variables, its CTEs' queries left out
 }
 
@@ -53,7 +56,7 @@ func (u *unit) draws() bool {
 // kept reports a unit the linker must see: one that draws, assigns a
 // variable (a constant assignment ends the traced value) or may use one.
 func (u *unit) kept() bool {
-	if u.draws() || len(u.vars) > 0 || len(u.uses) > 0 {
+	if u.draws() || len(u.vars) > 0 || len(u.uses) > 0 || u.drop != "" {
 		return true
 	}
 
@@ -86,16 +89,17 @@ type cte struct {
 
 // frameFact is a control-flow frame or lane in the facts' text.
 type frameFact struct {
-	kind   FrameKind
-	parent int32  // -1 at the text's top level
-	depth  uint8  // 1..MaxFrameDepth; a lane has its frame's depth
-	branch int16  // a lane's branch index in source order
-	paths  int16  // a laned frame's ways through: its lanes, plus one without ELSE
-	seq    int32  // the number of the control statement within the text
-	label  string // keyword
-	text   string // condition, white space folded, ≤ MaxText
-	offset int32
-	cut    bool
+	kind    FrameKind
+	parent  int32  // -1 at the text's top level
+	depth   uint8  // 1..MaxFrameDepth; a lane has its frame's depth
+	branch  int16  // a lane's branch index in source order
+	paths   int16  // a laned frame's ways through: its lanes, plus one without ELSE
+	seq     int32  // the number of the control statement within the text
+	label   string // keyword
+	text    string // condition, white space folded, ≤ MaxText
+	loopVar string // FOR loop variable scoped to this FrameLoop
+	offset  int32
+	cut     bool
 }
 
 // sink collects the reads of one CTE, of the final query, or of a box.
