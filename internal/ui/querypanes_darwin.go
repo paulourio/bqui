@@ -38,12 +38,21 @@ type parked struct {
 	styleKey  string
 	fileID    string
 	editorRun *editorRun
+	autoPast  *autoPast
 }
 
 // runGoing reports whether r has not finished: parking never closes it.
 func runGoing(r *app.Run) bool { return runGoingState(r.Snapshot().State) }
 
 func parkedGoing(p *parked) bool { return runGoing(p.run) }
+
+// parkedRunningQuery excludes RunKindJob (reopened past-job fetches such as
+// autoPast) from MaxRunningQueries and busy() checks.
+func parkedRunningQuery(p *parked) bool {
+	snap := p.run.Snapshot()
+
+	return snap.Kind != app.RunKindJob && runGoingState(snap.State)
+}
 
 // followPanes switches the bottom panes to the document now open, if it
 // changed. The first call (the window's launch) only notes the document:
@@ -59,10 +68,10 @@ func (s *Shell) followPanes(prevRun *editorRun) {
 	first, prev := !s.panesFollowed, s.panesDoc
 	s.panesFollowed, s.panesDoc = true, key
 	s.pastRunGen++ // a lookup for the previous document is stale
-	s.autoPast = nil
 	s.querySeen(s.Workspace.DocPath())
 
 	if first {
+		s.autoPast = nil
 		// The launch restores the saved results, if any (restoreLayout);
 		// it never loads a past run by itself (safe mode relies on it).
 		s.offerPastRun(false)
@@ -71,6 +80,7 @@ func (s *Shell) followPanes(prevRun *editorRun) {
 	}
 
 	s.parkPanes(prev, prevRun)
+	s.autoPast = nil
 	s.restorePanes(key)
 }
 
@@ -91,6 +101,10 @@ func (s *Shell) parkPanes(key string, prevRun *editorRun) {
 		if prevRun != nil && prevRun.doc == key && prevRun.ownsRun(p.run.Snapshot().ID) {
 			prevRun.cleared = true // leaving the document cleared Monaco's run mark
 			p.editorRun = prevRun
+		}
+
+		if s.autoPast != nil && s.autoPast.run == p.run {
+			p.autoPast = s.autoPast
 		}
 
 		e.Run = p
@@ -459,9 +473,16 @@ func (s *Shell) restorePanes(key string) {
 	e, ok := s.panes.Take(key)
 
 	if p := e.Run; p != nil {
+		if s.restoreFailedAutoPast(p, e.Tab, ok) {
+			return
+		}
+
 		s.pick.drop(p.run)
 		if p.editorRun != nil && p.editorRun.doc == key && p.editorRun.ownsRun(p.run.Snapshot().ID) {
 			s.editorRun = p.editorRun
+		}
+		if p.autoPast != nil && p.autoPast.run == p.run {
+			s.autoPast = p.autoPast
 		}
 		s.dropOtherRun(p.run)
 		s.showHeld(p)
@@ -477,6 +498,35 @@ func (s *Shell) restorePanes(key string) {
 	}
 
 	s.SelectTab(tab) // falls back to Results when the tab needs a job
+}
+
+func (s *Shell) restoreFailedAutoPast(p *parked, savedTab int, hasSaved bool) bool {
+	if p.autoPast == nil || p.autoPast.run != p.run {
+		return false
+	}
+
+	snap := p.run.Snapshot()
+	if runGoingState(snap.State) || snap.State == app.RunDone {
+		return false
+	}
+
+	ap := p.autoPast
+	p.drop()
+	s.clearPanes()
+	s.Results.SetPastRun(ap.note, ap.open)
+
+	if snap.State == app.RunFailed && snap.Err != nil {
+		s.notifyError("The last run's results did not load: " + snap.Err.Error())
+	}
+
+	tab := s.defaultTab()
+	if hasSaved {
+		tab = savedTab
+	}
+
+	s.SelectTab(tab)
+
+	return true
 }
 
 // defaultTab is the bottom tab of panes with no tab of their own (a new
@@ -654,12 +704,14 @@ func (s *Shell) pastRunEnded(r *app.Run, snap app.RunSnapshot, shown bool) bool 
 // runningQueries counts the window's runs still going: the shown one and
 // the parked ones.
 func (s *Shell) runningQueries() int {
-	n := app.RunningCount(s.panes.Runs(), parkedGoing)
-	if r := s.Results.Current(); r != nil && runGoing(r) {
-		n++
+	n := app.RunningCount(s.panes.Runs(), parkedRunningQuery)
+	if s.Results != nil {
+		if r := s.Results.Current(); r != nil && runGoing(r) {
+			n++
+		}
 	}
 
-	if s.pick.heldGoing() {
+	if s.pick != nil && s.pick.heldGoing() {
 		n++ // a script whose statement shows
 	}
 

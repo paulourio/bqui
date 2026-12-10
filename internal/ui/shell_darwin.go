@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/paulourio/bqlang/bqconfig"
+	"github.com/paulourio/bqlang/catalog"
 	"github.com/paulourio/bqlang/formatter"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -198,6 +199,7 @@ type Shell struct {
 	Runs         *RunsPane
 	Diags        *DiagnosticsPane
 	Runner       *app.Runner
+	wsMu         sync.RWMutex
 	Workspace    *app.Workspace
 	contentSplit objc.ID // inner NSSplitViewController (editor | results)
 	tabs         *appkit.Segmented
@@ -238,13 +240,14 @@ type Shell struct {
 	blockedRuns    int  // run requests ignored during a run
 	runAgain       runAgainState
 
-	docPath        string   // the path the editor's model is named after
-	docDiagURIs    []string // recent file:// URIs seen from bqpls or the page (<= maxDiagRememberedURIs)
-	lastScratchURI string
-	hasTestDiags   bool
-	testDiags      editor.DiagnosticList
-	snippets       snippetLoads
-	refresh        refreshState
+	docPath           string   // the path the editor's model is named after
+	docDiagURIs       []string // recent file:// URIs seen from bqpls or the page (<= maxDiagRememberedURIs)
+	lastScratchURI    string
+	hasTestDiags      bool
+	testDiags         editor.DiagnosticList
+	snippets          snippetLoads
+	refresh           refreshState
+	refreshInfoSchema func(context.Context, []string) (catalog.InfoSchemaRefresh, error)
 
 	// prompt asks for one line of text (appkit.Prompt; smoke checks
 	// answer it with SetPrompt).
@@ -678,6 +681,10 @@ func (s *Shell) toolbarItems() []*appkit.ToolbarItem {
 // runs it is ignored, like the disabled Run command: the editor's own ⌘↩
 // binding reaches here without menu validation.
 func (s *Shell) onRun(req RunRequest) {
+	if req.Doc != "" && req.Doc != s.Workspace.DocKey() {
+		return
+	}
+
 	if s.runBlocked() {
 		return
 	}
@@ -710,7 +717,7 @@ func (s *Shell) RunSQL(sql string) {
 // file's configuration and workbook label (the Workbooks tree's Run,
 // which may run a query that is not open).
 func (s *Shell) RunFileSQL(sql, path string) {
-	s.startRun(sql, nil, path)
+	s.startRunFor(sql, nil, path, path != "" && path == s.Workspace.Tab().File)
 }
 
 // JobsBackend is the backend that lists and inspects jobs (smoke checks).
@@ -883,7 +890,17 @@ func (s *Shell) loadCreatedRows(r *app.Run) {
 	}
 
 	file := s.resultsFileOf(id)
-	s.showRun(next)
+	src := s.chartSource(next)
+	if file != "" {
+		srcPath := s.Workspace.Sidecars().PathOf(file)
+		if srcPath == "" {
+			srcPath = s.Workspace.Tab().File
+		}
+
+		src = chartSource{FileID: file, Path: srcPath, Query: true}
+	}
+
+	s.showRunFrom(next, src)
 
 	if file != "" {
 		s.noteResultsFile(next, file)
@@ -901,6 +918,7 @@ func (s *Shell) showRunFrom(r *app.Run, src chartSource) {
 // showRunCore shows r in Results, JSON and Chart. The editor run, its
 // marks and the job tree stay: a script's statement shows this way.
 func (s *Shell) showRunCore(r *app.Run, src chartSource) {
+	s.resultsFile = shownFile{}
 	s.Results.Show(r)
 	s.Results.SetStyleKey("") // noteResultsFile names the query file, when there is one
 	s.JSON.Update(r.Snapshot())
@@ -1298,9 +1316,10 @@ func (s *Shell) promoteDerivedRun(prevID int, r *app.Run) {
 		s.editorRun.shownID = r.Snapshot().ID
 	}
 
-	s.rebindResultsRun(r)
+	s.rebindResultsRun(prevID, r)
 	s.JSON.Update(r.Snapshot())
 	s.Chart.Show(r, s.chartSource(r))
+	s.showRunDetails(r.Snapshot())
 	s.syncControls()
 }
 
@@ -1410,6 +1429,10 @@ const sqlErrorInset = 8.0
 // the error bar. The estimate matches the editor's code lenses even when some
 // statement has an error.
 func (s *Shell) onCost(c app.DocCost) {
+	if c.URI != "" && !s.uriMatchesOpenDoc(c.URI) {
+		return
+	}
+
 	s.lastCost = c
 	s.applyCostDisplay(s.costWatch.OnCost(c))
 	s.renderEditorNote()
@@ -1418,12 +1441,17 @@ func (s *Shell) onCost(c app.DocCost) {
 // onPartitionFilter updates the status bar cost warning when bqpls reports or
 // clears BQP001 (missing required partition filter) diagnostics.
 func (s *Shell) onPartitionFilter(uri string, messages []string) {
+	if uri != "" && !s.uriMatchesOpenDoc(uri) {
+		return
+	}
+
 	if d, ok := s.costWatch.OnPartitionFilter(uri, messages); ok {
 		s.applyCostDisplay(d)
 	}
 }
 
 func (s *Shell) resetCostWatch() {
+	s.lastCost = app.DocCost{}
 	s.costWatch.Reset()
 	s.applyCostDisplay(s.costWatch.Display())
 }
@@ -1524,12 +1552,20 @@ func (c *layoutOptionsCache) clear() {
 	c.mu.Unlock()
 }
 
+func (s *Shell) workspace() *app.Workspace {
+	s.wsMu.RLock()
+	ws := s.Workspace
+	s.wsMu.RUnlock()
+
+	return ws
+}
+
 // layoutOptions returns the open query's format options for alignment
 // while typing; nil (bqfmt's defaults) when its configuration has an
 // error. In-file "-- bqlang: format.*" directives are overlaid in
 // editor.Layout from the LayoutWindow source. Any goroutine.
 func (s *Shell) layoutOptions() *formatter.PrintOptions {
-	path := s.Workspace.DocPath()
+	path := s.workspace().DocPath()
 
 	c := &s.layoutCache
 	c.mu.Lock()

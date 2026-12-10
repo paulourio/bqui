@@ -10,7 +10,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
 )
@@ -79,6 +78,7 @@ func (a *App) NewWindow() *Shell {
 	next := objc.Send[appkit.Point](from.Window, "cascadeTopLeftFromPoint:", appkit.Point{})
 	objc.Send[appkit.Point](s.Window, "cascadeTopLeftFromPoint:", next)
 	s.recordFrame()
+	s.libraryEdited(nil)
 
 	return s
 }
@@ -111,13 +111,11 @@ func (a *App) removeWindow(s *Shell) {
 // busy reports work that closing the window would stop: a run in progress
 // or an export.
 func (s *Shell) busy() bool {
-	if s.exportCancel != nil {
+	if s.exportCancel != nil || s.runningQueries() > 0 {
 		return true
 	}
 
-	r := s.Results.Current()
-
-	return r != nil && r.Snapshot().State == app.RunRunning
+	return s.Results != nil && (s.Results.DerivePending() || s.Results.sort.job != nil || s.Results.sort.cancel != nil)
 }
 
 // shouldClose answers windowShouldClose:. A busy window asks first. The
@@ -150,6 +148,12 @@ func (s *Shell) shouldClose() bool {
 	s.afterEditorReports(func() {
 		s.main(func() {
 			s.closePending = false
+
+			if len(s.windows) <= 1 {
+				objc.Msg(s.Window, "performClose:", objc.Nil)
+
+				return
+			}
 
 			// A query that cannot be saved keeps its window open, with
 			// the error, as a document does: closing would lose the text.
@@ -273,6 +277,9 @@ func (s *Shell) Close() {
 
 	s.searchHelps = nil
 	s.Workbooks.closeTables()
+	if s.unified != nil {
+		s.unified.Close()
+	}
 	_ = s.Editor.Close()
 	s.Explorer.Model.Close()
 	s.removeWindow(s)

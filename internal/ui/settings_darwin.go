@@ -255,10 +255,7 @@ func (s *Shell) newPrefsWindow() *prefsWindow {
 
 	p.tabs = appkit.NewSegmented([]string{"User", "Library", "Workbook"}, p.selectTab)
 	appkit.SetIdentifier(p.tabs.View, "settings-tabs")
-	p.workbook = appkit.PopUp(nil, -1, func(i int) {
-		p.wbIndex = i
-		p.selectTab(p.tabs.Selected())
-	})
+	p.workbook = appkit.PopUp(nil, -1, p.selectWorkbook)
 	p.modes = appkit.NewSegmented([]string{"Settings", "TOML"}, p.selectMode)
 	appkit.SetIdentifier(p.modes.View, "settings-mode")
 
@@ -400,6 +397,12 @@ func (p *prefsWindow) followOpenQuery() {
 	}
 
 	appkit.SetPopUpItems(p.workbook, names, -1)
+	objc.Msg(p.workbook, "setAutoenablesItems:", !truncated)
+	if truncated {
+		if item := objc.Msg(p.workbook, "itemAtIndex:", int64(len(names)-1)); item != objc.Nil {
+			objc.Msg(item, "setEnabled:", false)
+		}
+	}
 
 	p.wbIndex = 0
 	if doc != "" {
@@ -541,6 +544,34 @@ func (p *prefsWindow) selectTab(i int) {
 		return
 	}
 
+	p.loadTab(i)
+}
+
+func (p *prefsWindow) selectWorkbook(i int) {
+	if i < 0 || i >= len(p.workbooks) {
+		appkit.SelectPopUp(p.workbook, p.wbIndex)
+
+		return
+	}
+
+	if i == p.wbIndex && p.view != nil && p.view.Tab.Level == settings.LevelWorkbook {
+		return
+	}
+
+	p.flash("")
+
+	if !p.resolveDirty(func() { p.selectWorkbook(i) }) {
+		appkit.SelectPopUp(p.workbook, p.wbIndex)
+
+		return
+	}
+
+	p.wbIndex = i
+	appkit.SelectPopUp(p.workbook, i)
+	p.loadTab(int(settings.LevelWorkbook))
+}
+
+func (p *prefsWindow) loadTab(i int) {
 	p.tabs.Select(i)
 	level := settings.Level(i)
 

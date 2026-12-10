@@ -78,6 +78,10 @@ func (s *Shell) resetInterface(center bool) {
 	s.Workbooks.resetTableFolds()
 	s.Explorer.Outline.Collapse(0, true)
 	s.Explorer.Model.ResetExpansion()
+	if s.unified != nil {
+		clear(s.unified.open)
+		s.unified.Outline.Collapse(0, true)
+	}
 	s.Inspector.schema.SetColumnOrder(schemaColumnIDs)
 	s.zoom = app.Zoom{}
 	s.applyZoom()

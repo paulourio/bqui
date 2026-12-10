@@ -74,7 +74,7 @@ func (s *Shell) SelectSidebar(i int) {
 	s.recordSidebar(i)
 	s.syncDocTablesVisible()
 
-	if i == SidebarWorkbooks {
+	if i == SidebarWorkbooks || (s.Workbooks != nil && !s.Workbooks.read && s.unified.sectionOpen("queries")) {
 		s.Workbooks.Reload()
 	}
 }
@@ -97,6 +97,7 @@ func (s *Shell) syncDocPath() {
 		s.docPath = path
 		s.resetCostWatch()
 		s.clearEditorRun()
+		s.renderEditorNote()
 		s.Editor.SetPath(path)
 		s.followDocument()
 		s.reloadSnippets(false)

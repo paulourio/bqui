@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"context"
 	"log/slog"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -40,6 +41,10 @@ func (m *editorRun) ownsRun(id int) bool {
 // runFromEditor runs what the editor resolved (selection, statement at the
 // cursor, or whole script) and marks it in the page.
 func (s *Shell) runFromEditor(req RunRequest) {
+	if req.Doc != "" && req.Doc != s.Workspace.DocKey() {
+		return
+	}
+
 	mark := &editorRun{doc: s.Workspace.DocKey(), origin: req.Origin, placed: req.Placed}
 
 	run := s.startRun(req.SQL, mark, s.Workspace.DocPath())
@@ -66,6 +71,12 @@ func (s *Shell) runFromEditor(req RunRequest) {
 // are those of the query file at path (applyConfigOf). It returns nil
 // when nothing ran.
 func (s *Shell) startRun(sql string, mark *editorRun, path string) *app.Run {
+	openDoc := mark != nil || path == "" || path == s.Workspace.DocPath()
+
+	return s.startRunFor(sql, mark, path, openDoc)
+}
+
+func (s *Shell) startRunFor(sql string, mark *editorRun, path string, openDoc bool) *app.Run {
 	var origin app.RunOrigin
 	if mark != nil {
 		origin = mark.origin
@@ -105,16 +116,31 @@ func (s *Shell) startRun(sql string, mark *editorRun, path string) *app.Run {
 		return nil
 	}
 
-	s.Workspace.Prepare(&req)
+	var fileID string
+	if openDoc {
+		s.Workspace.Prepare(&req)
+		fileID = s.Workspace.FileID()
+	} else if path != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), runsTimeout)
+		fileID = s.Workspace.FileIDForPath(ctx, path)
+		cancel()
+
+		if fileID != "" {
+			s.Workspace.Sidecars().Bind(fileID, path)
+		}
+	}
 
 	run := s.Runner.Start(req)
-	s.acknowledgeCostRun()
-	if id := s.Workspace.FileID(); id != "" {
+	if openDoc {
+		s.acknowledgeCostRun()
+	}
+
+	if fileID != "" {
 		if s.runFiles == nil {
 			s.runFiles = map[int]string{}
 		}
 
-		s.runFiles[run.Snapshot().ID] = id
+		s.runFiles[run.Snapshot().ID] = fileID
 	}
 
 	s.queryStarted(run.Snapshot().ID, path)
@@ -133,7 +159,7 @@ func (s *Shell) startRun(sql string, mark *editorRun, path string) *app.Run {
 	kept := s.runFocus() // before showRun hides the grids that may hold it
 	s.showRun(run)
 	s.focusAfterRun(kept)
-	s.noteResultsFile(run, s.Workspace.FileID())
+	s.noteResultsFile(run, fileID)
 
 	return run
 }
@@ -370,7 +396,12 @@ func (s *Shell) clearEditorRun() {
 func (s *Shell) renderEditorNote() {
 	run := s.currentEditorRunError()
 
-	title, errs, more, ok := app.EditorNote(s.lastCost, run)
+	var cost app.DocCost
+	if s.costMatchesOpenDoc() {
+		cost = s.lastCost
+	}
+
+	title, errs, more, ok := app.EditorNote(cost, run)
 	if ok {
 		links := s.noteLinks(errs)
 		if more != "" {

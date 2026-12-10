@@ -490,9 +490,17 @@ func (p *EditorPane) onChanged(params json.RawMessage) {
 // editor.ResyncRetryAfter, asking again if no answer came; the gate
 // bounds how often (editor.MaxResyncAsks).
 func (p *EditorPane) askResync(doc string) {
+	if p.closed {
+		return
+	}
+
 	_ = p.Bridge.SendApp("resendText", map[string]string{"doc": doc})
 
 	appkit.After(editor.ResyncRetryAfter.Seconds(), func() {
+		if p.closed {
+			return
+		}
+
 		if again, ok := p.resync.Overdue(time.Now()); ok {
 			fmt.Fprintf(os.Stderr, "bqui editor: no answer for the whole text of %q, asking again\n", again)
 			p.askResync(again)

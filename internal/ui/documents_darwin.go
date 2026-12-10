@@ -24,6 +24,7 @@ func (s *Shell) showDocument() {
 	s.docPath = s.Workspace.DocPath()
 	s.resetCostWatch()
 	s.clearEditorRun()
+	s.renderEditorNote()
 	s.Editor.SetDocument(Document{
 		Key: key, Text: t.SQL, View: view, Path: s.docPath,
 		Line: t.CursorLine, Character: t.CursorCol,

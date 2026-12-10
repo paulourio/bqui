@@ -307,7 +307,7 @@ func (s *Shell) canReuseForFolder() bool {
 }
 
 func (s *Shell) switchLibraryInPlace(lib *store.Library) error {
-	oldWS := s.Workspace
+	oldWS := s.workspace()
 	oldLib := oldWS.Library()
 
 	newWS, err := s.openWorkspaceForLibrary(s.id, lib)
@@ -315,17 +315,31 @@ func (s *Shell) switchLibraryInPlace(lib *store.Library) error {
 		return err
 	}
 
+	s.closeParked()
+	s.Results.Reset()
+	s.clearPanes()
+	s.panesDoc = ""
+
 	oldWS.SetOnWrite(nil)
 	_ = oldWS.Forget()
 
+	s.wsMu.Lock()
 	s.Workspace = newWS
+	s.wsMu.Unlock()
 	s.Workspace.SetOnWrite(func() { s.main(s.showTitle) })
 	s.releaseLibrary(oldLib)
+
+	if s.composeIdx != nil {
+		s.composeIdx.mu.Lock()
+		clear(s.composeIdx.byPath)
+		s.composeIdx.mu.Unlock()
+	}
 
 	s.recordLibrary()
 	s.Workbooks.expanded = nil
 	s.Workbooks.lastExpandedDoc = ""
 	s.restoreWorkspace()
+	s.applyUserSettings()
 	s.Runs.Reload()
 	s.SelectSidebar(SidebarWorkbooks)
 	s.Workbooks.Reload()

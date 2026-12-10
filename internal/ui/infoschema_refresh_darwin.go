@@ -41,17 +41,19 @@ func (s *Shell) RefreshInformationSchema() {
 
 	s.progress("Refreshing metadata from INFORMATION_SCHEMA…")
 
-	// The other windows' language servers drop their cached tables too;
-	// each reports only a failure.
-	s.refreshOthers(func(w *Shell) func(context.Context) (catalog.RefreshStats, error) {
-		return w.Editor.Bridge.RefreshCatalog
-	})
+	refresh := s.refreshInfoSchema
+	if refresh == nil {
+		refresh = func(ctx context.Context, locs []string) (catalog.InfoSchemaRefresh, error) {
+			return cs.RefreshInformationSchema(ctx, locs)
+		}
+	}
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), informationSchemaTimeout)
 		defer cancel()
 
-		loaded, err := cs.RefreshInformationSchema(ctx, locations)
+		loaded, err := refresh(ctx, locations)
+		storeOK := err == nil
 		if err == nil {
 			_, err = bridge.RefreshCatalog(ctx)
 		}
@@ -61,6 +63,13 @@ func (s *Shell) RefreshInformationSchema() {
 		s.main(func() {
 			s.refresh.done++
 			s.refresh.last = msg
+
+			if storeOK {
+				s.forgetMetadata("")
+				s.refreshOthers(func(w *Shell) func(context.Context) (catalog.RefreshStats, error) {
+					return w.Editor.Bridge.RefreshCatalog
+				})
+			}
 
 			if err != nil && !errors.Is(err, catalog.ErrInfoSchemaRefreshOffline) {
 				pr := app.Explain(err)

@@ -164,6 +164,7 @@ func (s *Shell) runExport(src app.ExportSource, path string, f export.Format, op
 
 	s.exportSeq++
 	seq := s.exportSeq
+	shownRun := s.Results.Current()
 
 	name := filepath.Base(path)
 	s.progress("Exporting " + name + "…")
@@ -197,7 +198,9 @@ func (s *Shell) runExport(src app.ExportSource, path string, f export.Format, op
 			s.exportCancel = nil
 			s.syncControls()
 			s.status(done(p) + exportCutSuffix(p) + exportSampleSuffix(name, cov))
-			s.Results.sample.follow(name+" holds", cov)
+			if cov != nil && s.Results.Current() == shownRun && (src.Run == nil || src.Run == shownRun) {
+				s.Results.sample.follow(name+" holds", cov)
+			}
 		}
 	})
 	s.syncControls()

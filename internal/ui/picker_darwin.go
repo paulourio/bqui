@@ -37,6 +37,7 @@ type pickerWindow struct {
 	// palette; shown is the preview's text, kept so a restyle can color
 	// it again.
 	sql                  map[app.SQLKind]objc.ID
+	themeColors          []objc.ID
 	dark                 bool
 	shownHead, shownBody string
 	shownSQL             bool
@@ -190,7 +191,7 @@ func (s *Shell) openPicker() {
 	}, OnDoubleClick: func(i int) { w.selectRow(i); w.activate() }})
 	w.table.SetColumns(pickerColumns())
 	if s.Theme != nil {
-		w.sql = sqlColors(s.Theme.Palette(s.Dark()), s.color)
+		w.sql = sqlColors(s.Theme.Palette(s.Dark()), w.color)
 	}
 	appkit.SetIdentifier(w.table.View, "picker-results")
 	w.preview = appkit.NewTextView()
@@ -538,6 +539,25 @@ func (w *pickerWindow) open(action picker.OpenAction) {
 	}
 }
 
+func (w *pickerWindow) color(hex string) objc.ID {
+	id := colorOf(hex)
+	if id != objc.Nil {
+		w.themeColors = append(w.themeColors, id)
+	}
+
+	return id
+}
+
+func (w *pickerWindow) releaseThemeColors() {
+	for _, c := range w.themeColors {
+		if c != objc.Nil {
+			objc.Release(c)
+		}
+	}
+
+	w.themeColors = nil
+}
+
 func (w *pickerWindow) closed() {
 	w.cancel()
 	w.help.release()
@@ -546,6 +566,8 @@ func (w *pickerWindow) closed() {
 	w.rows = nil
 	w.selected = picker.Hit{}
 	w.navigateOff()
+	w.releaseThemeColors()
+	w.sql = nil
 	// Finish the panel's field-editor session before its owner takes focus.
 	objc.Msg(w.window, "endEditingFor:", w.field)
 	w.s.searchWin = nil

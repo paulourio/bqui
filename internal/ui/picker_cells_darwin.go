@@ -118,6 +118,7 @@ func (w *pickerWindow) previewSpans() []appkit.Span {
 // restyle updates the panel for a theme or appearance change, redrawing the
 // kind pills when dark mode changes and recolouring the shown preview.
 func (w *pickerWindow) restyle(dark bool, sql map[app.SQLKind]objc.ID) {
+	w.releaseThemeColors()
 	w.sql = sql
 	if w.dark != dark {
 		w.dark = dark
