@@ -202,15 +202,14 @@ type Shell struct {
 	contentSplit objc.ID // inner NSSplitViewController (editor | results)
 	tabs         *appkit.Segmented
 	tabScroll    objc.ID
-	tabHeight    objc.ID   // the bottom tabs' height constraint
-	tabMore      objc.ID   // More Tabs: every tab in a menu, shown when they do not fit
-	tabMoreW     objc.ID   // its width, 0 while hidden
-	tabMoreGap   objc.ID   // from the tabs' end to it, 0 while hidden
-	tabMoreWant  bool      // whether it should show (showTabMore)
-	tabMoreSoon  bool      // set while showTabMore waits for the next turn
-	tabViews     []objc.ID // by tab ID
-	tabDeck      *tabDeck  // hosts tabViews, one shown
-	tabOrder     []int     // tab IDs in segment order (bottomTabOrder)
+	tabHeight    objc.ID  // the bottom tabs' height constraint
+	tabMore      objc.ID  // More Tabs: every tab in a menu, shown when they do not fit
+	tabMoreW     objc.ID  // its width, 0 while hidden
+	tabMoreGap   objc.ID  // from the tabs' end to it, 0 while hidden
+	tabMoreWant  bool     // whether it should show (showTabMore)
+	tabMoreSoon  bool     // set while showTabMore waits for the next turn
+	tabDeck      *tabDeck // the bottom tabs' views, by tab ID, one shown
+	tabOrder     []int    // tab IDs in segment order (bottomTabOrder)
 	lineage      *lineageCtl
 	sqlErrorBar  objc.ID // holds SQLErrors with its margin
 	tabsCompact  bool
@@ -922,7 +921,7 @@ func (s *Shell) bottomPane() objc.ID {
 	objc.Msg(s.tabs.View, "setAutoresizingMask:", uint64(0))
 	// By ID, not segment.
 	tabs := s.Script.Tabs() // Results … Graph, each with the statement listing
-	s.tabViews = []objc.ID{tabs[spResults], tabs[spJSON], tabs[spChart], tabs[spPlan], tabs[spGraph], s.Job.View, s.History.View, s.lineage.host, s.Diags.View}
+	tabViews := []objc.ID{tabs[spResults], tabs[spJSON], tabs[spChart], tabs[spPlan], tabs[spGraph], s.Job.View, s.History.View, s.lineage.host, s.Diags.View}
 
 	if s.lineageOn {
 		s.lineage.buildTab()
@@ -966,7 +965,7 @@ func (s *Shell) bottomPane() objc.ID {
 	appkit.UseAutoLayout(content)
 	objc.Msg(v, "addSubview:", content)
 
-	s.tabDeck = newTabDeck(content, s.tabViews)
+	s.tabDeck = newTabDeck(content, tabViews, TabResults)
 
 	s.tabHeight = appkit.EqualConst(appkit.Anchor(tabScroll, "heightAnchor"), tabHeight)
 	s.tabMoreW = appkit.EqualConst(appkit.Anchor(s.tabMore, "widthAnchor"), 0)
@@ -1126,7 +1125,7 @@ func (s *Shell) SelectTab(i int) {
 	s.Chart.SetVisible(i == TabChart)
 
 	if i == TabGraph && s.Statement != nil {
-		objc.Msg(s.tabViews[i], "layoutSubtreeIfNeeded")
+		objc.Msg(s.tabDeck.views[i], "layoutSubtreeIfNeeded")
 		s.Statement.Revealed()
 	}
 

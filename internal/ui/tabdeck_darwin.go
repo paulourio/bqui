@@ -28,8 +28,8 @@ type tabDeck struct {
 	shown  int
 }
 
-// newTabDeck adds views to parent and shows the first.
-func newTabDeck(parent objc.ID, views []objc.ID) *tabDeck {
+// newTabDeck adds views to parent and shows view shown.
+func newTabDeck(parent objc.ID, views []objc.ID, shown int) *tabDeck {
 	d := &tabDeck{parent: parent, views: views, trail: make([]objc.ID, len(views)), width: make([]objc.ID, len(views)), shown: -1}
 
 	for i, v := range views {
@@ -49,7 +49,7 @@ func newTabDeck(parent objc.ID, views []objc.ID) *tabDeck {
 	}
 
 	appkit.OnFrameChange(parent, d.follow)
-	d.show(0)
+	d.show(shown)
 
 	return d
 }

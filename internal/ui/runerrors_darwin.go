@@ -148,7 +148,7 @@ func (s *Shell) runFocus() objc.ID {
 		return objc.Nil
 	}
 
-	for _, v := range []objc.ID{s.Editor.Web.View, s.tabViews[TabResults], s.tabViews[TabJSON], s.tabViews[TabChart]} {
+	for _, v := range []objc.ID{s.Editor.Web.View, s.tabDeck.views[TabResults], s.tabDeck.views[TabJSON], s.tabDeck.views[TabChart]} {
 		if objc.Send[bool](fr, "isDescendantOf:", v) {
 			return fr
 		}

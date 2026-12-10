@@ -31,7 +31,7 @@ type lineageCtl struct {
 	tracker *lineageview.Tracker
 
 	// tab is the Lineage tab's pane, built only while lineage is on;
-	// host holds it in the bottom pane (tabViews[TabLineage]).
+	// host holds it in the bottom pane (tabDeck.views[TabLineage]).
 	tab      *LineagePane
 	host     objc.ID
 	tabViews lineageview.Views

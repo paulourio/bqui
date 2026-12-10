@@ -65,7 +65,7 @@ func TestHiddenTabsLeaveTreeBound(t *testing.T) {
 		// A hidden tab keeps the content's width while it needs no more,
 		// as it did when its edges were tied to the content's.
 		cw := appkit.ViewBounds(list.place.content).Size.Width
-		for j, tv := range s.tabViews {
+		for j, tv := range s.tabDeck.views {
 			if w := appkit.ViewBounds(tv).Size.Width; math.Abs(w-cw) > 0.5 {
 				t.Errorf("hidden tab %d is %.1f wide, content %.1f", j, w, cw)
 			}
