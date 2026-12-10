@@ -7,9 +7,6 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
-// bezelStyleHelpButton is NSBezelStyleHelpButton: the round "?" button.
-const bezelStyleHelpButton uint64 = 9
-
 const (
 	searchHelpWidth    = 420.0
 	searchHelpInset    = 12.0
@@ -27,17 +24,19 @@ type searchHelp struct {
 	still  bool // no popover animation (deterministic runs)
 }
 
-// newSearchHelp makes the "?" button for a field whose syntax is text. The
-// caller places Button (it uses auto layout) and calls release when the
-// field's window closes.
+// newSearchHelp makes the "?" button for a field whose syntax is text: a
+// borderless questionmark.circle symbol at the small symbol scale, lighter than
+// the sidebar's star beside it and the larger bordered help bezel. The caller places Button (it uses auto
+// layout) and calls release when the field's window closes.
 func newSearchHelp(text string, deterministic bool) *searchHelp {
 	h := &searchHelp{text: text, still: deterministic}
 
 	btn := objc.Msg(objc.Msg(objc.Cls("NSButton"), "alloc"), "initWithFrame:", appkit.MakeRect(0, 0, 0, 0))
 	objc.Msg(btn, "autorelease")
-	objc.Msg(btn, "setBezelStyle:", bezelStyleHelpButton)
+	objc.Msg(btn, "setBordered:", false)
 	objc.Msg(btn, "setTitle:", objc.String(""))
-	objc.Msg(btn, "setControlSize:", controlSizeSmall)
+	objc.Msg(btn, "setImage:", appkit.SymbolImage("questionmark.circle", "Search syntax"))
+	objc.Msg(btn, "setContentTintColor:", appkit.SystemColor("secondaryLabelColor"))
 	objc.Msg(btn, "setToolTip:", objc.String("Search syntax"))
 	appkit.SetAccessibilityLabel(btn, "Search syntax")
 	objc.Msg(btn, "setTarget:", objc.TargetFor(btn, func(objc.ID) { h.toggle() }))
