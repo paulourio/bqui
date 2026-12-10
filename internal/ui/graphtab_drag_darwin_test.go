@@ -99,6 +99,18 @@ func openGraphTab(t *testing.T, s *Shell) {
 	}
 }
 
+// horizontalConstraints describes the constraints that affect v's
+// horizontal layout, one a line (failure reports).
+func horizontalConstraints(v objc.ID) string {
+	var lines []string
+
+	for _, c := range objc.ArrayItems(objc.Msg(v, "constraintsAffectingLayoutForOrientation:", int64(0))) {
+		lines = append(lines, objc.GoString(objc.Msg(c, "description")))
+	}
+
+	return strings.Join(lines, "\n")
+}
+
 // windowSplits lists the widths of the main window's outer panes
 // (sidebar, content, inspector) and the height of the editor above the
 // results.
@@ -179,6 +191,75 @@ func TestGraphTabDividerDragOnlyMovesPane(t *testing.T) {
 			if hit != tab.divider {
 				t.Errorf("the press at the divider reached %s; pane at %+v in the window", viewChain(hit),
 					appkit.ViewFrameIn(tab.stmt.View, objc.Nil))
+			}
+		})
+	}
+}
+
+// TestJobTreeDividerDragKeepsWindowSplits: unfolding the job tree beside
+// the Exec Graph tab and dragging its divider either way change the tree
+// and the tabs beside it, never the window's sidebar, inspector or
+// editor (user feedback 2026-12-07, item 3).
+func TestJobTreeDividerDragKeepsWindowSplits(t *testing.T) {
+	s := newReleaseShell(t)
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	layout := func() {
+		for range 5 {
+			onMain(t, func() { objc.Msg(objc.Msg(s.Window, "contentView"), "layoutSubtreeIfNeeded") })
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+
+	var start []float64
+
+	openGraphTab(t, s)
+
+	layout()
+
+	onMain(t, func() {
+		start = windowSplits(s)
+		s.JobList().SetFolded(false)
+	})
+
+	layout()
+
+	onMain(t, func() {
+		if got := windowSplits(s); fmt.Sprint(got) != fmt.Sprint(start) {
+			t.Errorf("unfolding the job tree moved the window's splits: %v, then %v", start, got)
+		}
+	})
+
+	for _, dx := range []float64{150, -60} {
+		var (
+			before []float64
+			w0     float64
+		)
+
+		onMain(t, func() {
+			list := s.JobList()
+			before, w0 = windowSplits(s), list.Width()
+			dragJobDivider(list.Divider(), dx)
+		})
+
+		layout()
+
+		onMain(t, func() {
+			if got := windowSplits(s); fmt.Sprint(got) != fmt.Sprint(before) {
+				t.Errorf("job tree drag %+.0f moved the window's splits: %v, then %v", dx, before, got)
+			}
+
+			// The tree follows the drag, or stops where the tabs beside
+			// it need the room, and keeps the width it shows.
+			list := s.JobList()
+			got, shown := list.Width(), appkit.ViewBounds(list.View).Size.Width
+
+			followed := math.Abs(got-(w0+dx)) < 0.5
+			stopped := dx > 0 && got > w0+0.5 && got < w0+dx
+
+			if !followed && !stopped || math.Abs(shown-got) > 0.5 {
+				t.Errorf("job tree drag %+.0f: tree %.1f to %.1f (shown %.1f), want up to %.1f; horizontal constraints:\n%s",
+					dx, w0, got, shown, w0+dx, horizontalConstraints(list.View))
 			}
 		})
 	}

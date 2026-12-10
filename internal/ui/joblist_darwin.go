@@ -281,16 +281,31 @@ func (l *JobList) paneWidth() float64 {
 	return appkit.ViewBounds(sv).Size.Width
 }
 
+// clampWidth bounds an unfolded width: the tabs beside the tree keep
+// jobListMinContentW, or the width their content needs if more (a tab's
+// toolbar), so the tree never takes room the pane does not have, which
+// AppKit would take from the window's sidebar or inspector instead
+// (user feedback 2026-12-07).
 func (l *JobList) clampWidth(w float64) float64 {
 	maxW := jobListMaxWidth
 	if pw := l.paneWidth(); pw > 0 {
-		maxW = min(jobListMaxWidth, pw-jobListMinContentW)
+		maxW = min(jobListMaxWidth, pw-max(jobListMinContentW, l.contentNeed()))
 		if maxW < jobListMinWidth {
 			maxW = jobListMinWidth
 		}
 	}
 
 	return min(max(w, jobListMinWidth), maxW)
+}
+
+// contentNeed is the width the tab content beside the tree needs (0
+// before placeBeside).
+func (l *JobList) contentNeed() float64 {
+	if l.place.content == objc.Nil {
+		return 0
+	}
+
+	return objc.Send[appkit.Size](l.place.content, "fittingSize").Width
 }
 
 func (l *JobList) fitColumns(w float64) {
@@ -408,6 +423,7 @@ const (
 type treePlace struct {
 	topContent objc.ID // tree top == content top
 	tabLead    objc.ID // tab bar leading == pane leading + inset (+ the tree)
+	content    objc.ID // the tab content beside the tree
 	inset      float64
 }
 
@@ -435,6 +451,7 @@ func (l *JobList) placeBeside(top, bottom, lead, tabBar, content objc.ID, tabIns
 	l.place = treePlace{
 		topContent: appkit.Equal(appkit.Anchor(l.View, "topAnchor"), appkit.Anchor(content, "topAnchor"), 0),
 		tabLead:    appkit.Equal(appkit.Anchor(tabBar, "leadingAnchor"), lead, tabInset),
+		content:    content,
 		inset:      tabInset,
 	}
 
