@@ -5,6 +5,7 @@ package ui
 import (
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -267,5 +268,59 @@ func TestHistoryHeaderScrolls(t *testing.T) {
 			t.Errorf("focusing search moved the window's splits: %v, then %v", start, got)
 		}
 
+		// Any control in the row comes into view when it takes focus,
+		// as the buttons do by Tab with Full Keyboard Access: "?" at the
+		// trailing end, then refresh and the scope control back at the
+		// leading end.
+		scope, refresh, _, _ := s.History.HeaderViews()
+		help, _ := s.History.HelpButton()
+
+		for _, c := range []struct {
+			name string
+			v    objc.ID
+		}{{"help", help}, {"refresh", refresh}, {"help", help}, {"scope", scope.View}} {
+			if !objc.Send[bool](s.Window, "makeFirstResponder:", c.v) {
+				t.Errorf("%s did not take focus", c.name)
+
+				continue
+			}
+
+			row, vis := historyHeader(s)
+			if f := appkit.ViewFrameIn(c.v, row); f.Origin.X < vis.Origin.X-0.5 || f.Origin.X+f.Size.Width > vis.Origin.X+vis.Size.Width+0.5 {
+				t.Errorf("focused %s %+v not in view %+v", c.name, f, vis)
+			}
+		}
 	})
+}
+
+// TestHistoryHeaderAccessibility: VoiceOver reaches the header's controls
+// as History's own children, in reading order, with no scroll area or
+// scroll bar from the row's scroll view, narrow or wide.
+func TestHistoryHeaderAccessibility(t *testing.T) {
+	s, layout := treeShell(t)
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	want := "AXRadioGroup AXButton AXStaticText AXTextField AXButton"
+
+	for _, narrow := range []bool{false, true} {
+		onMain(t, func() {
+			s.SelectTab(TabHistory)
+			if narrow {
+				dragJobDivider(s.JobList().Divider(), 1000)
+			}
+		})
+		layout()
+
+		onMain(t, func() {
+			var roles []string
+			for _, c := range objc.ArrayItems(objc.Msg(s.History.View, "accessibilityChildren")) {
+				roles = append(roles, objc.GoString(objc.Msg(c, "accessibilityRole")))
+			}
+
+			got := strings.Join(roles, " ")
+			if !strings.HasPrefix(got, want+" ") || strings.Contains(got, "AXScrollBar") || strings.Count(got, "AXScrollArea") > 1 {
+				t.Errorf("narrow %v: History's accessibility children %q, want %q then the list", narrow, got, want)
+			}
+		})
+	}
 }

@@ -29,6 +29,24 @@ var overlayScrollClass = objc.LazyClass("BQUIOverlayScrollView", "NSScrollView",
 	}
 })
 
+// revealInHScroll scrolls responder into view when it sits in an
+// HScroll row: a control that takes focus by a click, Tab (with Full
+// Keyboard Access, any button) or code shows instead of staying out of
+// sight. Windows made by NewWindow call it from makeFirstResponder:.
+func revealInHScroll(responder objc.ID) {
+	if responder == objc.Nil || !objc.Send[bool](responder, "isKindOfClass:", objc.Cls("NSView")) {
+		return
+	}
+
+	for v := objc.Msg(responder, "superview"); v != objc.Nil; v = objc.Msg(v, "superview") {
+		if objc.Send[bool](v, "isKindOfClass:", overlayScrollClass()) {
+			objc.Send[bool](responder, "scrollRectToVisible:", ViewBounds(responder))
+
+			return
+		}
+	}
+}
+
 // HScroll puts row, laid out by Auto Layout, in an autoreleased scroll
 // view that scrolls sideways only, behind an overlay scroller that shows
 // only while scrolling. The row is as wide as the visible area, or as
@@ -46,6 +64,14 @@ func HScroll(row objc.ID) objc.ID {
 	objc.Msg(sv, "setAutohidesScrollers:", true)
 	objc.Msg(sv, "setScrollerStyle:", scrollerStyleOverlay)
 	objc.Msg(sv, "setVerticalScrollElasticity:", scrollElasticityNone)
+	// A row that fits must not rubber-band sideways; one that scrolls
+	// stops at its ends.
+	objc.Msg(sv, "setHorizontalScrollElasticity:", scrollElasticityNone)
+
+	// VoiceOver reads the row's controls as the scroll view's parent's
+	// own, without a scroll area or a scroll bar around them.
+	objc.Msg(sv, "setAccessibilityElement:", false)
+	objc.Msg(objc.Msg(sv, "horizontalScroller"), "setAccessibilityElement:", false)
 
 	clip := objc.Msg(sv, "contentView")
 	objc.Msg(clip, "setDrawsBackground:", false)
