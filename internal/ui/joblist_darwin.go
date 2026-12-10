@@ -681,6 +681,11 @@ func (l *JobList) Folded() bool { return l.isFolded }
 // Width is the tree's width constraint (smoke checks).
 func (l *JobList) Width() float64 { return objc.Send[float64](l.width, "constant") }
 
+// MaxWidth is the widest the unfolded tree may be in its pane now: the
+// bound clampWidth applies to unfolding, a drag, a resize and a restore
+// alike (tests and smoke checks).
+func (l *JobList) MaxWidth() float64 { return l.clampWidth(jobListMaxWidth) }
+
 // Divider is the tree's trailing resize handle (tests and smoke checks).
 func (l *JobList) Divider() objc.ID { return l.divider }
 

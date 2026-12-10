@@ -42,7 +42,7 @@ type graphTab struct {
 
 // NSView autoresizing masks for the frame-placed panes.
 const (
-	resizeWidth  uint64 = 2  // NSViewWidthSizable
+	resizeMaxX   uint64 = 4  // NSViewMaxXMargin
 	resizeHeight uint64 = 16 // NSViewHeightSizable
 )
 
@@ -92,13 +92,18 @@ func newGraphTab(stmt *StatementPane, graph objc.ID, state statementPaneStore) *
 	statementDividers.Bind(t.divider, t)
 	appkit.SetIdentifier(t.divider, "statement-divider")
 
-	// The divider last, so it takes the clicks on its grab area over
-	// the panes' edges.
-	for v, mask := range map[objc.ID]uint64{stmt.View: resizeHeight, graph: resizeWidth | resizeHeight, t.divider: resizeHeight} {
+	// place sets every pane's x and width, so their masks leave the
+	// trailing margin flexible: a fixed one turns the last frames into
+	// constraints with a minimum width that follows the tab's last width
+	// (the pane plus the graph's minimum), which the job tree's clamp
+	// read as room the tab needs.
+	for _, v := range []objc.ID{stmt.View, graph, t.divider} {
 		objc.Msg(v, "setTranslatesAutoresizingMaskIntoConstraints:", true)
-		objc.Msg(v, "setAutoresizingMask:", mask)
+		objc.Msg(v, "setAutoresizingMask:", resizeMaxX|resizeHeight)
 	}
 
+	// The divider last, so it takes the clicks on its grab area over
+	// the panes' edges.
 	for _, v := range []objc.ID{stmt.View, graph, t.divider} {
 		objc.Msg(t.View, "addSubview:", v)
 	}

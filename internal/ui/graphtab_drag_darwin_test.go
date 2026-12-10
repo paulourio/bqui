@@ -78,9 +78,15 @@ func viewChain(v objc.ID) string {
 // is disabled without a job) and shows the tab.
 func openGraphTab(t *testing.T, s *Shell) {
 	t.Helper()
+	openGraphTabAt(t, s, 1400)
+}
+
+// openGraphTabAt is openGraphTab with a window content width.
+func openGraphTabAt(t *testing.T, s *Shell, width float64) {
+	t.Helper()
 
 	onMain(t, func() {
-		objc.Msg(s.Window, "setContentSize:", appkit.Size{Width: 1400, Height: 800})
+		objc.Msg(s.Window, "setContentSize:", appkit.Size{Width: width, Height: 800})
 		objc.Msg(s.Window, "orderFront:", objc.Nil)
 	})
 
@@ -199,8 +205,19 @@ func TestGraphTabDividerDragOnlyMovesPane(t *testing.T) {
 // TestJobTreeDividerDragKeepsWindowSplits: unfolding the job tree beside
 // the Exec Graph tab and dragging its divider either way change the tree
 // and the tabs beside it, never the window's sidebar, inspector or
-// editor (user feedback 2026-12-07, item 3).
+// editor (user feedback 2026-12-07, item 3). Unfolding, a drag and
+// folding and unfolding again all clamp to the same bound, so the tree
+// unfolds at its default width when that fits and keeps a dragged width.
+// At the default window width the folded tree used to leave the graph
+// tab wide enough for its frame-placed panes to claim 40 pt more than the
+// tab needs: the tree unfolded at 203 pt, below its 220 pt default.
 func TestJobTreeDividerDragKeepsWindowSplits(t *testing.T) {
+	for _, width := range []float64{1400, defaultWidth} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) { testJobTreeDividerDrag(t, width) })
+	}
+}
+
+func testJobTreeDividerDrag(t *testing.T, width float64) {
 	s := newReleaseShell(t)
 	defer onMain(t, func() { objc.Msg(s.Window, "close") })
 
@@ -211,9 +228,16 @@ func TestJobTreeDividerDragKeepsWindowSplits(t *testing.T) {
 		}
 	}
 
+	refold := func() {
+		onMain(t, func() { s.JobList().SetFolded(true) })
+		layout()
+		onMain(t, func() { s.JobList().SetFolded(false) })
+		layout()
+	}
+
 	var start []float64
 
-	openGraphTab(t, s)
+	openGraphTabAt(t, s, width)
 
 	layout()
 
@@ -227,6 +251,11 @@ func TestJobTreeDividerDragKeepsWindowSplits(t *testing.T) {
 	onMain(t, func() {
 		if got := windowSplits(s); fmt.Sprint(got) != fmt.Sprint(start) {
 			t.Errorf("unfolding the job tree moved the window's splits: %v, then %v", start, got)
+		}
+
+		list := s.JobList()
+		if got, want := list.Width(), min(appkit.UISize(jobListWidth), list.MaxWidth()); math.Abs(got-want) > 0.5 {
+			t.Errorf("unfolded tree %.1f, want %.1f (default %v, bound %.1f)", got, want, jobListWidth, list.MaxWidth())
 		}
 	})
 
@@ -244,22 +273,34 @@ func TestJobTreeDividerDragKeepsWindowSplits(t *testing.T) {
 
 		layout()
 
+		var dragged float64
+
 		onMain(t, func() {
 			if got := windowSplits(s); fmt.Sprint(got) != fmt.Sprint(before) {
 				t.Errorf("job tree drag %+.0f moved the window's splits: %v, then %v", dx, before, got)
 			}
 
-			// The tree follows the drag, or stops where the tabs beside
-			// it need the room, and keeps the width it shows.
+			// The tree follows the drag up to the bound, and keeps the
+			// width it shows.
 			list := s.JobList()
-			got, shown := list.Width(), appkit.ViewBounds(list.View).Size.Width
+			got, shown, bound := list.Width(), appkit.ViewBounds(list.View).Size.Width, list.MaxWidth()
+			dragged = got
 
-			followed := math.Abs(got-(w0+dx)) < 0.5
-			stopped := dx > 0 && got > w0+0.5 && got < w0+dx
+			if want := min(w0+dx, bound); math.Abs(got-want) > 0.5 || math.Abs(shown-got) > 0.5 {
+				t.Errorf("job tree drag %+.0f: tree %.1f to %.1f (shown %.1f), want %.1f (bound %.1f); horizontal constraints:\n%s",
+					dx, w0, got, shown, want, bound, horizontalConstraints(list.View))
+			}
+		})
 
-			if !followed && !stopped || math.Abs(shown-got) > 0.5 {
-				t.Errorf("job tree drag %+.0f: tree %.1f to %.1f (shown %.1f), want up to %.1f; horizontal constraints:\n%s",
-					dx, w0, got, shown, w0+dx, horizontalConstraints(list.View))
+		refold()
+
+		onMain(t, func() {
+			if got := s.JobList().Width(); math.Abs(got-dragged) > 0.5 {
+				t.Errorf("after drag %+.0f, folding and unfolding the tree took it from %.1f to %.1f", dx, dragged, got)
+			}
+
+			if got := windowSplits(s); fmt.Sprint(got) != fmt.Sprint(before) {
+				t.Errorf("folding and unfolding after drag %+.0f moved the window's splits: %v, then %v", dx, before, got)
 			}
 		})
 	}
