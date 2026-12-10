@@ -55,7 +55,7 @@ type ResultsWindow struct {
 	panes  runPanes
 	drawer *rowDrawer
 	tabs   *appkit.Segmented
-	views  []objc.ID // the tabs' panes, by tab
+	deck   *tabDeck // the tabs' panes, by tab, one shown
 	run    *app.Run
 	// shell is the window that opened this one: its runner opens the
 	// picked statements, its job cache serves them (scripts).
@@ -300,13 +300,9 @@ func (w *ResultsWindow) content(initialTab int) objc.ID {
 	appkit.UseAutoLayout(w.tabs.View)
 
 	tabs := w.panes.Script.Tabs() // Results … Graph, each with the statement listing
-	w.views = []objc.ID{tabs[spResults], tabs[spJSON], tabs[spChart], tabs[spPlan], tabs[spGraph], w.panes.Job.View}
 
 	panes := appkit.NewView()
-	for j, v := range w.views {
-		appkit.SetHidden(v, j != initialTab)
-		appkit.AddFilling(panes, v, 0)
-	}
+	w.deck = newTabDeck(panes, []objc.ID{tabs[spResults], tabs[spJSON], tabs[spChart], tabs[spPlan], tabs[spGraph], w.panes.Job.View}, initialTab)
 
 	v := appkit.NewView()
 	for _, c := range []objc.ID{header, w.tabs.View, panes} {
@@ -636,9 +632,8 @@ func (w *ResultsWindow) SelectTab(i int) {
 
 	w.tabs.Select(i)
 
-	for j, v := range w.views {
-		appkit.SetHidden(v, j != i)
-	}
+	w.deck.show(i)
+	w.pick.list.fitSuperview() // the tab shown sets the tree's bound (see Shell.SelectTab)
 
 	if snap, ok := w.panes.Results.Snapshot(); ok {
 		w.hydrateTab(i, snap)
@@ -647,7 +642,7 @@ func (w *ResultsWindow) SelectTab(i int) {
 	w.panes.Chart.SetVisible(i == TabChart)
 
 	if i == TabGraph && w.panes.Statement != nil {
-		objc.Msg(w.views[i], "layoutSubtreeIfNeeded")
+		objc.Msg(w.deck.views[i], "layoutSubtreeIfNeeded")
 		w.panes.Statement.Revealed()
 	}
 

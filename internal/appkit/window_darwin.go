@@ -117,6 +117,10 @@ var windowClass = objc.LazyClass("BQUIWindow", "NSWindow", nil, func() []objc.Me
 			}
 
 			ok := objc.SendSuperOf[bool](self, objc.Cls("NSWindow"), cmd, responder)
+			if ok {
+				revealInHScroll(responder)
+			}
+
 			if ok && hasHook && h.after != nil {
 				h.after()
 			}

@@ -1107,7 +1107,11 @@ func checkHistoryHeader(s *ui.Shell) (bool, string) {
 
 	help, _ := s.History.HelpButton()
 
-	return checkNoOverlap(s.History.View, []objc.ID{scope.View, refresh, count, search, help}, []string{"scope", "refresh", "count", "search", "help"})
+	// Within the header's row, which scrolls sideways when the tab is
+	// narrower than it.
+	row := objc.Msg(s.History.Header(), "documentView")
+
+	return checkNoOverlap(row, []objc.ID{scope.View, refresh, count, search, help}, []string{"scope", "refresh", "count", "search", "help"})
 }
 
 func runNarrowWindowChecks(s *ui.Shell, origFrame appkit.Rect, r *layoutResult) {

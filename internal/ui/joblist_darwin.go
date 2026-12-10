@@ -112,6 +112,7 @@ type JobList struct {
 	dragStartW         float64
 	// place is the tree's placement beside the tabs (placeBeside).
 	place        treePlace
+	measured     int // contentNeed calls (tests: a folded tree measures nothing)
 	observedHost objc.ID
 	isFolded     bool
 
@@ -298,12 +299,26 @@ func (l *JobList) clampWidth(w float64) float64 {
 	return min(max(w, jobListMinWidth), maxW)
 }
 
+// needProbePrio is the priority at which contentNeed squeezes the tab
+// content: above NSLayoutPriorityDefaultLow (250), so what a tab would
+// merely like gives way, such as a label that truncates or a search
+// field's preferred width; below the compression resistance of a button
+// or a segmented control (750), so their widths still count.
+const needProbePrio = appkit.PriorityDefaultLow + 1
+
 // contentNeed is the width the tab content beside the tree needs (0
-// before placeBeside).
+// before placeBeside): its fitting width while a probe squeezes it at
+// needProbePrio. The fitting width alone counts every wish above
+// priority 50, and a shown tab's truncating labels then claimed their
+// full text (414 pt for a script's Plan tab, which requires 36 pt).
 func (l *JobList) contentNeed() float64 {
 	if l.place.content == objc.Nil {
 		return 0
 	}
+
+	l.measured++
+	objc.Msg(l.place.needProbe, "setActive:", true)
+	defer objc.Msg(l.place.needProbe, "setActive:", false)
 
 	return objc.Send[appkit.Size](l.place.content, "fittingSize").Width
 }
@@ -390,6 +405,10 @@ func (l *JobList) syncFold() {
 	}
 }
 
+// fitSuperview re-clamps the unfolded tree after its pane or the tab
+// beside it changed (a resize, a tab switch). A folded tree is a fixed
+// strip and measures nothing: unfolding clamps (syncFold), so a tab
+// switch while folded costs no fitting pass.
 func (l *JobList) fitSuperview() {
 	if l.isFolded {
 		return
@@ -424,6 +443,7 @@ type treePlace struct {
 	topContent objc.ID // tree top == content top
 	tabLead    objc.ID // tab bar leading == pane leading + inset (+ the tree)
 	content    objc.ID // the tab content beside the tree
+	needProbe  objc.ID // content width == 0 at needProbePrio, active only in contentNeed
 	inset      float64
 }
 
@@ -452,8 +472,11 @@ func (l *JobList) placeBeside(top, bottom, lead, tabBar, content objc.ID, tabIns
 		topContent: appkit.Equal(appkit.Anchor(l.View, "topAnchor"), appkit.Anchor(content, "topAnchor"), 0),
 		tabLead:    appkit.Equal(appkit.Anchor(tabBar, "leadingAnchor"), lead, tabInset),
 		content:    content,
-		inset:      tabInset,
+		// Kept while inactive: the content owns it.
+		needProbe: objc.Own(content, objc.Retain(appkit.EqualConst(appkit.Anchor(content, "widthAnchor"), 0))),
+		inset:     tabInset,
 	}
+	objc.Msg(l.place.needProbe, "setPriority:", needProbePrio)
 
 	topPane := appkit.Equal(appkit.Anchor(l.View, "topAnchor"), top, 0)
 	objc.Msg(topPane, "setPriority:", treeTopPane)
