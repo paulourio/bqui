@@ -1,7 +1,6 @@
 package store
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io/fs"
@@ -157,7 +156,7 @@ func (s *idScanner) headID(path string) (id string, ok bool) {
 
 	s.scan.Read++
 
-	if bytes.HasPrefix(head, []byte(headerOpen)) && !bytes.Contains(head, []byte(headerClose)) {
+	if _, _, hasOpen, ok := cutQueryHeader(head); hasOpen && !ok {
 		return "", false // the header goes on past the head
 	}
 

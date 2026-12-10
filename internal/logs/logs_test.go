@@ -336,3 +336,21 @@ func TestHandlerDropsOversizedBuffer(t *testing.T) {
 		t.Errorf("post-reset output = %q, want msg=after", out.String())
 	}
 }
+
+type logValuerTypedNilErr struct{}
+
+func (logValuerTypedNilErr) LogValue() slog.Value {
+	var e *os.PathError
+	return slog.AnyValue(e)
+}
+
+func TestTypedNilLogValuerAndMultilineError(t *testing.T) {
+	var out bytes.Buffer
+	h := newHandler(sink{out: &out, level: slog.LevelDebug, blocks: true})
+	log := slog.New(h)
+
+	log.Info("lv", "err", logValuerTypedNilErr{})
+	if !strings.Contains(out.String(), "msg=lv") {
+		t.Errorf("missing log output: %q", out.String())
+	}
+}

@@ -1,6 +1,7 @@
 package theme
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -215,9 +216,11 @@ func color(c string) string {
 	return c
 }
 
-// StripJSONC removes // and /* */ comments and trailing commas outside
-// strings, turning JSON-with-comments into JSON.
+// StripJSONC removes any UTF-8 BOM, // and /* */ comments and trailing
+// commas outside strings, turning JSON-with-comments into JSON.
 func StripJSONC(in []byte) []byte {
+	in = bytes.TrimPrefix(in, []byte("\xef\xbb\xbf"))
+
 	return dropTrailingCommas(dropComments(in))
 }
 

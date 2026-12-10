@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 )
@@ -203,7 +204,7 @@ func multiline(a slog.Attr) (string, bool) {
 		text = v.String()
 	case slog.KindAny:
 		err, ok := v.Any().(error)
-		if !ok {
+		if !ok || isNilErrorValue(err) {
 			return "", false
 		}
 
@@ -213,6 +214,20 @@ func multiline(a slog.Attr) (string, bool) {
 	}
 
 	return text, strings.Contains(strings.TrimRight(text, "\n"), "\n")
+}
+
+func isNilErrorValue(err error) bool {
+	if err == nil {
+		return true
+	}
+
+	rv := reflect.ValueOf(err)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Slice, reflect.Map, reflect.Func, reflect.Chan:
+		return rv.IsNil()
+	default:
+		return false
+	}
 }
 
 // writeBlock appends "\t[key]" and the value's lines, each indented by a

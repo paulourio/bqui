@@ -131,3 +131,54 @@ func TestWriteQueryAndCreateQueryEnforceMaxQueryBytes(t *testing.T) {
 		t.Fatalf("ReadQuery on CreateQuery at cap failed: %v", err)
 	}
 }
+
+func TestCRLFHeaderAndBlankLineRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+
+	// CRLF header in QueryID and truncated >64 KiB CRLF header.
+	p := filepath.Join(dir, "crlf.sql")
+	if err := os.WriteFile(p, []byte("/* bqui\r\nid = \"crlf-1\"\r\n*/\r\nSELECT 1;\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if id, err := QueryID(p); err != nil || id != "crlf-1" {
+		t.Fatalf("QueryID(crlf) = %q, %v; want crlf-1", id, err)
+	}
+
+	l, err := OpenFolder(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+
+	// Truncated >64 KiB CRLF header must mark IDScan incomplete rather than silent "".
+	bigCRLF := filepath.Join(dir, "big-crlf.sql")
+	pad := "/* bqui\r\nid = \"x\"\r\n#" + strings.Repeat("p", listHeadBytes) + "\r\n*/\r\nSELECT 1\r\n"
+	if werr := os.WriteFile(bigCRLF, []byte(pad), 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+
+	scan, err := l.QueryIDs(t.Context(), DefaultFindLimits)
+	if err != nil || !scan.Truncated || !scan.IDs["crlf-1"] {
+		t.Fatalf("QueryIDs(crlf): scan=%+v err=%v", scan, err)
+	}
+
+	// Empty and leading-newline bodies with and without headers round-trip identically.
+	for _, tc := range []struct {
+		name string
+		q    SavedQuery
+		sql  string
+	}{
+		{"empty_with_id", SavedQuery{Path: filepath.Join(dir, "e1.sql"), ID: "id1"}, ""},
+		{"single_blank_with_id", SavedQuery{Path: filepath.Join(dir, "e2.sql"), ID: "id2"}, "\n"},
+		{"two_blanks_plain", SavedQuery{Path: filepath.Join(dir, "e3.sql")}, "\n\nSELECT 1\n"},
+	} {
+		if err := WriteQuery(tc.q, tc.sql); err != nil {
+			t.Fatalf("%s WriteQuery: %v", tc.name, err)
+		}
+		_, got, err := ReadQuery(tc.q.Path)
+		if err != nil || got != tc.sql {
+			t.Fatalf("%s ReadQuery = %q, %v; want %q", tc.name, got, err, tc.sql)
+		}
+	}
+}

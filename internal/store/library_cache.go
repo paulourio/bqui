@@ -2,6 +2,7 @@ package store
 
 import (
 	"os"
+	"strings"
 	"time"
 )
 
@@ -30,7 +31,11 @@ type listingCache struct {
 // (left zero): a folder is read once, then again when its modification time or
 // <anchor>/.bqlang/bqui/tree.json's modification time moves, or after Invalidate.
 func (l *Library) CachedQueries(workbook string) ([]Query, bool, error) {
-	key := cleanSlashRel(workbook)
+	if err := ValidRelDir(workbook); err != nil {
+		return nil, false, err
+	}
+
+	key := cleanSlashRel(strings.TrimSpace(workbook))
 	dir := l.dirOf(key)
 
 	// Before the read: a write between this stat and the read leaves an

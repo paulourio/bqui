@@ -436,6 +436,34 @@ func TestLabelLimit(t *testing.T) {
 	}
 }
 
+func TestResetPrunesEmptyTableAndPreservesSiblingAndComments(t *testing.T) {
+	tr := newTree(t, "[format]\nsoft_max_cols = 120\n")
+
+	// Two tables in workbook: resetting the only key of [format] prunes [format] while keeping [cost].
+	writeFile(t, tr.wb.Path, "[format]\nindentation = 4\n\n[cost]\nmax_bytes_billed = \"10 GB\"\n")
+	if _, err := Reset(tr.load(t, tr.wb), "format.indentation"); err != nil {
+		t.Fatalf("Reset(format.indentation): %v", err)
+	}
+
+	got, err := os.ReadFile(tr.wb.Path)
+	if err != nil {
+		t.Fatalf("ReadFile(wb): %v", err)
+	}
+	if strings.Contains(string(got), "[format]") || !strings.Contains(string(got), "[cost]") {
+		t.Fatalf("after pruning [format], wb =\n%s", got)
+	}
+
+	// Resetting the last key when a comment exists preserves the comment.
+	writeFile(t, tr.wb.Path, "# keep me\n[format]\nindentation = 4\n")
+	if _, rerr := Reset(tr.load(t, tr.wb), "format.indentation"); rerr != nil {
+		t.Fatalf("Reset with comment: %v", rerr)
+	}
+	got, err = os.ReadFile(tr.wb.Path)
+	if err != nil || !strings.Contains(string(got), "# keep me") {
+		t.Fatalf("comment lost after Reset: %q, %v", got, err)
+	}
+}
+
 func paths(rows []Row) []string {
 	out := make([]string, len(rows))
 	for i, r := range rows {

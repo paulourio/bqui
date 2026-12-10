@@ -384,7 +384,11 @@ func (l *Library) dirOf(relDir string) string {
 
 // list reads a folder; modTimes fills Query.Modified, one lstat per query.
 func (l *Library) list(workbook string, modTimes bool) (Listing, error) {
-	relDir := cleanSlashRel(workbook)
+	if err := ValidRelDir(workbook); err != nil {
+		return Listing{}, err
+	}
+
+	relDir := cleanSlashRel(strings.TrimSpace(workbook))
 	dir := l.dirOf(relDir)
 
 	limit := l.FolderLimit()
@@ -739,7 +743,14 @@ func (l *Library) RenameDir(oldRel, newLeaf string) (Workbook, error) {
 
 	toAnchorRel := l.anchorRelDir(toPath)
 	if a := l.AnchorStore(); a != nil {
-		_ = moveSidecarDir(a.Anchor, fromAnchorRel, toAnchorRel)
+		if err := moveSidecarDir(a.Anchor, fromAnchorRel, toAnchorRel); err != nil {
+			if berr := os.Rename(toPath, fromPath); berr != nil {
+				return Workbook{}, fmt.Errorf("%w; the folder stays at %s: %w", err, toPath, berr)
+			}
+
+			return Workbook{}, err
+		}
+
 		_ = a.Update(func(m *TreeMeta) (bool, error) {
 			return m.MoveEntry(fromAnchorRel, toAnchorRel, true), nil
 		})
@@ -795,7 +806,14 @@ func (l *Library) MoveDir(oldRel, targetParentRel string) (Workbook, error) {
 
 	toAnchorRel := l.anchorRelDir(toPath)
 	if a := l.AnchorStore(); a != nil {
-		_ = moveSidecarDir(a.Anchor, fromAnchorRel, toAnchorRel)
+		if err := moveSidecarDir(a.Anchor, fromAnchorRel, toAnchorRel); err != nil {
+			if berr := os.Rename(toPath, fromPath); berr != nil {
+				return Workbook{}, fmt.Errorf("%w; the folder stays at %s: %w", err, toPath, berr)
+			}
+
+			return Workbook{}, err
+		}
+
 		_ = a.Update(func(m *TreeMeta) (bool, error) {
 			return m.MoveEntry(fromAnchorRel, toAnchorRel, true), nil
 		})
@@ -1004,6 +1022,10 @@ func (l *Library) displayTitleTakenExcept(relDir, title, exceptPath string) bool
 func (l *Library) DuplicateQuery(q Query) (Query, error) {
 	defer l.Invalidate()
 
+	if err := l.validateDuplicateSource(q); err != nil {
+		return Query{}, err
+	}
+
 	meta, body, err := ReadQuery(q.Path)
 	if err != nil {
 		return Query{}, err
@@ -1011,7 +1033,8 @@ func (l *Library) DuplicateQuery(q Query) (Query, error) {
 
 	dir := l.dirOf(q.Workbook)
 	exts, ext := l.queryExts(), l.queryExtOf(q.Path)
-	name := uniqueName(func(n string) bool { return nameTaken(dir, n, exts) }, q.Name+" copy")
+	baseStem := boundedCopyStem(q.Name, ext)
+	name := uniqueName(func(n string) bool { return nameTaken(dir, n, exts) }, baseStem)
 
 	// Preserve a legacy header ID style only when the source file itself had an
 	// embedded header ID; plain files duplicate as plain files.
@@ -1034,24 +1057,87 @@ func (l *Library) DuplicateQuery(q Query) (Query, error) {
 	}
 
 	out := Query{Name: name, Path: meta.Path, Workbook: q.Workbook}
-	srcTitle := q.DisplayTitle()
-	if srcTitle == "" || srcTitle == q.Name {
-		srcTitle = l.customTitle(q.Path, q.Name)
-	}
-
-	if srcTitle != "" && srcTitle != q.Name {
-		dupTitle := truncateUTF8Bytes(srcTitle+" copy", MaxQueryTitleBytes)
-		if dupTitle != name {
-			out.Title = dupTitle
-			if relFile, ok := l.anchorRelFile(out.Path); ok {
-				_ = l.AnchorStore().Update(func(m *TreeMeta) (bool, error) {
-					return m.SetTitle(relFile, dupTitle, name), nil
-				})
-			}
-		}
-	}
+	l.copyDuplicateTitle(q, &out)
 
 	return out, nil
+}
+
+func (l *Library) validateDuplicateSource(q Query) error {
+	if l == nil || l.Root == "" {
+		return ErrBadName
+	}
+
+	if err := ValidRelDir(q.Workbook); err != nil {
+		return err
+	}
+
+	rel, ok := relWithinRoot(l.Root, q.Path)
+	if !ok {
+		return ErrBadName
+	}
+
+	relDir, file := splitSlashDir(filepath.ToSlash(rel))
+	if err := ValidRelDir(relDir); err != nil {
+		return err
+	}
+
+	if file == "" || strings.HasPrefix(file, ".") {
+		return ErrBadName
+	}
+
+	if q.Name == "" || strings.HasPrefix(q.Name, ".") || strings.ContainsAny(q.Name, "/:\\\x00") {
+		return ErrBadName
+	}
+
+	return nil
+}
+
+func (l *Library) copyDuplicateTitle(src Query, out *Query) {
+	srcTitle := src.DisplayTitle()
+	if srcTitle == "" || srcTitle == src.Name {
+		srcTitle = l.customTitle(src.Path, src.Name)
+	}
+
+	if srcTitle == "" || srcTitle == src.Name {
+		return
+	}
+
+	dupTitle := truncateUTF8Bytes(srcTitle+" copy", MaxQueryTitleBytes)
+	if dupTitle == out.Name {
+		return
+	}
+
+	out.Title = dupTitle
+	if relFile, ok := l.anchorRelFile(out.Path); ok {
+		_ = l.AnchorStore().Update(func(m *TreeMeta) (bool, error) {
+			return m.SetTitle(relFile, dupTitle, out.Name), nil
+		})
+	}
+}
+
+func boundedCopyStem(name, ext string) string {
+	const copySuffix = " copy"
+
+	maxStem := maxSanitizedStemBytes
+	// Reserve room for "-999" and the longest extension (including legacy .bqui.json).
+	if over := 255 - max(len(ext), len(LegacySidecarExt)) - len("-999"); over < maxStem {
+		maxStem = over
+	}
+
+	if len(name)+len(copySuffix) <= maxStem {
+		return name + copySuffix
+	}
+
+	if maxStem <= len(copySuffix) {
+		return truncateUTF8Bytes("query", maxStem)
+	}
+
+	prefix := strings.TrimRight(truncateUTF8Bytes(name, maxStem-len(copySuffix)), " .")
+	if prefix == "" {
+		return "query" + copySuffix
+	}
+
+	return prefix + copySuffix
 }
 
 // HasAnyQuery reports whether l holds at least one query within

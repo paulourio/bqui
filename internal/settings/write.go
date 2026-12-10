@@ -1,13 +1,16 @@
 package settings
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/BurntSushi/toml"
 	"github.com/paulourio/bqlang/bqconfig"
 
 	"github.com/paulourio/bqui/internal/tomledit"
@@ -53,26 +56,69 @@ func Set(v *View, path string, value any) (Stamp, error) {
 	}
 
 	return write(v, func(old []byte) ([]byte, error) {
-		return tomledit.Set(old, strings.Split(path, "."), value)
+		return tomledit.Set(old, keyPath(path, key), value)
 	})
 }
 
 // Reset removes one key from the view's file, so the inherited value or
 // the default applies.
 func Reset(v *View, path string) (Stamp, error) {
-	if _, _, err := settingFor(v, path); err != nil {
+	_, key, err := settingFor(v, path)
+	if err != nil {
 		return Stamp{}, err
 	}
 
-	return write(v, func(old []byte) ([]byte, error) {
-		return tomledit.Remove(old, strings.Split(path, "."))
-	})
+	if cerr := checkWritable(v); cerr != nil {
+		return Stamp{}, cerr
+	}
+
+	old, stamp, err := read(v.Tab.Path)
+	if err != nil {
+		return Stamp{}, err
+	}
+
+	if stamp != v.Stamp {
+		return Stamp{}, ErrChangedOnDisk
+	}
+
+	if !stamp.Exists {
+		return stamp, nil
+	}
+
+	kp := keyPath(path, key)
+
+	text, err := tomledit.Remove(old, kp)
+	if err != nil {
+		return Stamp{}, err
+	}
+
+	text = pruneEmptyHeader(text, kp)
+
+	if v.Tab.Level != LevelUser && isEmptyCommentFreeTOML(text) {
+		if rerr := os.Remove(v.Tab.Path); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			return Stamp{}, fmt.Errorf("settings: %w", rerr)
+		}
+
+		_ = os.Remove(filepath.Dir(v.Tab.Path)) // prune empty .bqlang dir if nothing else uses it
+
+		return Stamp{Exists: false, Hash: sha256.Sum256(nil)}, nil
+	}
+
+	return writeText(v.Tab.Path, text, v.Tab.Level == LevelUser)
+}
+
+func keyPath(path, key string) []string {
+	if key != "" {
+		return []string{"labels", key}
+	}
+
+	return strings.Split(path, ".")
 }
 
 // SaveText replaces the view's file with text from the TOML view.
 func SaveText(v *View, text []byte) (Stamp, error) {
-	if err := checkWritable(v); err != nil {
-		return Stamp{}, err
+	if cerr := checkWritable(v); cerr != nil {
+		return Stamp{}, cerr
 	}
 
 	return write(v, func([]byte) ([]byte, error) { return text, nil })
@@ -127,6 +173,10 @@ func settingFor(v *View, path string) (s Setting, key string, err error) {
 	}
 
 	if label, ok := strings.CutPrefix(path, "labels."); ok {
+		if label == "" {
+			return s, "", errors.New("settings: name one label, as labels.<key>")
+		}
+
 		s, _ = Lookup("labels")
 
 		return s, label, nil
@@ -157,8 +207,8 @@ func settingFor(v *View, path string) (s Setting, key string, err error) {
 // folder. The rename changes the file's inode, which invalidates the
 // bqconfig loader's cache entry for it.
 func write(v *View, edit func(old []byte) ([]byte, error)) (Stamp, error) {
-	if err := checkWritable(v); err != nil {
-		return Stamp{}, err
+	if cerr := checkWritable(v); cerr != nil {
+		return Stamp{}, cerr
 	}
 
 	path := v.Tab.Path
@@ -177,6 +227,10 @@ func write(v *View, edit func(old []byte) ([]byte, error)) (Stamp, error) {
 		return Stamp{}, err
 	}
 
+	return writeText(path, text, v.Tab.Level == LevelUser)
+}
+
+func writeText(path string, text []byte, private bool) (Stamp, error) {
 	if len(text) > bqconfig.MaxFileBytes {
 		return Stamp{}, fmt.Errorf("settings: the file would be %d KiB, over the %d KiB limit", len(text)>>10, bqconfig.MaxFileBytes>>10)
 	}
@@ -185,11 +239,110 @@ func write(v *View, edit func(old []byte) ([]byte, error)) (Stamp, error) {
 		return Stamp{}, &ProblemsError{Problems: p}
 	}
 
-	if err := replace(path, text, v.Tab.Level == LevelUser); err != nil {
+	if err := replace(path, text, private); err != nil {
 		return Stamp{}, err
 	}
 
 	return Stamp{Exists: true, Hash: sha256.Sum256(text)}, nil
+}
+
+func pruneEmptyHeader(text []byte, kp []string) []byte {
+	if len(kp) < 2 {
+		return text
+	}
+
+	parent := kp[:len(kp)-1]
+	if !isEmptyTableInTOML(text, parent) {
+		return text
+	}
+
+	lines := strings.SplitAfter(string(text), "\n")
+	for i, line := range lines {
+		if !isTableHeaderFor(line, parent) {
+			continue
+		}
+
+		if out, ok := dropEmptyHeaderLines(lines, i); ok {
+			return out
+		}
+	}
+
+	return text
+}
+
+func isEmptyTableInTOML(text []byte, parent []string) bool {
+	doc := map[string]any{}
+	if _, err := toml.Decode(string(text), &doc); err != nil {
+		return false
+	}
+
+	sub, ok := lookup(doc, parent).(map[string]any)
+
+	return ok && len(sub) == 0
+}
+
+func dropEmptyHeaderLines(lines []string, i int) ([]byte, bool) {
+	j := i + 1
+	for j < len(lines) && strings.TrimSpace(lines[j]) == "" {
+		j++
+	}
+
+	if j < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[j]), "[") {
+		return nil, false
+	}
+
+	if j == len(lines) {
+		for i > 0 && strings.TrimSpace(lines[i-1]) == "" {
+			i--
+		}
+	}
+
+	out := strings.Join(append(lines[:i:i], lines[j:]...), "")
+	var check map[string]any
+	if _, err := toml.Decode(out, &check); err != nil {
+		return nil, false
+	}
+
+	return []byte(out), true
+}
+
+func isTableHeaderFor(line string, path []string) bool {
+	s := strings.TrimSpace(line)
+	if !strings.HasPrefix(s, "[") || strings.HasPrefix(s, "[[") || !strings.HasSuffix(s, "]") {
+		return false
+	}
+
+	doc := map[string]any{}
+	if _, err := toml.Decode(s+"\n", &doc); err != nil {
+		return false
+	}
+
+	sub, ok := lookup(doc, path).(map[string]any)
+	return ok && len(sub) == 0
+}
+
+func isEmptyCommentFreeTOML(text []byte) bool {
+	if bytes.ContainsRune(text, '#') {
+		return false
+	}
+
+	doc := map[string]any{}
+	if _, err := toml.Decode(string(text), &doc); err != nil {
+		return false
+	}
+
+	return !hasTOMLValues(doc)
+}
+
+func hasTOMLValues(doc map[string]any) bool {
+	for _, v := range doc {
+		sub, ok := v.(map[string]any)
+		if !ok || hasTOMLValues(sub) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // replace writes text to a temporary file beside path and renames it over
