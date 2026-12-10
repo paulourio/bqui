@@ -920,7 +920,9 @@ func (p *ChartPane) formatItems() []appkit.MenuItem {
 
 	prec := appkit.MenuItem{Title: chartPrecision, Symbol: "number"}
 	if len(cols) > 0 && picks.Format != "" {
-		prec.Submenu = &appkit.Menu{Title: chartPrecision, Items: p.precisionItems(picks)}
+		prec.Submenu = &appkit.Menu{Title: chartPrecision, Items: precisionItems(picks.Precision, func(prec colstyle.Precision) {
+			p.tb.change(func(q *chartdata.Picks) { q.Precision = prec })
+		})}
 	}
 
 	return append(items, appkit.MenuItem{}, prec)
@@ -928,25 +930,6 @@ func (p *ChartPane) formatItems() []appkit.MenuItem {
 
 // chartPrecision is Number Format's Precision item.
 const chartPrecision = "Precision"
-
-// precisionItems are Precision's items: Auto, then 0–6 decimals.
-func (p *ChartPane) precisionItems(picks chartdata.Picks) []appkit.MenuItem {
-	items := make([]appkit.MenuItem, 0, len(colstyle.Precisions)+1)
-
-	for j, prec := range colstyle.Precisions {
-		items = append(items, appkit.MenuItem{
-			Title:   colstyle.PrecisionTitle(prec),
-			Checked: func() bool { return picks.Precision == prec },
-			Run:     func() { p.tb.change(func(q *chartdata.Picks) { q.Precision = prec }) },
-		})
-
-		if j == 0 {
-			items = append(items, appkit.MenuItem{}) // Auto apart from 0–6
-		}
-	}
-
-	return items
-}
 
 // paletteItems are Palette's items: the series palettes, app-wide.
 func (p *ChartPane) paletteItems() []appkit.MenuItem {

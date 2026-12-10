@@ -920,7 +920,11 @@ func (p *ResultsPane) precisionMenuItem(i int, st colstyle.Style) appkit.MenuIte
 		return it // no Submenu or Run: shown disabled
 	}
 
-	it.Submenu = &appkit.Menu{Items: p.precisionItems(i, st)}
+	it.Submenu = &appkit.Menu{Items: precisionItems(st.Format.Precision, func(prec colstyle.Precision) {
+		next := p.styleOf(i)
+		next.Format.Precision = prec
+		p.setStyle(i, next)
+	})}
 
 	return it
 }
@@ -932,18 +936,17 @@ const (
 	precisionTitle = "Precision"
 )
 
-func (p *ResultsPane) precisionItems(i int, st colstyle.Style) []appkit.MenuItem {
+// precisionItems are a Precision submenu's items: Auto, then 0–6
+// decimals, with cur checked and set run on a pick. The column menu and
+// the chart's Number Format menu share them.
+func precisionItems(cur colstyle.Precision, set func(colstyle.Precision)) []appkit.MenuItem {
 	items := make([]appkit.MenuItem, 0, len(colstyle.Precisions)+1)
 
 	for j, prec := range colstyle.Precisions {
 		items = append(items, appkit.MenuItem{
-			Title: colstyle.PrecisionTitle(prec),
-			Run: func() {
-				next := p.styleOf(i)
-				next.Format.Precision = prec
-				p.setStyle(i, next)
-			},
-			Checked: func() bool { return st.Format.Precision == prec },
+			Title:   colstyle.PrecisionTitle(prec),
+			Run:     func() { set(prec) },
+			Checked: func() bool { return cur == prec },
 		})
 
 		if j == 0 {
