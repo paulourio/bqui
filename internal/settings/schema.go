@@ -145,7 +145,7 @@ var coreUISettings = []Setting{
 		Combine: bqconfig.CombineNearest, UserOnly: true,
 		convert: intRange(int64(theme.MinUIFontSize), int64(theme.MaxUIFontSize)),
 	},
-	uiKey("ui.appearance.zebra_rows", "Zebra Rows", "Alternate row backgrounds in data tables, including query results and table previews.",
+	uiKey("ui.appearance.zebra_rows", "Zebra Rows", "Alternate row backgrounds in data tables, including query results and table previews, where each record takes one band across its nested lines.",
 		bqconfig.KindBool, true, nil, asBool),
 	uiKey("ui.appearance.icon", "App Icon",
 		"Application icon in the Dock and app switcher: switch to the Christmas capybara in December (auto), or keep the default or christmas icon.",

@@ -166,7 +166,7 @@ func (c *copier) tsv(ctx context.Context, g *Grid, lines iter.Seq[int64]) {
 				line = appendTSVField(line, FormatValue(col.Type, cell.V))
 			case Null:
 				line = append(line, "null"...)
-			case Blank:
+			case Blank, Empty:
 			}
 		}
 

@@ -63,9 +63,15 @@ type View struct {
 // Lines is the number of lines of the view (the grid's).
 func (v *View) Lines() int64 { return v.starts[len(v.starts)-1] }
 
+// Row is the view row a view line belongs to (len(perm) past the end);
+// O(log rows).
+func (v *View) Row(line int64) int {
+	return sort.Search(len(v.perm), func(i int) bool { return v.starts[i+1] > line })
+}
+
 // GridLine maps a view line to the grid line it shows; O(log rows).
 func (v *View) GridLine(line int64) int64 {
-	k := sort.Search(len(v.perm), func(i int) bool { return v.starts[i+1] > line })
+	k := v.Row(line)
 	if k >= len(v.perm) {
 		return line
 	}

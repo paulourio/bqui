@@ -50,6 +50,8 @@ func wantText(g *results.Grid, cols []results.Column, line int64, col int) strin
 		return results.FormatCell(cols[col].Type, cell.V)
 	case results.Null:
 		return "null"
+	case results.Empty:
+		return emptyArrayText
 	case results.Blank:
 	}
 

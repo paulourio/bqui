@@ -61,7 +61,7 @@ func gridValues(t *testing.T, g *Grid, col int) map[int64][]any {
 			out[pos.Row] = append(out[pos.Row], c.V)
 		case Null:
 			out[pos.Row] = append(out[pos.Row], nil)
-		case Blank:
+		case Blank, Empty:
 		}
 	}
 

@@ -735,6 +735,7 @@ func tableMethods() []objc.Method {
 			if t, ok := get(self); ok {
 				t.rebuildDisplayIndex()
 				t.syncVisibleColumns(true)
+				t.redrawRecordRows(false)
 			}
 		}},
 		{Sel: "tableViewSelectionDidChange:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
@@ -768,6 +769,7 @@ func SetZebraRows(enabled bool) {
 	zebraRows = enabled
 	for _, t := range tableByView.Values() {
 		objc.Msg(t.View, "setUsesAlternatingRowBackgroundColors:", enabled)
+		t.redrawRecordRows(true)
 	}
 
 	for _, o := range outlines.Values() {
@@ -1366,6 +1368,10 @@ func (t *Table) rowView(tv objc.ID, row int) objc.ID {
 		objc.Msg(sep, "setHidden:", !t.src.RowSeparator(row))
 	}
 
+	if rs, ok := t.src.(RecordSource); ok {
+		t.recordRowView(rv, rs, row)
+	}
+
 	return rv
 }
 
@@ -1405,6 +1411,7 @@ func (t *Table) cellView(tv, col objc.ID, row int) objc.ID {
 
 func (t *Table) handleColumnResize(notif objc.ID) {
 	t.onColumnDidResize(notif)
+	t.redrawRecordRows(false)
 
 	if !t.fit.applying {
 		t.syncVisibleColumns(false)

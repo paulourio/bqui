@@ -28,6 +28,11 @@ var gridRowViewClass = objc.LazyClass("BQUIGridRowView", "NSTableRowView", nil, 
 			objc.SendSuperOf[objc.ID](self, objc.Cls("NSTableRowView"), cmd, selected)
 			syncRowFills(self)
 		}},
+		// A record table's row takes its record's zebra band whatever
+		// colour AppKit gives it (gridrecord_darwin.go).
+		{Sel: "setBackgroundColor:", Fn: func(self objc.ID, cmd objc.SEL, color objc.ID) {
+			objc.SendSuperOf[objc.ID](self, objc.Cls("NSTableRowView"), cmd, recordBackground(self, color))
+		}},
 		// A cell placed in a row (new or reused) follows its selection.
 		{Sel: "didAddSubview:", Fn: func(self objc.ID, cmd objc.SEL, sub objc.ID) {
 			objc.SendSuperOf[objc.ID](self, objc.Cls("NSTableRowView"), cmd, sub)

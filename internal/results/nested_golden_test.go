@@ -271,7 +271,7 @@ func TestNestedGoldenGitHubNestedAndGASessions(t *testing.T) {
 			{2, skuCol, Value, "SKU-2"},
 			{2, cdValCol, Blank, nil},
 			{3, hitNumCol, Value, int64(2)},
-			{3, skuCol, Blank, nil},
+			{3, skuCol, Empty, nil}, // hit 2 has no products: "0 rows"
 		}
 
 		for _, tc := range checks {

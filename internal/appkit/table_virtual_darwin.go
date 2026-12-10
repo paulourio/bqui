@@ -123,6 +123,7 @@ func (t *Table) syncVisibleColumns(force bool) {
 		rowSet := objc.Msg(objc.Cls("NSIndexSet"), "indexSetWithIndexesInRange:", rows)
 		objc.Msg(t.View, "reloadDataForRowIndexes:columnIndexes:", rowSet, colSet)
 	})
+	t.redrawRecordRows(false) // the rules follow the materialized columns
 }
 
 func diffColumnSet(oldStart, oldEnd, wantStart, wantEnd int, force bool) objc.ID {
