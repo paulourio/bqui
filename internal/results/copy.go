@@ -100,12 +100,13 @@ type copier struct {
 	seen  int
 }
 
-// tick checks ctx every copyCheckEvery lines.
+// tick checks ctx every copyCheckEvery lines, starting with the first line.
 func (c *copier) tick(ctx context.Context) bool {
-	c.seen++
 	if c.seen%copyCheckEvery == 0 {
 		c.err = ctx.Err()
 	}
+
+	c.seen++
 
 	return c.err == nil
 }
@@ -147,13 +148,14 @@ func (c *copier) add(prefix, unit []byte) bool {
 // tsv writes lines as TSV: the columns pick (all when nil) and, with
 // header, their names first.
 func (c *copier) tsv(ctx context.Context, g *Grid, lines iter.Seq[int64], pick []int, header bool) {
-	cols := g.Columns()
-	if pick == nil {
-		pick = make([]int, len(cols))
-		for i := range pick {
-			pick[i] = i
-		}
+	if err := ctx.Err(); err != nil {
+		c.err = err
+
+		return
 	}
+
+	cols := g.Columns()
+	pick = allColumnsIfNil(pick, len(cols))
 
 	var head []byte
 	if header {
@@ -170,25 +172,46 @@ func (c *copier) tsv(ctx context.Context, g *Grid, lines iter.Seq[int64], pick [
 			return
 		}
 
-		cells = lineCells(g, l, len(cols), cells)
-		line = line[:0]
+		if c.lim.Lines > 0 && c.units >= c.lim.Lines {
+			c.cut = CutLines
 
-		for k, i := range pick {
-			if k > 0 {
-				line = append(line, '\t')
-			}
-
-			if i >= 0 && i < len(cols) {
-				line = appendTSVCell(line, cols[i], cells[i])
-			}
+			return
 		}
 
-		line = append(line, '\n')
+		cells = lineCells(g, l, len(cols), cells)
+		line = formatTSVLine(line[:0], cols, pick, cells)
 
 		if !c.add(head, line) {
 			return
 		}
 	}
+}
+
+func allColumnsIfNil(pick []int, n int) []int {
+	if pick != nil {
+		return pick
+	}
+
+	out := make([]int, n)
+	for i := range out {
+		out[i] = i
+	}
+
+	return out
+}
+
+func formatTSVLine(line []byte, cols []Column, pick []int, cells []Cell) []byte {
+	for k, i := range pick {
+		if k > 0 {
+			line = append(line, '\t')
+		}
+
+		if i >= 0 && i < len(cols) {
+			line = appendTSVCell(line, cols[i], cells[i])
+		}
+	}
+
+	return append(line, '\n')
 }
 
 // tsvHeader is the names of the columns pick, tab-separated, with a
@@ -224,6 +247,12 @@ func appendTSVCell(line []byte, col Column, cell Cell) []byte {
 }
 
 func (c *copier) ndjson(ctx context.Context, g *Grid, lines iter.Seq[int64]) {
+	if err := ctx.Err(); err != nil {
+		c.err = err
+
+		return
+	}
+
 	var (
 		row      []byte
 		seen     = make(map[int64]struct{})

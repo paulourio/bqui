@@ -86,6 +86,16 @@ func (s Scale) Pos(v float64) float64 {
 		return s.logPos(v)
 	}
 
+	if span := s.Domain.Max - s.Domain.Min; !math.IsInf(span, 0) {
+		if span == 0 {
+			return (s.From + s.To) / 2
+		}
+
+		if diff := v - s.Domain.Min; !math.IsInf(diff, 0) {
+			return s.From + diff/span*(s.To-s.From)
+		}
+	}
+
 	span := s.Domain.Max/2 - s.Domain.Min/2 // halves: the span may overflow
 	if span == 0 {
 		return (s.From + s.To) / 2
@@ -103,6 +113,10 @@ func (s Scale) Value(px float64) float64 {
 	t := (px - s.From) / (s.To - s.From)
 	if s.Log {
 		return s.logValue(t)
+	}
+
+	if span := s.Domain.Max - s.Domain.Min; !math.IsInf(span, 0) {
+		return s.Domain.Min + t*span
 	}
 
 	return s.Domain.Min + t*(s.Domain.Max/2-s.Domain.Min/2)*2

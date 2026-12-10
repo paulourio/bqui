@@ -257,12 +257,12 @@ func (s Spec) ForTicks(step, maxAbs float64) Spec {
 			s.pinned, s.pin = true, ladderIndex(floatDecimal(maxAbs*ns), ladderDays)
 		}
 
-		step *= ns / float64(durLadder[s.pin].ns)
+		scale = float64(durLadder[s.pin].ns) / ns
 	default:
 	}
 
 	place := lastPlace(step / scale)
-	if top := maxAbs / scale; s.kind != KindDuration && top != 0 && (top >= 1e21 || top < 1e-6) {
+	if top := maxAbs / scale; top != 0 && (top >= 1e21 || top < 1e-6) {
 		s.tickSci, s.tickPlace = true, place
 
 		return s
@@ -305,20 +305,24 @@ func lastPlace(x float64) int {
 // sciTick renders a tick label in scientific notation rounded at
 // s.tickPlace, in the kind's display unit.
 func (s Spec) sciTick(d decimal) (string, bool) {
-	var pre, suf string
+	var suf string
 
 	switch s.kind {
 	case KindPercent:
 		d, suf = d.shift(2), "%"
 	case KindCurrency:
-		pre = s.symbol
-		if IsCode(pre) {
-			pre += " "
-		}
-
 		if s.short {
 			d, suf = d.shift(-3*s.pin), shortCurrencyUnits[s.pin]
 		}
+
+		r := d.round(-s.tickPlace)
+
+		val := "0"
+		if !r.isZero() {
+			val = s.sci(r, -1)
+		}
+
+		return s.currencyLayout(val+suf, r.negative())
 	case KindBytes:
 		units := iecUnits
 		if s.bytes == SIBytes {
@@ -328,13 +332,21 @@ func (s Spec) sciTick(d decimal) (string, bool) {
 		d, suf = divBytes(d, s.bytes == IEC, s.pin), " "+units[s.pin]
 	case KindSI:
 		d, suf = d.shift(-3*s.pin), siPrefixes[s.pin+siMaxPower]
+	case KindDuration:
+		ns := decimalFromBig(d.neg, new(big.Int).Mul(d.bigInt(), big.NewInt(unitNanos[s.unit])), d.exp)
+		r := decimalFromBig(ns.neg, ns.quanta(durLadder[s.pin].ns, s.tickPlace), s.tickPlace)
+		if r.isZero() {
+			return "0" + durLadder[s.pin].label, false
+		}
+
+		return s.sci(r, -1) + durLadder[s.pin].label, r.negative()
 	default:
 	}
 
 	r := d.round(-s.tickPlace)
 	if r.isZero() {
-		return pre + "0" + suf, false
+		return "0" + suf, false
 	}
 
-	return pre + s.sci(r, -1) + suf, r.negative()
+	return s.sci(r, -1) + suf, r.negative()
 }

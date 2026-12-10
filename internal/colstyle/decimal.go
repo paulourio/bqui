@@ -2,6 +2,7 @@ package colstyle
 
 import (
 	"strings"
+	"unicode"
 
 	"github.com/paulourio/bqui/internal/numfmt"
 )
@@ -78,29 +79,40 @@ func (fm Formatter) CellText(st Style, typ string, v any) (string, bool) {
 // DecimalFraction inspects rendered cell text for decimal-point alignment
 // around sep. It returns the fractional digit count after sep, whether sep
 // is present, and whether text is an alignable decimal number (ignoring an
-// optional trailing "%" suffix). Scientific notation ("1.5e-07", "1e+21"),
-// non-numeric text ("NaN", "Infinity", "null", "") and values with other
-// trailing suffixes return ok = false.
+// optional trailing "%" suffix, outer negative parentheses, and currency
+// prefixes/suffixes). Scientific notation ("1.5e-07", "1e+21"),
+// non-numeric text ("NaN", "Infinity", "null", "") and values with unit
+// suffixes ("512 B", "1.5 MiB", "1.5k") return ok = false.
 func DecimalFraction(text, sep string) (frac int, hasSep, ok bool) {
 	if text == "" || sep == "" {
 		return 0, false, false
 	}
 
-	s := strings.TrimSuffix(text, "%")
-	if s == "" || containsASCIILetter(s) {
+	s := text
+	if len(s) >= 2 && s[0] == '(' && s[len(s)-1] == ')' {
+		s = s[1 : len(s)-1]
+	}
+
+	first, last := digitBounds(s)
+	if first < 0 {
 		return 0, false, false
 	}
 
-	if intPart, fracPart, found := strings.CutLast(s, sep); found {
+	pre, core, suf := s[:first], s[first:last+1], s[last+1:]
+	if strings.HasSuffix(pre, sep) || strings.HasPrefix(suf, sep) {
+		return 0, false, false
+	}
+
+	if containsASCIILetter(core) || !validSuffix(suf) {
+		return 0, false, false
+	}
+
+	if intPart, fracPart, found := strings.CutLast(core, sep); found {
 		if len(fracPart) == 0 || !allASCIIDigits(fracPart) || !hasASCIIDigit(intPart) {
 			return 0, false, false
 		}
 
 		return len(fracPart), true, true
-	}
-
-	if !isASCIIDigit(s[len(s)-1]) {
-		return 0, false, false
 	}
 
 	return 0, false, true
@@ -122,6 +134,52 @@ func DecimalPad(text, sep string, maxFrac int) (digits int, needSep bool) {
 	}
 
 	return maxFrac - frac, !hasSep
+}
+
+func digitBounds(s string) (first, last int) {
+	first = -1
+
+	for i := range len(s) {
+		if isASCIIDigit(s[i]) {
+			if first < 0 {
+				first = i
+			}
+
+			last = i
+		}
+	}
+
+	return first, last
+}
+
+func validSuffix(suf string) bool {
+	if suf == "" || suf == "%" || !containsASCIILetter(suf) {
+		return true
+	}
+
+	trimmed := strings.TrimSpace(suf)
+
+	return hasCurrencySymbol(trimmed) || (len(trimmed) == 3 && isAllUpperASCII(trimmed))
+}
+
+func hasCurrencySymbol(s string) bool {
+	for _, r := range s {
+		if unicode.Is(unicode.Sc, r) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func isAllUpperASCII(s string) bool {
+	for i := range len(s) {
+		if s[i] < 'A' || s[i] > 'Z' {
+			return false
+		}
+	}
+
+	return s != ""
 }
 
 func isASCIIDigit(c byte) bool { return '0' <= c && c <= '9' }

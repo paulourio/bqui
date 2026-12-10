@@ -196,6 +196,43 @@ func (c *Chart) Lines(ctx context.Context, columns int) (lines []chart.Line, dow
 	return lines, downsampled, nil
 }
 
+type chunkSpan struct {
+	sawGapBeforeFirst bool
+	sawFinite         bool
+	firstCol          int
+	lastCol           int
+	gapAfterLast      bool
+}
+
+func fillLineChunk(pts []chart.Point, xs, ys []float64, domain chart.Domain, cols int) ([]float64, []float64, chunkSpan) {
+	var sp chunkSpan
+
+	for _, p := range pts {
+		xs, ys = append(xs, p.X), append(ys, p.Y)
+
+		if !finite(p.X) || !finite(p.Y) {
+			if !sp.sawFinite {
+				sp.sawGapBeforeFirst = true
+			} else {
+				sp.gapAfterLast = true
+			}
+
+			continue
+		}
+
+		col := pointCol(p.X, domain, cols)
+		if !sp.sawFinite {
+			sp.sawFinite = true
+			sp.firstCol = col
+		}
+
+		sp.lastCol = col
+		sp.gapAfterLast = false
+	}
+
+	return xs, ys, sp
+}
+
 // line downsamples one series through the xs, ys buffers.
 func (c *Chart) line(s *Series, xs, ys []float64, columns int) (chart.Line, error) {
 	if c.X.Class == Band {
@@ -212,18 +249,18 @@ func (c *Chart) line(s *Series, xs, ys []float64, columns int) (chart.Line, erro
 		return l, nil
 	}
 
-	// Aggregated points are finite and sorted: each chunk downsamples to
-	// one segment, and the segments join into one.
+	cols := min(max(columns, 1), chart.MaxColumns)
+
 	var (
-		line chart.Line
-		seg  []chart.Point
+		line         chart.Line
+		hasLast      bool
+		lastCol      int
+		gapSinceLast bool
 	)
 
 	for lo := 0; lo < len(s.Points); lo += linesChunk {
-		xs, ys = xs[:0], ys[:0]
-		for _, p := range s.Points[lo:min(lo+linesChunk, len(s.Points))] {
-			xs, ys = append(xs, p.X), append(ys, p.Y)
-		}
+		var sp chunkSpan
+		xs, ys, sp = fillLineChunk(s.Points[lo:min(lo+linesChunk, len(s.Points))], xs[:0], ys[:0], c.XDomain, cols)
 
 		l, err := chart.Downsample(xs, ys, c.XDomain, columns)
 		if err != nil {
@@ -231,16 +268,52 @@ func (c *Chart) line(s *Series, xs, ys []float64, columns int) (chart.Line, erro
 		}
 
 		line.Read += l.Read
-		for _, part := range l.Segments {
-			seg = append(seg, part...)
-		}
-	}
+		if len(l.Segments) == 0 {
+			if sp.sawGapBeforeFirst {
+				gapSinceLast = true
+			}
 
-	if len(seg) > 0 {
-		line.Segments = [][]chart.Point{seg}
+			continue
+		}
+
+		parts := l.Segments
+		if len(line.Segments) > 0 && hasLast && ((!gapSinceLast && !sp.sawGapBeforeFirst) || sp.firstCol == lastCol) {
+			n := len(line.Segments) - 1
+			line.Segments[n] = append(line.Segments[n], parts[0]...)
+			parts = parts[1:]
+		}
+
+		line.Segments = append(line.Segments, parts...)
+		hasLast = true
+		lastCol = sp.lastCol
+		gapSinceLast = sp.gapAfterLast
 	}
 
 	return line, nil
+}
+
+func pointCol(x float64, d chart.Domain, n int) int {
+	switch {
+	case x < d.Min:
+		return -1
+	case x > d.Max:
+		return n
+	}
+
+	if span := d.Max - d.Min; !math.IsInf(span, 0) {
+		if span == 0 {
+			return 0
+		}
+
+		return min(int((x-d.Min)/span*float64(n)), n-1)
+	}
+
+	span := d.Max/2 - d.Min/2
+	if span == 0 {
+		return 0
+	}
+
+	return min(int((x/2-d.Min/2)/span*float64(n)), n-1)
 }
 
 // HeatValues are the finite cell values of a Heatmap, for colorscale.
@@ -444,16 +517,16 @@ func (c *Chart) Bands(widthPx float64) Bands {
 
 // At is the group under px, ok false outside the laid-out groups. O(1).
 func (b Bands) At(px float64) (group int, ok bool) {
-	if b.Shown == 0 || !(px >= 0) {
+	if b.Shown <= 0 || !(b.Step > 0) || !(px >= 0) {
 		return 0, false
 	}
 
-	g := int(px / b.Step)
-	if g >= b.Shown {
+	q := px / b.Step
+	if !(q >= 0 && q < float64(b.Shown)) {
 		return 0, false
 	}
 
-	return g, true
+	return int(q), true
 }
 
 // Bar is the horizontal extent of bar bar of group group. O(1).

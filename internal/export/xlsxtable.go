@@ -63,6 +63,10 @@ func (x *xlsxWriter) tail() string {
 // case, and not empty: a repeated name gets the first free number after
 // it ("id", "id2"), as Excel names them.
 func headerNames(cols []results.Column, unique bool) []string {
+	return headerNamesLimit(cols, unique, MaxCellChars)
+}
+
+func headerNamesLimit(cols []results.Column, unique bool, maxChars int) []string {
 	names := make([]string, len(cols))
 	seen := make(map[string]bool, len(cols))
 
@@ -74,15 +78,15 @@ func headerNames(cols []results.Column, unique bool) []string {
 			continue
 		}
 
-		// Excel compares the text as the cell holds it.
-		name = xmlSafe(name)
-		if name == "" {
-			name = "Column"
+		// Excel compares the text as the cell holds it, capped at maxChars.
+		base := xmlSafe(name)
+		if base == "" {
+			base = "Column"
 		}
 
-		base := name
+		name = clipHeader(base, "", maxChars)
 		for n := 2; seen[strings.ToLower(name)]; n++ {
-			name = base + strconv.Itoa(n)
+			name = clipHeader(base, strconv.Itoa(n), maxChars)
 		}
 
 		seen[strings.ToLower(name)] = true
@@ -90,6 +94,48 @@ func headerNames(cols []results.Column, unique bool) []string {
 	}
 
 	return names
+}
+
+func clipHeader(base, suf string, maxChars int) string {
+	if maxChars <= 0 {
+		return base + suf
+	}
+
+	sufUnits := textUnits(suf, maxChars)
+	if sufUnits > maxChars {
+		return takeUnits(suf, maxChars)
+	}
+
+	if textUnits(base, maxChars)+sufUnits <= maxChars {
+		return base + suf
+	}
+
+	if maxChars == sufUnits {
+		return suf
+	}
+
+	return takeUnits(base, maxChars-sufUnits-1) + string(cutMark) + suf
+}
+
+func takeUnits(s string, maxUnits int) string {
+	if maxUnits <= 0 {
+		return ""
+	}
+
+	units := 0
+	for i := 0; i < len(s); {
+		r, size := nextRune(s, i)
+
+		u := utf16Units(r)
+		if units+u > maxUnits {
+			return s[:i]
+		}
+
+		units += u
+		i += size
+	}
+
+	return s
 }
 
 // xmlSafe replaces the characters XML cannot hold with U+FFFD, as cells
