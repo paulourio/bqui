@@ -110,7 +110,7 @@ func TestExplorerShowSchemaOpensInspector(t *testing.T) {
 
 		onMain(t, func() {
 			before = s.Results.Current()
-			s.Inspector.wantSeg = segDetails
+			s.Inspector.wantSeg = segPreview
 			s.setPaneCollapsed(inspectorItem, true)
 			menuItem(t, s.objectMenu(info, objectMenuOptions{}), "Show Schema").Run()
 		})
@@ -132,11 +132,63 @@ func TestExplorerShowSchemaOpensInspector(t *testing.T) {
 				t.Errorf("%s: Show Schema started a preview", info.Name)
 			}
 
-			if s.Inspector.wantSeg != segDetails {
-				t.Errorf("%s: Show Schema changed wantSeg to %d, want %d", info.Name, s.Inspector.wantSeg, segDetails)
+			if s.Inspector.wantSeg != segPreview {
+				t.Errorf("%s: Show Schema changed wantSeg to %d, want %d", info.Name, s.Inspector.wantSeg, segPreview)
 			}
 		})
 
 		before = nil
 	}
+}
+
+// A table opens on Schema even after Details was picked on another
+// object: Details stays only with the object it was picked on (a refresh
+// keeps it), and a dataset, which has no schema, still shows Details.
+func TestInspectorDetailsStaysWithItsObject(t *testing.T) {
+	s := newReleaseShell(t)
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	events := app.ObjectInfo{Kind: app.KindTable, Project: app.FakeProject, Dataset: "analytics", Name: "events"}
+	users := app.ObjectInfo{Kind: app.KindTable, Project: app.FakeProject, Dataset: "analytics", Name: "users"}
+	dataset := app.ObjectInfo{Kind: app.KindDataset, Project: app.FakeProject, Dataset: "analytics"}
+
+	loaded := func(info app.ObjectInfo) func() bool {
+		return func() bool {
+			return s.Inspector.Current().FullID() == info.FullID() && s.Inspector.TableLoaded() && s.Inspector.SchemaFields() > 0
+		}
+	}
+
+	onMain(t, func() { s.Inspector.Show(events) })
+	waitMain(t, "events loaded", loaded(events))
+	onMain(t, func() {
+		if got := s.Inspector.Segment(); got != segSchema {
+			t.Errorf("first table opens on tab %d, want Schema (%d)", got, segSchema)
+		}
+
+		s.Inspector.SelectSegment(segDetails)
+		s.Inspector.RefreshCurrent()
+	})
+	waitMain(t, "events refreshed", loaded(events))
+	onMain(t, func() {
+		if got := s.Inspector.Segment(); got != segDetails {
+			t.Errorf("refresh moved Details to tab %d", got)
+		}
+
+		s.Inspector.Show(users)
+	})
+	waitMain(t, "users loaded", loaded(users))
+	onMain(t, func() {
+		if got := s.Inspector.Segment(); got != segSchema {
+			t.Errorf("next table opens on tab %d after Details, want Schema (%d)", got, segSchema)
+		}
+
+		if s.Inspector.wantSeg != segSchema {
+			t.Errorf("remembered tab %d after leaving Details, want Schema (%d)", s.Inspector.wantSeg, segSchema)
+		}
+
+		s.Inspector.Show(dataset)
+	})
+	waitMain(t, "dataset shown", func() bool {
+		return s.Inspector.Current().FullID() == dataset.FullID() && s.Inspector.Segment() == segDetails
+	})
 }

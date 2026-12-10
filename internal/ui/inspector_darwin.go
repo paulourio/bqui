@@ -130,7 +130,7 @@ type InspectorPane struct {
 	viewPrompt    objc.ID // prompt.stack
 	prompt        *previewPrompt
 	previewFor    string // FullID whose preview is loaded or offered
-	wantSeg       int    // tab the user last picked (kept across objects)
+	wantSeg       int    // tab the user last picked (Preview kept across objects; see leaveObject)
 	// forceSegGen, if matching gen, opens the Show on forceSeg without
 	// changing wantSeg (ShowPreview, ShowSchema); 0 none.
 	forceSegGen uint64
@@ -794,9 +794,7 @@ func (p *InspectorPane) ShowTable(info app.ObjectInfo, tbl *bigquery.Table) {
 	p.gen++
 	p.rows.Leave()
 	if info.FullID() != p.current.FullID() {
-		p.table = nil
-		p.resetPreview()
-		p.schema.ResetUserSizes() // hand sizes belong to one object's schema
+		p.leaveObject()
 	}
 
 	p.current = info
@@ -805,6 +803,25 @@ func (p *InspectorPane) ShowTable(info app.ObjectInfo, tbl *bigquery.Table) {
 	p.setActions(info, info.FullID())
 	p.prefetchView(info)
 	p.apply(p.gen, info, tbl, nil)
+}
+
+// leaveObject drops what belongs to the shown object before another one
+// replaces it: its metadata, preview and schema column sizes, and a
+// Details pick. Details is kept only for the object it was picked on, so
+// the next table opens on Schema; the first object a pane shows (launch
+// restore, a new inspector window) keeps the tab it was given.
+func (p *InspectorPane) leaveObject() {
+	p.table = nil
+	p.resetPreview()
+	p.schema.ResetUserSizes() // hand sizes belong to one object's schema
+
+	if p.wantSeg == segDetails && (p.current.Project != "" || p.current.Name != "") {
+		p.wantSeg = segSchema
+
+		if !p.host.detached {
+			p.s.recordInspectorTab(segSchema)
+		}
+	}
 }
 
 // prefetchView has the catalog start finding a view's partition column,
@@ -935,9 +952,7 @@ func (p *InspectorPane) Show(info app.ObjectInfo) {
 
 	// Re-selecting the same object keeps its preview (and running query).
 	if info.FullID() != p.current.FullID() {
-		p.table = nil
-		p.resetPreview()
-		p.schema.ResetUserSizes() // hand sizes belong to one object's schema
+		p.leaveObject()
 	}
 
 	p.current = info
