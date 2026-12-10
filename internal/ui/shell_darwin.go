@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -61,6 +62,8 @@ const (
 	bottomTabMinWidth              = 36.0
 	bottomTabCompactPad            = 12.0
 	bottomTabCompactMinW           = 32.0
+	bottomTabMoreGap               = 4.0  // between the tabs and the More Tabs button
+	bottomTabTrailing              = 10.0 // the tabs' (or More button's) inset from the pane's edge
 	controlSizeSmall        uint64 = 1
 	lineBreakTruncatingTail uint64 = 4
 )
@@ -200,6 +203,11 @@ type Shell struct {
 	tabs         *appkit.Segmented
 	tabScroll    objc.ID
 	tabHeight    objc.ID   // the bottom tabs' height constraint
+	tabMore      objc.ID   // More Tabs: every tab in a menu, shown when they do not fit
+	tabMoreW     objc.ID   // its width, 0 while hidden
+	tabMoreGap   objc.ID   // from the tabs' end to it, 0 while hidden
+	tabMoreWant  bool      // whether it should show (showTabMore)
+	tabMoreSoon  bool      // set while showTabMore waits for the next turn
 	tabViews     []objc.ID // by tab ID
 	tabOrder     []int     // tab IDs in segment order (bottomTabOrder)
 	lineage      *lineageCtl
@@ -939,6 +947,11 @@ func (s *Shell) bottomPane() objc.ID {
 	appkit.UseAutoLayout(tabScroll)
 	objc.Msg(v, "addSubview:", tabScroll)
 
+	s.tabMore = appkit.IconButton(appkit.Icon{Symbol: "chevron.right.2"}, "More Tabs", s.showTabMenu)
+	appkit.UseAutoLayout(s.tabMore)
+	appkit.SetHidden(s.tabMore, true)
+	objc.Msg(v, "addSubview:", s.tabMore)
+
 	content := appkit.NewView()
 	appkit.UseAutoLayout(content)
 	objc.Msg(v, "addSubview:", content)
@@ -948,10 +961,13 @@ func (s *Shell) bottomPane() objc.ID {
 	}
 
 	s.tabHeight = appkit.EqualConst(appkit.Anchor(tabScroll, "heightAnchor"), tabHeight)
+	s.tabMoreW = appkit.EqualConst(appkit.Anchor(s.tabMore, "widthAnchor"), 0)
+	s.tabMoreGap = appkit.Equal(appkit.Anchor(tabScroll, "trailingAnchor"), appkit.Anchor(s.tabMore, "leadingAnchor"), 0)
 	appkit.Activate(
-		s.tabHeight,
+		s.tabHeight, s.tabMoreW, s.tabMoreGap,
 		appkit.Equal(appkit.Anchor(tabScroll, "topAnchor"), appkit.Anchor(v, "topAnchor"), 6),
-		appkit.Equal(appkit.Anchor(tabScroll, "trailingAnchor"), appkit.Anchor(v, "trailingAnchor"), -10),
+		appkit.Equal(appkit.Anchor(s.tabMore, "trailingAnchor"), appkit.Anchor(v, "trailingAnchor"), -bottomTabTrailing),
+		appkit.Equal(appkit.Anchor(s.tabMore, "centerYAnchor"), appkit.Anchor(tabScroll, "centerYAnchor"), 0),
 		appkit.Equal(appkit.Anchor(content, "topAnchor"), appkit.Anchor(tabScroll, "bottomAnchor"), 2),
 		appkit.Equal(appkit.Anchor(content, "trailingAnchor"), appkit.Anchor(v, "trailingAnchor"), 0),
 		appkit.Equal(appkit.Anchor(content, "bottomAnchor"), appkit.Anchor(v, "bottomAnchor"), 0),
@@ -983,8 +999,24 @@ func (s *Shell) fitBottomTabs(force bool) {
 		fullSum += w
 	}
 
-	clipW := appkit.ViewBounds(objc.Msg(s.tabs.View, "superview")).Size.Width
+	// The width the tabs have without the More button: from the strip's
+	// start to the pane's trailing inset. Neither moves when the button
+	// shows, so showing it cannot change the answer (the strip's own
+	// width does, and a notification read before layout caught up once
+	// toggled the button on every pass).
+	clipW := 0.0
+	if pane := objc.Msg(s.tabScroll, "superview"); pane != objc.Nil {
+		clipW = appkit.ViewBounds(pane).Size.Width - appkit.ViewFrameIn(s.tabScroll, pane).Origin.X - bottomTabTrailing
+	}
+
 	compact := clipW > 0 && fullSum > clipW+0.5
+
+	compactSum := s.tabs.ChromeWidth()
+	for _, w := range s.tabs.MeasureWidths(labels, bottomTabCompactPad, bottomTabCompactMinW) {
+		compactSum += w
+	}
+
+	s.showTabMore(clipW > 0 && compactSum > clipW+0.5)
 
 	if !force && compact == s.tabsCompact {
 		return
@@ -1001,6 +1033,67 @@ func (s *Shell) fitBottomTabs(force bool) {
 	}
 
 	s.tabs.FitWidths(pad, minW)
+}
+
+// showTabMore shows the More Tabs button, when even the compact tabs do
+// not fit, or folds it away, on the next turn of the main loop. It is
+// called from the strip's frame-change notification, inside a layout
+// pass that has already placed the strip: a constraint changed there
+// moved the button but not the strip, which ran on under it until some
+// later change.
+func (s *Shell) showTabMore(show bool) {
+	s.tabMoreWant = show
+
+	if s.tabMoreSoon || objc.Send[bool](s.tabMore, "isHidden") != show {
+		return
+	}
+
+	s.tabMoreSoon = true
+
+	s.main(func() {
+		s.tabMoreSoon = false
+		show := s.tabMoreWant
+
+		if objc.Send[bool](s.tabMore, "isHidden") != show {
+			return
+		}
+
+		width, gap := 0.0, 0.0
+		if show {
+			// Its own size: fittingSize would read the folded width.
+			width, gap = math.Ceil(objc.Send[appkit.Size](s.tabMore, "intrinsicContentSize").Width), -bottomTabMoreGap
+		}
+
+		objc.Msg(s.tabMoreW, "setConstant:", width)
+		objc.Msg(s.tabMoreGap, "setConstant:", gap)
+		appkit.SetHidden(s.tabMore, !show)
+	})
+}
+
+// showTabMenu opens the More Tabs menu under its button.
+func (s *Shell) showTabMenu() { appkit.PopUpMenu(s.tabMore, s.tabMenuItems()) }
+
+// tabMenuItems lists every bottom tab for the More Tabs menu, the one
+// shown checked and those without a job disabled.
+func (s *Shell) tabMenuItems() []appkit.MenuItem {
+	labels := s.bottomLabels()
+	items := make([]appkit.MenuItem, len(s.tabOrder))
+
+	for seg, id := range s.tabOrder {
+		items[seg] = appkit.MenuItem{
+			Title:   labels[seg],
+			Run:     func() { s.SelectTab(id) },
+			Checked: func() bool { return s.SelectedTab() == id },
+			Enabled: func() bool { return s.tabEnabled(id) },
+		}
+	}
+
+	return items
+}
+
+// tabsOverflow reports whether the More Tabs button shows.
+func (s *Shell) tabsOverflow() bool {
+	return s.tabMore != objc.Nil && !objc.Send[bool](s.tabMore, "isHidden")
 }
 
 // SelectTab switches the bottom pane to tab i, an ID (TabResults…).
