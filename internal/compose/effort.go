@@ -268,3 +268,54 @@ func profileModel(models []acp.Model, p Profile) Pick {
 
 	return Pick{Model: p.Model}
 }
+
+// GhostEffort is the effort level ghost text asks for, whatever the
+// Compose effort is (docs/ghost-text.md, Effort): a suggestion is stale
+// after a few seconds.
+const GhostEffort = "low"
+
+// ghostLevel is the level ghost text uses from levels: GhostEffort, else
+// the nearest level below it, else the lowest level. A level bqui does
+// not know ranks above every known one. ok is false without levels.
+func ghostLevel(levels []Level) (l Level, ok bool) {
+	if len(levels) == 0 {
+		return Level{}, false
+	}
+
+	want := effortRank(GhostEffort)
+	below, lowest := -1, 0
+
+	for i, lv := range levels {
+		r := effortRank(lv.Effort)
+		if r <= want && (below < 0 || r > effortRank(levels[below].Effort)) {
+			below = i
+		}
+
+		if r < effortRank(levels[lowest].Effort) {
+			lowest = i
+		}
+	}
+
+	if below >= 0 {
+		return levels[below], true
+	}
+
+	return levels[lowest], true
+}
+
+// ghostPick is p at ghost text's level: the same model, at the level
+// ghostLevel picks from the model's levels. A model without levels, or
+// one the agent does not list, stays p.
+func ghostPick(models []acp.Model, p Pick) Pick {
+	for _, f := range Families(models) {
+		if !slices.ContainsFunc(f.Levels, func(l Level) bool { return l.is(p) }) {
+			continue
+		}
+
+		if l, ok := ghostLevel(f.Levels); ok {
+			return normalize(models, l.pick())
+		}
+	}
+
+	return p
+}
