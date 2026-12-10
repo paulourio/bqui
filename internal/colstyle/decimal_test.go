@@ -384,3 +384,52 @@ func TestFormatPrecision(t *testing.T) {
 		t.Errorf("Default + Precision 2 cell = (%q, %v), want 1234567.89", got, ok)
 	}
 }
+
+// TestFormatWithKind keeps a precision across a format switch only when
+// both formats can use it, so one hidden under Yes/No (an older bqui saves
+// {"kind":"yesno","precision":2}) does not show up in the next format.
+func TestFormatWithKind(t *testing.T) {
+	t.Parallel()
+
+	enUS, _ := formatters(t)
+
+	s, notes, err := Decode([]byte(`{"v":1,"columns":[{"name":"n","format":{"kind":"yesno","precision":2}}]}`))
+	if err != nil || len(notes) != 0 {
+		t.Fatalf("Decode: %v %v", err, notes)
+	}
+
+	// Decode keeps the precision: on FLOAT64, Yes/No falls back to Default,
+	// which shows it.
+	yesNo := s.Get("n").Format
+	if yesNo != (Format{Kind: FormatYesNo, Precision: Decimals(2)}) {
+		t.Fatalf("decoded %+v", yesNo)
+	}
+
+	if got, ok := enUS.Text(yesNo, results.TypeFloat64, 0.123456); !ok || got != "0.12" {
+		t.Errorf("Yes/No + Precision 2 on FLOAT64 = (%q, %v), want 0.12", got, ok)
+	}
+
+	for _, c := range []struct {
+		name string
+		from Format
+		to   FormatKind
+		typ  string
+		want Format
+	}{
+		{"hidden under Yes/No", yesNo, FormatBytes, results.TypeInt64, Format{Kind: FormatBytes}},
+		{"Yes/No falls back to Default", yesNo, FormatBytes, results.TypeFloat64, Format{Kind: FormatBytes, Precision: Decimals(2)}},
+		{"control: both use it", Format{Kind: FormatNumber, Precision: Decimals(2)}, FormatBytes, results.TypeInt64, Format{Kind: FormatBytes, Precision: Decimals(2)}},
+		{"new one cannot use it", Format{Kind: FormatNumber, Precision: Decimals(2)}, FormatYesNo, results.TypeInt64, Format{Kind: FormatYesNo}},
+		{"zone kept", Format{Zone: ZoneLocal}, FormatBRDate, results.TypeTimestamp, Format{Kind: FormatBRDate, Zone: ZoneLocal}},
+	} {
+		if got := c.from.WithKind(c.to, c.typ); got != c.want {
+			t.Errorf("%s: %+v to %s on %s = %+v, want %+v", c.name, c.from, c.to, c.typ, got, c.want)
+		}
+	}
+
+	// The reported case: 1536 in Data Size shows its own decimals.
+	auto, _ := enUS.Text(Format{Kind: FormatBytes}, results.TypeInt64, int64(1536))
+	if got, ok := enUS.Text(yesNo.WithKind(FormatBytes, results.TypeInt64), results.TypeInt64, int64(1536)); !ok || got != auto {
+		t.Errorf("Yes/No + Precision 2 switched to Data Size shows (%q, %v), want %q", got, ok, auto)
+	}
+}

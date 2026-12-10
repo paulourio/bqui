@@ -185,6 +185,21 @@ type Format struct {
 	Precision Precision
 }
 
+// WithKind is f switched to format kind k on a column of type typ. It
+// keeps the zone, and the precision when both the current and the new
+// format can use it: a precision the current format cannot use (a Yes/No
+// column saved with one by an older bqui) is hidden, and a switch must
+// not bring it to light.
+func (f Format) WithKind(k FormatKind, typ string) Format {
+	if !PrecisionEnabled(f.Kind, typ) || !PrecisionEnabled(k, typ) {
+		f.Precision = PrecisionAuto
+	}
+
+	f.Kind = k
+
+	return f
+}
+
 // Shows reports whether f changes the text of a column of type typ: its
 // kind suits the type, the column is a TIMESTAMP shown outside UTC, or it
 // is a numeric column with an explicit Precision supported by its format.
