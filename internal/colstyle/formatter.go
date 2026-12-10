@@ -142,6 +142,10 @@ func (fm Formatter) FormatSpec(f Format) (numfmt.Spec, bool) {
 	return spec, true
 }
 
+// FormatSpec is Formatter.FormatSpec with the default currency symbol,
+// for charts whose number format is picked apart from the grid's.
+func FormatSpec(f Format) (numfmt.Spec, bool) { return Formatter{}.FormatSpec(f) }
+
 // Text returns the text of v (a cell value of a column of type typ) in
 // format f. It returns false, and the caller shows the raw
 // results.FormatCell text, when f does not change the column's text (see

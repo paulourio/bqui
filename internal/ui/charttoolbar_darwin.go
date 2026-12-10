@@ -889,13 +889,22 @@ func (p *ChartPane) promptRename(column, current string) {
 const chartShowValues = "Show Values"
 
 // formatItems are Number Format's items: Automatic (each Y column's
-// format in the grid), then the grid's numeric formats.
+// format in the grid), then the grid's numeric formats, then Precision
+// for the picked format. Automatic has no precision: picking it clears
+// one.
 func (p *ChartPane) formatItems() []appkit.MenuItem {
 	picks, cols := p.effective()
 	item := func(title string, k colstyle.FormatKind) appkit.MenuItem {
 		it := appkit.MenuItem{Title: title, Checked: func() bool { return picks.Format == k }}
 		if len(cols) > 0 {
-			it.Run = func() { p.tb.change(func(q *chartdata.Picks) { q.Format = k }) }
+			it.Run = func() {
+				p.tb.change(func(q *chartdata.Picks) {
+					q.Format = k
+					if k == "" {
+						q.Precision = colstyle.PrecisionAuto
+					}
+				})
+			}
 		}
 
 		return it
@@ -906,6 +915,33 @@ func (p *ChartPane) formatItems() []appkit.MenuItem {
 	for _, k := range colstyle.Kinds() {
 		if _, ok := colstyle.NumberSpec(k); ok {
 			items = append(items, item(colstyle.Title(k), k))
+		}
+	}
+
+	prec := appkit.MenuItem{Title: chartPrecision, Symbol: "number"}
+	if len(cols) > 0 && picks.Format != "" {
+		prec.Submenu = &appkit.Menu{Title: chartPrecision, Items: p.precisionItems(picks)}
+	}
+
+	return append(items, appkit.MenuItem{}, prec)
+}
+
+// chartPrecision is Number Format's Precision item.
+const chartPrecision = "Precision"
+
+// precisionItems are Precision's items: Auto, then 0–6 decimals.
+func (p *ChartPane) precisionItems(picks chartdata.Picks) []appkit.MenuItem {
+	items := make([]appkit.MenuItem, 0, len(colstyle.Precisions)+1)
+
+	for j, prec := range colstyle.Precisions {
+		items = append(items, appkit.MenuItem{
+			Title:   colstyle.PrecisionTitle(prec),
+			Checked: func() bool { return picks.Precision == prec },
+			Run:     func() { p.tb.change(func(q *chartdata.Picks) { q.Precision = prec }) },
+		})
+
+		if j == 0 {
+			items = append(items, appkit.MenuItem{}) // Auto apart from 0–6
 		}
 	}
 

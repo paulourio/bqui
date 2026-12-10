@@ -175,6 +175,11 @@ func TestChartPaneNumberFormat(t *testing.T) {
 		t.Fatalf("Number Format items %+v", menuAt(items, "Number Format").Submenu.Items)
 	}
 
+	// Automatic has no precision of its own: Precision is disabled.
+	if it := menuAt(items, "Number Format", chartPrecision); it == nil || it.Submenu != nil || it.Run != nil {
+		t.Fatalf("Precision under Automatic: %+v", it)
+	}
+
 	// The grid's Currency on total: the chart follows it.
 	onMain(t, func() {
 		_, gen = p.Built()
@@ -209,6 +214,25 @@ func TestChartPaneNumberFormat(t *testing.T) {
 		t.Fatalf("Percentage: value %q, axis %q", value, axis)
 	}
 
+	// Precision ▸ 0 rounds the picked format, axis included.
+	zero := menuAt(items, "Number Format", chartPrecision, "0")
+	if zero == nil || zero.Run == nil || !menuAt(items, "Number Format", chartPrecision, "Auto").Checked() {
+		t.Fatalf("Precision items under Percentage: %+v", menuAt(items, "Number Format", chartPrecision))
+	}
+
+	onMain(t, func() { _, gen = p.Built(); zero.Run() })
+	waitChart(t, "Precision 0", func() bool { _, g := p.Built(); return g > gen && p.Settled() })
+
+	onMain(t, func() {
+		c, _ := p.Built()
+		axis, _ = c.AxisFormat().Format(numfmt.Float(0.125))
+		items = p.Menu(appkit.Point{})
+	})
+
+	if axis != "13%" || !menuAt(items, "Number Format", chartPrecision, "0").Checked() {
+		t.Fatalf("Percentage with Precision 0: axis %q", axis)
+	}
+
 	// A grid change now rebuilds nothing.
 	var builds int
 
@@ -224,5 +248,17 @@ func TestChartPaneNumberFormat(t *testing.T) {
 
 	if builds != 0 {
 		t.Fatalf("a grid change under a picked format built %d times", builds)
+	}
+
+	// Automatic clears the precision: none stays hidden.
+	var picks chartdata.Picks
+
+	onMain(t, func() {
+		menuAt(p.Menu(appkit.Point{}), "Number Format", "Automatic").Run()
+		picks, _ = p.effective()
+	})
+
+	if picks.Format != "" || !picks.Precision.IsAuto() {
+		t.Fatalf("Automatic kept format %q precision %v", picks.Format, picks.Precision)
 	}
 }

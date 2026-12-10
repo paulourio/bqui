@@ -3,6 +3,7 @@ package chartdata
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/paulourio/bqui/internal/colstyle"
@@ -122,20 +123,24 @@ func TestBuildFormatPick(t *testing.T) {
 	pct, _ := colstyle.NumberSpec(colstyle.FormatPercent)
 	cases := []struct {
 		format colstyle.FormatKind
+		prec   colstyle.Precision
 		agg    Agg
 		want   string
 	}{
-		{"", Sum, "0.625"}, // Options.Format is nil: Number
-		{colstyle.FormatPercent, Sum, "62.5%"},
-		{colstyle.FormatShortCurrency, Sum, "$1"},
-		{colstyle.FormatRatio, Avg, "0.3125"},
-		{colstyle.FormatPercent, Count, "200%"},
-		{"", Count, "2"},
+		{"", colstyle.PrecisionAuto, Sum, "0.625"}, // Options.Format is nil: Number
+		{colstyle.FormatPercent, colstyle.PrecisionAuto, Sum, "62.5%"},
+		{colstyle.FormatPercent, colstyle.Decimals(0), Sum, "63%"},
+		{colstyle.FormatShortCurrency, colstyle.PrecisionAuto, Sum, "$1"},
+		{colstyle.FormatShortCurrency, colstyle.Decimals(2), Sum, "$0.63"},
+		{colstyle.FormatRatio, colstyle.Decimals(2), Avg, "0.31"},
+		{colstyle.FormatRatio, colstyle.PrecisionAuto, Avg, "0.3125"},
+		{colstyle.FormatPercent, colstyle.PrecisionAuto, Count, "200%"},
+		{"", colstyle.PrecisionAuto, Count, "2"},
 	}
 
 	for _, c := range cases {
 		rr := r
-		rr.Picks.Format, rr.Picks.Agg = c.format, c.agg
+		rr.Picks.Format, rr.Picks.Precision, rr.Picks.Agg = c.format, c.prec, c.agg
 		tb := newTableIn(privateBudget(), g, rr)
 		extend(t, tb)
 
@@ -145,10 +150,10 @@ func TestBuildFormatPick(t *testing.T) {
 		}
 
 		if got := ch.FormatAt(0, 0); got != c.want {
-			t.Errorf("%q %v: %q, want %q", c.format, c.agg, got, c.want)
+			t.Errorf("%q (precision %v) %v: %q, want %q", c.format, c.prec, c.agg, got, c.want)
 		}
 
-		if c.format == colstyle.FormatPercent && ch.AxisFormat() != pct {
+		if c.format == colstyle.FormatPercent && c.prec.IsAuto() && ch.AxisFormat() != pct {
 			t.Errorf("%q %v: axis format %+v", c.format, c.agg, ch.AxisFormat())
 		}
 	}
@@ -162,14 +167,6 @@ func TestPicksNewKeys(t *testing.T) {
 			for _, hide := range []bool{false, true} {
 				roundTrip(t, Picks{Kind: Heatmap, X: "x", Y: []string{"v"}, Rows: rows, Format: f, HideValues: hide})
 			}
-		}
-	}
-
-	// Retired ratio format kinds decode to FormatRatio.
-	for _, legacy := range []string{"ratio", "ratio2", "ratio4", "ratiofull"} {
-		p, err := Decode([]byte(`{"v":1,"type":"heatmap","x":"x","y":["v"],"format":"` + legacy + `"}`))
-		if err != nil || p.Format != colstyle.FormatRatio {
-			t.Fatalf("legacy chart format %q: got %+v, %v", legacy, p, err)
 		}
 	}
 
@@ -198,5 +195,55 @@ func TestPicksNewKeys(t *testing.T) {
 
 	if err := (Picks{Rows: RowOrder(len(rowNames))}).Validate(); err == nil {
 		t.Error("an out-of-range row order validated")
+	}
+}
+
+// TestPicksPrecision round-trips a picked format's precision and reads
+// retired Ratio picks with the decimals they showed.
+func TestPicksPrecision(t *testing.T) {
+	// A precision round-trips with its format, 0 decimals included.
+	for _, prec := range colstyle.Precisions {
+		roundTrip(t, Picks{Kind: Heatmap, X: "x", Y: []string{"v"}, Format: colstyle.FormatRatio, Precision: prec})
+	}
+
+	b, err := Picks{Kind: Bar, X: "x", Y: []string{"v"}, Format: colstyle.FormatNumber, Precision: colstyle.Decimals(0)}.Encode()
+	if err != nil || !strings.Contains(string(b), `"format":"number","precision":0`) {
+		t.Fatalf("explicit 0 precision encodes as %s, %v", b, err)
+	}
+
+	// Retired Ratio kinds decode to Ratio with their decimals, as in
+	// sidecars; "ratiofull" is today's Ratio with Auto. A stored precision
+	// overrides the one a retired kind implies; an out-of-range one keeps
+	// it.
+	for stored, want := range map[string]colstyle.Precision{
+		`"format":"ratio2"`:                  colstyle.Decimals(2),
+		`"format":"ratio"`:                   colstyle.Decimals(3),
+		`"format":"ratio4"`:                  colstyle.Decimals(4),
+		`"format":"ratiofull"`:               colstyle.PrecisionAuto,
+		`"format":"ratio2","precision":5`:    colstyle.Decimals(5),
+		`"format":"ratio2","precision":9`:    colstyle.Decimals(2),
+		`"format":"ratiofull","precision":0`: colstyle.Decimals(0),
+	} {
+		p, err := Decode([]byte(`{"v":1,"type":"heatmap","x":"x","y":["v"],` + stored + `}`))
+		if err != nil || p.Format != colstyle.FormatRatio || p.Precision != want {
+			t.Errorf("chart picks with %s: got %q precision %v, %v; want ratiofull precision %v", stored, p.Format, p.Precision, err, want)
+		}
+	}
+
+	// A precision needs a number format: without one it reads as Auto and
+	// does not validate.
+	for _, stored := range []string{`"precision":2`, `"format":"yesno","precision":2`} {
+		p, err := Decode([]byte(`{"v":1,"type":"heatmap","x":"x","y":["v"],` + stored + `}`))
+		if err != nil || p.Format != "" || !p.Precision.IsAuto() {
+			t.Errorf("chart picks with %s: got %q precision %v, %v", stored, p.Format, p.Precision, err)
+		}
+	}
+
+	if err := (Picks{Precision: colstyle.Decimals(2)}).Validate(); err == nil {
+		t.Error("a precision without a number format validated")
+	}
+
+	if err := (Picks{Format: colstyle.FormatNumber, Precision: colstyle.Precision(9)}).Validate(); err == nil {
+		t.Error("an out-of-range precision validated")
 	}
 }
