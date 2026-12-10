@@ -103,16 +103,25 @@ func DecimalFraction(text, sep string) (frac int, hasSep, ok bool) {
 		return 0, false, false
 	}
 
-	if containsASCIILetter(core) || !validSuffix(suf) {
+	preSym, preSign, preOK := splitAffixSign(pre)
+	if !preOK || !validCurrencyAffix(preSym) {
+		return 0, false, false
+	}
+
+	if !validSuffix(suf, preSign) {
 		return 0, false, false
 	}
 
 	if intPart, fracPart, found := strings.CutLast(core, sep); found {
-		if len(fracPart) == 0 || !allASCIIDigits(fracPart) || !hasASCIIDigit(intPart) {
+		if len(fracPart) == 0 || !allASCIIDigits(fracPart) || !validIntPart(intPart, sep) {
 			return 0, false, false
 		}
 
 		return len(fracPart), true, true
+	}
+
+	if !validIntPart(core, sep) {
+		return 0, false, false
 	}
 
 	return 0, false, true
@@ -152,14 +161,95 @@ func digitBounds(s string) (first, last int) {
 	return first, last
 }
 
-func validSuffix(suf string) bool {
-	if suf == "" || suf == "%" || !containsASCIILetter(suf) {
+func splitAffixSign(s string) (sym string, hasSign, ok bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", false, true
+	}
+
+	if s[0] == '-' || s[0] == '+' {
+		hasSign = true
+		s = strings.TrimSpace(s[1:])
+	}
+
+	if s != "" && (s[len(s)-1] == '-' || s[len(s)-1] == '+') {
+		if hasSign {
+			return "", false, false
+		}
+
+		hasSign = true
+		s = strings.TrimSpace(s[:len(s)-1])
+	}
+
+	if strings.ContainsAny(s, "-+") {
+		return "", false, false
+	}
+
+	return s, hasSign, true
+}
+
+func validSuffix(suf string, preSign bool) bool {
+	if suf == "" || suf == "%" {
 		return true
 	}
 
-	trimmed := strings.TrimSpace(suf)
+	sufSym, sufSign, ok := splitAffixSign(suf)
+	if !ok || (preSign && sufSign) {
+		return false
+	}
 
-	return hasCurrencySymbol(trimmed) || (len(trimmed) == 3 && isAllUpperASCII(trimmed))
+	return validCurrencyAffix(sufSym)
+}
+
+func validCurrencyAffix(sym string) bool {
+	if sym == "" {
+		return true
+	}
+
+	if hasCurrencySymbol(sym) {
+		for _, r := range sym {
+			if unicode.IsSpace(r) || strings.ContainsRune("-+:()[]{}=,", r) {
+				return false
+			}
+		}
+
+		return true
+	}
+
+	return len(sym) == 3 && isAllUpperASCII(sym)
+}
+
+func validIntPart(s, sep string) bool {
+	if s == "" || strings.Contains(s, sep) {
+		return false
+	}
+
+	if !isASCIIDigit(s[0]) || !isASCIIDigit(s[len(s)-1]) {
+		return false
+	}
+
+	prevSep := false
+	for _, r := range s {
+		if isASCIIByteRune(r) {
+			prevSep = false
+
+			continue
+		}
+
+		if prevSep || !isGroupingRune(r) {
+			return false
+		}
+
+		prevSep = true
+	}
+
+	return true
+}
+
+func isASCIIByteRune(r rune) bool { return '0' <= r && r <= '9' }
+
+func isGroupingRune(r rune) bool {
+	return r == ',' || r == '.' || r == '\'' || r == '’' || r == '_' || unicode.IsSpace(r)
 }
 
 func hasCurrencySymbol(s string) bool {
@@ -192,25 +282,4 @@ func allASCIIDigits(s string) bool {
 	}
 
 	return true
-}
-
-func hasASCIIDigit(s string) bool {
-	for i := range len(s) {
-		if isASCIIDigit(s[i]) {
-			return true
-		}
-	}
-
-	return false
-}
-
-func containsASCIILetter(s string) bool {
-	for i := range len(s) {
-		c := s[i]
-		if ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') {
-			return true
-		}
-	}
-
-	return false
 }

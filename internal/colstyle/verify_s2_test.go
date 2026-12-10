@@ -53,6 +53,18 @@ func TestRepro_S2_6_DecimalFractionRejectsCurrencyFormats(t *testing.T) {
 		{"1.234,50 EUR", ",", 2, true, true},
 		{"(1.234,50 €)", ",", 2, true, true},
 		{"1.234 €", ",", 0, false, true},
+		{"-1.234,50 €", ",", 2, true, true},
+		{"1,234.50-", ".", 2, true, true},
+		{"-1,234.50 USD", ".", 2, true, true},
+		// Non-numeric text, dates, semvers, IPs, and unbalanced parens must be rejected.
+		{"abc123.45", ".", 0, false, false},
+		{"2026-01-01 12:34.56", ".", 0, false, false},
+		{"v1.2.3", ".", 0, false, false},
+		{"1.2.3.4", ".", 0, false, false},
+		{"--123.45", ".", 0, false, false},
+		{"-123.45-", ".", 0, false, false},
+		{"($1,234.50", ".", 0, false, false},
+		{"$1,234.50)", ".", 0, false, false},
 	} {
 		frac, hasSep, ok := DecimalFraction(tc.text, tc.sep)
 		if frac != tc.frac || hasSep != tc.hasSep || ok != tc.ok {
