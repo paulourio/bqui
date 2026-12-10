@@ -8,7 +8,7 @@ import (
 
 // DecimalAlignMaxDecimals is the default fractional-digit cap when a
 // numeric column uses AlignDecimal with an uncapped format (Default or
-// Ratio Full) and Automatic precision. Values are rounded half away from
+// Ratio) and Automatic precision. Values are rounded half away from
 // zero (0.15 → 0.2) with trailing fractional zeros trimmed; Copy, Export
 // and the Inspector keep raw values.
 const DecimalAlignMaxDecimals = MaxPrecision
@@ -16,8 +16,9 @@ const DecimalAlignMaxDecimals = MaxPrecision
 // DecimalAlignSeparator returns the decimal separator used to vertically
 // align a column of type typ in format f and locale loc, and whether the
 // format supports decimal-point alignment. Formats with variable-width
-// suffixes (Data Size, Compact SI, Duration) or non-decimal values return
-// ok = false and fall back to plain right alignment.
+// suffixes (Data Size, Short Currency, Compact SI, Duration) or
+// non-decimal values return ok = false and fall back to plain right
+// alignment.
 func DecimalAlignSeparator(f Format, typ string, loc numfmt.Locale) (sep string, ok bool) {
 	if !AlignEnabled(AlignDecimal, typ) {
 		return "", false
@@ -31,8 +32,7 @@ func DecimalAlignSeparator(f Format, typ string, loc numfmt.Locale) (sep string,
 	switch kind {
 	case FormatDefault:
 		return ".", true
-	case FormatNumber, FormatQuantity, FormatPercent, FormatCurrency,
-		FormatRatio2, FormatRatio, FormatRatio4, FormatRatioFull:
+	case FormatNumber, FormatQuantity, FormatPercent, FormatCurrency, FormatRatio:
 		if loc.Decimal == "" {
 			return ".", true
 		}
@@ -52,20 +52,23 @@ func (fm Formatter) DecimalSeparator(f Format, typ string) (string, bool) {
 
 // CellText returns the display text of v for a column with style st and
 // type typ. When st.Align is AlignDecimal on a numeric column with an
-// uncapped format (Default or Ratio Full) and Automatic precision, it caps
+// uncapped format (Default or Ratio) and Automatic precision, it caps
 // fractional digits to DecimalAlignMaxDecimals (rounded half away from
 // zero, trailing zeros trimmed). Otherwise it delegates to Text.
 func (fm Formatter) CellText(st Style, typ string, v any) (string, bool) {
 	f := st.Format
-	if st.Align == AlignDecimal && AlignEnabled(AlignDecimal, typ) && f.Precision == 0 {
+	if st.Align == AlignDecimal && AlignEnabled(AlignDecimal, typ) && f.Precision.IsAuto() {
 		kind := f.Kind
 		if kind != FormatDefault && !Enabled(kind, typ) {
 			kind = FormatDefault
 		}
 
-		if kind == FormatDefault || kind == FormatRatioFull {
-			f.Kind = kind
-			f.Precision = DecimalAlignMaxDecimals
+		switch kind {
+		case FormatDefault:
+			return fm.defaultPrecisionText(DecimalAlignMaxDecimals, typ, v)
+		case FormatRatio:
+			return fm.ratioMaxPrecisionText(DecimalAlignMaxDecimals, typ, v)
+		default:
 		}
 	}
 

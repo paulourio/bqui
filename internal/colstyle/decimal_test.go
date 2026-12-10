@@ -71,7 +71,7 @@ func TestDecimalAlignSeparator(t *testing.T) {
 	}{
 		{enUS, Format{}, results.TypeFloat64, ".", true},
 		{ptBR, Format{}, results.TypeFloat64, ".", true}, // Default stays raw '.' even on pt-BR Mac
-		{ptBR, Format{Kind: FormatRatioFull}, results.TypeFloat64, ",", true},
+		{ptBR, Format{Kind: FormatRatio}, results.TypeFloat64, ",", true},
 		{ptBR, Format{Kind: FormatPercent}, results.TypeFloat64, ",", true},
 		{ptBR, Format{Kind: FormatNumber}, results.TypeNumeric, ",", true},
 		{enUS, Format{Kind: FormatBytes}, results.TypeInt64, "", false},
@@ -118,9 +118,10 @@ func TestFormatterCellTextDecimalAlign(t *testing.T) {
 		{enUS, Style{Align: AlignDecimal}, results.TypeInt64, int64(42), "42", true},
 		{enUS, Style{Align: AlignDecimal}, results.TypeNumeric, "0.1234565", "0.123457", true},
 		{enUS, Style{Align: AlignDecimal}, results.TypeBigNumeric, "12345678901234567890.1234565", "12345678901234567890.123457", true},
-		// Default stays '.' on pt-BR; Ratio (Full) uses pt-BR ','.
+		// Default stays '.' on pt-BR; Ratio uses pt-BR ','.
 		{ptBR, Style{Align: AlignDecimal}, results.TypeFloat64, 0.1234565, "0.123457", true},
-		{ptBR, Style{Format: Format{Kind: FormatRatioFull}, Align: AlignDecimal}, results.TypeFloat64, 0.1234565, "0,123457", true},
+		{ptBR, Style{Format: Format{Kind: FormatRatio}, Align: AlignDecimal}, results.TypeFloat64, 0.1234565, "0,123457", true},
+		{ptBR, Style{Format: Format{Kind: FormatRatio}, Align: AlignDecimal}, results.TypeFloat64, 0.15, "0,15", true},
 		// Other formats keep their own formatting untouched.
 		{enUS, Style{Format: Format{Kind: FormatPercent}, Align: AlignDecimal}, results.TypeFloat64, 0.125, "12.5%", true},
 		{enUS, Style{Format: Format{Kind: FormatNumber}, Align: AlignDecimal}, results.TypeFloat64, 1234.5678, "1,234.57", true},
@@ -227,10 +228,13 @@ func TestFormatPrecision(t *testing.T) {
 
 	enUS, ptBR := formatters(t)
 
-	// Encode/decode round-trip and out-of-range precision rejection.
+	// Encode/decode round-trip (including explicit 0 decimals and Auto)
+	// and out-of-range precision rejection.
 	var s Styles
-	s = mustWith(t, s, "a", Style{Format: Format{Precision: 3}, Align: AlignDecimal})
-	s = mustWith(t, s, "b", Style{Format: Format{Kind: FormatPercent, Precision: 4}})
+	s = mustWith(t, s, "a", Style{Format: Format{Precision: Decimals(3)}, Align: AlignDecimal})
+	s = mustWith(t, s, "b", Style{Format: Format{Kind: FormatPercent, Precision: Decimals(4)}})
+	s = mustWith(t, s, "c", Style{Format: Format{Kind: FormatCurrency, Precision: Decimals(0)}})
+	s = mustWith(t, s, "d", Style{Format: Format{Kind: FormatNumber}})
 
 	b, err := Encode(s)
 	if err != nil {
@@ -242,18 +246,56 @@ func TestFormatPrecision(t *testing.T) {
 		t.Fatalf("Precision round trip: %+v, notes %v, err %v", got, notes, err)
 	}
 
-	bad := []byte(`{"v":1,"columns":[{"name":"x","format":{"kind":"number","precision":9},"align":"decimal"}]}`)
+	if dec, ok := got.Get("c").Format.Precision.Decimals(); !ok || dec != 0 {
+		t.Fatalf("explicit 0 precision lost: %+v", got.Get("c").Format)
+	}
+
+	if !got.Get("d").Format.Precision.IsAuto() {
+		t.Fatalf("Auto precision changed: %+v", got.Get("d").Format)
+	}
+
+	bad := []byte(`{"v":1,"columns":[` +
+		`{"name":"x","format":{"kind":"number","precision":9},"align":"decimal"},` +
+		`{"name":"y","format":{"kind":"number","precision":-1}}]}`)
 	dec, notes, err := Decode(bad)
-	if err != nil || len(notes) != 1 || dec.Get("x").Format != (Format{Kind: FormatNumber}) || dec.Get("x").Align != AlignDecimal {
+	if err != nil || len(notes) != 2 ||
+		dec.Get("x").Format != (Format{Kind: FormatNumber}) || dec.Get("x").Align != AlignDecimal ||
+		dec.Get("y").Format != (Format{Kind: FormatNumber}) {
 		t.Fatalf("bad precision decode: %+v, notes %v, err %v", dec, notes, err)
 	}
 
-	if PrecisionTitle(0) != "Auto" || PrecisionTitle(1) != "1" || PrecisionTitle(6) != "6" {
-		t.Errorf("PrecisionTitle unexpected: %q %q %q", PrecisionTitle(0), PrecisionTitle(1), PrecisionTitle(6))
+	if PrecisionTitle(PrecisionAuto) != "Auto" || PrecisionTitle(Decimals(0)) != "0" || PrecisionTitle(Decimals(1)) != "1" || PrecisionTitle(Decimals(6)) != "6" {
+		t.Errorf("PrecisionTitle unexpected: %q %q %q %q",
+			PrecisionTitle(PrecisionAuto), PrecisionTitle(Decimals(0)), PrecisionTitle(Decimals(1)), PrecisionTitle(Decimals(6)))
 	}
 
-	if !Shows(Format{Precision: 2}, results.TypeFloat64) || Shows(Format{Precision: 2}, results.TypeString) {
+	if !Shows(Format{Precision: Decimals(0)}, results.TypeFloat64) ||
+		!Shows(Format{Precision: Decimals(2)}, results.TypeFloat64) ||
+		Shows(Format{Precision: Decimals(2)}, results.TypeString) {
 		t.Error("Shows(Precision) mismatch")
+	}
+
+	// PrecisionEnabled: enabled on non-unit numeric formats, disabled on
+	// unit/value/date formats and non-numeric types.
+	for _, k := range []FormatKind{FormatDefault, FormatNumber, FormatQuantity, FormatCurrency, FormatPercent, FormatRatio} {
+		if !PrecisionEnabled(k, results.TypeFloat64) {
+			t.Errorf("PrecisionEnabled(%q, FLOAT64) = false, want true", k)
+		}
+	}
+
+	for _, k := range []FormatKind{FormatBytes, FormatShortCurrency, FormatSI, FormatDuration, FormatYesNo} {
+		if PrecisionEnabled(k, results.TypeInt64) {
+			t.Errorf("PrecisionEnabled(%q, INT64) = true, want false", k)
+		}
+	}
+
+	if PrecisionEnabled(FormatDefault, results.TypeString) || PrecisionEnabled(FormatDefault, results.TypeTimestamp) {
+		t.Error("PrecisionEnabled true on non-numeric column")
+	}
+
+	// Saved incompatible format (e.g. Date on a column now FLOAT64) falls back to Default and enables Precision.
+	if !PrecisionEnabled(FormatDate, results.TypeFloat64) {
+		t.Error("PrecisionEnabled(FormatDate, FLOAT64) = false, want true")
 	}
 
 	cases := []struct {
@@ -264,25 +306,36 @@ func TestFormatPrecision(t *testing.T) {
 		want string
 	}{
 		// Default + Precision (standalone and with AlignDecimal): rounded, trimmed, 0.15 → 0.2.
-		{enUS, Style{Format: Format{Precision: 1}}, results.TypeFloat64, 0.15, "0.2"},
-		{enUS, Style{Format: Format{Precision: 1}, Align: AlignDecimal}, results.TypeFloat64, 0.15, "0.2"},
-		{enUS, Style{Format: Format{Precision: 3}, Align: AlignDecimal}, results.TypeFloat64, 0.1234565, "0.123"},
-		{enUS, Style{Format: Format{Precision: 3}, Align: AlignDecimal}, results.TypeFloat64, 12345.6, "12345.6"},
-		{enUS, Style{Format: Format{Precision: 3}, Align: AlignDecimal}, results.TypeInt64, int64(42), "42"},
-		// Ratio (Full) + Precision in pt-BR: trimmed with locale comma.
-		{ptBR, Style{Format: Format{Kind: FormatRatioFull, Precision: 1}}, results.TypeFloat64, 0.15, "0,2"},
-		{ptBR, Style{Format: Format{Kind: FormatRatioFull, Precision: 3}, Align: AlignDecimal}, results.TypeFloat64, 1.5, "1,5"},
+		{enUS, Style{Format: Format{Precision: Decimals(0)}}, results.TypeFloat64, 123.5, "124"},
+		{enUS, Style{Format: Format{Precision: Decimals(1)}}, results.TypeFloat64, 0.15, "0.2"},
+		{enUS, Style{Format: Format{Precision: Decimals(1)}, Align: AlignDecimal}, results.TypeFloat64, 0.15, "0.2"},
+		{enUS, Style{Format: Format{Precision: Decimals(3)}, Align: AlignDecimal}, results.TypeFloat64, 0.1234565, "0.123"},
+		{enUS, Style{Format: Format{Precision: Decimals(3)}, Align: AlignDecimal}, results.TypeFloat64, 12345.6, "12345.6"},
+		{enUS, Style{Format: Format{Precision: Decimals(3)}, Align: AlignDecimal}, results.TypeInt64, int64(42), "42"},
+		// Ratio + Precision: fixed decimals with locale separator, no grouping.
+		{ptBR, Style{Format: Format{Kind: FormatRatio, Precision: Decimals(0)}}, results.TypeFloat64, 0.6, "1"},
+		{ptBR, Style{Format: Format{Kind: FormatRatio, Precision: Decimals(1)}}, results.TypeFloat64, 0.15, "0,2"},
+		{ptBR, Style{Format: Format{Kind: FormatRatio, Precision: Decimals(3)}, Align: AlignDecimal}, results.TypeFloat64, 1.5, "1,500"},
+		{enUS, Style{Format: Format{Kind: FormatRatio, Precision: Decimals(4)}}, results.TypeFloat64, 0.5, "0.5000"},
 		// Percentage + Precision: trimmed, complements AlignDecimal.
-		{enUS, Style{Format: Format{Kind: FormatPercent, Precision: 3}, Align: AlignDecimal}, results.TypeFloat64, 0.123455, "12.346%"},
-		{enUS, Style{Format: Format{Kind: FormatPercent, Precision: 3}, Align: AlignDecimal}, results.TypeFloat64, 0.125, "12.5%"},
-		{enUS, Style{Format: Format{Kind: FormatPercent, Precision: 3}, Align: AlignDecimal}, results.TypeFloat64, 0.5, "50%"},
+		{enUS, Style{Format: Format{Kind: FormatPercent, Precision: Decimals(0)}}, results.TypeFloat64, 0.125, "13%"},
+		{enUS, Style{Format: Format{Kind: FormatPercent, Precision: Decimals(3)}, Align: AlignDecimal}, results.TypeFloat64, 0.123455, "12.346%"},
+		{enUS, Style{Format: Format{Kind: FormatPercent, Precision: Decimals(3)}, Align: AlignDecimal}, results.TypeFloat64, 0.125, "12.5%"},
+		{enUS, Style{Format: Format{Kind: FormatPercent, Precision: Decimals(3)}, Align: AlignDecimal}, results.TypeFloat64, 0.5, "50%"},
 		// Fixed-decimal formats override their fixed decimals with Precision.
-		{enUS, Style{Format: Format{Kind: FormatNumber, Precision: 4}}, results.TypeFloat64, 1234.5, "1,234.5000"},
-		{enUS, Style{Format: Format{Kind: FormatCurrency, Precision: 3}}, results.TypeFloat64, 12.3456, "R$12.346"},
-		{enUS, Style{Format: Format{Kind: FormatQuantity, Precision: 2}}, results.TypeFloat64, 1234.5, "1,234.50"},
-		{enUS, Style{Format: Format{Kind: FormatBytes, Precision: 3}}, results.TypeInt64, int64(1572864), "1.500 MiB"},
-		{enUS, Style{Format: Format{Kind: FormatSI, Precision: 4}}, results.TypeInt64, int64(1500), "1.5000k"},
-		{enUS, Style{Format: Format{Kind: FormatYesNo, Precision: 2}}, results.TypeInt64, int64(1), "Yes"},
+		{enUS, Style{Format: Format{Kind: FormatNumber, Precision: Decimals(0)}}, results.TypeFloat64, 1234.5, "1,235"},
+		{enUS, Style{Format: Format{Kind: FormatNumber, Precision: Decimals(4)}}, results.TypeFloat64, 1234.5, "1,234.5000"},
+		{enUS, Style{Format: Format{Kind: FormatCurrency, Precision: Decimals(0)}}, results.TypeFloat64, 1234.5, "R$1,235"},
+		{enUS, Style{Format: Format{Kind: FormatCurrency, Precision: Decimals(3)}}, results.TypeFloat64, 12.3456, "R$12.346"},
+		{enUS, Style{Format: Format{Kind: FormatQuantity, Precision: Decimals(2)}}, results.TypeFloat64, 1234.5, "1,234.50"},
+		// Unit, duration, and value formats ignore Precision.
+		{enUS, Style{Format: Format{Kind: FormatBytes, Precision: Decimals(3)}}, results.TypeInt64, int64(512), "512 B"},
+		{enUS, Style{Format: Format{Kind: FormatBytes, Precision: Decimals(3)}}, results.TypeInt64, int64(1572864), "1.5 MiB"},
+		{enUS, Style{Format: Format{Kind: FormatSI, Precision: Decimals(4)}}, results.TypeInt64, int64(500), "500"},
+		{enUS, Style{Format: Format{Kind: FormatSI, Precision: Decimals(4)}}, results.TypeInt64, int64(1500), "1.5k"},
+		{enUS, Style{Format: Format{Kind: FormatShortCurrency, Precision: Decimals(2)}}, results.TypeFloat64, 500.75, "R$501"},
+		{enUS, Style{Format: Format{Kind: FormatDuration, Precision: Decimals(2)}}, results.TypeInt64, int64(3723000), "1h 02m 03s"},
+		{enUS, Style{Format: Format{Kind: FormatYesNo, Precision: Decimals(2)}}, results.TypeInt64, int64(1), "Yes"},
 	}
 
 	for _, c := range cases {
@@ -290,5 +343,28 @@ func TestFormatPrecision(t *testing.T) {
 		if !ok || got != c.want {
 			t.Errorf("CellText(%+v, %s, %v) = (%q, %v), want (%q, true)", c.st, c.typ, c.v, got, ok, c.want)
 		}
+	}
+
+	// FormatSpec applies Precision to supported formats and ignores it on unit formats.
+	if spec, ok := enUS.FormatSpec(Format{Kind: FormatCurrency, Precision: Decimals(0)}); !ok {
+		t.Error("FormatSpec(Currency, 0) returned false")
+	} else if d, fixed := spec.Decimals(); !fixed || d != 0 {
+		t.Errorf("FormatSpec(Currency, 0) decimals = (%d, %v), want (0, true)", d, fixed)
+	}
+
+	if spec, ok := enUS.FormatSpec(Format{Kind: FormatSI, Precision: Decimals(4)}); !ok {
+		t.Error("FormatSpec(SI, 4) returned false")
+	} else if _, fixed := spec.Decimals(); fixed {
+		t.Errorf("FormatSpec(SI, 4) should ignore Precision, got %+v", spec)
+	}
+
+	if _, ok := enUS.FormatSpec(Format{}); ok {
+		t.Error("FormatSpec(Default+Auto) = true, want false")
+	}
+
+	if spec, ok := enUS.FormatSpec(Format{Precision: Decimals(2)}); !ok {
+		t.Error("FormatSpec(Default, 2) = false, want true")
+	} else if m, capped := spec.MaxDecimals(); !capped || m != 2 {
+		t.Errorf("FormatSpec(Default, 2) maxDecimals = (%d, %v), want (2, true)", m, capped)
 	}
 }

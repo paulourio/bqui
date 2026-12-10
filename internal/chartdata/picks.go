@@ -385,8 +385,10 @@ func Decode(b []byte) (Picks, error) {
 		Rows: parseEnum[RowOrder](w.Rows, rowNames), HideValues: w.Hide,
 	}
 
-	if _, ok := colstyle.NumberSpec(colstyle.FormatKind(w.Format)); ok {
-		p.Format = colstyle.FormatKind(w.Format) // an unknown one reads as the default
+	if k := colstyle.CanonicalKind(colstyle.FormatKind(w.Format)); k != "" {
+		if _, ok := colstyle.NumberSpec(k); ok {
+			p.Format = k // an unknown one reads as the default
+		}
 	}
 
 	if err := p.Validate(); err != nil {

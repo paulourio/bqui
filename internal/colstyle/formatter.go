@@ -111,6 +111,38 @@ func (fm Formatter) NumberSpec(k FormatKind) (numfmt.Spec, bool) {
 	}
 }
 
+// FormatSpec is the number format for f using fm's currency symbol and
+// applying f.Precision when f.Kind supports precision. For FormatDefault,
+// ok is true only when an explicit Precision is set. For unit/duration
+// formats (Data Size, Short Currency, Compact SI, Duration), Precision is
+// ignored. ok is false for FormatDefault+Auto, Yes/No, Date & Time
+// formats, and unknown kinds.
+func (fm Formatter) FormatSpec(f Format) (numfmt.Spec, bool) {
+	if f.Kind == FormatDefault {
+		if dec, ok := f.Precision.Decimals(); ok {
+			return numfmt.Number().WithGrouping(false).WithMaxDecimals(dec), true
+		}
+
+		return numfmt.Spec{}, false
+	}
+
+	spec, ok := fm.NumberSpec(f.Kind)
+	if !ok {
+		return numfmt.Spec{}, false
+	}
+
+	if dec, hasDec := f.Precision.Decimals(); hasDec && kindSupportsPrecision(f.Kind) {
+		switch f.Kind {
+		case FormatPercent:
+			spec = spec.WithMaxDecimals(dec)
+		default:
+			spec = spec.WithDecimals(dec)
+		}
+	}
+
+	return spec, true
+}
+
 // Text returns the text of v (a cell value of a column of type typ) in
 // format f. It returns false, and the caller shows the raw
 // results.FormatCell text, when f does not change the column's text (see
@@ -123,7 +155,7 @@ func (fm Formatter) Text(f Format, typ string, v any) (string, bool) {
 	}
 
 	if !Enabled(f.Kind, typ) {
-		f.Kind = FormatDefault // a TIMESTAMP shown in another zone
+		f.Kind = FormatDefault // a TIMESTAMP shown in another zone, or a saved format that no longer suits typ
 	}
 
 	switch {
@@ -132,8 +164,8 @@ func (fm Formatter) Text(f Format, typ string, v any) (string, bool) {
 			return fm.zonedRaw(f.Zone, v)
 		}
 
-		if f.Precision > 0 && knownPrecision(f.Precision) && HasPrecision(typ) {
-			return fm.defaultPrecisionText(f.Precision, typ, v)
+		if dec, ok := f.Precision.Decimals(); ok && PrecisionEnabled(FormatDefault, typ) {
+			return fm.defaultPrecisionText(dec, typ, v)
 		}
 
 		return "", false
@@ -143,7 +175,7 @@ func (fm Formatter) Text(f Format, typ string, v any) (string, bool) {
 		return fm.dateText(f, typ, v)
 	}
 
-	spec, ok := fm.NumberSpec(f.Kind)
+	spec, ok := fm.FormatSpec(f)
 	if !ok {
 		return "", false
 	}
@@ -157,21 +189,16 @@ func (fm Formatter) Text(f Format, typ string, v any) (string, bool) {
 		return "", false
 	}
 
-	if f.Precision > 0 && knownPrecision(f.Precision) {
-		switch f.Kind {
-		case FormatRatioFull, FormatPercent:
-			spec = spec.WithMaxDecimals(f.Precision)
-		default:
-			spec = spec.WithDecimals(f.Precision)
-		}
-	}
-
 	out, err := spec.FormatChecked(fm.loc, n)
 
 	return out, err == nil
 }
 
 func (Formatter) defaultPrecisionText(precision int, typ string, v any) (string, bool) {
+	if v == nil {
+		return "", false
+	}
+
 	n, ok := results.NumberValue(typ, v)
 	if !ok {
 		return "", false
@@ -182,6 +209,25 @@ func (Formatter) defaultPrecisionText(precision int, typ string, v any) (string,
 	}
 
 	out, err := numfmt.Number().WithGrouping(false).WithMaxDecimals(precision).Format(n)
+
+	return out, err == nil
+}
+
+func (fm Formatter) ratioMaxPrecisionText(precision int, typ string, v any) (string, bool) {
+	if v == nil {
+		return "", false
+	}
+
+	n, ok := results.NumberValue(typ, v)
+	if !ok {
+		return "", false
+	}
+
+	if x, isFloat := v.(float64); isFloat && (math.IsNaN(x) || math.IsInf(x, 0)) {
+		return "", false
+	}
+
+	out, err := ratio.WithMaxDecimals(precision).FormatChecked(fm.loc, n)
 
 	return out, err == nil
 }

@@ -267,7 +267,7 @@ func (p *ResultsPane) numberFormats() map[string]numfmt.Spec {
 	var out map[string]numfmt.Spec
 
 	for _, e := range p.style.styles.Entries() {
-		if spec, ok := p.style.formatter.NumberSpec(e.Style.Format.Kind); ok {
+		if spec, ok := p.style.formatter.FormatSpec(e.Style.Format); ok {
 			if out == nil {
 				out = make(map[string]numfmt.Spec)
 			}
@@ -630,13 +630,13 @@ func (p *ResultsPane) titleTip(i int) string {
 		tip += ", in " + colstyle.ZoneTitle(f.Zone)
 	}
 
-	if f.Precision > 0 && colstyle.HasPrecision(c.Type) {
+	if dec, ok := f.Precision.Decimals(); ok && colstyle.PrecisionEnabled(f.Kind, c.Type) {
 		unit := " decimals"
-		if f.Precision == 1 {
+		if dec == 1 {
 			unit = " decimal"
 		}
 
-		tip += ", " + strconv.Itoa(f.Precision) + unit
+		tip += ", " + strconv.Itoa(dec) + unit
 	}
 
 	return tip
@@ -798,8 +798,8 @@ func (p *ResultsPane) fail(what string, err error) {
 }
 
 // headerMenu is the menu of column's title: the sort items, then
-// Rename, Format, Align, Background and Reset Column. The gutter has
-// none.
+// Rename, Format, Precision, Align, Background and Reset Column. The
+// gutter has none.
 func (p *ResultsPane) headerMenu(column string) []appkit.MenuItem {
 	i, ok := columnIndex(column)
 	if !ok || p.grid == nil || i < 0 || i >= len(p.cols) {
@@ -813,6 +813,7 @@ func (p *ResultsPane) headerMenu(column string) []appkit.MenuItem {
 	return append(items,
 		appkit.MenuItem{Title: renameColumnTitle, Symbol: "pencil", Run: func() { p.promptRename(i) }},
 		p.formatMenuItem(i, st),
+		p.precisionMenuItem(i, st),
 		appkit.MenuItem{Title: "Align", Symbol: "text.alignleft", Submenu: &appkit.Menu{Items: p.alignItems(i, st)}},
 		appkit.MenuItem{Title: "Background", Symbol: "paintpalette", Submenu: &appkit.Menu{Items: p.backgroundItems(i, st)}},
 		appkit.MenuItem{},
@@ -904,17 +905,27 @@ func (p *ResultsPane) formatMenuItem(i int, st colstyle.Style) appkit.MenuItem {
 			appkit.MenuItem{Title: timeZoneTitle, Symbol: "globe", Submenu: &appkit.Menu{Items: p.zoneItems(i, st)}})
 	}
 
-	if colstyle.HasPrecision(typ) {
-		items = append(items, appkit.MenuItem{},
-			appkit.MenuItem{Title: precisionTitle, Symbol: "number", Submenu: &appkit.Menu{Items: p.precisionItems(i, st)}})
-	}
-
 	it.Submenu = &appkit.Menu{Items: items}
 
 	return it
 }
 
-// Titles of the Format menu and its submenus.
+// precisionMenuItem is the Precision submenu: Auto, then 0–6 decimals.
+// It is disabled on non-numeric columns and on formats with their own
+// unit or non-decimal rules (Data Size, Short Currency, Compact SI,
+// Yes/No, Duration).
+func (p *ResultsPane) precisionMenuItem(i int, st colstyle.Style) appkit.MenuItem {
+	it := appkit.MenuItem{Title: precisionTitle, Symbol: "number"}
+	if !colstyle.PrecisionEnabled(st.Format.Kind, p.cols[i].Type) {
+		return it // no Submenu or Run: shown disabled
+	}
+
+	it.Submenu = &appkit.Menu{Items: p.precisionItems(i, st)}
+
+	return it
+}
+
+// Titles of the Format and Precision menus and the Time Zone submenu.
 const (
 	formatTitle    = "Format"
 	timeZoneTitle  = "Time Zone"
@@ -936,7 +947,7 @@ func (p *ResultsPane) precisionItems(i int, st colstyle.Style) []appkit.MenuItem
 		})
 
 		if j == 0 {
-			items = append(items, appkit.MenuItem{}) // Automatic apart from 1–6
+			items = append(items, appkit.MenuItem{}) // Auto apart from 0–6
 		}
 	}
 

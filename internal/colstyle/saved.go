@@ -121,10 +121,13 @@ func (s Styles) With(column string, st Style) (out Styles, dropped []string, err
 //
 // A TIMESTAMP column's format may name a zone: {"kind":"brdate",
 // "zone":"America/Sao_Paulo"}; "local" is the Mac's, and no zone is UTC.
+// A numeric column's format may name a precision (0–6 decimals; omitted
+// is Automatic): {"kind":"currency","precision":0}.
 // Columns are oldest-set first. Unknown fields are ignored; an unknown
-// format, zone, alignment or background, or a title over MaxTitleBytes,
-// drops that part of that column only. The retired {"kind":"localtime"}
-// reads as {"zone":"local"}.
+// format, zone, precision, alignment or background, or a title over
+// MaxTitleBytes, drops that part of that column only. Retired kinds
+// ("localtime", "ratio", "ratio2", "ratio4") decode to their replacement
+// kind and option.
 // Forward compatibility has a limit: a newer bqui's options that this
 // version does not know are dropped when it saves the record again, and a
 // newer kind it does not know resets that part of the column.
@@ -133,12 +136,18 @@ type savedRecord struct {
 	Columns []savedColumn `json:"columns"`
 }
 
+type savedFormat struct {
+	Kind      FormatKind `json:"kind"`
+	Zone      Zone       `json:"zone,omitempty"`
+	Precision *int       `json:"precision,omitempty"`
+}
+
 type savedColumn struct {
-	Name       string      `json:"name"`
-	Title      string      `json:"title,omitempty"`
-	Format     *Format     `json:"format,omitempty"`
-	Align      Align       `json:"align,omitempty"`
-	Background *Background `json:"background,omitempty"`
+	Name       string       `json:"name"`
+	Title      string       `json:"title,omitempty"`
+	Format     *savedFormat `json:"format,omitempty"`
+	Align      Align        `json:"align,omitempty"`
+	Background *Background  `json:"background,omitempty"`
 }
 
 // Encode returns the saved form of s. A record over MaxBytes is an
@@ -149,8 +158,12 @@ func Encode(s Styles) ([]byte, error) {
 	for _, e := range s.entries {
 		c := savedColumn{Name: e.Column, Title: e.Style.Title, Align: e.Style.Align}
 		if e.Style.Format != (Format{}) {
-			f := e.Style.Format
-			c.Format = &f
+			sf := savedFormat{Kind: e.Style.Format.Kind, Zone: e.Style.Format.Zone}
+			if dec, ok := e.Style.Format.Precision.Decimals(); ok {
+				sf.Precision = &dec
+			}
+
+			c.Format = &sf
 		}
 
 		if e.Style.Background != (Background{}) {
@@ -258,21 +271,47 @@ func (c savedColumn) style() (Style, []string) {
 	return st, notes
 }
 
-// legacyLocalTime is the saved name of the Local Time format, which
-// showed a TIMESTAMP in the Mac's zone; it reads as Default in ZoneLocal.
-const legacyLocalTime FormatKind = "localtime"
+// Retired format kinds kept readable for saved sidecars and chart picks.
+const (
+	// legacyLocalTime showed a TIMESTAMP in the Mac's zone; it reads as
+	// Default in ZoneLocal.
+	legacyLocalTime FormatKind = "localtime"
+	// legacyRatio2/3/4 were fixed-precision Ratio kinds before Precision
+	// became orthogonal; they read as FormatRatio with Precision 2/3/4.
+	legacyRatio2 FormatKind = "ratio2"
+	legacyRatio3 FormatKind = "ratio"
+	legacyRatio4 FormatKind = "ratio4"
+)
 
-// format reads the column's saved format: an unknown kind or zone drops
-// that part only.
+// CanonicalKind maps a retired Ratio kind ("ratio", "ratio2", "ratio4")
+// to FormatRatio and leaves every other kind unchanged.
+func CanonicalKind(k FormatKind) FormatKind {
+	switch k {
+	case legacyRatio2, legacyRatio3, legacyRatio4:
+		return FormatRatio
+	default:
+		return k
+	}
+}
+
+// format reads the column's saved format: an unknown kind, zone or
+// precision drops that part only.
 func (c savedColumn) format() (Format, []string) {
 	var (
-		f     Format
-		notes []string
+		f          Format
+		legacyPrec Precision
+		notes      []string
 	)
 
 	switch _, ok := lookup(c.Format.Kind); {
 	case c.Format.Kind == legacyLocalTime:
 		f.Zone = ZoneLocal
+	case c.Format.Kind == legacyRatio2:
+		f.Kind, legacyPrec = FormatRatio, Decimals(2)
+	case c.Format.Kind == legacyRatio3:
+		f.Kind, legacyPrec = FormatRatio, Decimals(3)
+	case c.Format.Kind == legacyRatio4:
+		f.Kind, legacyPrec = FormatRatio, Decimals(4)
 	case ok:
 		f.Kind = c.Format.Kind
 	case c.Format.Kind != FormatDefault:
@@ -288,11 +327,13 @@ func (c savedColumn) format() (Format, []string) {
 	}
 
 	switch {
-	case c.Format.Precision == 0:
-	case knownPrecision(c.Format.Precision):
-		f.Precision = c.Format.Precision
+	case c.Format.Precision == nil:
+		f.Precision = legacyPrec
+	case *c.Format.Precision >= 0 && *c.Format.Precision <= MaxPrecision:
+		f.Precision = Decimals(*c.Format.Precision)
 	default:
-		notes = append(notes, fmt.Sprintf("column %q: unknown precision %d", c.Name, c.Format.Precision))
+		f.Precision = legacyPrec
+		notes = append(notes, fmt.Sprintf("column %q: unknown precision %d", c.Name, *c.Format.Precision))
 	}
 
 	return f, notes
