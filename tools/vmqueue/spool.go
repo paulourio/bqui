@@ -46,8 +46,9 @@ func sanitize(s string) string {
 
 const (
 	ticketExt = ".ticket"
-	filePerm  = 0o644
-	dirPerm   = 0o755
+	// The spool sits under .git and only the user's own jobs read it.
+	filePerm = 0o600
+	dirPerm  = 0o700
 )
 
 // Enqueue writes t's ticket.
