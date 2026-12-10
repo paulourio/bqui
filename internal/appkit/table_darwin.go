@@ -185,6 +185,7 @@ type gridCellState struct {
 
 const (
 	rowViewID          = "BQUIGridRow"
+	recordRowViewID    = "BQUIRecordGridRow"
 	gridCellID         = "BQUIGridCell"
 	symbolCellID       = "BQUISymbolCell"
 	defaultRowHeight   = 22.0
@@ -294,9 +295,8 @@ var (
 		}
 	})
 
-	// rowViewNS, gridCellNS and symbolCellNS are the retained identifier
-	// NSStrings.
-	rowViewNS, cellRowViewNS, gridCellNS, symbolCellNS objc.ID
+	// The retained identifier NSStrings of row and cell views.
+	rowViewNS, recordRowViewNS, cellRowViewNS, cellRecordRowViewNS, gridCellNS, symbolCellNS objc.ID
 	// labelColor and secondaryColor are the retained system text colors.
 	labelColor, secondaryColor objc.ID
 	// textHeights caches a single-line label's height per grid font;
@@ -1365,10 +1365,7 @@ const nsNotFound = uint64(1<<63 - 1)
 type nsRange = objc.Range
 
 func (t *Table) rowView(tv objc.ID, row int) objc.ID {
-	rowID, class := identifierString(&rowViewNS, rowViewID), gridRowClass()
-	if t.opts.CellSelection {
-		rowID, class = identifierString(&cellRowViewNS, cellRowViewID), cellRowViewClass()
-	}
+	rowID, class := t.rowViewClass()
 
 	rv := objc.MsgIDs(tv, "makeViewWithIdentifier:owner:", rowID, objc.Nil)
 	if rv == objc.Nil {

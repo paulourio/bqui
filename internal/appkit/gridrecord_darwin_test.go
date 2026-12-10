@@ -26,8 +26,8 @@ func (s recordSrc) CellRule(row int, column string) bool {
 
 // TestRecordRowsBandAndRules checks that a record table colours each
 // record's lines with one zebra band, follows the zebra setting, and
-// rules only the cells the source reports; a plain table keeps AppKit's
-// per-line rows.
+// rules only the cells the source reports, with and without cell
+// selection; a plain table keeps AppKit's per-line rows.
 func TestRecordRowsBandAndRules(t *testing.T) {
 	onMain(t, func() {
 		objc.Msg(objc.Cls("NSApplication"), "sharedApplication")
@@ -36,51 +36,11 @@ func TestRecordRowsBandAndRules(t *testing.T) {
 
 		SetZebraRows(true)
 
-		tbl := NewTable(recordSrc{}, TableOptions{})
 		win := NewWindow("record-rows", MakeRect(0, 0, 400, 300))
 		defer objc.Msg(win, "close")
 
-		AddFilling(objc.Msg(win, "contentView"), tbl.Scroll, 0)
-		tbl.SetColumns([]TableColumn{{ID: "a", Width: 100}, {ID: "b", Width: 100}})
-		tbl.Reload()
-		objc.Msg(tbl.View, "layoutSubtreeIfNeeded")
-
-		stripes := objc.Msg(objc.Cls("NSColor"), "alternatingContentBackgroundColors")
-		band := func(i int) objc.ID { return objc.Msg(stripes, "objectAtIndex:", uint64(i)) }
-
-		for row, rec := range recordOf {
-			bg, rules := tbl.RecordRowState(row)
-			if !rules {
-				t.Errorf("row %d has no rules view", row)
-			}
-
-			if !objc.Send[bool](bg, "isEqual:", band(rec&1)) {
-				t.Errorf("row %d (record %d): background is not band %d", row, rec, rec&1)
-			}
-		}
-
-		// Row 0 is ruled under "a" only; row 2 ends its record (the
-		// separator's line) and has no rules.
-		for _, c := range []struct {
-			row       int
-			col       string
-			wantRuled bool
-		}{{0, "a", true}, {0, "b", false}, {1, "a", true}, {2, "a", false}} {
-			if got := ruleInk(t, tbl, c.row, c.col); got != c.wantRuled {
-				t.Errorf("row %d column %s ruled = %v, want %v", c.row, c.col, got, c.wantRuled)
-			}
-		}
-
-		SetZebraRows(false)
-
-		if bg, _ := tbl.RecordRowState(3); objc.Send[bool](bg, "isEqual:", band(1)) {
-			t.Error("zebra off: record 1 still shows band 1")
-		}
-
-		SetZebraRows(true)
-
-		if bg, _ := tbl.RecordRowState(3); !objc.Send[bool](bg, "isEqual:", band(1)) {
-			t.Error("zebra back on: record 1 does not show band 1")
+		for _, opts := range []TableOptions{{}, {CellSelection: true}} {
+			checkRecordRows(t, win, opts)
 		}
 
 		plain := NewTable(echoSrc{rows: 3}, TableOptions{})
@@ -91,7 +51,75 @@ func TestRecordRowsBandAndRules(t *testing.T) {
 		if _, rules := plain.RecordRowState(0); rules {
 			t.Error("a plain table's row has a rules view")
 		}
+
+		rv := objc.Msg(plain.View, "rowViewAtRow:makeIfNecessary:", int64(0), true)
+		if objc.Send[bool](rv, "isKindOfClass:", recordRowViewClass()) {
+			t.Error("a plain table's row view is a record row view")
+		}
 	})
+}
+
+// checkRecordRows runs TestRecordRowsBandAndRules's checks on a record
+// table made with opts in win.
+func checkRecordRows(t *testing.T, win objc.ID, opts TableOptions) {
+	t.Helper()
+
+	tbl := NewTable(recordSrc{}, opts)
+	AddFilling(objc.Msg(win, "contentView"), tbl.Scroll, 0)
+	tbl.SetColumns([]TableColumn{{ID: "a", Width: 100}, {ID: "b", Width: 100}})
+	tbl.Reload()
+	objc.Msg(tbl.View, "layoutSubtreeIfNeeded")
+
+	defer objc.Msg(tbl.Scroll, "removeFromSuperview")
+
+	stripes := objc.Msg(objc.Cls("NSColor"), "alternatingContentBackgroundColors")
+	band := func(i int) objc.ID { return objc.Msg(stripes, "objectAtIndex:", uint64(i)) }
+
+	for row, rec := range recordOf {
+		bg, rules := tbl.RecordRowState(row)
+		if !rules {
+			t.Errorf("cells %v: row %d has no rules view", opts.CellSelection, row)
+		}
+
+		if !objc.Send[bool](bg, "isEqual:", band(rec&1)) {
+			t.Errorf("cells %v: row %d (record %d): background is not band %d", opts.CellSelection, row, rec, rec&1)
+		}
+	}
+
+	// Row 0 is ruled under "a" only; row 2 ends its record (the
+	// separator's line) and has no rules.
+	for _, c := range []struct {
+		row       int
+		col       string
+		wantRuled bool
+	}{{0, "a", true}, {0, "b", false}, {1, "a", true}, {2, "a", false}} {
+		if got := ruleInk(t, tbl, c.row, c.col); got != c.wantRuled {
+			t.Errorf("cells %v: row %d column %s ruled = %v, want %v", opts.CellSelection, c.row, c.col, got, c.wantRuled)
+		}
+	}
+
+	if opts.CellSelection {
+		// The cells keep their text colours on a selected row: the row is
+		// never emphasized (cellRowViewClass).
+		rv := objc.Msg(tbl.View, "rowViewAtRow:makeIfNecessary:", int64(0), true)
+		objc.Msg(rv, "setEmphasized:", true)
+
+		if objc.Send[bool](rv, "isEmphasized") {
+			t.Error("a cell-selecting record row is emphasized")
+		}
+	}
+
+	SetZebraRows(false)
+
+	if bg, _ := tbl.RecordRowState(3); objc.Send[bool](bg, "isEqual:", band(1)) {
+		t.Errorf("cells %v: zebra off: record 1 still shows band 1", opts.CellSelection)
+	}
+
+	SetZebraRows(true)
+
+	if bg, _ := tbl.RecordRowState(3); !objc.Send[bool](bg, "isEqual:", band(1)) {
+		t.Errorf("cells %v: zebra back on: record 1 does not show band 1", opts.CellSelection)
+	}
 }
 
 // ruleInk reports whether the rules view of row draws in the bottom pixel

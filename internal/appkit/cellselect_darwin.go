@@ -45,20 +45,39 @@ const (
 	cellFocusLineWidth = 2.0
 )
 
-const cellRowViewID = "BQUICellGridRow"
+// Reuse identifiers of the row views of cell-selecting tables, without
+// and with records.
+const (
+	cellRowViewID       = "BQUICellGridRow"
+	cellRecordRowViewID = "BQUICellRecordGridRow"
+)
 
 // cellRowViewClass is the row view of cell-selecting grids: a grid row
 // that draws its selection over the selected columns only. isEmphasized
 // stays false so the cells keep their text colours on the tint (white text
-// would vanish on the unselected cells of a selected row).
+// would vanish on the unselected cells of a selected row). AppKit reads
+// isEmphasized several times per cell, so it is NSObject's isProxy (NO)
+// rather than a Go callback, which allocates on every call.
 var cellRowViewClass = objc.LazyClass("BQUICellGridRowView", "BQUIGridRowView", nil, func() []objc.Method {
 	gridRowViewClass() // the superclass must exist first
 
+	return cellRowMethods()
+})
+
+// cellRecordRowViewClass is cellRowViewClass for record tables.
+var cellRecordRowViewClass = objc.LazyClass("BQUICellRecordGridRowView", "BQUIRecordGridRowView", nil,
+	func() []objc.Method {
+		recordRowViewClass() // the superclass must exist first
+
+		return cellRowMethods()
+	})
+
+func cellRowMethods() []objc.Method {
 	return []objc.Method{
 		{Sel: "drawSelectionInRect:", Fn: func(self objc.ID, _ objc.SEL) { drawCellSelection(self) }},
-		{Sel: "isEmphasized", Fn: func(objc.ID, objc.SEL) bool { return false }},
+		{Sel: "isEmphasized", Fn: objc.Native{Class: "NSObject", Sel: "isProxy"}},
 	}
-})
+}
 
 // rowTable returns the table whose row view is rv.
 func rowTable(rv objc.ID) (*Table, bool) {

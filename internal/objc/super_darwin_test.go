@@ -3,6 +3,7 @@
 package objc
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -40,4 +41,68 @@ func TestSendSuperOfUnderSubclass(t *testing.T) {
 			t.Fatal("SendSuperOf[bool] isKindOfClass: NSObject = false")
 		}
 	})
+}
+
+// TestSendSuperOfFastPathAllocs checks that a super call with an integer
+// result and no argument, or SendSuperIDs with object arguments, allocates
+// nothing (AppKit calls the grid row overrides for every row it prepares)
+// and still returns the superclass's answer.
+func TestSendSuperOfFastPathAllocs(t *testing.T) {
+	skipInSafeMode(t)
+
+	WithPool(func() {
+		s := String("not a tagged pointer, long enough")
+		want := uint64(s) // -[NSObject hash] is the object's address
+
+		if got := SendSuperOf[uint64](s, Cls("NSObject"), Sel("hash")); got != want {
+			t.Errorf("SendSuperOf[uint64] hash = %#x, want %#x", got, want)
+		}
+
+		if !SendSuperOf[bool](s, Cls("NSObject"), Sel("isEqual:"), s) {
+			t.Error("SendSuperOf[bool] isEqual: self = false")
+		}
+
+		allocBound(t, "SendSuperOf(0)", 0, func() { _ = SendSuperOf[uint64](s, Cls("NSObject"), Sel("hash")) })
+		allocBound(t, "SendSuperIDs(1)", 0, func() { _ = SendSuperIDs(s, Cls("NSObject"), Sel("isEqual:"), s) })
+
+		if SendSuperIDs(s, Cls("NSObject"), Sel("isEqual:"), s) == Nil {
+			t.Error("SendSuperIDs isEqual: self = NO")
+		}
+	})
+}
+
+var (
+	nativeTestClass = LazyClass("BQUITestNative", "NSObject", nil, func() []Method {
+		return []Method{
+			{Sel: "bquiNo", Fn: Native{Class: "NSObject", Sel: "isProxy"}},
+			{Sel: "bquiYes", Fn: Native{Class: "NSObject", Sel: "allowsWeakReference"}},
+		}
+	})
+	nativeMissing int // classes registered by TestNativeMethods (-test.count)
+)
+
+// TestNativeMethods registers methods that reuse NSObject's isProxy (NO)
+// and allowsWeakReference (YES), and a Native naming a missing method,
+// which registration refuses.
+func TestNativeMethods(t *testing.T) {
+	WithPool(func() {
+		obj := Msg(Msg(nativeTestClass(), "alloc"), "init")
+		defer Release(obj)
+
+		if Send[bool](obj, "bquiNo") {
+			t.Error("bquiNo (isProxy) = YES")
+		}
+
+		if !Send[bool](obj, "bquiYes") {
+			t.Error("bquiYes (allowsWeakReference) = NO")
+		}
+	})
+
+	nativeMissing++
+
+	_, err := RegisterClass(fmt.Sprintf("BQUITestNativeMissing%d", nativeMissing), "NSObject", nil,
+		[]Method{{Sel: "bquiNone", Fn: Native{Class: "NSObject", Sel: "bquiNoSuchMethod"}}})
+	if err == nil || !strings.Contains(err.Error(), "has no method bquiNoSuchMethod") {
+		t.Errorf("Native naming a missing method: err = %v", err)
+	}
 }
