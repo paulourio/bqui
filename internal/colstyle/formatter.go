@@ -114,12 +114,14 @@ func (fm Formatter) NumberSpec(k FormatKind) (numfmt.Spec, bool) {
 // FormatSpec is the number format for f using fm's currency symbol, with
 // f.Precision applied: at most that many decimals for Percentage, and
 // exactly that many for every other numeric format. FormatDefault has a
-// spec only with an explicit Precision. ok is false for FormatDefault
-// with Auto, Yes/No, Date & Time formats and unknown kinds.
+// spec only with an explicit Precision: the chart's default Number, still
+// grouped, with at most that many decimals (the grid's Default text is
+// ungrouped; see Text). ok is false for FormatDefault with Auto, Yes/No,
+// Date & Time formats and unknown kinds.
 func (fm Formatter) FormatSpec(f Format) (numfmt.Spec, bool) {
 	if f.Kind == FormatDefault {
 		if dec, ok := f.Precision.Decimals(); ok {
-			return numfmt.Number().WithGrouping(false).WithMaxDecimals(dec), true
+			return numfmt.Number().WithMaxDecimals(dec), true
 		}
 
 		return numfmt.Spec{}, false

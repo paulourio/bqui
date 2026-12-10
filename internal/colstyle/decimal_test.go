@@ -374,5 +374,13 @@ func TestFormatPrecision(t *testing.T) {
 		t.Error("FormatSpec(Default, 2) = false, want true")
 	} else if m, capped := spec.MaxDecimals(); !capped || m != 2 {
 		t.Errorf("FormatSpec(Default, 2) maxDecimals = (%d, %v), want (2, true)", m, capped)
+	} else if got, _ := spec.Format(numfmt.Float(1234567.891)); got != "1,234,567.89" {
+		// Charts keep grouping a Default column, as with Auto.
+		t.Errorf("FormatSpec(Default, 2) formats 1234567.891 as %q, want 1,234,567.89", got)
+	}
+
+	// Control: the grid's Default text with a precision stays ungrouped.
+	if got, ok := enUS.Text(Format{Precision: Decimals(2)}, results.TypeFloat64, 1234567.891); !ok || got != "1234567.89" {
+		t.Errorf("Default + Precision 2 cell = (%q, %v), want 1234567.89", got, ok)
 	}
 }
