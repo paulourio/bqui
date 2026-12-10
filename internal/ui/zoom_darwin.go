@@ -21,7 +21,9 @@ func (s *Shell) wireZoom() {
 	s.Editor.opts.OnZoomScroll = func(dy float64) { s.zoomScroll(app.ZoomEditor, dy) }
 	s.Results.OnZoomScroll = func(dy float64) { s.zoomScroll(app.ZoomResults, dy) }
 	s.JSON.OnZoomScroll = func(dy float64) { s.zoomScroll(app.ZoomResults, dy) }
-	s.Inspector.preview.OnZoomScroll = func(dy float64) { s.zoomScroll(app.ZoomPreview, dy) }
+	for _, grid := range s.Inspector.dataPanes() {
+		grid.OnZoomScroll = func(dy float64) { s.zoomScroll(app.ZoomPreview, dy) }
+	}
 }
 
 // ZoomIn enlarges the focused pane's text (View menu).
@@ -143,8 +145,10 @@ func (s *Shell) applyZoomPane(p app.ZoomPane) {
 	case app.ZoomResults:
 		s.setGridFont(s.fonts.results, size)
 	case app.ZoomPreview:
-		s.Inspector.preview.SetFontFamily(s.fonts.results)
-		s.Inspector.preview.SetFontSize(size)
+		for _, grid := range s.Inspector.dataPanes() {
+			grid.SetFontFamily(s.fonts.results)
+			grid.SetFontSize(size)
+		}
 	case app.ZoomNone:
 	}
 }

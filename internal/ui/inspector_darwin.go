@@ -226,6 +226,7 @@ func newInspectorPaneWithHost(host inspectorHost, be app.Backend) *InspectorPane
 	p.status = appkit.SecondaryLabel("")
 	p.seg = appkit.NewTabBar([]string{"Schema", "Details", "Preview", "Partitions"}, func(i int) {
 		p.wantSeg = i
+		p.parts.armed = p.parts.armed || i == segPartitions
 		p.showSegment(i)
 
 		if !p.host.detached {
@@ -933,6 +934,7 @@ func (p *InspectorPane) Close() {
 func (p *InspectorPane) beginJob(ref bq.JobRef) (uint64, app.ObjectInfo) {
 	p.recordInspected(nil)
 	p.cancelFetches()
+	p.resetPartitions() // a view's plan in flight must not list into the job
 	p.gen++
 	p.rows.Leave()
 
@@ -1797,6 +1799,7 @@ func (p *InspectorPane) ShowSchema(info app.ObjectInfo) {
 func (p *InspectorPane) SelectSegment(i int) {
 	p.seg.Select(i)
 	p.wantSeg = i
+	p.parts.armed = p.parts.armed || i == segPartitions
 	p.showSegment(i)
 
 	if !p.host.detached {

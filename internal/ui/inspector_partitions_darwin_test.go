@@ -6,6 +6,9 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
+
+	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
@@ -202,6 +205,73 @@ func TestInspectorPartitionsAuthorizedView(t *testing.T) {
 	onMain(t, func() {
 		if _, _, _, source := s.Inspector.PartitionsState(); !strings.HasPrefix(source, "From "+app.FakePartitionsCopy) {
 			t.Errorf("source = %q", source)
+		}
+	})
+}
+
+// A Partitions tab restored at launch waits for Refresh instead of
+// running a billed query unasked; Refresh lists, and zooming the preview
+// zooms the listing too.
+func TestInspectorPartitionsRestoredWaits(t *testing.T) {
+	fake := &app.FakeBackend{}
+	s := newPreviewShell(t, fake)
+
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	events := bq.TableRef{Project: app.FakeProject, Dataset: "analytics", Table: "events"}
+	tbl, _ := fake.GetTable(context.Background(), events)
+
+	onMain(t, func() {
+		s.Inspector.wantSeg = segPartitions // as restoreLayout sets it
+		s.Inspector.ShowTable(app.ObjectInfo{Kind: app.KindTable, Project: events.Project, Dataset: events.Dataset, Name: events.Table}, tbl)
+
+		msg, _, _, _ := s.Inspector.PartitionsState()
+		if _, ran := s.Inspector.PartitionsPane().Snapshot(); s.Inspector.Segment() != segPartitions || msg != partitionsWaiting || ran {
+			t.Fatalf("restored tab: shown %d, message %q, listing ran %v", s.Inspector.Segment(), msg, ran)
+		}
+
+		s.Inspector.RefreshPartitions()
+	})
+
+	if snap := partitionsDone(t, s, "the listing after Refresh"); snap.State != app.RunDone {
+		t.Fatalf("listing = %v %v", snap.State, snap.Err)
+	}
+
+	onMain(t, func() {
+		rowHeight := func(p *ResultsPane) float64 { return objc.Send[float64](p.Table.View, "rowHeight") }
+		before := rowHeight(s.Inspector.PartitionsPane())
+
+		s.setZoom(app.ZoomPreview, s.zoom.Level(app.ZoomPreview)+4)
+
+		if got, want := rowHeight(s.Inspector.PartitionsPane()), rowHeight(s.Inspector.PreviewPane()); got == before || got != want {
+			t.Errorf("listing row height %v → %v, preview's %v", before, got, want)
+		}
+	})
+}
+
+// Opening a job while a view's tables are being found drops the plan:
+// no listing runs for the view the inspector no longer shows.
+func TestInspectorPartitionsJobDropsPlan(t *testing.T) {
+	fake := &app.FakeBackend{}
+	s := newPreviewShell(t, fake)
+
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	view := bq.TableRef{Project: app.FakeProject, Dataset: "analytics", Table: "v_joined"}
+	tbl, _ := fake.GetTable(context.Background(), view)
+
+	onMain(t, func() {
+		s.Inspector.ShowTable(app.ObjectInfo{Kind: app.KindView, Project: view.Project, Dataset: view.Dataset, Name: view.Table}, tbl)
+		s.Inspector.SelectSegment(segPartitions) // starts the plan
+		s.Inspector.ShowJobDetails(bq.JobRef{Project: app.FakeProject, JobID: "job_1", Location: "US"},
+			&bigquery.Job{Status: &bigquery.JobStatus{State: "DONE"}}, nil)
+	})
+
+	time.Sleep(time.Second) // the plan's answer, if any, lands meanwhile
+
+	onMain(t, func() {
+		if snap, ran := s.Inspector.PartitionsPane().Snapshot(); ran {
+			t.Errorf("a listing ran after the job opened: %q", snap.Title)
 		}
 	})
 }

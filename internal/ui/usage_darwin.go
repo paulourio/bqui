@@ -677,7 +677,10 @@ func (a *App) refreshAllUsage() {
 
 	for _, w := range a.inspectors {
 		w.pane.SetPricing(pricing)
-		w.pane.PreviewPane().SetPricing(pricing)
+
+		for _, grid := range w.pane.dataPanes() {
+			grid.SetPricing(pricing)
+		}
 	}
 
 	if a.columnFormatter.Symbol() != pricing.Symbol {

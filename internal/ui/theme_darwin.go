@@ -75,15 +75,20 @@ func (s *Shell) restyle() {
 		w.restyle(s.Dark(), sql)
 	}
 
-	preview := s.Inspector.PreviewPane()
-	preview.NullColor, preview.NumberColor = s.Results.NullColor, s.Results.NumberColor
-	preview.SetScaleStops(scaleStops(p.Scale))
+	for _, grid := range s.Inspector.dataPanes() {
+		grid.NullColor, grid.NumberColor = s.Results.NullColor, s.Results.NumberColor
+		grid.SetScaleStops(scaleStops(p.Scale))
+	}
+
 	s.Inspector.detailsSrc.sqlColors = sql
 
 	s.History.Table.Reload()
 	s.Runs.Table.Reload()
 	s.Diags.Table.Reload()
-	preview.Table.Reload()
+	for _, grid := range s.Inspector.dataPanes() {
+		grid.Table.Reload()
+	}
+
 	s.Inspector.details.Reload(0)
 	s.Inspector.rows.Recolor()
 }

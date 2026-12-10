@@ -28,6 +28,7 @@ const (
 // Texts of the tab.
 const (
 	partitionsFinding      = "Finding the tables this view reads…"
+	partitionsWaiting      = "Click ↻ to list the partitions. Each listing runs an INFORMATION_SCHEMA query."
 	partitionsRefreshTip   = "List the partitions again"
 	partitionsSchemaSource = "From INFORMATION_SCHEMA.PARTITIONS"
 )
@@ -48,6 +49,10 @@ type partitionsTab struct {
 	plans lru[*partitionPlan] // by FullID
 	runs  lru[*app.Run]       // by FullID and table; each run is owned here
 	stop  context.CancelFunc  // cancels the plan in flight
+	// armed is set once the user picks the tab or refreshes it. Until
+	// then a tab restored at launch waits for Refresh instead of running
+	// a billed query unasked.
+	armed bool
 }
 
 // partitionPlan is an object's tables and the one shown.
@@ -55,6 +60,10 @@ type partitionPlan struct {
 	targets []app.PartitionTarget
 	chosen  int
 }
+
+// dataPanes are the inspector's result grids, the preview's and the
+// Partitions tab's: theme, zoom, formats and pricing apply to both.
+func (p *InspectorPane) dataPanes() []*ResultsPane { return []*ResultsPane{p.preview, p.parts.pane} }
 
 // newPartitions builds the Partitions tab.
 func (p *InspectorPane) newPartitions() objc.ID {
@@ -195,6 +204,12 @@ func (p *InspectorPane) preparePartitions() {
 	t.forID = id
 	t.gen++
 
+	if !t.armed {
+		p.showPartitionsMessage(partitionsWaiting)
+
+		return
+	}
+
 	if plan, ok := t.plans.get(id); ok {
 		p.showPartitionPlan(plan)
 
@@ -208,7 +223,7 @@ func (p *InspectorPane) preparePartitions() {
 		return
 	}
 
-	if p.isView() {
+	if p.table.Type == "VIEW" { // a materialized view lists its own
 		p.showPartitionsMessage(partitionsFinding)
 	}
 
@@ -339,6 +354,7 @@ func partitionsSource(target app.PartitionTarget, snap app.PartitionSnapshot) st
 // for a view's tables again when that failed.
 func (p *InspectorPane) RefreshPartitions() {
 	t := p.parts
+	t.armed = true
 	id := t.forID
 
 	if id == "" {

@@ -68,7 +68,10 @@ func (a *App) tickRelative() {
 func (a *App) redrawRelative() {
 	for _, w := range a.windows {
 		w.Results.redrawRelative()
-		w.Inspector.PreviewPane().redrawRelative()
+
+		for _, grid := range w.Inspector.dataPanes() {
+			grid.redrawRelative()
+		}
 	}
 
 	for _, w := range a.results {
@@ -76,7 +79,9 @@ func (a *App) redrawRelative() {
 	}
 
 	for _, w := range a.inspectors {
-		w.pane.PreviewPane().redrawRelative()
+		for _, grid := range w.pane.dataPanes() {
+			grid.redrawRelative()
+		}
 	}
 }
 
@@ -104,7 +109,10 @@ func (a *App) refreshColumnFormats() {
 
 	for _, w := range a.windows {
 		w.Results.SetFormatting(a.columnFormatter)
-		w.Inspector.PreviewPane().SetFormatting(a.columnFormatter)
+
+		for _, grid := range w.Inspector.dataPanes() {
+			grid.SetFormatting(a.columnFormatter)
+		}
 	}
 
 	for _, w := range a.results {
@@ -112,7 +120,9 @@ func (a *App) refreshColumnFormats() {
 	}
 
 	for _, w := range a.inspectors {
-		w.pane.PreviewPane().SetFormatting(a.columnFormatter)
+		for _, grid := range w.pane.dataPanes() {
+			grid.SetFormatting(a.columnFormatter)
+		}
 	}
 }
 
@@ -134,10 +144,10 @@ func readDateStyle() datefmt.Style {
 	return st
 }
 
-// wireColumnStyles gives the window's results and preview grids the
+// wireColumnStyles gives the window's results, preview and partitions grids the
 // shared style keeper and column formatter.
 func (s *Shell) wireColumnStyles() {
-	for _, p := range []*ResultsPane{s.Results, s.Inspector.PreviewPane()} {
+	for _, p := range append([]*ResultsPane{s.Results}, s.Inspector.dataPanes()...) {
 		p.style.keeper = s.columnStyles
 		p.SetFormatting(s.columnFormatter)
 	}
@@ -151,7 +161,10 @@ func (a *App) resetColumnStyles() {
 
 	for _, w := range a.windows {
 		w.Results.ReloadStyles()
-		w.Inspector.PreviewPane().ReloadStyles()
+
+		for _, grid := range w.Inspector.dataPanes() {
+			grid.ReloadStyles()
+		}
 	}
 
 	for _, w := range a.results {
@@ -159,7 +172,9 @@ func (a *App) resetColumnStyles() {
 	}
 
 	for _, w := range a.inspectors {
-		w.pane.PreviewPane().ReloadStyles()
+		for _, grid := range w.pane.dataPanes() {
+			grid.ReloadStyles()
+		}
 	}
 }
 
