@@ -203,7 +203,7 @@ switch on ⌃⌘4 shows Lineage and Execution Details moves to ⌃⌘5.
 | Key | Values | Default | Description |
 |---|---|---|---|
 | `index` | `true` or `false` | `true` | Keep a local index of the projects, datasets and tables you can reach, so the explorer's filter finds tables in projects and datasets you have not opened. It refreshes in the background with BigQuery list calls, at most 3 a second and 2 at a time, and only while the BigQuery API is enabled for the editor (bigquery_api_enabled). |
-| `information_schema` | `true` or `false` | `false` | Also load the tables of a whole region with one INFORMATION_SCHEMA.TABLES query, in the billing project, when many datasets there need refreshing. Each query bills at least 10 MB on demand, or uses slots, and stops at 100 MiB billed. |
+| `information_schema` | `true` or `false` | `false` | Also load the tables of a whole region with one INFORMATION_SCHEMA.TABLES query, in the billing project, when many datasets there need refreshing, and read every table's partitioning and clustering columns from INFORMATION_SCHEMA.COLUMNS, once per metadata lifetime for each project and location. Each query bills at least 10 MB on demand, or uses slots, and stops at 100 MiB billed. |
 | `information_schema_locations` | globs | none | The locations whose INFORMATION_SCHEMA the refresh from INFORMATION_SCHEMA reads, such as ["US"] or ["europe-west2"]. Empty: the locations of the datasets you have listed. The refresh bills at least 10 MB per location, and stops at 100 MiB billed per query. |
 | `exclude_projects` | globs | none | Projects the index skips, as patterns such as *-dev or *-sandbox. A project you open in the explorer still loads. |
 | `information_schema_columns_table` | string | `""` | A table or view, such as project.dataset.columns, holding a copy of INFORMATION_SCHEMA.COLUMNS across your projects. The editor reads each table's partitioning and clustering columns from it once per metadata lifetime, with one query billed at most 5 GiB, and trusts them over what it finds by probing views with dry runs. Empty: off. |
@@ -230,6 +230,9 @@ already cached.
 With `information_schema = true`, a region with many stale datasets is
 loaded with one `INFORMATION_SCHEMA.TABLES` query instead of one list
 call per dataset. That query runs in the billing project and is billed.
+The same setting reads each table's partitioning and clustering columns
+from `INFORMATION_SCHEMA.COLUMNS`, one billed query per project and
+location each time the metadata expires.
 
 Some teams keep a daily copy of `INFORMATION_SCHEMA.COLUMNS` for all
 their projects in one table. Name it in

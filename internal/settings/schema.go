@@ -252,7 +252,8 @@ var coreUISettings = []Setting{
 			"It refreshes in the background with BigQuery list calls, at most 3 a second and 2 at a time, and only while the BigQuery API is enabled for the editor (bigquery_api_enabled).",
 		bqconfig.KindBool, true, nil, asBool),
 	uiKey("ui.catalog.information_schema", "Load Regions with INFORMATION_SCHEMA",
-		"Also load the tables of a whole region with one INFORMATION_SCHEMA.TABLES query, in the billing project, when many datasets there need refreshing. "+
+		"Also load the tables of a whole region with one INFORMATION_SCHEMA.TABLES query, in the billing project, when many datasets there need refreshing, "+
+			"and read every table's partitioning and clustering columns from INFORMATION_SCHEMA.COLUMNS, once per metadata lifetime for each project and location. "+
 			"Each query bills at least 10 MB on demand, or uses slots, and stops at 100 MiB billed.",
 		bqconfig.KindBool, false, nil, asBool),
 	uiKey("ui.catalog.information_schema_locations", "INFORMATION_SCHEMA Locations",
