@@ -232,7 +232,8 @@ loaded with one `INFORMATION_SCHEMA.TABLES` query instead of one list
 call per dataset. That query runs in the billing project and is billed.
 The same setting reads each table's partitioning and clustering columns
 from `INFORMATION_SCHEMA.COLUMNS`, one billed query per project and
-location each time the metadata expires.
+location each time the metadata expires. The inspector then marks those
+columns (P, C1…) on views too, which BigQuery describes without them.
 
 Some teams keep a daily copy of `INFORMATION_SCHEMA.COLUMNS` for all
 their projects in one table. Name it in
@@ -249,7 +250,8 @@ The editor then takes each table's partitioning and clustering columns
 from that copy, which it reads with one query per metadata lifetime
 (billed at most 5 GiB), and trusts them over what it would guess by
 probing a view with dry runs. Views over those tables get their real
-partition column for filter warnings and previews. bqlang's
+partition column for filter warnings, previews and the inspector's
+schema marks. bqlang's
 `view-partition-discovery.md` lists the column names the copy may use.
 
 ## `[ui.labels]`

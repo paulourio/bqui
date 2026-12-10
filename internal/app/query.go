@@ -1319,6 +1319,23 @@ func (rn *Runner) PrefetchView(ref bq.TableRef) {
 	}
 }
 
+// ViewLayout returns view ref with the partitioning and clustering the
+// catalog found for it, waiting up to PartitionSearchTimeout (or until
+// ctx ends). It reports false without a catalog, an answer or a layout
+// for t's columns. It blocks: call it off the main thread.
+func (rn *Runner) ViewLayout(ctx context.Context, ref bq.TableRef, t *bigquery.Table) (ViewTable, bool) {
+	if rn.opts.Partitions == nil {
+		return ViewTable{}, false
+	}
+
+	meta, ok := rn.opts.Partitions.ViewLayout(ctx, ref)
+	if !ok {
+		return ViewTable{}, false
+	}
+
+	return MergeViewLayout(t, meta)
+}
+
 // ErrPreviewTimeout means a view preview query did not finish in time; its
 // job was cancelled.
 var ErrPreviewTimeout = errors.New("app: preview query did not finish in time")
