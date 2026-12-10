@@ -110,6 +110,7 @@ func TestSettingsDocCurrent(t *testing.T) {
 
 func TestRenderDocRequiresEveryTable(t *testing.T) {
 	if _, err := RenderDoc("<!-- generated: ui.appearance -->\n<!-- end generated -->\n" +
+		"<!-- generated: ui.folders -->\n<!-- end generated -->\n" +
 		"<!-- generated: ui.editor -->\n<!-- end generated -->\n"); err == nil ||
 		!strings.Contains(err.Error(), "ui.completion") {
 		t.Errorf("a missing table: err = %v", err)
@@ -117,5 +118,26 @@ func TestRenderDocRequiresEveryTable(t *testing.T) {
 
 	if _, err := RenderDoc("<!-- generated: ui.nothing -->\n<!-- end generated -->\n"); err == nil {
 		t.Error("a marker naming no keys must fail")
+	}
+}
+
+func TestReadUIFolderExtensions(t *testing.T) {
+	if v, w := ReadUI(nil, "folders"); !reflect.DeepEqual(v["extensions"], []string{".sql", ".bql"}) || len(w) != 0 {
+		t.Errorf("default = %v, %q", v, w)
+	}
+
+	ui := map[string]any{"folders": map[string]any{"extensions": []any{"bql", ".sqlx", ".bql"}}}
+	if v, w := ReadUI(ui, "folders"); !reflect.DeepEqual(v["extensions"], []string{".bql", ".sqlx"}) || len(w) != 0 {
+		t.Errorf("normalized = %v, %q", v, w)
+	}
+
+	for _, bad := range []any{[]any{}, []any{".a/b"}, []any{int64(1)}, ".sql"} {
+		ui := map[string]any{"folders": map[string]any{"extensions": bad}}
+
+		v, w := ReadUI(ui, "folders")
+		if !reflect.DeepEqual(v["extensions"], []string{".sql", ".bql"}) || len(w) != 1 ||
+			!strings.HasPrefix(w[0], "[ui.folders] extensions: ") {
+			t.Errorf("%v: values %v, warnings %q", bad, v, w)
+		}
 	}
 }

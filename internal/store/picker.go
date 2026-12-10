@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/paulourio/bqui/internal/fsbound"
@@ -129,9 +128,11 @@ func (w *pickerTreeWalker) walkDir(dirPath, relDir string, depth int, es []fs.Di
 }
 
 func (w *pickerTreeWalker) sortedQueryFiles(dirPath string, es []fs.DirEntry) []fs.DirEntry {
-	qFiles := treeQueries(es)
+	exts := w.lib.queryExts()
+	qFiles := treeQueries(es, exts)
 	slices.SortFunc(qFiles, func(a, b fs.DirEntry) int {
-		sa, sb := strings.TrimSuffix(a.Name(), sqlExt), strings.TrimSuffix(b.Name(), sqlExt)
+		sa, _, _ := cutQueryExt(a.Name(), exts)
+		sb, _, _ := cutQueryExt(b.Name(), exts)
 		ta := w.lib.titleFromMeta(w.meta, filepath.Join(dirPath, a.Name()), sa)
 		if ta == "" {
 			ta = sa
@@ -154,7 +155,7 @@ func (w *pickerTreeWalker) visitFile(dirPath, relDir string, f fs.DirEntry) {
 	if !pickerRegular(path, f) {
 		return
 	}
-	stem := f.Name()[:len(f.Name())-len(sqlExt)]
+	stem, _, _ := cutQueryExt(f.Name(), w.lib.queryExts())
 	w.visit(Query{
 		Name:     stem,
 		Title:    w.lib.titleFromMeta(w.meta, path, stem),

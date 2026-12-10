@@ -293,7 +293,7 @@ func statLibraryDoc(lib *store.Library, p string) (path, name string, ok bool) {
 		return q.Path, q.DisplayTitle(), true
 	}
 
-	return p, strings.TrimSuffix(filepath.Base(p), ".sql"), true
+	return p, strings.TrimSuffix(filepath.Base(p), filepath.Ext(p)), true
 }
 
 func scanLibraryDoc(lib *store.Library, doc string) (path, name string, ok bool) {

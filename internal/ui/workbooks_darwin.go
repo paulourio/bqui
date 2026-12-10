@@ -1690,7 +1690,7 @@ func (s *Shell) finishDirMove(from, to store.Workbook) {
 			}
 		}
 
-		stem := strings.TrimSuffix(filepath.Base(newPath), ".sql")
+		stem := strings.TrimSuffix(filepath.Base(newPath), filepath.Ext(newPath))
 		o.Workspace.Relink(store.Query{Path: f}, store.Query{Name: stem, Path: newPath})
 	}
 
@@ -1883,10 +1883,10 @@ func isUnderWorkbook(rel, target string) bool {
 }
 
 // TrashWorkbook moves a folder to the Trash after verifying it contains no
-// non-SQL files and confirming with the user.
+// files other than queries and confirming with the user.
 func (s *Shell) TrashWorkbook(w store.Workbook) {
 	lib := s.Workspace.Library()
-	if lib == nil || s.rejectFolderTrashIfNonSQL(w) {
+	if lib == nil || s.rejectFolderTrashIfNonQuery(lib, w) {
 		return
 	}
 
@@ -1926,19 +1926,19 @@ func (s *Shell) TrashWorkbook(w store.Workbook) {
 	})
 }
 
-func (s *Shell) rejectFolderTrashIfNonSQL(w store.Workbook) bool {
-	hasNonSQL, _, err := store.FolderHasNonSQLFiles(w.Path)
+func (s *Shell) rejectFolderTrashIfNonQuery(lib *store.Library, w store.Workbook) bool {
+	hasOther, _, err := lib.FolderHasNonQueryFiles(w.Path)
 	if err != nil {
 		s.fail("", err)
 
 		return true
 	}
 
-	if !hasNonSQL {
+	if !hasOther {
 		return false
 	}
 
-	msg := "Folder “" + w.Name + "” contains files other than SQL queries."
+	msg := "Folder “" + w.Name + "” contains files other than queries."
 	if s.opts.Deterministic {
 		s.failText(msg)
 
@@ -1946,7 +1946,7 @@ func (s *Shell) rejectFolderTrashIfNonSQL(w store.Workbook) bool {
 	}
 
 	if appkit.Confirm("Can't move “"+w.Name+"” to the Trash",
-		msg+" Move or delete non-SQL files in Finder first.",
+		msg+" Move or delete the other files in Finder first.",
 		"Show in Finder", "Cancel") == appkit.AlertFirst {
 		appkit.RevealInFinder(w.Path)
 	}
@@ -1998,14 +1998,19 @@ func (s *Shell) collectFolderTrashPaths(lib *store.Library, dirPrefix string, qs
 
 func (s *Shell) trashFolderAndSidecars(dirPath string, queryPaths []string) error {
 	return s.Workspace.Sidecars().Remove(dirPath, func() error {
+		// List the sidecars before the folder goes: which older names a
+		// query owns depends on the files beside it.
+		var sidecars []string
+		for _, p := range queryPaths {
+			sidecars = append(sidecars, store.TrashQueryFiles(p)[1:]...)
+		}
+
 		if err := appkit.Trash(dirPath); err != nil {
 			return err
 		}
 
-		for _, p := range queryPaths {
-			if sc := store.SidecarPath(p); sc != "" {
-				_ = appkit.Trash(sc)
-			}
+		for _, sc := range sidecars {
+			_ = appkit.Trash(sc)
 		}
 
 		return nil

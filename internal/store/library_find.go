@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/paulourio/bqui/internal/fsbound"
 )
@@ -145,7 +144,7 @@ func (f *finder) visitQueryEntry(
 	done, ferr := f.visit(ctx, path, e, skip, minSize, match)
 	if ferr != nil || done {
 		if f.res.Found {
-			stem := strings.TrimSuffix(e.Name(), sqlExt)
+			stem, _, _ := cutQueryExt(e.Name(), f.lib.queryExts())
 			f.res.Query = Query{
 				Name:     stem,
 				Title:    f.lib.titleFromMeta(f.meta, path, stem),
@@ -167,8 +166,9 @@ type orderedEntry struct {
 
 func (f *finder) partitionEntries(dirPath string, es []fs.DirEntry) (dirs []string, files []fs.DirEntry, order []orderedEntry) {
 	dirs = dirsOf(es)
-	files = queriesOf(es, func(fileName string) string {
-		stem := strings.TrimSuffix(fileName, sqlExt)
+	exts := f.lib.queryExts()
+	files = queriesOf(es, exts, func(fileName string) string {
+		stem, _, _ := cutQueryExt(fileName, exts)
 		if t := f.lib.titleFromMeta(f.meta, filepath.Join(dirPath, fileName), stem); t != "" {
 			return t
 		}
@@ -322,12 +322,11 @@ func dirsOf(es []fs.DirEntry) []string {
 	return out
 }
 
-func queriesOf(es []fs.DirEntry, label func(fileName string) string) []fs.DirEntry {
+func queriesOf(es []fs.DirEntry, exts []string, label func(fileName string) string) []fs.DirEntry {
 	var out []fs.DirEntry
 
 	for _, e := range es {
-		name, ok := strings.CutSuffix(e.Name(), sqlExt)
-		if ok && e.Type().IsRegular() && !strings.HasPrefix(name, ".") {
+		if _, _, ok := cutQueryExt(e.Name(), exts); ok && e.Type().IsRegular() {
 			out = append(out, e)
 		}
 	}
@@ -337,7 +336,10 @@ func queriesOf(es []fs.DirEntry, label func(fileName string) string) []fs.DirEnt
 			return c
 		}
 
-		return compareNames(strings.TrimSuffix(a.Name(), sqlExt), strings.TrimSuffix(b.Name(), sqlExt))
+		sa, _, _ := cutQueryExt(a.Name(), exts)
+		sb, _, _ := cutQueryExt(b.Name(), exts)
+
+		return compareNames(sa, sb)
 	})
 
 	return out

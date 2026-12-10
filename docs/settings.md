@@ -31,6 +31,28 @@ the window title and toolbar buttons follow macOS and keep the system size, and
 the execution graph keeps its own. The sidebar's minimum width grows with the
 size, so its filter field always shows in full.
 
+## `[ui.folders]`
+
+<!-- generated: ui.folders -->
+| Key | Values | Default | Description |
+|---|---|---|---|
+| `extensions` | list of at most 16 extensions, such as `[".sql", ".bql"]` | `[".sql", ".bql"]` | File extensions the Folders section lists as queries. A new query takes the first one; a renamed or moved query keeps its own. Folders holding none of them are left out. Matching is case-sensitive. |
+<!-- end generated -->
+
+```toml
+[ui.folders]
+extensions = [".sql", ".bql", ".sqlx"]
+```
+
+A query's extension is part of its file name, so a change to the list never
+renames a file: a query whose extension leaves the list disappears from the
+Folders section and comes back when the extension returns. The column styles
+and chart choices of a `.sql` query live in `<stem>.json` under
+`.bqlang/bqui/queries/`; those of a query with any other extension live in
+`<name><extension>.json`, such as `top.bql.json`, so two queries that differ
+only in extension never share them. A new query never takes a name that
+another listed extension already uses in that folder.
+
 ## `[ui.editor]`
 
 <!-- generated: ui.editor -->

@@ -160,7 +160,10 @@ func main() {
 	state := openLaunchState(db, *smokeDir != "", *smokeRestore, *resetState)
 	defer state.Close()
 
-	workspace := openPrimaryWorkspace(db, queriesDir, librariesDir, *library, explicitLib, !*fake && *smokeDir == "", state)
+	// The loader comes first: the launch library lists the user file's
+	// query extensions from its first read.
+	config := configLoader(*smokeDir)
+	workspace := openPrimaryWorkspace(db, queriesDir, librariesDir, *library, explicitLib, !*fake && *smokeDir == "", state, userQueryExts(config))
 	step("local state open")
 
 	// Result column styles: queries' in their sidecars, previews' in the
@@ -188,7 +191,6 @@ func main() {
 	objc.WithPool(func() {
 		var err error
 
-		config := configLoader(*smokeDir)
 		migratePreferences(settings, settingsPath, config.UserConfigPath())
 
 		var childPath func() string
@@ -746,13 +748,32 @@ func resolveCLITargets(library *string) (explicitLib bool, cliOpenTarget string,
 	return explicitLib, cliOpenTarget, flag.Args()
 }
 
-func openPrimaryWorkspace(db *store.DB, queries, libraries, librarySpec string, explicitLib, importOld bool, state *app.State) *app.Workspace {
+// userQueryExts is [ui.folders] extensions of the user file; nil when the
+// file does not load, which keeps the store's defaults (the window reports
+// the problem).
+func userQueryExts(config *bqconfig.Loader) []string {
+	cfg, err := config.ConfigFor("", true)
+	if err != nil {
+		return nil
+	}
+
+	exts, _ := app.FolderExtensions(cfg.UI)
+
+	return exts
+}
+
+func openPrimaryWorkspace(
+	db *store.DB, queries, libraries, librarySpec string, explicitLib, importOld bool, state *app.State, exts []string,
+) *app.Workspace {
 	tabID, targetSpec := store.FirstWindow, librarySpec
 	if !explicitLib {
 		tabID, targetSpec = savedPrimaryLaunch(state, librarySpec)
 	}
 
 	lib := openLibrary(libraries, targetSpec, queries, importOld && targetSpec == store.DefaultLibrary)
+	if lib != nil && exts != nil {
+		_, _ = lib.SetQueryExts(exts) // checked by FolderExtensions already
+	}
 
 	opts := app.WorkspaceOptions{DB: db, QueriesDir: queries, InitialSQL: ui.SampleSQL, Library: lib, TabID: tabID}
 	if lib != nil {

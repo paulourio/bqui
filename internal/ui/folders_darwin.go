@@ -52,7 +52,45 @@ func (a *App) retainLibrary(lib *store.Library) {
 		return
 	}
 
+	a.setQueryExts(lib)
 	a.libraries[key] = &openLibrary{lib: lib, refs: 1}
+}
+
+// applyFolderExtensions gives every open library the query extensions of
+// the user file ([ui.folders] extensions) and rescans the Folders tree of
+// each window whose library's list changed. A file that does not load keeps
+// the current list; each window's applyUserSettings reports the problem.
+func (a *App) applyFolderExtensions() {
+	cfg, err := a.opts.Config.ConfigFor("", true)
+	if err != nil {
+		return
+	}
+
+	a.queryExts, _ = app.FolderExtensions(cfg.UI)
+
+	for _, entry := range a.libraries {
+		if !a.setQueryExts(entry.lib) {
+			continue
+		}
+
+		for _, s := range a.windows {
+			if !s.closed && s.Workspace.Library() == entry.lib {
+				s.Workbooks.refreshAsync()
+			}
+		}
+	}
+}
+
+// setQueryExts gives lib the user file's query extensions and reports
+// whether its list changed.
+func (a *App) setQueryExts(lib *store.Library) bool {
+	if lib == nil || len(a.queryExts) == 0 {
+		return false
+	}
+
+	changed, err := lib.SetQueryExts(a.queryExts)
+
+	return err == nil && changed
 }
 
 func (a *App) acquireFolder(dir string) (*store.Library, error) {
@@ -76,6 +114,7 @@ func (a *App) acquireFolder(dir string) (*store.Library, error) {
 		return nil, err
 	}
 
+	a.setQueryExts(lib)
 	a.libraries[canon] = &openLibrary{lib: lib, refs: 1}
 
 	return lib, nil

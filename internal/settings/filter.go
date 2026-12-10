@@ -51,6 +51,7 @@ func matches(r Row, words []string) bool {
 // on the User tab.
 var sections = []struct{ key, title string }{
 	{"ui.appearance", "Appearance"},
+	{"ui.folders", "Folders"},
 	{"ui.editor", "Editor"},
 	{"ui.completion", "Completion"},
 	{"ui.compose", "Compose"},

@@ -274,7 +274,7 @@ func (m *TreeMeta) moveQueryTitle(fromRel, toRel, toBase string) bool {
 	}
 
 	delete(m.Titles, fromRel)
-	toStem := strings.TrimSuffix(toBase, sqlExt)
+	toStem := queryStem(toBase)
 	if title != "" && title != toStem {
 		m.Titles[toRel] = title
 	}
@@ -460,7 +460,7 @@ func ReadTreeMeta(anchor string) (m TreeMeta, exists bool, err error) {
 		}
 
 		_, base := splitSlashDir(k)
-		stem := strings.TrimSuffix(base, sqlExt)
+		stem := queryStem(base)
 		m.SetTitle(k, title, stem)
 	}
 
@@ -549,8 +549,18 @@ func pruneBquiMetaDirs(anchor, dir string) {
 //   - custom: true when title != stem (so title should be persisted in tree.json)
 //
 // An empty or whitespace/control-only input returns ErrBadName. A trailing
-// ".sql" typed by the user on a plain filename is stripped, matching MoveQuery.
+// default query extension (".sql", ".bql") typed by the user on a plain
+// filename is stripped, matching MoveQuery.
 func SanitizeQueryStem(raw string) (title, stem string, custom bool, err error) {
+	return sanitizeQueryStem(raw, defaultQueryExts)
+}
+
+// sanitizeStem is SanitizeQueryStem stripping any of l's query extensions.
+func (l *Library) sanitizeStem(raw string) (title, stem string, custom bool, err error) {
+	return sanitizeQueryStem(raw, l.queryExts())
+}
+
+func sanitizeQueryStem(raw string, exts []string) (title, stem string, custom bool, err error) {
 	var clean strings.Builder
 	clean.Grow(len(raw))
 
@@ -571,9 +581,9 @@ func SanitizeQueryStem(raw string) (title, stem string, custom bool, err error) 
 		return "", "", false, ErrBadName
 	}
 
-	// If the user typed a plain filename ending in .sql ("top words.sql"),
-	// drop the extension so we don't produce "top words.sql.sql".
-	if withoutExt, ok := cutSQLExt(title); ok && withoutExt != "" && ValidName(withoutExt) == nil && len(withoutExt) <= maxSanitizedStemBytes {
+	// If the user typed a plain filename ending in a query extension
+	// ("top words.sql"), drop it so we don't produce "top words.sql.sql".
+	if withoutExt, ok := cutTypedExt(title, exts); ok && withoutExt != "" && ValidName(withoutExt) == nil && len(withoutExt) <= maxSanitizedStemBytes {
 		return withoutExt, withoutExt, false, nil
 	}
 
@@ -613,12 +623,21 @@ func SanitizeQueryStem(raw string) (title, stem string, custom bool, err error) 
 	return title, stem, title != stem, nil
 }
 
-func cutSQLExt(s string) (string, bool) {
-	if len(s) >= len(sqlExt) && strings.EqualFold(s[len(s)-len(sqlExt):], sqlExt) {
-		return strings.TrimSpace(s[:len(s)-len(sqlExt)]), true
+// cutTypedExt drops the longest trailing extension of exts, in any case,
+// from a name the user typed.
+func cutTypedExt(s string, exts []string) (string, bool) {
+	cut := 0
+	for _, ext := range exts {
+		if len(ext) > cut && len(s) >= len(ext) && strings.EqualFold(s[len(s)-len(ext):], ext) {
+			cut = len(ext)
+		}
 	}
 
-	return s, false
+	if cut == 0 {
+		return s, false
+	}
+
+	return strings.TrimSpace(s[:len(s)-cut]), true
 }
 
 func collapseSpaces(s string) string {
