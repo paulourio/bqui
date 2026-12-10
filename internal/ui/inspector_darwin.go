@@ -26,6 +26,7 @@ const (
 	charWrapTokenRunes            = 18
 	lineBreakWordWrap      uint64 = 0
 	inspectorTitleSize            = 14.0
+	inspectorEmptySize            = 15.0 // the empty state's "No Selection"
 	lineBreakCharWrap      uint64 = 1
 	metadataTimeout               = 30 * time.Second
 	metadataCacheTTL              = 5 * time.Minute
@@ -93,6 +94,7 @@ type InspectorPane struct {
 	fmt  app.Formatter
 
 	title, subtitle, notice, status objc.ID
+	empty                           objc.ID // "No Selection", centred, until something is shown
 	copyButton, actions             objc.ID // actions: Query, Insert Reference, Run Again, Open Job, Open in New Window (or More in detached window)
 	queryButton, insertBtn          objc.ID
 	runAgainBtn, openJobBtn         objc.ID   // shown for jobs (see syncRunAgain)
@@ -132,7 +134,7 @@ type InspectorPane struct {
 	prompt        *previewPrompt
 	previewFor    string         // FullID whose preview is loaded or offered
 	parts         *partitionsTab // the Partitions tab (inspector_partitions_darwin.go)
-	wantSeg       int            // tab the user last picked (kept across objects)
+	wantSeg       int            // tab the user last picked (Preview and Partitions kept across objects; see leaveObject)
 	// forceSegGen, if matching gen, opens the Show on forceSeg without
 	// changing wantSeg (ShowPreview, ShowSchema); 0 none.
 	forceSegGen uint64
@@ -217,9 +219,9 @@ func newInspectorPaneWithHost(host inspectorHost, be app.Backend) *InspectorPane
 	p.detailsSrc.view = p.details.View
 	p.detailsFit = newColumnFit(p.details, p.post, detailsFitOptions)
 
-	p.title = appkit.WrappingLabel("No selection", 0)
+	p.title = appkit.WrappingLabel("", 0)
 	objc.Msg(p.title, "setFont:", objc.Msg(objc.Cls("NSFont"), "boldSystemFontOfSize:", appkit.UISize(inspectorTitleSize)))
-	p.subtitle = appkit.WrappingLabel("Select a table, view, routine or model in the explorer.", 0)
+	p.subtitle = appkit.WrappingLabel("", 0)
 	objc.Msg(p.subtitle, "setTextColor:", objc.Msg(objc.Cls("NSColor"), "secondaryLabelColor"))
 	p.status = appkit.SecondaryLabel("")
 	p.seg = appkit.NewTabBar([]string{"Schema", "Details", "Preview", "Partitions"}, func(i int) {
@@ -356,6 +358,7 @@ func newInspectorPaneWithHost(host inspectorHost, be app.Backend) *InspectorPane
 	}
 
 	appkit.Activate(constraints...)
+	p.empty = newInspectorEmpty(p.View)
 
 	// The copy button sits just before the actions; setActions drops the
 	// gap when they are hidden (jobs), so it then ends at the inset. The
@@ -368,6 +371,43 @@ func newInspectorPaneWithHost(host inspectorHost, be app.Backend) *InspectorPane
 
 	return p
 }
+
+// newInspectorEmpty adds the inspector's empty state to view, centred as
+// macOS inspectors show one: "No Selection" and what to select, in the
+// secondary label color.
+func newInspectorEmpty(view objc.ID) objc.ID {
+	title := appkit.WrappingLabel("No Selection", 0)
+	objc.Msg(title, "setFont:", appkit.UIFont(inspectorEmptySize, appkit.WeightSemibold, false))
+	hint := appkit.WrappingLabel("Select a table, view, routine or model in the explorer.", 0)
+
+	for _, l := range []objc.ID{title, hint} {
+		objc.Msg(l, "setTextColor:", objc.Msg(objc.Cls("NSColor"), "secondaryLabelColor"))
+		objc.Msg(l, "setAlignment:", appkit.TextAlignmentCenter)
+		appkit.UseAutoLayout(l)
+	}
+
+	stack := objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:", objc.Array(title, hint))
+	objc.Msg(stack, "setOrientation:", int64(1)) // vertical
+	objc.Msg(stack, "setAlignment:", int64(9))   // NSLayoutAttributeCenterX
+	objc.Msg(stack, "setSpacing:", 4.0)
+	appkit.UseAutoLayout(stack)
+	objc.Msg(view, "addSubview:", stack)
+
+	appkit.Activate(
+		appkit.Equal(appkit.Anchor(stack, "centerXAnchor"), appkit.Anchor(view, "centerXAnchor"), 0),
+		appkit.Equal(appkit.Anchor(stack, "centerYAnchor"), appkit.Anchor(view, "centerYAnchor"), 0),
+		appkit.Equal(appkit.Anchor(stack, "widthAnchor"), appkit.Anchor(view, "widthAnchor"), -2*inspectorCenteredInset),
+		// Wrapping labels fill the stack's width so they wrap at it.
+		appkit.Equal(appkit.Anchor(title, "widthAnchor"), appkit.Anchor(stack, "widthAnchor"), 0),
+		appkit.Equal(appkit.Anchor(hint, "widthAnchor"), appkit.Anchor(stack, "widthAnchor"), 0),
+	)
+
+	return stack
+}
+
+// EmptyStateShown reports whether the inspector shows its empty state
+// (tests and smoke checks).
+func (p *InspectorPane) EmptyStateShown() bool { return !objc.Send[bool](p.empty, "isHidden") }
 
 // post schedules fn on the main thread through this pane's window guard.
 func (p *InspectorPane) post(fn func()) { p.host.post(fn) }
@@ -447,6 +487,7 @@ const (
 )
 
 func (p *InspectorPane) setState(st inspectorState) {
+	appkit.SetHidden(p.empty, st != stateEmpty)
 	appkit.SetHidden(p.seg.View, st != stateReady)
 	appkit.SetHidden(p.status, st == stateReady || st == stateRow)
 	appkit.SetHidden(p.rows.View(), st != stateRow)
@@ -804,10 +845,7 @@ func (p *InspectorPane) ShowTable(info app.ObjectInfo, tbl *bigquery.Table) {
 	p.gen++
 	p.rows.Leave()
 	if info.FullID() != p.current.FullID() {
-		p.table = nil
-		p.resetPreview()
-		p.resetPartitions()
-		p.schema.ResetUserSizes() // hand sizes belong to one object's schema
+		p.leaveObject()
 	}
 
 	p.current = info
@@ -816,6 +854,26 @@ func (p *InspectorPane) ShowTable(info app.ObjectInfo, tbl *bigquery.Table) {
 	p.setActions(info, info.FullID())
 	p.prefetchView(info)
 	p.apply(p.gen, info, tbl, nil)
+}
+
+// leaveObject drops what belongs to the shown object before another one
+// replaces it: its metadata, preview and schema column sizes, and a
+// Details pick. Details is kept only for the object it was picked on, so
+// the next table opens on Schema; the first object a pane shows (launch
+// restore, a new inspector window) keeps the tab it was given.
+func (p *InspectorPane) leaveObject() {
+	p.table = nil
+	p.resetPreview()
+	p.resetPartitions()
+	p.schema.ResetUserSizes() // hand sizes belong to one object's schema
+
+	if p.wantSeg == segDetails && (p.current.Project != "" || p.current.Name != "") {
+		p.wantSeg = segSchema
+
+		if !p.host.detached {
+			p.s.recordInspectorTab(segSchema)
+		}
+	}
 }
 
 // prefetchView has the catalog start finding a view's partition column,
@@ -952,10 +1010,7 @@ func (p *InspectorPane) Show(info app.ObjectInfo) {
 
 	// Re-selecting the same object keeps its preview (and running query).
 	if info.FullID() != p.current.FullID() {
-		p.table = nil
-		p.resetPreview()
-		p.resetPartitions()
-		p.schema.ResetUserSizes() // hand sizes belong to one object's schema
+		p.leaveObject()
 	}
 
 	p.current = info
@@ -1567,6 +1622,7 @@ func needsCharWrap(s string) bool {
 }
 
 func (p *InspectorPane) setTitle(text string) {
+	appkit.SetHidden(p.empty, true) // something is shown, whichever path shows it
 	appkit.SetString(p.title, text)
 
 	mode := lineBreakWordWrap

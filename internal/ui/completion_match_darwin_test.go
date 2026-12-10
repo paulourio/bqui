@@ -18,12 +18,12 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
-// TestCompletionMatchTiers types a table name into the shipped page and
-// reads the suggestion list: [ui.completion] match ranks prefix matches
-// first, then substrings, then scattered characters, whatever Monaco's own
-// score prefers (o_r_d hits three word starts), and drops the modes left
-// out. A table matching no mode never shows.
-func TestCompletionMatchTiers(t *testing.T) {
+// openCompletionProbe opens the shipped page on an empty query, bqls
+// listing the tables o_r_d, x_ord_y, ord_x, zzz and sales_3040_daily in
+// p.d, and closes it when the test ends.
+func openCompletionProbe(t *testing.T) *ProbeWindow {
+	t.Helper()
+
 	dir := t.TempDir()
 	opts := bqconfig.DefaultLSPOptions()
 	opts.DefaultProject = "p"
@@ -57,11 +57,22 @@ func TestCompletionMatchTiers(t *testing.T) {
 		t.FailNow()
 	}
 
-	defer onMain(t, func() { objc.WithPool(func() { _ = p.Close() }) })
+	t.Cleanup(func() { onMain(t, func() { objc.WithPool(func() { _ = p.Close() }) }) })
 
 	if !p.Editor.WaitReady(editorTestTimeout) {
 		t.Fatal("editor not ready")
 	}
+
+	return p
+}
+
+// TestCompletionMatchTiers types a table name into the shipped page and
+// reads the suggestion list: [ui.completion] match ranks prefix matches
+// first, then substrings, then scattered characters, whatever Monaco's own
+// score prefers (o_r_d hits three word starts), and drops the modes left
+// out. A table matching no mode never shows.
+func TestCompletionMatchTiers(t *testing.T) {
+	p := openCompletionProbe(t)
 
 	shownAfter := func(match []string, prefix, typed string) []string {
 		t.Helper()
@@ -123,5 +134,113 @@ func TestCompletionMatchTiers(t *testing.T) {
 		if !slices.Equal(got, tc.want) {
 			t.Errorf("match %v: list %q, want %q", tc.match, got, tc.want)
 		}
+	}
+}
+
+// TestCompletionNewWordNoConsoleError opens the list on a typed word, then
+// types text that starts a new word in one edit (" AND y", as the smoke's
+// editor-sync flow and a paste-like keystroke do). Monaco's suggest model
+// re-entered its refilter there and threw on the completion model the
+// inner call dropped; the page must log no console error, and a list must
+// still open afterwards.
+//
+// Go drives each step and polls the page by the clock: the probe window
+// sits behind the others, where WebKit throttles the page's timers to
+// about one tick a second, so a wait counted in page timers is unreliable.
+// A list counts as open when Monaco's completion model holds items and
+// the widget shows rows (the widget keeps the rows of a list that became
+// empty under its "No suggestions." message).
+func TestCompletionNewWordNoConsoleError(t *testing.T) {
+	p := openCompletionProbe(t)
+
+	before, _ := p.Editor.Diagnostics()
+
+	// Align on type answers from Go and re-indents the new line after
+	// the list was asked for, and Monaco closes a list whose line's
+	// indentation changed; when that answer lands depends on the page's
+	// timers (later behind other windows), so it is off here.
+	onMain(t, func() { p.Editor.SetOptions(map[string]any{"bquiAlignOnType": false}) })
+
+	type status struct {
+		State int    `json:"state"`
+		Items int    `json:"items"`
+		Rows  int    `json:"rows"`
+		Text  string `json:"text"`
+	}
+
+	// step runs body in the page, then reads the suggest model's status.
+	step := func(body string) status {
+		t.Helper()
+
+		js := `(function() {
+  const ed = monaco.editor.getEditors()[0], m = ed.getModel();
+  const sm = ed.getContribution('editor.contrib.suggestController').model;
+  let out;
+  try {
+    ` + body + `;
+    const cm = sm._completionModel;
+    out = {state: sm.state, items: cm ? cm.items.length : -1, text: m.getValue(),
+      rows: document.querySelectorAll('.suggest-widget.visible .monaco-list-row').length};
+  } catch (err) { out = {err: String(err && err.stack || err)}; }
+  window.webkit.messageHandlers.bqui.postMessage(JSON.stringify({t:'app', m:'keyProbe', p: out}));
+})()`
+
+		onMain(t, func() { p.Editor.Web.Eval(js) })
+
+		var st struct {
+			status
+			Err string `json:"err"`
+		}
+
+		select {
+		case raw := <-p.Editor.keyProbe:
+			if err := json.Unmarshal(raw, &st); err != nil {
+				t.Fatalf("probe reply %s: %v", raw, err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatal("page probe timed out")
+		}
+
+		if st.Err != "" {
+			t.Fatalf("probe: %s", st.Err)
+		}
+
+		return st.status
+	}
+
+	// waitList polls until the list shows items, for at most 30 s.
+	waitList := func(what string) {
+		t.Helper()
+
+		var st status
+
+		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+			if st = step(""); st.Items > 0 && st.Rows > 0 {
+				return
+			}
+		}
+
+		errs, _ := p.Editor.Diagnostics()
+		t.Fatalf("%s: no list within 30 s (last %+v; console errors %q)", what, st, errs[len(before):])
+	}
+
+	step(`m.setValue('SELECT a FROM d.ord_x WHERE b = 1\n');
+    ed.setPosition({lineNumber: 2, column: 1});
+    ed.focus();
+    ed.trigger('keyboard', 'type', {text: 'x'});
+    ed.trigger('keyboard', 'editor.action.triggerSuggest', {})`)
+	waitList("list on x (the case under test needs it open)")
+
+	if st := step(`ed.trigger('keyboard', 'type', {text: ' AND y'})`); !strings.HasSuffix(st.Text, "\nx AND y") {
+		t.Errorf("text %q, want line 2 \"x AND y\"", st.Text)
+	}
+
+	step(`ed.trigger('keyboard', 'type', {text: '\nSELECT 1 FROM d.or'});
+    ed.trigger('keyboard', 'editor.action.triggerSuggest', {})`)
+	waitList("list after the new word")
+	step(`ed.trigger('keyboard', 'hideSuggestWidget', {})`)
+
+	if after, _ := p.Editor.Diagnostics(); len(after) > len(before) {
+		t.Errorf("console errors: %q", after[len(before):])
 	}
 }

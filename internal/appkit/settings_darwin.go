@@ -206,22 +206,6 @@ func (l *ViewList) OnScroll(fn func()) {
 	objc.Own(clip, t)
 }
 
-// SetLinkEmphasis makes a sidebar link's title semibold (on) or regular, at
-// its current size.
-func SetLinkEmphasis(button objc.ID, on bool) {
-	size := 13.0
-	if f := objc.Msg(button, "font"); f != objc.Nil {
-		size = objc.Send[float64](f, "pointSize")
-	}
-
-	weight := 0.0
-	if on {
-		weight = 0.3 // NSFontWeightSemibold
-	}
-
-	objc.Msg(button, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:weight:", size, weight))
-}
-
 // Offset is how far the list is scrolled, in points from its top.
 func (l *ViewList) Offset() float64 {
 	return ViewBounds(objc.Msg(l.Scroll, "contentView")).Origin.Y

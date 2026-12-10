@@ -139,12 +139,25 @@ func TestResultsColumnStyles(t *testing.T) {
 			colName:  nil,
 			colAt:    dates,
 			colOK:    {"Default", "Yes/No"},
-			colSize:  append(slices.Clone(numeric[:8]), "Yes/No", "Duration (from ms)", "Precision"),
-			colRatio: append(slices.Clone(numeric[:8]), "Ratio (2)", "Ratio (3)", "Ratio (4)", "Ratio (Full)", "Duration (from ms)", "Precision"),
+			colSize:  append(slices.Clone(numeric[:8]), "Yes/No", "Duration (from ms)"),
+			colRatio: append(slices.Clone(numeric[:8]), "Ratio", "Duration (from ms)"),
 		} {
 			if got := menuFormats(p, i); !slices.Equal(got, want) {
 				t.Errorf("column %d formats %v, want %v", i, got, want)
 			}
+		}
+
+		// Precision is a top-level menu after Format: enabled on numeric
+		// columns, disabled on non-numeric columns.
+		for _, i := range []int{colName, colAt, colOK} {
+			if menu := p.HeaderMenuTitles(i); !slices.Contains(menu, "[Precision]") || p.RunHeaderMenuItem(i, "Precision", "2") {
+				t.Errorf("column %d Precision is not disabled: %q", i, menu)
+			}
+		}
+
+		if menu := p.HeaderMenuTitles(colRatio); slices.Index(menu, "Precision") <= slices.Index(menu, "Format") ||
+			!slices.Contains(menu, "  ✓ Auto") || !slices.Contains(menu, "  0") || !slices.Contains(menu, "  6") {
+			t.Errorf("numeric column Precision menu unexpected: %q", menu)
 		}
 
 		if menu := p.HeaderMenuTitles(colName); !slices.Contains(menu, "[Format]") || p.RunHeaderMenuItem(colName, "Format", "Default") {
@@ -172,8 +185,27 @@ func TestResultsColumnStyles(t *testing.T) {
 			t.Errorf("short currency cell %q, want %q", got, wantShort)
 		}
 
-		if menu := p.HeaderMenuTitles(colSize); !slices.Contains(menu, "  ✓ Short Currency (R$)") {
-			t.Errorf("menu after Short Currency: %v", menu)
+		if menu := p.HeaderMenuTitles(colSize); !slices.Contains(menu, "  ✓ Short Currency (R$)") || slices.Contains(menu, "[Precision]") {
+			t.Errorf("menu after Short Currency (Precision should be enabled): %v", menu)
+		}
+
+		// Short Currency + Precision ▸ 2 shows two decimals, as on master.
+		if !p.RunHeaderMenuItem(colSize, "Precision", "2") {
+			t.Fatal("Short Currency's Precision ▸ 2 not offered")
+		}
+
+		if got := p.Table.VisibleText(0, colKey(colSize)).Text; got != "R$1.57M" {
+			t.Errorf("short currency precision 2 cell %q, want R$1.57M", got)
+		}
+
+		// Yes/No cannot use a precision, so picking it clears the 2: none
+		// stays hidden for the next format.
+		if !p.RunHeaderMenuItem(colSize, "Format", "Yes/No") || !p.RunHeaderMenuItem(colSize, "Format", "Short Currency (R$)") {
+			t.Fatal("Yes/No or Short Currency not offered")
+		}
+
+		if got := p.Table.VisibleText(0, colKey(colSize)).Text; got != wantShort {
+			t.Errorf("short currency after Yes/No %q, want %q (precision cleared)", got, wantShort)
 		}
 
 		if !p.RunHeaderMenuItem(colSize, "Format", "Currency (R$)") {
@@ -222,7 +254,8 @@ func TestResultsColumnStyles(t *testing.T) {
 		// Formatting another column re-sets its title font; its alignment
 		// stays (the attributed title must not reset it).
 		p.RunHeaderMenuItem(colRatio, "Align", "Right")
-		p.RunHeaderMenuItem(colRatio, "Format", "Ratio (3)")
+		p.RunHeaderMenuItem(colRatio, "Format", "Ratio")
+		p.RunHeaderMenuItem(colRatio, "Precision", "3")
 
 		if got := p.Table.ColumnAlign(colKey(colRatio)); got != appkit.TextAlignmentRight || !p.Table.ColumnItalic(colKey(colRatio)) {
 			t.Errorf("ratio title: align %d, italic %v", got, p.Table.ColumnItalic(colKey(colRatio)))
@@ -539,10 +572,32 @@ func TestResultsDecimalAlign(t *testing.T) {
 			t.Errorf("Data Size + Align ▸ Decimal: got (%v, pad %v), want (Right, 0)", c.Align, c.TrailingPad)
 		}
 
-		// Precision ▸ 1..6 works complementarily with Format and Align ▸ Decimal.
+		// Data Size + Precision ▸ 2 shows exactly two decimals: 0.125 → 0.13 B.
+		if !p.RunHeaderMenuItem(1, "Precision", "2") {
+			t.Fatal("Data Size's Precision ▸ 2 not offered")
+		}
+
+		if c := p.Table.VisibleText(0, colKey(1)); c.Text != "0.13 B" {
+			t.Errorf("Data Size precision 2 row 0 = %q, want \"0.13 B\"", c.Text)
+		}
+
+		// Top-level Precision ▸ 0..6 works complementarily with Format and Align ▸ Decimal.
+		// Default + Precision ▸ 0: 123.45 → 123, 0.1500001 → 0, tooltip notes "0 decimals".
+		if !p.RunHeaderMenuItem(0, "Precision", "0") {
+			t.Fatal("Precision ▸ 0 not offered")
+		}
+
+		if got := p.Table.ColumnToolTip(colKey(0)); !strings.HasSuffix(got, "FLOAT64 · Default, 0 decimals") {
+			t.Errorf("precision 0 tooltip = %q", got)
+		}
+
+		if c := p.Table.VisibleText(1, colKey(0)); c.Text != "123" || c.TrailingPad != 0 {
+			t.Errorf("precision 0 row 1: got (%q, %.4f), want (\"123\", 0)", c.Text, c.TrailingPad)
+		}
+
 		// Default + Precision ▸ 1 + Align ▸ Decimal: 0.15 → 0.2, 123.45 → 123.5, 42 padded by 1 digit + dot.
-		if !p.RunHeaderMenuItem(0, "Format", "Precision", "1") {
-			t.Fatal("Format ▸ Precision ▸ 1 not offered")
+		if !p.RunHeaderMenuItem(0, "Precision", "1") {
+			t.Fatal("Precision ▸ 1 not offered")
 		}
 
 		if got := p.Table.ColumnToolTip(colKey(0)); !strings.HasSuffix(got, "FLOAT64 · Default, 1 decimal") {
@@ -568,8 +623,8 @@ func TestResultsDecimalAlign(t *testing.T) {
 		}
 
 		// Precision ▸ 3 + Align ▸ Decimal: 0.1234565 → 0.123, 123.45 padded by 1 digit, 42 by 3 digits + dot.
-		if !p.RunHeaderMenuItem(0, "Format", "Precision", "3") {
-			t.Fatal("Format ▸ Precision ▸ 3 not offered")
+		if !p.RunHeaderMenuItem(0, "Precision", "3") {
+			t.Fatal("Precision ▸ 3 not offered")
 		}
 
 		if c := p.Table.VisibleText(3, colKey(0)); c.Text != "0.123" || c.TrailingPad != 0 {
@@ -580,9 +635,9 @@ func TestResultsDecimalAlign(t *testing.T) {
 			t.Errorf("precision 3 row 1: got (%q, %.4f), want (\"123.45\", %.4f)", c.Text, c.TrailingPad, 1*digitW)
 		}
 
-		// Percentage + Precision ▸ 3 + Align ▸ Decimal: 12.5% (2 digits), 12.34% (1 digit), 50% (3 digits + dot)?
+		// Percentage + Precision ▸ 3 + Align ▸ Decimal: 12.5% (1 digit pad), 12.34% (0 pad), 50% (2 digits + dot).
 		// Here max frac in rawRates is 2 (12.34%), so maxFrac stays tight at 2 while Precision ▸ 3 allows up to 3.
-		if !p.RunHeaderMenuItem(1, "Format", "Percentage") || !p.RunHeaderMenuItem(1, "Format", "Precision", "3") {
+		if !p.RunHeaderMenuItem(1, "Format", "Percentage") || !p.RunHeaderMenuItem(1, "Precision", "3") {
 			t.Fatal("Percentage + Precision ▸ 3 not offered")
 		}
 
@@ -590,9 +645,18 @@ func TestResultsDecimalAlign(t *testing.T) {
 			t.Errorf("pct precision 3 row 0: got (%q, %.4f), want (\"12.5%%\", %.4f)", c.Text, c.TrailingPad, 1*digitW)
 		}
 
+		// Switching to a unit format keeps the precision, and the tooltip says so.
+		if !p.RunHeaderMenuItem(1, "Format", "Compact (SI)") {
+			t.Fatal("Compact (SI) not offered")
+		}
+
+		if got := p.Table.ColumnToolTip(colKey(1)); !strings.HasSuffix(got, "Compact (SI), 3 decimals") {
+			t.Errorf("Compact (SI) tooltip should note 3 decimals: %q", got)
+		}
+
 		// Precision ▸ Auto restores the default cap (6 for Default + Align ▸ Decimal).
-		if !p.RunHeaderMenuItem(0, "Format", "Precision", "Auto") {
-			t.Fatal("Format ▸ Precision ▸ Auto not offered")
+		if !p.RunHeaderMenuItem(0, "Precision", "Auto") {
+			t.Fatal("Precision ▸ Auto not offered")
 		}
 
 		if c := p.Table.VisibleText(3, colKey(0)); c.Text != "0.123457" || c.TrailingPad != 0 {

@@ -4,6 +4,7 @@ package smoke
 
 import (
 	"encoding/json"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -62,10 +63,13 @@ type scriptJobsResult struct {
 
 	// Fold, divider drag, park, History.
 	FoldedWidth, UnfoldedWidth          float64
+	UnfoldBound                         float64 // the tree's bound when unfolded (JobList.MaxWidth)
 	NewWindowFolded                     bool
 	DragHit                             bool
 	DragBefore, DragAfter               float64
+	DragBound                           float64 // the tree's bound before the drag
 	DragSidebarBefore, DragSidebarAfter float64
+	DragSplits                          [4][]float64 // windowSplits: before, after the drag, refolded, dragged back
 	DragDurBefore, DragDurAfter         float64
 	DragJobBefore, DragJobAfter         float64
 	DragFoldedHidden                    bool
@@ -333,7 +337,7 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 		objc.Msg(s.JobList().FoldButton(), "performClick:", objc.Nil)
 		r.FoldedWidth = s.JobList().Width()
 		objc.Msg(s.JobList().UnfoldButton(), "performClick:", objc.Nil)
-		r.UnfoldedWidth = s.JobList().Width()
+		r.UnfoldedWidth, r.UnfoldBound = s.JobList().Width(), s.JobList().MaxWidth()
 	})
 
 	// A window starts with the tree folded: a new one, as earlier flows
@@ -371,18 +375,19 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 
 const nsLeftMouseUp = 2
 
-// scriptDividerDrag drags the job tree's trailing divider via real mouse
-// events after script-fold recorded UnfoldedWidth == 220, verifies that
-// the tree widens while the Explorer sidebar stays unchanged, verifies that
-// folding hides the divider and unfolding preserves the dragged width,
-// and drags the divider back to 220.
+// scriptDividerDrag drags the job tree's trailing divider 60 pt via real
+// mouse events after script-fold recorded the unfolded width, verifies
+// that the tree widens up to its bound while the window's sidebar and
+// inspector stay unchanged, verifies that folding hides the divider and
+// unfolding preserves the dragged width, and drags the divider back.
 func scriptDividerDrag(s *ui.Shell, r *scriptJobsResult) {
 	onMain(func() {
 		layoutWindow(s.Window)
 
 		div := s.JobList().Divider()
-		r.DragBefore = s.JobList().Width()
+		r.DragBefore, r.DragBound = s.JobList().Width(), s.JobList().MaxWidth()
 		r.DragSidebarBefore, _, _ = s.SidebarWidth()
+		r.DragSplits[0] = windowSplits(s)
 		r.DragDurBefore = s.JobList().Outline().ColumnWidth("dur")
 		r.DragJobBefore = s.JobList().Outline().ColumnWidth("job")
 
@@ -398,6 +403,7 @@ func scriptDividerDrag(s *ui.Shell, r *scriptJobsResult) {
 
 		r.DragAfter = s.JobList().Width()
 		r.DragSidebarAfter, _, _ = s.SidebarWidth()
+		r.DragSplits[1] = windowSplits(s)
 		r.DragDurAfter = s.JobList().Outline().ColumnWidth("dur")
 		r.DragJobAfter = s.JobList().Outline().ColumnWidth("job")
 
@@ -408,11 +414,37 @@ func scriptDividerDrag(s *ui.Shell, r *scriptJobsResult) {
 		objc.Msg(s.JobList().UnfoldButton(), "performClick:", objc.Nil)
 		layoutWindow(s.Window)
 		r.DragReopenedWidth = s.JobList().Width()
+		r.DragSplits[2] = windowSplits(s)
 
 		dragJobDividerBy(s.Window, div, r.DragBefore-r.DragAfter)
 		layoutWindow(s.Window)
 		r.DragRestoredWidth = s.JobList().Width()
+		r.DragSplits[3] = windowSplits(s)
 	})
+}
+
+// windowSplits lists the widths of the main window's sidebar, content and
+// inspector, to the half point.
+func windowSplits(s *ui.Shell) []float64 {
+	var out []float64
+
+	for _, v := range objc.ArrayItems(objc.Msg(objc.Msg(s.Split, "splitView"), "arrangedSubviews")) {
+		out = append(out, math.Round(appkit.ViewBounds(v).Size.Width*2)/2)
+	}
+
+	return out
+}
+
+// dragSplitsKept reports whether the drag, the fold and unfold and the
+// drag back left the window's splits as they were.
+func (r scriptJobsResult) dragSplitsKept() bool {
+	for _, sp := range r.DragSplits[1:] {
+		if len(r.DragSplits[0]) == 0 || !slices.Equal(sp, r.DragSplits[0]) {
+			return false
+		}
+	}
+
+	return true
 }
 
 func dragJobDividerBy(win, div objc.ID, dx float64) {
@@ -1014,15 +1046,19 @@ func scriptJobsChecks(rep *Report, r scriptJobsResult) {
 	rep.check("script-pick-step", r.Pick3Plan == 4 && r.Pick2Owners == 0,
 		"statement 3: %d plan rows; statement 2's run has %d owners", r.Pick3Plan, r.Pick2Owners)
 	rep.check("script-back", r.BackSame && r.BackHeldNone, "Script picked: same run %v, nothing held %v", r.BackSame, r.BackHeldNone)
-	rep.check("script-fold", r.FoldedWidth == 28 && r.UnfoldedWidth == 220 && r.NewWindowFolded,
-		"folded %v pt, unfolded %v pt, a new window folded %v", r.FoldedWidth, r.UnfoldedWidth, r.NewWindowFolded)
-	rep.check("script-job-divider", r.DragHit && r.DragBefore == 220 && r.DragAfter == 280 &&
-		r.DragSidebarAfter-r.DragSidebarBefore > -0.5 && r.DragSidebarAfter-r.DragSidebarBefore < 0.5 &&
+	// The tree unfolds at its 220 pt default, or at its bound where the
+	// tabs beside it need more of the pane (JobList.MaxWidth), and a drag
+	// stops at that bound too.
+	rep.check("script-fold", r.FoldedWidth == 28 && r.UnfoldedWidth == min(220, r.UnfoldBound) && r.NewWindowFolded,
+		"folded %v pt, unfolded %v pt (bound %v), a new window folded %v", r.FoldedWidth, r.UnfoldedWidth, r.UnfoldBound, r.NewWindowFolded)
+	rep.check("script-job-divider", r.DragHit && r.DragBefore == r.UnfoldedWidth &&
+		r.DragAfter == min(r.DragBefore+60, r.DragBound) && r.DragAfter > r.DragBefore &&
+		r.DragSidebarAfter-r.DragSidebarBefore > -0.5 && r.DragSidebarAfter-r.DragSidebarBefore < 0.5 && r.dragSplitsKept() &&
 		r.DragDurBefore == r.DragDurAfter && r.DragJobAfter > r.DragJobBefore &&
-		r.DragFoldedHidden && r.DragReopenedWidth == 280 && r.DragRestoredWidth == 220,
-		"hit %v, width %v → %v (reopened %v, restored %v), sidebar %v → %v, dur %v → %v, job %v → %v, folded hidden %v",
-		r.DragHit, r.DragBefore, r.DragAfter, r.DragReopenedWidth, r.DragRestoredWidth,
-		r.DragSidebarBefore, r.DragSidebarAfter, r.DragDurBefore, r.DragDurAfter,
+		r.DragFoldedHidden && r.DragReopenedWidth == r.DragAfter && r.DragRestoredWidth == r.DragBefore,
+		"hit %v, width %v → %v (bound %v, reopened %v, restored %v), sidebar %v → %v, window splits %v, dur %v → %v, job %v → %v, folded hidden %v",
+		r.DragHit, r.DragBefore, r.DragAfter, r.DragBound, r.DragReopenedWidth, r.DragRestoredWidth,
+		r.DragSidebarBefore, r.DragSidebarAfter, r.DragSplits, r.DragDurBefore, r.DragDurAfter,
 		r.DragJobBefore, r.DragJobAfter, r.DragFoldedHidden)
 	rep.check("script-park", r.ParkPicked == -1 && r.ParkSame, "back on the query: picked %d, script run %v", r.ParkPicked, r.ParkSame)
 	rep.check("script-history", r.HistoryRows == 5 && r.HistoryPicked == 3 && strings.HasSuffix(r.HistoryShows, "_3"),

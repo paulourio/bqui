@@ -29,6 +29,14 @@ const (
 	settingsHeight  = 640.0
 	settingsInset   = 16.0
 	settingsSidebar = 150.0
+	// The sidebar's section rows: a rounded box around each link, which
+	// the shown section's fills with the accent color, as a macOS
+	// settings sidebar marks its selection (and as the main sidebar marks
+	// the open query).
+	settingsPillPad    = 8.0
+	settingsPillPadY   = 3.0
+	settingsPillRadius = 6.0
+	settingsPillFill   = 0.22
 	// settingsKeySize is the label keys' monospaced text size.
 	settingsKeySize = 12.0
 	settingsField   = 260.0
@@ -121,9 +129,10 @@ type settingsPane struct {
 	// scroll position to return to when it is cleared.
 	searching    bool
 	searchOffset float64
-	// links are the sidebar's links, one per section; current is the section
-	// the list shows, which its link emphasizes.
+	// links are the sidebar's links, one per section, each in its pill;
+	// current is the section the list shows, whose pill is filled.
 	links   []objc.ID
+	pills   []*appkit.TintBox
 	current string
 	// jumping is set while a link scrolls the list, so that its scroll
 	// does not move the emphasis.
@@ -146,6 +155,9 @@ type settingRow struct {
 	marker  objc.ID
 	reset   objc.ID
 	control objc.ID
+	// stepper steps a whole number with a small range (stepperMaxRange)
+	// beside its field; nil for other settings.
+	stepper objc.ID
 	// state shows a check box's value as text where the file cannot change
 	// it, in place of the disabled box.
 	state objc.ID
@@ -230,6 +242,9 @@ func (s *Shell) ShowPreferences() {
 	}
 
 	objc.Msg(p.window, "makeKeyAndOrderFront:", objc.Nil)
+	// The search field takes the keys, as in System Settings; the window
+	// would otherwise ring its first control (the User tab).
+	objc.Msg(p.window, "makeFirstResponder:", p.search)
 }
 
 func (s *Shell) newPrefsWindow() *prefsWindow {
@@ -627,14 +642,32 @@ func (p *prefsWindow) paneFor(level settings.Level) *settingsPane {
 	appkit.SetIdentifier(pn.list.Scroll, "settings-list")
 	objc.Msg(pn.list.Scroll, "setContentInsets:", objc.EdgeInsets{Top: 4, Bottom: 24})
 
-	pn.side = appkit.LeadingStack(4)
+	pn.side = appkit.LeadingStack(2)
 
 	for _, title := range pn.sections {
 		link := appkit.LinkButton(func() { p.scrollTo(title) })
 		objc.Msg(link, "setTitle:", objc.String(title))
+		objc.Msg(link, "setAlignment:", appkit.TextAlignmentLeft)
 		appkit.SetIdentifier(link, "settings-section-"+title)
-		objc.Msg(pn.side, "addArrangedSubview:", link)
+		appkit.UseAutoLayout(link)
+
+		pill := appkit.NewTintBox(settingsPillRadius)
+		box := objc.Msg(pill.View, "contentView")
+		objc.Msg(box, "addSubview:", link)
+		objc.Msg(pn.side, "addArrangedSubview:", pill.View)
+		objc.Release(pill.View) // the stack keeps it
+
+		c := appkit.Anchor
+		appkit.Activate(
+			appkit.Equal(c(link, "leadingAnchor"), c(box, "leadingAnchor"), settingsPillPad),
+			appkit.Equal(c(link, "trailingAnchor"), c(box, "trailingAnchor"), -settingsPillPad),
+			appkit.Equal(c(link, "topAnchor"), c(box, "topAnchor"), settingsPillPadY),
+			appkit.Equal(c(link, "bottomAnchor"), c(box, "bottomAnchor"), -settingsPillPadY),
+			appkit.Equal(c(pill.View, "widthAnchor"), c(pn.side, "widthAnchor"), 0),
+		)
+
 		pn.links = append(pn.links, link)
+		pn.pills = append(pn.pills, pill)
 	}
 
 	pn.list.OnScroll(func() { p.markSection(pn) })
@@ -647,8 +680,8 @@ func (p *prefsWindow) paneFor(level settings.Level) *settingsPane {
 	c := appkit.Anchor
 	appkit.Activate(
 		appkit.Equal(c(pn.side, "topAnchor"), c(p.header, "bottomAnchor"), 14),
-		appkit.Equal(c(pn.side, "leadingAnchor"), c(p.content, "leadingAnchor"), settingsInset),
-		appkit.EqualConst(c(pn.side, "widthAnchor"), settingsSidebar),
+		appkit.Equal(c(pn.side, "leadingAnchor"), c(p.content, "leadingAnchor"), settingsInset-settingsPillPad),
+		appkit.EqualConst(c(pn.side, "widthAnchor"), settingsSidebar+settingsPillPad),
 
 		appkit.Equal(c(pn.list.Scroll, "topAnchor"), c(p.header, "bottomAnchor"), 10),
 		appkit.Equal(c(pn.list.Scroll, "leadingAnchor"), c(pn.side, "trailingAnchor"), 12),
@@ -797,6 +830,12 @@ func (p *prefsWindow) newRow(r settings.Row) *settingRow {
 	appkit.SetHidden(row.error, true)
 
 	row.control = p.newControl(row)
+	row.stepper = p.newStepper(row)
+
+	control := row.control
+	if row.stepper != objc.Nil {
+		control = appkit.HStack(4, row.control, row.stepper)
+	}
 
 	parts := []objc.ID{titleRow}
 
@@ -813,7 +852,7 @@ func (p *prefsWindow) newRow(r settings.Row) *settingRow {
 
 		parts = append(parts, appkit.HStack(6, append(box, block)...))
 	case row.control != objc.Nil:
-		parts = append(parts, block, row.control)
+		parts = append(parts, block, control)
 	default:
 		parts = append(parts, block)
 	}
@@ -905,6 +944,33 @@ func (p *prefsWindow) newControl(row *settingRow) objc.ID {
 	return c
 }
 
+// stepperMaxRange is the widest range of a whole-number setting that gets
+// a stepper beside its field, as macOS pairs one with a small number (the
+// font size, 9 to 24); a wide range is typed.
+const stepperMaxRange = 100
+
+// newStepper makes the stepper of a whole-number setting with a small
+// range, or returns nil.
+func (p *prefsWindow) newStepper(row *settingRow) objc.ID {
+	s := row.setting
+	if s.Kind != bqconfig.KindInt || !s.Editable() || s.Min == nil || s.Max == nil || *s.Max-*s.Min > stepperMaxRange {
+		return objc.Nil
+	}
+
+	st := objc.Msg(objc.New("NSStepper"), "autorelease") // the row's stack keeps it
+	objc.Msg(st, "setMinValue:", *s.Min)
+	objc.Msg(st, "setMaxValue:", *s.Max)
+	objc.Msg(st, "setIncrement:", 1.0)
+	objc.Msg(st, "setValueWraps:", false)
+	objc.Msg(st, "setTarget:", objc.TargetFor(st, func(sender objc.ID) {
+		p.commitText(row, strconv.FormatInt(objc.Send[int64](sender, "integerValue"), 10))
+	}))
+	objc.Msg(st, "setAction:", objc.Sel(objc.ActionSelector))
+	appkit.SetIdentifier(st, "settings-stepper-"+s.Path)
+
+	return st
+}
+
 // enumTitles are the popup titles of s's values.
 func enumTitles(s settings.Setting, values []string) []string {
 	out := make([]string, len(values))
@@ -971,6 +1037,14 @@ func (p *prefsWindow) fill(row *settingRow, r settings.Row) {
 
 	if c != objc.Nil && r.Editable() {
 		objc.Msg(c, "setEnabled:", !p.readOnly())
+	}
+
+	if row.stepper != objc.Nil {
+		if v, err := strconv.ParseFloat(formatValue(shown), 64); err == nil {
+			objc.Msg(row.stepper, "setDoubleValue:", v)
+		}
+
+		objc.Msg(row.stepper, "setEnabled:", r.Editable() && !p.readOnly())
 	}
 
 	if row.state != objc.Nil {
@@ -1401,7 +1475,7 @@ func (p *prefsWindow) markSection(pn *settingsPane) {
 	p.emphasize(pn, pn.sectionAtTop())
 }
 
-// emphasize makes cur's sidebar link the emphasized one.
+// emphasize fills the pill of cur's sidebar link and empties the others.
 func (p *prefsWindow) emphasize(pn *settingsPane, cur string) {
 	if cur == pn.current {
 		return
@@ -1410,8 +1484,13 @@ func (p *prefsWindow) emphasize(pn *settingsPane, cur string) {
 	pn.current = cur
 
 	for i, title := range pn.sections {
-		if i < len(pn.links) {
-			appkit.SetLinkEmphasis(pn.links[i], title == cur)
+		if i < len(pn.pills) {
+			fill := 0.0
+			if title == cur {
+				fill = settingsPillFill
+			}
+
+			pn.pills[i].SetColors(appkit.SystemColor("controlAccentColor"), false, fill)
 		}
 	}
 }

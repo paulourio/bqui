@@ -3,9 +3,12 @@
 package appkit
 
 import (
+	"math"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"unsafe"
 
 	"github.com/paulourio/bqui/internal/objc"
 )
@@ -139,9 +142,17 @@ type OutlineOptions struct {
 	// next turn of the main loop, with the row's item and the link.
 	OnLink      func(item uint64, link string)
 	Alternating bool // alternating row backgrounds
+	// SourceList marks an outline shown as a sidebar source list. AppKit
+	// draws the text field of a source-list group row in its own section
+	// font, whatever font the field has, so the group cells of such an
+	// outline draw their title in a label of their own at the interface
+	// size (groupHeadFontSize), and their rows, which AppKit keeps 19 pt
+	// high, get the interface size's height (fitGroupRows).
+	SourceList bool
 	// AutomaticRowHeights sizes each row to its cell's Auto Layout height
-	// (multi-line values). Row heights cannot come from a Go delegate:
-	// purego callbacks cannot return floating-point values.
+	// (multi-line values). Row heights come from a Go delegate only
+	// through forwarding (sizedSourceListClass): purego callbacks cannot
+	// return floating-point values.
 	AutomaticRowHeights bool
 	// NoHorizontalScroll disables the horizontal scrollbar even with multiple columns.
 	NoHorizontalScroll bool
@@ -319,6 +330,10 @@ type Outline struct {
 	// restored at the default interface size.
 	rowStyle0  int64
 	rowHeight0 float64
+	// ctl is the outline's controller (data source and delegate); a
+	// source list uses sizedCtl as its delegate instead while the
+	// interface size is not the default (fitGroupRows).
+	ctl, sizedCtl objc.ID
 	// commandClicked is the item OnCommandClick last took, so the rest
 	// of a ⌘-double-click on it is consumed too.
 	commandClicked uint64
@@ -356,7 +371,11 @@ const OutlineDragType = "com.bqui.outline-item"
 const (
 	outlineCellIconID  = "BQUIOutlineCellIcon"
 	outlineCellPlainID = "BQUIOutlineCellPlain"
+	outlineCellHeadID  = "BQUIOutlineCellHead"
 	textCellID         = "BQUITextCell"
+	// groupHeadFontSize is a source-list section title's size at the
+	// default interface size, AppKit's own (measured in the VM, macOS 26).
+	groupHeadFontSize = 11.0
 
 	columnAutoresizeLastOnly    uint64 = 4
 	columnResizeUserAndAuto     uint64 = 3
@@ -442,7 +461,109 @@ var (
 	outlines     objc.Registry[*Outline]
 	outlineClass = objc.LazyClass("BQUIOutlineController", "NSObject",
 		[]string{"NSOutlineViewDataSource", "NSOutlineViewDelegate", "NSMenuDelegate"}, outlineMethods)
+
+	// sizedSourceListBase is the delegate of a source-list outline at an
+	// interface size other than the default (sizedSourceListClass adds
+	// its row heights).
+	sizedSourceListBase = objc.LazyClass("BQUISizedSourceListController", "BQUIOutlineController", nil,
+		sizedSourceListMethods)
+	sizedSourceListOnce sync.Once
 )
+
+// heightOfRowSel is the delegate method AppKit asks a row's height of,
+// returning a CGFloat; groupRowHeight is the height AppKit gives a
+// source-list group row without it (measured in the VM, macOS 26, at every
+// row size style).
+const (
+	heightOfRowSel = "outlineView:heightOfRowByItem:"
+	groupRowHeight = 19.0
+)
+
+// sizedSourceListClass is the outline controller that also answers
+// outlineView:heightOfRowByItem:, through forwardInvocation: (a Go method
+// cannot return a CGFloat). AppKit asks the heights of a delegate that has
+// the method only, so a source-list outline switches to this controller
+// while the interface size is not the default (fitGroupRows), and keeps
+// AppKit's own heights, and no per-row cost, at the default size.
+func sizedSourceListClass() objc.ID {
+	cls := sizedSourceListBase()
+
+	sizedSourceListOnce.Do(func() {
+		if err := objc.AddForwardedMethod(objc.Class(cls), heightOfRowSel, "d@:@@"); err != nil {
+			panic(err)
+		}
+	})
+
+	return cls
+}
+
+func sizedSourceListMethods() []objc.Method {
+	super := outlineClass() // registered before its subclass
+
+	return []objc.Method{{Sel: "forwardInvocation:", Fn: func(self objc.ID, cmd objc.SEL, inv objc.ID) {
+		if objc.Send[objc.SEL](inv, "selector") != objc.Sel(heightOfRowSel) {
+			objc.SendSuperOf[objc.ID](self, super, cmd, inv)
+
+			return
+		}
+
+		defer enterDelegate()()
+
+		var item objc.ID
+
+		objc.Msg(inv, "getArgument:atIndex:", unsafe.Pointer(&item), int64(3)) // after self, _cmd, the outline view
+
+		height := 0.0
+		if o, ok := outlines.Get(self); ok {
+			height = o.sizedRowHeight(objc.Uint64(item))
+		}
+
+		objc.Msg(inv, "setReturnValue:", unsafe.Pointer(&height))
+	}}}
+}
+
+// sizedRowHeight is an item's row height at an interface size other than
+// the default: a group row's AppKit height scaled, else the outline's.
+func (o *Outline) sizedRowHeight(item uint64) float64 {
+	if o.src.Cell(item).Group {
+		return math.Ceil(UISize(groupRowHeight))
+	}
+
+	return objc.Send[float64](o.View, "rowHeight")
+}
+
+// fitGroupRows gives a source-list outline the controller its interface
+// size needs (sizedSourceListClass) and has AppKit measure its rows again.
+func (o *Outline) fitGroupRows() {
+	if !o.opts.SourceList {
+		return
+	}
+
+	want := o.ctl
+	if uiScaled() {
+		if o.sizedCtl == objc.Nil {
+			o.sizedCtl = objc.Msg(objc.Msg(sizedSourceListClass(), "alloc"), "init")
+			outlines.Bind(o.sizedCtl, o)
+			objc.Own(o.View, o.sizedCtl)
+		}
+
+		want = o.sizedCtl
+	}
+
+	if objc.Msg(o.View, "delegate") == want {
+		return
+	}
+
+	// AppKit reads which methods a delegate has when it is set; setting
+	// the same object again may keep what it read.
+	objc.Msg(o.View, "setDelegate:", objc.Nil)
+	objc.Msg(o.View, "setDelegate:", want)
+
+	if n := o.Rows(); n > 0 {
+		all := objc.Msg(objc.Cls("NSIndexSet"), "indexSetWithIndexesInRange:", nsRange{Location: 0, Length: uint64(n)})
+		objc.Msg(o.View, "noteHeightOfRowsWithIndexesChanged:", all)
+	}
+}
 
 func outlineMethods() []objc.Method {
 	get := outlines.Get
@@ -792,14 +913,22 @@ func outlineAcceptDrop(self objc.ID, _ objc.SEL, _, info, item objc.ID, index in
 }
 
 // later runs fn on the next turn of the main loop if o's view still
-// exists then: a window that closes meanwhile frees its views, and their
-// registry entries with them.
+// exists then (Alive).
 func (o *Outline) later(fn func()) {
 	objc.Main(func() {
-		if got, ok := outlineViews.Get(o.View); ok && got == o {
+		if o.Alive() {
 			fn()
 		}
 	})
+}
+
+// Alive reports whether o's view still exists: a window that closes frees
+// its views, and their registry entries with them. Work deferred to a
+// later turn of the main loop checks it before it messages the view.
+func (o *Outline) Alive() bool {
+	got, ok := outlineViews.Get(o.View)
+
+	return ok && got == o
 }
 
 // NewOutline creates an outline view fed by src.
@@ -822,6 +951,7 @@ func NewOutline(src OutlineSource, opts OutlineOptions) *Outline {
 
 	// The view keeps its controller (data source and delegate are weak).
 	ctl := objc.Msg(objc.Msg(outlineClass(), "alloc"), "init")
+	o.ctl = ctl
 	outlines.Bind(ctl, o)
 	objc.Msg(o.View, "setDataSource:", ctl)
 	objc.Msg(o.View, "setDelegate:", objc.Own(o.View, ctl))
@@ -1575,6 +1705,10 @@ func outlineCellViewID(c OutlineCell, auto bool) string {
 }
 
 func (o *Outline) outlineCell(ov objc.ID, c OutlineCell) objc.ID {
+	if c.Group && o.opts.SourceList {
+		return groupHeadCell(ov, c)
+	}
+
 	auto := o.opts.AutomaticRowHeights
 	hasIcon := c.Symbol != "" && !c.Group
 	id := outlineCellViewID(c, auto)
@@ -1587,6 +1721,60 @@ func (o *Outline) outlineCell(ov objc.ID, c OutlineCell) objc.ID {
 	applyOutlineCell(cell, c)
 
 	return cell
+}
+
+// groupHeadCell is a source-list section head: its title in a label that
+// is not the cell's textField, which AppKit would draw in its own section
+// font at any interface size. The label keeps AppKit's look (semibold,
+// the secondary label color, its place in the row) at groupHeadFontSize
+// scaled, in a row as much higher than AppKit's as the interface size
+// is (fitGroupRows).
+func groupHeadCell(ov objc.ID, c OutlineCell) objc.ID {
+	id := outlineCellHeadID + uiCellTag()
+
+	cell := objc.MsgIDs(ov, "makeViewWithIdentifier:owner:", objc.StaticString(id), objc.Nil)
+	if cell == objc.Nil {
+		cell = newGroupHeadCell(id)
+	}
+
+	SetString(groupHeadLabel(cell), c.Title)
+	objc.Msg(cell, "setToolTip:", stringOrNil(c.ToolTip))
+
+	return cell
+}
+
+func newGroupHeadCell(id string) objc.ID {
+	cell := objc.New("NSTableCellView")
+	SetIdentifier(cell, id)
+
+	label := truncatingLabelCell()
+	objc.Msg(label, "setFont:", UIFont(groupHeadFontSize, WeightSemibold, false))
+	objc.Msg(label, "setTextColor:", SystemColor("secondaryLabelColor"))
+	UseAutoLayout(label)
+	objc.Msg(cell, "addSubview:", label)
+
+	Activate(
+		Equal(Anchor(label, "leadingAnchor"), Anchor(cell, "leadingAnchor"), 2),
+		Equal(Anchor(label, "trailingAnchor"), Anchor(cell, "trailingAnchor"), -2),
+		Equal(Anchor(label, "centerYAnchor"), Anchor(cell, "centerYAnchor"), 1),
+	)
+
+	return objc.Msg(cell, "autorelease")
+}
+
+// groupHeadLabel is a section head cell's title label.
+func groupHeadLabel(cell objc.ID) objc.ID {
+	return objc.Msg(objc.Msg(cell, "subviews"), "firstObject")
+}
+
+// GroupHeadFont is the font a source-list section head draws its title
+// in, or nil when cell is not one (tests).
+func GroupHeadFont(cell objc.ID) objc.ID {
+	if cell == objc.Nil || !strings.HasPrefix(objc.GoString(objc.Msg(cell, "identifier")), outlineCellHeadID) {
+		return objc.Nil
+	}
+
+	return objc.Msg(groupHeadLabel(cell), "font")
 }
 
 func applyOutlineCell(cell objc.ID, c OutlineCell) {

@@ -4,8 +4,11 @@ package objc
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
+	"unsafe"
 
+	"github.com/ebitengine/purego"
 	pobjc "github.com/ebitengine/purego/objc"
 )
 
@@ -14,8 +17,9 @@ import (
 //
 // Limitation: purego callbacks cannot return floating-point values, so
 // methods returning CGFloat/double (e.g. outlineView:heightOfRowByItem:)
-// cannot be implemented in Go; use AppKit alternatives (automatic row
-// heights, constraints) instead.
+// cannot be a Method. Prefer AppKit alternatives (automatic row heights,
+// constraints); where there is none, AddForwardedMethod answers through
+// forwardInvocation:.
 type Method struct {
 	Sel string
 	Fn  any
@@ -48,6 +52,37 @@ func RegisterClass(name, super string, protocols []string, methods []Method) (Cl
 	}
 
 	return cls, nil
+}
+
+// AddForwardedMethod gives class cls a method sel whose calls the runtime
+// forwards to the class's forwardInvocation: (types is the method's
+// Objective-C type encoding, which NSInvocation reads). A Go class answers
+// a method that returns a floating-point value this way: a purego callback
+// cannot return one, but forwardInvocation: sets it with NSInvocation's
+// setReturnValue:. Each call builds an NSInvocation, so keep it to methods
+// AppKit calls a bounded number of times.
+func AddForwardedMethod(cls Class, sel, types string) error {
+	addMethod, err := Symbol(LibObjC, "class_addMethod")
+	if err != nil {
+		return err
+	}
+
+	forward, err := Symbol(LibObjC, "_objc_msgForward")
+	if err != nil {
+		return err
+	}
+
+	b := append([]byte(types), 0)
+	// The pointer conversion stays inside the call expression, which keeps
+	// b alive and in place (go:uintptrescapes), as in newNSString.
+	r, _, _ := purego.SyscallN(addMethod, uintptr(cls), uintptr(Sel(sel)), forward, uintptr(unsafe.Pointer(&b[0])))
+	runtime.KeepAlive(b)
+
+	if r&0xff == 0 {
+		return fmt.Errorf("objc: class_addMethod %s refused", sel)
+	}
+
+	return nil
 }
 
 // HasProtocol reports whether the runtime knows protocol name. Protocols are

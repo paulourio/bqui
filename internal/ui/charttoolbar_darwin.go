@@ -889,13 +889,22 @@ func (p *ChartPane) promptRename(column, current string) {
 const chartShowValues = "Show Values"
 
 // formatItems are Number Format's items: Automatic (each Y column's
-// format in the grid), then the grid's numeric formats.
+// format in the grid), then the grid's numeric formats, then Precision
+// for the picked format. Automatic has no precision: picking it clears
+// one.
 func (p *ChartPane) formatItems() []appkit.MenuItem {
 	picks, cols := p.effective()
 	item := func(title string, k colstyle.FormatKind) appkit.MenuItem {
 		it := appkit.MenuItem{Title: title, Checked: func() bool { return picks.Format == k }}
 		if len(cols) > 0 {
-			it.Run = func() { p.tb.change(func(q *chartdata.Picks) { q.Format = k }) }
+			it.Run = func() {
+				p.tb.change(func(q *chartdata.Picks) {
+					q.Format = k
+					if k == "" {
+						q.Precision = colstyle.PrecisionAuto
+					}
+				})
+			}
 		}
 
 		return it
@@ -909,8 +918,18 @@ func (p *ChartPane) formatItems() []appkit.MenuItem {
 		}
 	}
 
-	return items
+	prec := appkit.MenuItem{Title: chartPrecision, Symbol: "number"}
+	if len(cols) > 0 && picks.Format != "" {
+		prec.Submenu = &appkit.Menu{Title: chartPrecision, Items: precisionItems(picks.Precision, func(prec colstyle.Precision) {
+			p.tb.change(func(q *chartdata.Picks) { q.Precision = prec })
+		})}
+	}
+
+	return append(items, appkit.MenuItem{}, prec)
 }
+
+// chartPrecision is Number Format's Precision item.
+const chartPrecision = "Precision"
 
 // paletteItems are Palette's items: the series palettes, app-wide.
 func (p *ChartPane) paletteItems() []appkit.MenuItem {
