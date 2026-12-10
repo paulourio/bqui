@@ -622,7 +622,9 @@ func (p *EditorPane) ConfigureLSP(o *bqconfig.LSPOptions) {
 
 	settings := map[string]any{
 		"default_project": o.DefaultProject, "bigquery_api_enabled": o.BigQueryAPIEnabled,
-		"default_dataset": o.DefaultDataset,
+		"default_dataset":                               o.DefaultDataset,
+		"external_information_schema_columns_id":        o.ExternalInfoSchemaColumnsID,
+		"external_information_schema_columns_partition": o.ExternalInfoSchemaColumnsPartition,
 	}
 
 	if o.CostWarningThresholdUSD > 0 {

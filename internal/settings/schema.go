@@ -252,6 +252,15 @@ var coreUISettings = []Setting{
 	uiKey("ui.catalog.exclude_projects", "Projects Not Indexed",
 		"Projects the index skips, as patterns such as *-dev or *-sandbox. A project you open in the explorer still loads.",
 		bqconfig.KindGlobs, nil, nil, asProjectGlobs),
+	uiKey("ui.catalog.information_schema_columns_table", "INFORMATION_SCHEMA.COLUMNS Copy",
+		"A table or view, such as project.dataset.columns, holding a copy of INFORMATION_SCHEMA.COLUMNS across your projects. "+
+			"The editor reads each table's partitioning and clustering columns from it once per metadata lifetime, with one query billed at most 5 GiB, "+
+			"and trusts them over what it finds by probing views with dry runs. Empty: off.",
+		bqconfig.KindString, "", nil, asColumnsTable),
+	uiKey("ui.catalog.information_schema_columns_partition", "Partition Column of the COLUMNS Copy",
+		"The partition column of that copy, such as updated_at: only yesterday's partition is read, or the day before when yesterday's is empty. "+
+			"Empty: the copy is read whole.",
+		bqconfig.KindString, "", nil, asColumnName),
 	uiKey("ui.labels.automatic", "Automatic Job Labels",
 		"Add run-by = bqui and bqui-workbook = the query's workbook to the labels of each job bqui runs. "+
 			"A label you set with either key keeps your value.",
@@ -503,6 +512,39 @@ func asProjectGlobs(v any) (any, error) {
 	}
 
 	return out, nil
+}
+
+// asColumnsTable reads [ui.catalog] information_schema_columns_table, the
+// table bqlang's external_information_schema_columns_id names, with
+// bqlang's own check of that option.
+func asColumnsTable(v any) (any, error) {
+	return asExternalColumnsOption(v, func(o *bqconfig.LSPOptions, s string) { o.ExternalInfoSchemaColumnsID = s },
+		"use a table name such as project.dataset.columns")
+}
+
+// asColumnName reads [ui.catalog] information_schema_columns_partition, a
+// column name, with bqlang's own check of
+// external_information_schema_columns_partition.
+func asColumnName(v any) (any, error) {
+	return asExternalColumnsOption(v, func(o *bqconfig.LSPOptions, s string) { o.ExternalInfoSchemaColumnsPartition = s },
+		"use a column name such as updated_at")
+}
+
+func asExternalColumnsOption(v any, set func(*bqconfig.LSPOptions, string), hint string) (any, error) {
+	s, ok := v.(string)
+	if !ok {
+		return nil, fmt.Errorf("%s, not %v", hint, v)
+	}
+
+	s = strings.TrimSpace(s)
+	o := bqconfig.DefaultLSPOptions()
+	set(o, s)
+
+	if err := o.Validate(); err != nil {
+		return nil, fmt.Errorf("%q: %s", s, hint)
+	}
+
+	return s, nil
 }
 
 // maxLocations bounds [ui.catalog] information_schema_locations.

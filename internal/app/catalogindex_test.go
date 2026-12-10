@@ -5,8 +5,59 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/paulourio/bqlang/bqconfig"
 	"github.com/paulourio/bqlang/catalog"
 )
+
+// The copy of INFORMATION_SCHEMA.COLUMNS reaches bqls' options as bqlang's
+// external_information_schema_columns_id and _partition.
+func TestCatalogIndexColumnsCopy(t *testing.T) {
+	ui := map[string]any{"catalog": map[string]any{
+		"information_schema_columns_table":     " meta-proj.metadata.columns ",
+		"information_schema_columns_partition": "updated_at",
+	}}
+
+	c, warnings := CatalogIndexSettings(ui)
+	if c.ColumnsTable != "meta-proj.metadata.columns" || c.ColumnsPartition != "updated_at" || len(warnings) != 0 {
+		t.Fatalf("got %+v, warnings %v", c, warnings)
+	}
+
+	o := bqconfig.DefaultLSPOptions()
+	c.ApplyLSP(o)
+
+	if o.ExternalInfoSchemaColumnsID != "meta-proj.metadata.columns" || o.ExternalInfoSchemaColumnsPartition != "updated_at" {
+		t.Fatalf("LSP options: id %q, partition %q", o.ExternalInfoSchemaColumnsID, o.ExternalInfoSchemaColumnsPartition)
+	}
+
+	if err := o.Validate(); err != nil {
+		t.Fatalf("bqlang rejects the options bqui accepted: %v", err)
+	}
+}
+
+// Values bqlang would reject keep the default (off) and warn; the controls
+// beside them are accepted.
+func TestCatalogIndexColumnsCopyInvalid(t *testing.T) {
+	for _, tc := range []struct {
+		table, partition string
+		bad              int
+	}{
+		{"p.d.columns", "updated_at", 0},
+		{"p.d.columns'; DROP", "updated_at", 1},
+		{"p.d.columns", "updated at", 1},
+		{"p.d.columns", "dt$1", 0},
+	} {
+		c, warnings := CatalogIndexSettings(map[string]any{"catalog": map[string]any{
+			"information_schema_columns_table": tc.table, "information_schema_columns_partition": tc.partition,
+		}})
+		if len(warnings) != tc.bad {
+			t.Errorf("%q, %q: warnings %v, want %d", tc.table, tc.partition, warnings, tc.bad)
+		}
+
+		if tc.bad > 0 && c.ColumnsTable != "" && c.ColumnsPartition != "" {
+			t.Errorf("%q, %q: an invalid value must keep its default: %+v", tc.table, tc.partition, c)
+		}
+	}
+}
 
 func TestCatalogIndexSettingsDefaults(t *testing.T) {
 	c, warnings := CatalogIndexSettings(nil)

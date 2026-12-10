@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/paulourio/bqlang/bqconfig"
 	"github.com/paulourio/bqlang/catalog"
 
 	"github.com/paulourio/bqui/internal/settings"
@@ -16,6 +17,8 @@ type CatalogIndex struct {
 	InformationSchema bool     // information_schema
 	Locations         []string // information_schema_locations: the INFORMATION_SCHEMA refresh's locations ("" list: the datasets' own)
 	ExcludeProjects   []string // exclude_projects
+	ColumnsTable      string   // information_schema_columns_table: a copy of INFORMATION_SCHEMA.COLUMNS ("": none)
+	ColumnsPartition  string   // information_schema_columns_partition: that copy's partition column
 }
 
 // CatalogIndexSettings reads [ui.catalog] from the user file's [ui]
@@ -30,8 +33,20 @@ func CatalogIndexSettings(ui map[string]any) (CatalogIndex, []string) {
 	c.InformationSchema, _ = values["information_schema"].(bool)
 	c.Locations, _ = values["information_schema_locations"].([]string)
 	c.ExcludeProjects, _ = values["exclude_projects"].([]string)
+	c.ColumnsTable, _ = values["information_schema_columns_table"].(string)
+	c.ColumnsPartition, _ = values["information_schema_columns_partition"].(string)
 
 	return c, warnings
+}
+
+// ApplyLSP sets the editor options [ui.catalog] carries: the copy of
+// INFORMATION_SCHEMA.COLUMNS bqlang reads partitioning and clustering from
+// (external_information_schema_columns_id and _partition). They are part
+// of bqls' catalog store key, so every store bqui makes and every editor's
+// bqls must get the same values.
+func (c CatalogIndex) ApplyLSP(o *bqconfig.LSPOptions) {
+	o.ExternalInfoSchemaColumnsID = c.ColumnsTable
+	o.ExternalInfoSchemaColumnsPartition = c.ColumnsPartition
 }
 
 // CatalogIndexInput is what the catalog index configuration follows:

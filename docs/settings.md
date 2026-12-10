@@ -198,6 +198,8 @@ switch on ⌃⌘4 shows Lineage and Execution Details moves to ⌃⌘5.
 | `information_schema` | `true` or `false` | `false` | Also load the tables of a whole region with one INFORMATION_SCHEMA.TABLES query, in the billing project, when many datasets there need refreshing. Each query bills at least 10 MB on demand, or uses slots, and stops at 100 MiB billed. |
 | `information_schema_locations` | globs | none | The locations whose INFORMATION_SCHEMA the refresh from INFORMATION_SCHEMA reads, such as ["US"] or ["europe-west2"]. Empty: the locations of the datasets you have listed. The refresh bills at least 10 MB per location, and stops at 100 MiB billed per query. |
 | `exclude_projects` | globs | none | Projects the index skips, as patterns such as *-dev or *-sandbox. A project you open in the explorer still loads. |
+| `information_schema_columns_table` | string | `""` | A table or view, such as project.dataset.columns, holding a copy of INFORMATION_SCHEMA.COLUMNS across your projects. The editor reads each table's partitioning and clustering columns from it once per metadata lifetime, with one query billed at most 5 GiB, and trusts them over what it finds by probing views with dry runs. Empty: off. |
+| `information_schema_columns_partition` | string | `""` | The partition column of that copy, such as updated_at: only yesterday's partition is read, or the day before when yesterday's is empty. Empty: the copy is read whole. |
 <!-- end generated -->
 
 ```toml
@@ -220,6 +222,24 @@ already cached.
 With `information_schema = true`, a region with many stale datasets is
 loaded with one `INFORMATION_SCHEMA.TABLES` query instead of one list
 call per dataset. That query runs in the billing project and is billed.
+
+Some teams keep a daily copy of `INFORMATION_SCHEMA.COLUMNS` for all
+their projects in one table. Name it in
+`information_schema_columns_table`, and its partition column, if it has
+one, in `information_schema_columns_partition`:
+
+```toml
+[ui.catalog]
+information_schema_columns_table = "my-project.metadata.columns"
+information_schema_columns_partition = "updated_at"
+```
+
+The editor then takes each table's partitioning and clustering columns
+from that copy, which it reads with one query per metadata lifetime
+(billed at most 5 GiB), and trusts them over what it would guess by
+probing a view with dry runs. Views over those tables get their real
+partition column for filter warnings and previews. bqlang's
+`view-partition-discovery.md` lists the column names the copy may use.
 
 ## `[ui.labels]`
 
