@@ -112,3 +112,28 @@ func TestBug_S1_13_KeyExprTextUTF8ByteOffsetCorruption(t *testing.T) {
 		t.Fatalf("keyExprText UTF-8 byte-offset shift prevented PlanExtend from dropping redundant trailing ORDER BY:\n  got: %s", got)
 	}
 }
+
+func TestBug_S1_1_DotStarExceptAndNestedAlias(t *testing.T) {
+	// 1. SELECT o1.* EXCEPT (id) excludes id, so ORDER BY o1.id must not map to "id".
+	sqlExcept := "SELECT o1.* EXCEPT (id), o2.name FROM orders AS o1 JOIN users AS o2 ON o1.uid = o2.id ORDER BY o1.id" //nolint:unqueryvet // tests SELECT * EXCEPT
+	ordExcept := sqlorder.Analyze(sqlExcept)
+	if len(ordExcept.Keys) > 0 && len(ordExcept.Keys[0].Path) == 1 && strings.EqualFold(ordExcept.Keys[0].Path[0], "id") {
+		t.Errorf("Analyze(%q) falsely mapped ORDER BY o1.id to excluded column id: %+v", sqlExcept, ordExcept.Keys)
+	}
+	if inf := sqlorder.InferOrderBy(sqlExcept, []string{"name"}); inf != "" {
+		t.Errorf("InferOrderBy(%q) = %q, want \"\"", sqlExcept, inf)
+	}
+
+	// Single-table * EXCEPT (id) must also exclude id.
+	sqlSingleExcept := "SELECT * EXCEPT (id) FROM orders AS o1 ORDER BY o1.id" //nolint:unqueryvet // tests SELECT * EXCEPT
+	if ord := sqlorder.Analyze(sqlSingleExcept); len(ord.Keys) > 0 {
+		t.Errorf("Analyze(%q) = %+v, want no keys for excluded column", sqlSingleExcept, ord.Keys)
+	}
+
+	// 2. SELECT o1.s.a AS s projects output column "s", not "a".
+	sqlNested := "SELECT o1.s.a AS s FROM orders AS o1 ORDER BY o1.s.a"
+	ordNested := sqlorder.Analyze(sqlNested)
+	if len(ordNested.Keys) != 1 || len(ordNested.Keys[0].Path) != 1 || ordNested.Keys[0].Path[0] != "s" {
+		t.Errorf("Analyze(%q) = %+v, want [Key{Path:[s]}]", sqlNested, ordNested.Keys)
+	}
+}

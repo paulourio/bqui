@@ -342,11 +342,7 @@ func (lq *lastQuery) projectedRangePath(list googlesql.ASTNode, path, names []st
 		return nil, false
 	}
 
-	if !hasJoin {
-		return path[1:], true
-	}
-
-	return lq.matchDotStarOnly(list, path)
+	return lq.matchStar(list, path, hasJoin)
 }
 
 func (lq *lastQuery) matchSelectItemPath(list googlesql.ASTNode, path []string, hasJoin bool) ([]string, bool) {
@@ -363,13 +359,13 @@ func (lq *lastQuery) matchSelectItemPath(list googlesql.ASTNode, path []string, 
 			continue
 		}
 
-		return lq.matchItemExprPath(item, path, hasJoin)
+		return lq.matchItemExprPath(item, name, path, hasJoin)
 	}
 
 	return nil, false
 }
 
-func (lq *lastQuery) matchItemExprPath(item googlesql.ASTNode, path []string, hasJoin bool) ([]string, bool) {
+func (lq *lastQuery) matchItemExprPath(item googlesql.ASTNode, outName string, path []string, hasJoin bool) ([]string, bool) {
 	var expr googlesql.ASTNode
 
 	for _, ic := range children(item) {
@@ -386,43 +382,100 @@ func (lq *lastQuery) matchItemExprPath(item googlesql.ASTNode, path []string, ha
 	itemPath := lq.pathNames(pe)
 	switch {
 	case len(itemPath) >= 2 && len(path) >= len(itemPath) && samePath(itemPath, path[:len(itemPath)]):
-		return path[len(itemPath)-1:], true
-	case len(itemPath) == 1 && !hasJoin && strings.EqualFold(itemPath[0], path[1]):
-		return path[1:], true
+		return append([]string{outName}, path[len(itemPath):]...), true
+	case len(itemPath) >= 1 && !hasJoin && len(path)-1 >= len(itemPath) && samePath(itemPath, path[1:1+len(itemPath)]):
+		return append([]string{outName}, path[1+len(itemPath):]...), true
 	default:
 		return nil, false
 	}
 }
 
-func (lq *lastQuery) matchDotStarOnly(list googlesql.ASTNode, path []string) ([]string, bool) {
+func (lq *lastQuery) matchStar(list googlesql.ASTNode, path []string, hasJoin bool) ([]string, bool) {
 	sl := selectListNode(list)
 	if sl == nil {
 		return nil, false
 	}
 
-	dotStars := 0
-	matched := false
+	dotStars, bareStars, matchedDot := lq.scanStars(sl, path, hasJoin)
+	if dotStars < 0 {
+		return nil, false
+	}
 
+	if hasJoin {
+		if dotStars == 1 && matchedDot {
+			return path[1:], true
+		}
+
+		return nil, false
+	}
+
+	if bareStars > 0 || matchedDot {
+		return path[1:], true
+	}
+
+	return nil, false
+}
+
+func (lq *lastQuery) scanStars(sl *googlesql.ASTSelectList, path []string, hasJoin bool) (dotStars, bareStars int, matchedDot bool) {
 	for _, item := range children(sl) {
 		for _, ic := range children(item) {
 			switch e := ic.(type) {
 			case *googlesql.ASTStar, *googlesql.ASTStarWithModifiers:
-				return nil, false
+				if hasJoin || lq.starDropsCol(starModifiers(e), path[1]) {
+					return -1, 0, false
+				}
+
+				bareStars++
 			case *googlesql.ASTDotStar, *googlesql.ASTDotStarWithModifiers:
 				dotStars++
 
-				if dotStarMatches(lq, e, path[0]) {
-					matched = true
+				if dotStarMatches(lq, e, path[0]) && !lq.starDropsCol(starModifiers(e), path[1]) {
+					matchedDot = true
 				}
 			}
 		}
 	}
 
-	if dotStars == 1 && matched {
-		return path[1:], true
+	return dotStars, bareStars, matchedDot
+}
+
+func starModifiers(n googlesql.ASTNode) *googlesql.ASTStarModifiers {
+	switch x := n.(type) {
+	case *googlesql.ASTStarWithModifiers:
+		m, _ := x.Modifiers()
+
+		return m
+	case *googlesql.ASTDotStarWithModifiers:
+		m, _ := x.Modifiers()
+
+		return m
+	default:
+		return nil
+	}
+}
+
+func (lq *lastQuery) starDropsCol(mod *googlesql.ASTStarModifiers, col string) bool {
+	if mod == nil {
+		return false
 	}
 
-	return nil, false
+	if except, err := mod.ExceptList(); err == nil && except != nil {
+		for _, c := range children(except) {
+			if strings.EqualFold(lq.ident(c), col) {
+				return true
+			}
+		}
+	}
+
+	for _, c := range children(mod) {
+		if ri, ok := c.(*googlesql.ASTStarReplaceItem); ok {
+			if al, err := ri.Alias(); err == nil && al != nil && strings.EqualFold(lq.ident(al), col) {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 func selectListNode(list googlesql.ASTNode) *googlesql.ASTSelectList {
