@@ -83,7 +83,7 @@ func newRunPanes(o runPanesOptions) runPanes {
 		Graph:     graph,
 		Job:       newJobPane(o.Jobs, o.Post),
 		Statement: stmt,
-		GraphTab:  newGraphTab(stmt, graph.View, o.Statement, o.Post),
+		GraphTab:  newGraphTab(stmt, graph.View, o.Statement),
 	}
 
 	listing := o.Listing
