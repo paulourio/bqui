@@ -316,6 +316,37 @@ func (g *Grid) LineCells(line int64, dst []Cell) ([]Cell, Pos, error) {
 	return dst, pos, nil
 }
 
+// LineRules appends to dst[:0], for every leaf column, whether the grid
+// rules the cell at a visual line: a line inside its row (the row's last
+// line has the row's own separator) that the column's nested table covers
+// (column.extent). Single-line rows rule nothing and load nothing.
+func (g *Grid) LineRules(line int64, dst []bool) ([]bool, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	dst = dst[:0]
+
+	pos, _, err := g.locateLocked(line)
+	if err != nil || pos.Last() {
+		for range g.leaves {
+			dst = append(dst, false)
+		}
+
+		return dst, err
+	}
+
+	pos, rr, err := g.renderLocked(line)
+	if err != nil {
+		return dst, err
+	}
+
+	for i := range rr.cols {
+		dst = append(dst, int32(pos.Sub) < rr.cols[i].extent) //nolint:gosec // Sub < Lines ≤ MaxLinesPerRow
+	}
+
+	return dst, nil
+}
+
 // Locate maps a visual line to its row. It reads only chunk metadata, so it
 // never loads rows and fails only for lines out of range.
 func (g *Grid) Locate(line int64) (Pos, error) {

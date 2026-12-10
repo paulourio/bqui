@@ -14,9 +14,14 @@ import (
 // or only line when it lies outside the selection (a right-click on an
 // unselected row; -1 for ⌘C). The selection is read when the copy runs
 // and paged off the main thread, so its size costs the main thread
-// nothing.
+// nothing. ⌘C on a cell selection copies the cells instead
+// (copySelectedCells).
 func (p *ResultsPane) copySelected(kind app.CopyKind, line int) {
 	if p.grid == nil {
+		return
+	}
+
+	if line < 0 && kind == app.CopyTSV && p.copySelectedCells() {
 		return
 	}
 
@@ -39,6 +44,47 @@ func (p *ResultsPane) copySelected(kind app.CopyKind, line int) {
 		run: p.shownRun(), NotifyError: p.notifyError,
 		req: app.CopyRequest{Kind: kind, Grid: p.grid, Lines: lines}, cleanup: sel.Close,
 	})
+}
+
+// copySelectedCells copies a cell selection and reports whether there was
+// one: a single cell's whole value (as Copy Cell Value), a range as TSV of
+// its cells without the header.
+func (p *ResultsPane) copySelectedCells() bool {
+	ids := p.Table.SelectedColumns()
+	if ids == nil {
+		return false
+	}
+
+	cols := make([]int, 0, len(ids))
+
+	for _, id := range ids {
+		if i, ok := columnIndex(id); ok && i < len(p.cols) {
+			cols = append(cols, i)
+		}
+	}
+
+	sel := p.Table.Selection()
+	if sel.Count() == 0 || len(cols) == 0 {
+		sel.Close()
+
+		return true
+	}
+
+	if sel.Count() == 1 && len(cols) == 1 {
+		row := sel.Rows(0, nil)[0]
+		sel.Close()
+		p.copyCell(row, cols[0])
+
+		return true
+	}
+
+	startCopy(p.post, p.Notify, copyJob{
+		run: p.shownRun(), NotifyError: p.notifyError,
+		req:     app.CopyRequest{Kind: app.CopyTSV, Grid: p.grid, Lines: p.gridLines(p.copyLines(sel)), Columns: cols},
+		cleanup: sel.Close,
+	})
+
+	return true
 }
 
 // copyAll copies every loaded line in kind (Copy All, Copy All as

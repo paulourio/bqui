@@ -63,7 +63,7 @@ func TestLeavesFlattenNestedColumns(t *testing.T) {
 }
 
 // render returns the grid as text: one line per visual line, cells joined
-// by "|", "-" for blank and "∅" for null.
+// by "|", "-" for blank, "∅" for null and "0" for an empty array.
 func render(fields []Field, row []any) string {
 	cells := Render(fields, row)
 	lines := len(cells[0])
@@ -81,6 +81,8 @@ func render(fields []Field, row []any) string {
 				b.WriteByte('-')
 			case Null:
 				b.WriteString("∅")
+			case Empty:
+				b.WriteByte('0')
 			case Value:
 				fmt.Fprint(&b, cell.V)
 			}
@@ -103,23 +105,23 @@ func TestRenderConsoleLayout(t *testing.T) {
 			row:  order(1001, "Ana", "gold", item("A-1", 2, "x", "y"), item("B-7", 1), item("C-3", 5, "z")),
 			want: "1001|Ana|gold|A-1|2|x\n" +
 				"-|-|-|-|-|y\n" +
-				"-|-|-|B-7|1|-\n" +
+				"-|-|-|B-7|1|0\n" +
 				"-|-|-|C-3|5|z\n",
 		},
 		{
 			name: "null struct field and single item",
 			row:  order(1002, "Bruno", nil, item("A-1", 1)),
-			want: "1002|Bruno|∅|A-1|1|-\n",
+			want: "1002|Bruno|∅|A-1|1|0\n",
 		},
 		{
-			name: "empty array is blank, one line",
+			name: "empty array shows 0 rows in its first column, one line",
 			row:  order(1003, "Carla", "silver"),
-			want: "1003|Carla|silver|-|-|-\n",
+			want: "1003|Carla|silver|0|-|-\n",
 		},
 		{
 			name: "null struct shows null in every leaf",
 			row:  []any{int64(1004), nil, []any{}},
-			want: "1004|∅|∅|-|-|-\n",
+			want: "1004|∅|∅|0|-|-\n",
 		},
 		{
 			// A NULL leaf inside a repeated record shows null on its
@@ -129,13 +131,13 @@ func TestRenderConsoleLayout(t *testing.T) {
 			row:  order(1005, "Diego", "gold", []any{nil, int64(3), []any{"x", "y"}}, item("B-7", 1)),
 			want: "1005|Diego|gold|∅|3|x\n" +
 				"-|-|-|-|-|y\n" +
-				"-|-|-|B-7|1|-\n",
+				"-|-|-|B-7|1|0\n",
 		},
 		{
 			name: "null struct element in a repeated record",
 			row:  []any{int64(1006), []any{"Elisa", "silver"}, []any{nil, item("C-3", 2)}},
 			want: "1006|Elisa|silver|∅|∅|∅\n" +
-				"-|-|-|C-3|2|-\n",
+				"-|-|-|C-3|2|0\n",
 		},
 	}
 
@@ -296,7 +298,7 @@ func TestEmptyStructFormattingAndLayout(t *testing.T) {
 	nullRow := []any{int64(2), nil, []any{}}
 	nullCells := Render(fields, nullRow)
 
-	if nullCells[1][0].Kind != Null || nullCells[2][0].Kind != Blank {
+	if nullCells[1][0].Kind != Null || nullCells[2][0].Kind != Empty {
 		t.Errorf("unexpected nullRow kinds: empty_s=%+v rep_empty_s=%+v", nullCells[1][0], nullCells[2][0])
 	}
 }

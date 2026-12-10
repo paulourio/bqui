@@ -72,7 +72,7 @@ func refTSV(g *Grid, lines []int64) string {
 				b.WriteString(v)
 			case Null:
 				b.WriteString("null")
-			case Blank:
+			case Blank, Empty:
 			}
 		}
 

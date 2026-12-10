@@ -18,7 +18,7 @@ schema by `go run ./tools/settingsdoc`.
 | Key | Values | Default | Description |
 |---|---|---|---|
 | `font_size` | whole number from 9 to 24 | `13` | Points of the interface text: sidebar, tabs, tables and labels. The editor and the grids follow it unless the theme sets their sizes; zoom (⌘+, ⌘−) adds to it. |
-| `zebra_rows` | `true` or `false` | `true` | Alternate row backgrounds in data tables, including query results and table previews. |
+| `zebra_rows` | `true` or `false` | `true` | Alternate row backgrounds in data tables, including query results and table previews, where each record takes one band across its nested lines. |
 | `icon` | `"auto"`, `"default"`, `"christmas"` | `"auto"` | Application icon in the Dock and app switcher: switch to the Christmas capybara in December (auto), or keep the default or christmas icon. |
 <!-- end generated -->
 

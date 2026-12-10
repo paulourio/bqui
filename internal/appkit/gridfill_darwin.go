@@ -7,8 +7,9 @@ import "github.com/paulourio/bqui/internal/objc"
 // Grid cell fills: a cell's background colour (CellText.Fill), drawn by a
 // custom NSBox under the cell's text. A cell gets its box the first time
 // it needs one, so grids without fills keep their cells as they were. A
-// selected row hides its fills so AppKit's selection highlight shows
-// whole (focused or not); deselecting shows them again.
+// selected cell (a selected row's cells, or in a cell selection only the
+// selected columns' cells) hides its fill so the selection highlight
+// shows whole (focused or not); deselecting shows it again.
 
 // cellFill is a grid cell's fill box and the colour it should show (nil:
 // none).
@@ -20,7 +21,7 @@ type cellFill struct {
 var cellFills objc.Registry[*cellFill] // grid cell → its fill
 
 // setCellFill gives cell the fill color (nil: none), shown unless the
-// cell's row is selected.
+// cell is selected (cellSelected).
 func setCellFill(cell, color objc.ID) {
 	f, ok := cellFills.Get(cell)
 	if !ok {
@@ -48,8 +49,7 @@ func setCellFill(cell, color objc.ID) {
 		}
 	}
 
-	row := objc.Msg(cell, "superview")
-	showCellFill(f, row != objc.Nil && objc.Send[bool](row, "isSelected"))
+	showCellFill(f, cellSelected(objc.Msg(cell, "superview"), cell))
 }
 
 func showCellFill(f *cellFill, selected bool) {
@@ -66,11 +66,9 @@ func syncRowFills(row objc.ID) {
 		return
 	}
 
-	selected := objc.Send[bool](row, "isSelected")
-
 	for _, cell := range objc.ArrayItems(objc.Msg(row, "subviews")) {
 		if f, ok := cellFills.Get(cell); ok {
-			showCellFill(f, selected)
+			showCellFill(f, cellSelected(row, cell))
 		}
 	}
 }

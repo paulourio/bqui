@@ -180,6 +180,8 @@ func newResultsPane(post func(func())) *ResultsPane {
 	p.Table = appkit.NewTable(p.src, appkit.TableOptions{
 		CopyAction: func() { p.copySelected(app.CopyTSV, -1) }, Menu: p.menu, OnDoubleClick: p.inspectLine,
 		HeaderMenu: p.headerMenu, OnHeaderClick: p.sortClicked,
+		// A click selects a cell; the row numbers select whole lines.
+		CellSelection: true, RowHeader: gutterID,
 		// Columns fit the header and the first lines as they arrive.
 		AutoFit: true, Fit: appkit.FitLimits{Pad: colPadding, Min: colMinWidth, Max: colMaxWidth},
 		OnCommandScroll: func(dy float64, precise bool) {
@@ -871,7 +873,12 @@ func columnIndex(id string) (int, bool) {
 	return i, err == nil
 }
 
-// gridSource adapts the current grid to appkit.TableSource.
+// emptyArrayText marks an empty or NULL array in its first column, as the
+// BigQuery console does.
+const emptyArrayText = "0 rows"
+
+// gridSource adapts the current grid to appkit.TableSource and
+// appkit.RecordSource.
 type gridSource struct {
 	p *ResultsPane
 
@@ -881,6 +888,10 @@ type gridSource struct {
 	memoGrid  *results.Grid
 	memoLine  int64
 	memoCells []results.Cell
+	// The row view asks for a line's rules one column at a time too.
+	rulesGrid *results.Grid
+	rulesLine int64
+	rules     []bool
 }
 
 // forget drops the memoized line: it would keep the last drawn grid
@@ -888,6 +899,7 @@ type gridSource struct {
 func (s *gridSource) forget() {
 	clear(s.memoCells[:cap(s.memoCells)]) // values point into the rows, even past len
 	s.memoGrid, s.memoCells = nil, s.memoCells[:0]
+	s.rulesGrid = nil
 	if s.p != nil { // tests use a bare source
 		s.p.forgetStyleCaches()
 	}
@@ -965,6 +977,8 @@ func (s *gridSource) FitText(row int, column string) appkit.CellText {
 	switch cell := cells[i]; cell.Kind {
 	case results.Null:
 		return appkit.CellText{Text: "null", Secondary: true, Italic: true, Color: s.p.NullColor, Align: s.p.cellAlign(i)}
+	case results.Empty:
+		return appkit.CellText{Text: emptyArrayText, Secondary: true, Italic: true, Color: s.p.NullColor, Align: s.p.cellAlign(i)}
 	case results.Value:
 		text := s.p.cellText(i, cell.V)
 		c := appkit.CellText{
@@ -986,6 +1000,54 @@ func (s *gridSource) FitText(row int, column string) appkit.CellText {
 	}
 
 	return appkit.CellText{}
+}
+
+// RecordBand alternates the zebra band by record in display order, so a
+// nested record's lines share one band.
+func (s *gridSource) RecordBand(row int) int {
+	if v := s.p.sort.view; v != nil {
+		return v.Row(int64(row)) & 1
+	}
+
+	if s.p.grid == nil {
+		return row & 1
+	}
+
+	pos, err := s.p.grid.Locate(int64(row))
+	if err != nil {
+		return row & 1
+	}
+
+	return int(pos.Row & 1)
+}
+
+// CellRule reports whether a cell inside a nested record is ruled below
+// (results.Grid.LineRules).
+func (s *gridSource) CellRule(row int, column string) bool {
+	g := s.p.grid
+	if g == nil {
+		return false
+	}
+
+	i, ok := columnIndex(column)
+	if !ok {
+		return false
+	}
+
+	if line := s.p.gridLine(int64(row)); s.rulesGrid != g || s.rulesLine != line {
+		rules, err := g.LineRules(line, s.rules)
+		s.rules = rules
+
+		if err != nil {
+			s.rulesGrid = nil
+
+			return false
+		}
+
+		s.rulesGrid, s.rulesLine = g, line
+	}
+
+	return i < len(s.rules) && s.rules[i]
 }
 
 func (s *gridSource) RowSeparator(row int) bool {

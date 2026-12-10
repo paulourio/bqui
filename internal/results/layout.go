@@ -11,12 +11,15 @@ type CellKind uint8
 // Cell kinds.
 const (
 	// Blank is a continuation line: the value lives on an earlier line, or a
-	// sibling array is shorter, or the array is empty.
+	// sibling array is shorter, or an empty array's later columns.
 	Blank CellKind = iota
 	// Value holds a non-NULL value.
 	Value
 	// Null is an explicit SQL NULL.
 	Null
+	// Empty marks an empty (or NULL) array, in its first column; the
+	// grid shows "0 rows" there and copies leave it blank.
+	Empty
 )
 
 // Cell is one rendered grid cell.
@@ -117,6 +120,10 @@ func Render(fields []Field, row []any) [][]Cell {
 type column struct {
 	cells []Cell
 	lines []int32
+	// extent is how many of the row's lines the column's nested table
+	// covers: the lines of its outermost repeated field, or 1 for a column
+	// outside any array. The grid rules the lines it covers.
+	extent int32
 }
 
 // at returns the cell on a line; lines without one are Blank.
@@ -144,6 +151,7 @@ func renderColumns(fields []Field, row []any) []column {
 
 	r := renderer{sparse: make([]column, cols), lines: Lines(fields, row)}
 	r.row(fields, row)
+	r.extents(fields, row)
 
 	for i := range r.sparse {
 		if c := &r.sparse[i]; len(c.cells) == r.lines { // ascending and unique: line i at i
@@ -172,6 +180,46 @@ func (r *renderer) row(fields []Field, row []any) {
 
 		r.field(f, v, col, 0)
 		col += leafCount(f)
+	}
+}
+
+// extents sets each sparse column's extent (see column).
+func (r *renderer) extents(fields []Field, row []any) {
+	col := 0
+
+	for i, f := range fields {
+		var v any
+		if i < len(row) {
+			v = row[i]
+		}
+
+		r.extent(f, v, col)
+		col += leafCount(f)
+	}
+}
+
+func (r *renderer) extent(f Field, v any, col int) {
+	n := leafCount(f)
+
+	switch {
+	case f.Repeated:
+		ext := int32(min(fieldLines(f, v), r.lines)) //nolint:gosec // ≤ MaxLinesPerRow
+		for c := range n {
+			r.sparse[col+c].extent = ext
+		}
+	case IsStructType(f.Type) && len(f.Fields) > 0:
+		s, _ := v.([]any) // a NULL struct leaves every child nil
+		for i, sub := range f.Fields {
+			var sv any
+			if i < len(s) {
+				sv = s[i]
+			}
+
+			r.extent(sub, sv, col)
+			col += leafCount(sub)
+		}
+	default:
+		r.sparse[col].extent = 1
 	}
 }
 
@@ -215,7 +263,9 @@ func (r *renderer) field(f Field, v any, col, line int) int {
 
 	items, _ := v.([]any)
 	if len(items) == 0 {
-		return 1 // empty array: blank leaves
+		r.set(col, line, Cell{Kind: Empty}) // "0 rows" in the first leaf, the rest blank
+
+		return 1
 	}
 
 	cur := line
