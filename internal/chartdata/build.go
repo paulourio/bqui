@@ -566,7 +566,7 @@ func (b *builder) newSeries(id int, total float64) Series {
 		s.Key = b.t.bDict.labels[id%b.nb]
 	}
 
-	if spec, ok := colstyle.NumberSpec(b.p.Format); ok {
+	if spec, ok := colstyle.FormatSpec(colstyle.Format{Kind: b.p.Format, Precision: b.p.Precision}); ok {
 		s.Format = spec // the user's pick covers counts too
 	} else if b.p.Agg != Count {
 		s.Format = b.o.format(y)

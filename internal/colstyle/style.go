@@ -28,10 +28,7 @@ const (
 	FormatPercent       FormatKind = "percent"
 	FormatSI            FormatKind = "si"
 	FormatNumber        FormatKind = "number"
-	FormatRatio2        FormatKind = "ratio2"
-	FormatRatio         FormatKind = "ratio" // three decimals; the name predates the others
-	FormatRatio4        FormatKind = "ratio4"
-	FormatRatioFull     FormatKind = "ratiofull"
+	FormatRatio         FormatKind = "ratiofull" // ungrouped digits; legacy "ratio"/"ratio2"/"ratio4" decode with Precision 3/2/4
 	FormatYesNo         FormatKind = "yesno"
 	FormatDuration      FormatKind = "duration"
 )
@@ -86,48 +83,133 @@ func knownZone(z Zone) bool { return slices.Contains(Zones, z) }
 // zone (TIMESTAMP only).
 func HasZone(typ string) bool { return typ == results.TypeTimestamp }
 
-// MaxPrecision is the maximum decimal precision offered in the Precision
-// submenu (1–6; 0 is Automatic / the format's default).
+// Precision is the decimal precision applied to a numeric column. The
+// zero value is PrecisionAuto (the format's own default); explicit values
+// 0–6 are stored as decimals + 1 so Format stays comparable and its zero
+// value means Automatic.
+type Precision uint8
+
+// PrecisionAuto uses the format's own decimal rules.
+const PrecisionAuto Precision = 0
+
+// MaxPrecision is the highest explicit decimal count offered in the
+// Precision menu (0–6).
 const MaxPrecision = 6
 
-// Precisions lists the precision choices in menu order (0 is Automatic).
-var Precisions = []int{0, 1, 2, 3, 4, 5, 6}
+// Decimals returns the Precision for n explicit decimal places (0–6).
+// Out-of-range values return PrecisionAuto.
+func Decimals(n int) Precision {
+	if n < 0 || n > MaxPrecision {
+		return PrecisionAuto
+	}
+
+	return Precision(n + 1)
+}
+
+// IsAuto reports whether p is PrecisionAuto.
+func (p Precision) IsAuto() bool { return p == PrecisionAuto }
+
+// Decimals returns the explicit decimal count (0–6); ok is false for
+// PrecisionAuto or an invalid value.
+func (p Precision) Decimals() (n int, ok bool) {
+	if p == PrecisionAuto || p > Precision(MaxPrecision+1) {
+		return 0, false
+	}
+
+	return int(p) - 1, true
+}
+
+// String is p's decimal count, "auto", or the stored value of an invalid
+// p, for messages.
+func (p Precision) String() string {
+	if n, ok := p.Decimals(); ok {
+		return strconv.Itoa(n)
+	}
+
+	if p.IsAuto() {
+		return "auto"
+	}
+
+	return "invalid(" + strconv.Itoa(int(p)) + ")"
+}
+
+// Precisions lists the precision choices in menu order (Auto, then 0–6).
+var Precisions = []Precision{
+	PrecisionAuto,
+	Decimals(0),
+	Decimals(1),
+	Decimals(2),
+	Decimals(3),
+	Decimals(4),
+	Decimals(5),
+	Decimals(6),
+}
 
 // PrecisionTitle is the menu title of a precision choice.
-func PrecisionTitle(p int) string {
-	if p <= 0 {
+func PrecisionTitle(p Precision) string {
+	n, ok := p.Decimals()
+	if !ok {
 		return "Auto"
 	}
 
-	return strconv.Itoa(p)
+	return strconv.Itoa(n)
 }
 
-func knownPrecision(p int) bool { return p >= 0 && p <= MaxPrecision }
+// PrecisionEnabled reports whether the Precision menu applies to a column
+// of type typ currently using format kind k: a numeric column in Default
+// (or a format that no longer suits typ) or in any numeric format but
+// Yes/No.
+func PrecisionEnabled(k FormatKind, typ string) bool {
+	if !slices.Contains(numeric, typ) {
+		return false
+	}
 
-// HasPrecision reports whether a column of type typ supports the Precision
-// submenu (numeric columns only).
-func HasPrecision(typ string) bool { return slices.Contains(numeric, typ) }
+	if k == FormatDefault || !Enabled(k, typ) {
+		return true
+	}
+
+	_, ok := NumberSpec(k)
+
+	return ok
+}
 
 // Format is a column's display format: a Kind with one fixed form, for a
 // TIMESTAMP column the Zone it is shown in, and for a numeric column the
-// Precision (1–6 decimals; 0 is Automatic). Both Zone and Precision apply
-// to FormatDefault too. Per-format options are optional fields of this
+// Precision (Auto or 0–6 decimals). Both Zone and Precision apply to
+// FormatDefault too. Per-format options are optional fields of this
 // struct and of its saved object, whose zero values keep the fixed forms,
 // so adding one changes no stored record.
 type Format struct {
-	Kind      FormatKind `json:"kind"`
-	Zone      Zone       `json:"zone,omitempty"`
-	Precision int        `json:"precision,omitempty"`
+	Kind      FormatKind
+	Zone      Zone
+	Precision Precision
+}
+
+// WithKind is f switched to format kind k on a column of type typ. It
+// keeps the zone, and the precision when both the current and the new
+// format can use it: a precision the current format cannot use (a Yes/No
+// column saved with one by an older bqui) is hidden, and a switch must
+// not bring it to light.
+func (f Format) WithKind(k FormatKind, typ string) Format {
+	if !PrecisionEnabled(f.Kind, typ) || !PrecisionEnabled(k, typ) {
+		f.Precision = PrecisionAuto
+	}
+
+	f.Kind = k
+
+	return f
 }
 
 // Shows reports whether f changes the text of a column of type typ: its
 // kind suits the type, the column is a TIMESTAMP shown outside UTC, or it
-// is a numeric column with an explicit Precision. Such a column's title is
-// in italics.
+// is a numeric column with an explicit Precision supported by its format.
+// Such a column's title is in italics.
 func Shows(f Format, typ string) bool {
+	_, explicit := f.Precision.Decimals()
+
 	return (f.Kind != FormatDefault && Enabled(f.Kind, typ)) ||
 		(f.Zone != ZoneUTC && HasZone(typ)) ||
-		(f.Precision > 0 && knownPrecision(f.Precision) && HasPrecision(typ))
+		(explicit && PrecisionEnabled(f.Kind, typ))
 }
 
 // Align is a column's horizontal alignment. The strings are the saved
@@ -234,14 +316,8 @@ var kinds = []kindInfo{
 	{FormatSI, "Compact (SI)", numeric, numfmt.SI(), groupNumber},
 	// 1234.5678 → "1,234.57"
 	{FormatNumber, "Number", numeric, numfmt.Number().WithDecimals(2), groupNumber},
-	// 0.123456 → "0.12", no grouping
-	{FormatRatio2, "Ratio (2)", fractional, ratio.WithDecimals(2), groupNumber},
-	// 0.123456 → "0.123"
-	{FormatRatio, "Ratio (3)", fractional, ratio.WithDecimals(3), groupNumber},
-	// 0.123456 → "0.1235"
-	{FormatRatio4, "Ratio (4)", fractional, ratio.WithDecimals(4), groupNumber},
-	// every digit: FLOAT64 shortest round-trip, NUMERIC exact, 0.1234567 → "0.1234567"
-	{FormatRatioFull, "Ratio (Full)", fractional, ratio, groupNumber},
+	// ungrouped digits: FLOAT64 shortest round-trip, NUMERIC exact, 0.1234567 → "0.1234567"
+	{FormatRatio, "Ratio", fractional, ratio, groupNumber},
 	// true or 1 → "Yes", false or 0 → "No"
 	{FormatYesNo, "Yes/No", []string{results.TypeBool, results.TypeInt64}, numfmt.Spec{}, groupValue},
 	// 3723000 → "1h 02m 03s"

@@ -113,24 +113,92 @@ func TestWithMaxColumns(t *testing.T) {
 	}
 }
 
-// TestDecodeRatio reads the Ratio formats' saved names: "ratio", saved
-// before the others existed, stays the three-decimal one.
+// TestDecodeRatio reads the retired Ratio formats' saved names ("ratio",
+// "ratio2", "ratio4") as FormatRatio with Precision 3/2/4, and
+// "ratiofull" as FormatRatio with Auto precision. An explicit precision
+// in the saved JSON takes precedence over the retired kind's default.
 func TestDecodeRatio(t *testing.T) {
 	t.Parallel()
 
 	in := `{"v":1,"columns":[{"name":"a","format":{"kind":"ratio"}},{"name":"b","format":{"kind":"ratio2"}},` +
-		`{"name":"c","format":{"kind":"ratio4"}},{"name":"d","format":{"kind":"ratiofull"}}]}`
+		`{"name":"c","format":{"kind":"ratio4"}},{"name":"d","format":{"kind":"ratiofull"}},` +
+		`{"name":"e","format":{"kind":"ratio","precision":1}}]}`
 
 	s, notes, err := Decode([]byte(in))
 	if err != nil || len(notes) != 0 {
 		t.Fatalf("Decode: %v %v", err, notes)
 	}
 
-	want := map[string]string{"a": "Ratio (3)", "b": "Ratio (2)", "c": "Ratio (4)", "d": "Ratio (Full)"}
-	for col, title := range want {
-		if got := Title(s.Get(col).Format.Kind); got != title {
-			t.Errorf("%s: %q, want %q", col, got, title)
+	want := map[string]Format{
+		"a": {Kind: FormatRatio, Precision: Decimals(3)},
+		"b": {Kind: FormatRatio, Precision: Decimals(2)},
+		"c": {Kind: FormatRatio, Precision: Decimals(4)},
+		"d": {Kind: FormatRatio, Precision: PrecisionAuto},
+		"e": {Kind: FormatRatio, Precision: Decimals(1)},
+	}
+	for col, wf := range want {
+		if got := s.Get(col).Format; got != wf {
+			t.Errorf("%s: %+v, want %+v", col, got, wf)
 		}
+
+		if got := Title(s.Get(col).Format.Kind); got != "Ratio" {
+			t.Errorf("%s title: %q, want Ratio", col, got)
+		}
+	}
+
+	// Decoded legacy kinds render identically to before.
+	enUS, _ := formatters(t)
+	wantText := map[string]string{"a": "0.123", "b": "0.12", "c": "0.1235", "d": "0.123456", "e": "0.1"}
+	for col, wt := range wantText {
+		if got, ok := enUS.Text(s.Get(col).Format, results.TypeFloat64, 0.123456); !ok || got != wt {
+			t.Errorf("%s text: (%q, %v), want (%q, true)", col, got, ok, wt)
+		}
+	}
+}
+
+// TestEncodeRatio saves Ratio with explicit decimals under a retired
+// Ratio kind, which a bqui before the Precision menu shows with the same
+// decimals ("ratiofull" with a precision there means at most that many),
+// and reads each form back as the same Ratio.
+func TestEncodeRatio(t *testing.T) {
+	t.Parallel()
+
+	want := map[Precision]string{
+		PrecisionAuto: `{"kind":"ratiofull"}`,
+		Decimals(0):   `{"kind":"ratio2","precision":0}`,
+		Decimals(1):   `{"kind":"ratio","precision":1}`,
+		Decimals(2):   `{"kind":"ratio","precision":2}`,
+		Decimals(3):   `{"kind":"ratio","precision":3}`,
+		Decimals(4):   `{"kind":"ratio","precision":4}`,
+		Decimals(5):   `{"kind":"ratio","precision":5}`,
+		Decimals(6):   `{"kind":"ratio","precision":6}`,
+	}
+	if len(want) != len(Precisions) {
+		t.Fatalf("%d cases for %d precisions", len(want), len(Precisions))
+	}
+
+	for _, prec := range Precisions {
+		s := mustWith(t, Styles{}, "r", Style{Format: Format{Kind: FormatRatio, Precision: prec}})
+
+		b, err := Encode(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if w := `{"v":1,"columns":[{"name":"r","format":` + want[prec] + `}]}`; string(b) != w {
+			t.Errorf("Ratio precision %v: got  %s\nwant %s", prec, b, w)
+		}
+
+		got, notes, err := Decode(b)
+		if err != nil || len(notes) != 0 || !reflect.DeepEqual(got, s) {
+			t.Errorf("Ratio precision %v round trip: %+v, %v %v", prec, got.Get("r").Format, notes, err)
+		}
+	}
+
+	// Control: other kinds keep their own kind next to a precision.
+	b, err := Encode(mustWith(t, Styles{}, "n", Style{Format: Format{Kind: FormatNumber, Precision: Decimals(3)}}))
+	if err != nil || !strings.Contains(string(b), `"format":{"kind":"number","precision":3}`) {
+		t.Errorf("Number precision 3: %s, %v", b, err)
 	}
 }
 
@@ -307,10 +375,7 @@ func TestEnabled(t *testing.T) {
 		FormatPercent:       "IFNB......",
 		FormatSI:            "IFNB......",
 		FormatNumber:        "IFNB......",
-		FormatRatio2:        ".FNB......",
 		FormatRatio:         ".FNB......",
-		FormatRatio4:        ".FNB......",
-		FormatRatioFull:     ".FNB......",
 		FormatYesNo:         "I...b.....",
 		FormatDuration:      "IFNB......",
 		FormatDate:          "......T.X.",

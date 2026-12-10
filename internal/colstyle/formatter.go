@@ -111,6 +111,43 @@ func (fm Formatter) NumberSpec(k FormatKind) (numfmt.Spec, bool) {
 	}
 }
 
+// FormatSpec is the number format for f using fm's currency symbol, with
+// f.Precision applied: at most that many decimals for Percentage, and
+// exactly that many for every other numeric format. FormatDefault has a
+// spec only with an explicit Precision: the chart's default Number, still
+// grouped, with at most that many decimals (the grid's Default text is
+// ungrouped; see Text). ok is false for FormatDefault with Auto, Yes/No,
+// Date & Time formats and unknown kinds.
+func (fm Formatter) FormatSpec(f Format) (numfmt.Spec, bool) {
+	if f.Kind == FormatDefault {
+		if dec, ok := f.Precision.Decimals(); ok {
+			return numfmt.Number().WithMaxDecimals(dec), true
+		}
+
+		return numfmt.Spec{}, false
+	}
+
+	spec, ok := fm.NumberSpec(f.Kind)
+	if !ok {
+		return numfmt.Spec{}, false
+	}
+
+	if dec, hasDec := f.Precision.Decimals(); hasDec {
+		switch f.Kind {
+		case FormatPercent:
+			spec = spec.WithMaxDecimals(dec)
+		default:
+			spec = spec.WithDecimals(dec)
+		}
+	}
+
+	return spec, true
+}
+
+// FormatSpec is Formatter.FormatSpec with the default currency symbol,
+// for charts whose number format is picked apart from the grid's.
+func FormatSpec(f Format) (numfmt.Spec, bool) { return Formatter{}.FormatSpec(f) }
+
 // Text returns the text of v (a cell value of a column of type typ) in
 // format f. It returns false, and the caller shows the raw
 // results.FormatCell text, when f does not change the column's text (see
@@ -123,7 +160,7 @@ func (fm Formatter) Text(f Format, typ string, v any) (string, bool) {
 	}
 
 	if !Enabled(f.Kind, typ) {
-		f.Kind = FormatDefault // a TIMESTAMP shown in another zone
+		f.Kind = FormatDefault // a TIMESTAMP shown in another zone, or a saved format that no longer suits typ
 	}
 
 	switch {
@@ -132,8 +169,8 @@ func (fm Formatter) Text(f Format, typ string, v any) (string, bool) {
 			return fm.zonedRaw(f.Zone, v)
 		}
 
-		if f.Precision > 0 && knownPrecision(f.Precision) && HasPrecision(typ) {
-			return fm.defaultPrecisionText(f.Precision, typ, v)
+		if dec, ok := f.Precision.Decimals(); ok && PrecisionEnabled(FormatDefault, typ) {
+			return fm.defaultText(dec, typ, v)
 		}
 
 		return "", false
@@ -143,35 +180,28 @@ func (fm Formatter) Text(f Format, typ string, v any) (string, bool) {
 		return fm.dateText(f, typ, v)
 	}
 
-	spec, ok := fm.NumberSpec(f.Kind)
+	spec, ok := fm.FormatSpec(f)
 	if !ok {
 		return "", false
 	}
 
-	n, ok := results.NumberValue(typ, v)
-	if !ok {
-		return "", false
-	}
-
-	if x, isFloat := v.(float64); isFloat && (math.IsNaN(x) || math.IsInf(x, 0)) {
-		return "", false
-	}
-
-	if f.Precision > 0 && knownPrecision(f.Precision) {
-		switch f.Kind {
-		case FormatRatioFull, FormatPercent:
-			spec = spec.WithMaxDecimals(f.Precision)
-		default:
-			spec = spec.WithDecimals(f.Precision)
-		}
-	}
-
-	out, err := spec.FormatChecked(fm.loc, n)
-
-	return out, err == nil
+	return fm.numberText(spec, true, typ, v)
 }
 
-func (Formatter) defaultPrecisionText(precision int, typ string, v any) (string, bool) {
+// defaultText is a Default column's text with at most precision
+// decimals: ungrouped, with '.' whatever the locale, like the raw text.
+func (fm Formatter) defaultText(precision int, typ string, v any) (string, bool) {
+	return fm.numberText(ratio.WithMaxDecimals(precision), false, typ, v)
+}
+
+// numberText formats the number v in spec, in fm's locale when local is
+// true and in en-US otherwise. It returns false for NULL, a value that is
+// not a number, NaN or ±Infinity, and any format error.
+func (fm Formatter) numberText(spec numfmt.Spec, local bool, typ string, v any) (string, bool) {
+	if v == nil {
+		return "", false
+	}
+
 	n, ok := results.NumberValue(typ, v)
 	if !ok {
 		return "", false
@@ -181,7 +211,16 @@ func (Formatter) defaultPrecisionText(precision int, typ string, v any) (string,
 		return "", false
 	}
 
-	out, err := numfmt.Number().WithGrouping(false).WithMaxDecimals(precision).Format(n)
+	var (
+		out string
+		err error
+	)
+
+	if local {
+		out, err = spec.FormatChecked(fm.loc, n)
+	} else {
+		out, err = spec.Format(n)
+	}
 
 	return out, err == nil
 }

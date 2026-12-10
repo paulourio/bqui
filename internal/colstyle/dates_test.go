@@ -252,7 +252,7 @@ func TestSections(t *testing.T) {
 			append(slices.Clone(numbers), FormatYesNo, FormatDuration),
 		},
 		results.TypeFloat64: {
-			append(slices.Clone(numbers), FormatRatio2, FormatRatio, FormatRatio4, FormatRatioFull, FormatDuration),
+			append(slices.Clone(numbers), FormatRatio, FormatDuration),
 		},
 		results.TypeBool:   {{FormatYesNo}},
 		results.TypeString: nil,

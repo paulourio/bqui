@@ -174,6 +174,9 @@ type Picks struct {
 	// cells, legend): a numeric colstyle format (colstyle.NumberSpec), or
 	// "" for each Y column's own (Options.Format).
 	Format colstyle.FormatKind
+	// Precision is Format's decimals (colstyle.FormatSpec); always Auto
+	// when Format is "".
+	Precision colstyle.Precision
 	// HideValues leaves the values out of a heatmap's cells.
 	HideValues bool
 }
@@ -276,6 +279,10 @@ func (p Picks) Validate() error {
 		return fmt.Errorf("%w: %q is not a number format", ErrBadPicks, p.Format)
 	}
 
+	if _, ok := p.Precision.Decimals(); !p.Precision.IsAuto() && (!ok || p.Format == "") {
+		return fmt.Errorf("%w: precision %v without a number format", ErrBadPicks, p.Precision)
+	}
+
 	return nil
 }
 
@@ -298,6 +305,7 @@ type picksJSON struct {
 	Heat            string   `json:"heat"`
 	Rows            string   `json:"rows,omitempty"`
 	Format          string   `json:"format,omitempty"`
+	Precision       *int     `json:"precision,omitempty"` // decimals; omitted is Auto
 	Hide            bool     `json:"hide_values,omitempty"`
 }
 
@@ -321,6 +329,17 @@ func (p Picks) Encode() ([]byte, error) {
 
 	if p.Rows != RowsTotalDesc {
 		w.Rows = p.Rows.String()
+	}
+
+	// An older bqui ignores the precision but knows the retired Ratio
+	// kinds, so Ratio with 2, 3 or 4 decimals is saved as "ratio2",
+	// "ratio" or "ratio4" and shows the same there. Ratio with other
+	// decimals stays "ratiofull" with its precision, which an older bqui
+	// shows at full precision.
+	if k, ok := colstyle.RetiredKind(colstyle.Format{Kind: p.Format, Precision: p.Precision}); ok {
+		w.Format = string(k)
+	} else if dec, ok := p.Precision.Decimals(); ok {
+		w.Precision = &dec
 	}
 
 	var buf bytes.Buffer
@@ -385,8 +404,19 @@ func Decode(b []byte) (Picks, error) {
 		Rows: parseEnum[RowOrder](w.Rows, rowNames), HideValues: w.Hide,
 	}
 
-	if _, ok := colstyle.NumberSpec(colstyle.FormatKind(w.Format)); ok {
-		p.Format = colstyle.FormatKind(w.Format) // an unknown one reads as the default
+	// A retired kind ("ratio2") reads as its format and precision, as in
+	// sidecars; a stored precision overrides the one it implies.
+	f := colstyle.Format{Kind: colstyle.FormatKind(w.Format)}
+	if old, ok := colstyle.RetiredFormat(f.Kind); ok {
+		f = old
+	}
+
+	if w.Precision != nil && *w.Precision >= 0 && *w.Precision <= colstyle.MaxPrecision {
+		f.Precision = colstyle.Decimals(*w.Precision)
+	}
+
+	if _, ok := colstyle.NumberSpec(f.Kind); ok {
+		p.Format, p.Precision = f.Kind, f.Precision // an unknown one reads as the default
 	}
 
 	if err := p.Validate(); err != nil {
@@ -401,5 +431,5 @@ func Decode(b []byte) (Picks, error) {
 func (p Picks) Equal(q Picks) bool {
 	return p.SameDisplay(q) && p.AutoColumns == q.AutoColumns && p.Kind == q.Kind && p.X == q.X && slices.Equal(p.Y, q.Y) && p.Breakdown == q.Breakdown &&
 		p.Scale == q.Scale && p.Order == q.Order && p.Agg == q.Agg && p.Heat == q.Heat &&
-		p.Rows == q.Rows && p.Format == q.Format && p.HideValues == q.HideValues
+		p.Rows == q.Rows && p.Format == q.Format && p.Precision == q.Precision && p.HideValues == q.HideValues
 }
