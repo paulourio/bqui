@@ -64,9 +64,14 @@ var (
 	pendingDropped    uint64
 	pendingWarned     bool
 	pendingDropWarned bool
-	// pendingSignaled is set when mainSource was signaled after the last
-	// drainMain began, so a later drain pass will run what is queued.
+	// pendingSignaled is set when mainSource is, or is about to be,
+	// signaled after the last drainMain began, so a later drain pass will
+	// run what is queued.
 	pendingSignaled bool
+	// pendingPopped counts the closures drainMain has taken off the queue.
+	// A pass runs only closures queued before it began: the first
+	// pendingPopped+len(pending) at its start.
+	pendingPopped uint64
 
 	maxPending  = defaultMaxPending
 	warnPending = defaultWarnPending
@@ -182,12 +187,13 @@ func Main(fn func()) {
 	}
 }
 
-// drainMain runs queued closures in FIFO order, each in its own autorelease
-// pool, until the queue is empty or drainBudget has passed; the rest waits
-// for the next pass. Closures stay in the shared queue until they start, and
-// the source is signaled while more wait, so when one enters a nested run
-// loop (a menu's tracking loop, a modal panel), that loop's drain pass runs
-// the closures queued behind it, before those queued later.
+// drainMain runs the closures queued before it began, in FIFO order and each
+// in its own autorelease pool, until they are done or drainBudget has passed;
+// the rest, and closures queued meanwhile, wait for the next pass. Closures
+// stay in the shared queue until they start, and the source is signaled while
+// more wait, so when one enters a nested run loop (a menu's tracking loop, a
+// modal panel), that loop's own pass runs the closures queued behind it,
+// before those queued later.
 func drainMain(_ uintptr) {
 	pendingMu.Lock()
 	pendingSignaled = false
@@ -196,8 +202,9 @@ func drainMain(_ uintptr) {
 	pendingWarned = false
 	pendingDropWarned = false
 	deadline := time.Now().Add(drainBudget)
+	end := pendingPopped + uint64(len(pending))
 	lim := maxPending
-	fn, signal := popMainLocked(time.Time{})
+	fn, signal := popMainLocked(end, time.Time{})
 	pendingMu.Unlock()
 
 	if dropped > 0 {
@@ -212,7 +219,7 @@ func drainMain(_ uintptr) {
 		WithPool(fn)
 
 		pendingMu.Lock()
-		fn, signal = popMainLocked(deadline)
+		fn, signal = popMainLocked(end, deadline)
 		pendingMu.Unlock()
 	}
 
@@ -222,18 +229,21 @@ func drainMain(_ uintptr) {
 }
 
 // popMainLocked removes the next closure from the queue. It returns nil when
-// the queue is empty or deadline (zero for none) has passed. signal reports
-// that the caller must signal mainSource because closures remain: once per
-// pass, unless a nested pass consumed the signal. pendingMu must be held.
-func popMainLocked(deadline time.Time) (fn func(), signal bool) {
+// the queue is empty, when the pass has run every closure queued before it
+// (pendingPopped reached end), or when deadline (zero for none) has passed.
+// signal reports that the caller must signal mainSource because closures
+// remain: once per pass, unless a nested pass consumed the signal.
+// pendingMu must be held.
+func popMainLocked(end uint64, deadline time.Time) (fn func(), signal bool) {
 	if len(pending) == 0 {
 		return nil, false
 	}
 
-	if deadline.IsZero() || time.Now().Before(deadline) {
+	if pendingPopped < end && (deadline.IsZero() || time.Now().Before(deadline)) {
 		fn = pending[0]
 		pending[0] = nil
 		pending = pending[1:]
+		pendingPopped++
 
 		if len(pending) == 0 {
 			pending = nil
