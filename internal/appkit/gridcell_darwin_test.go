@@ -71,65 +71,116 @@ func (s *countingSrc) CellText(row int, column string) CellText {
 
 func (*countingSrc) RowSeparator(row int) bool { return row%3 == 2 }
 
+// recordCountingSrc is countingSrc as a nested results grid: records of
+// three lines, each its own zebra band. Columns c5 to c7 are a repeated
+// field, ruled under every line; the others are ruled under their value
+// line only.
+type recordCountingSrc struct{ *countingSrc }
+
+func (recordCountingSrc) RecordBand(row int) int { return row / 3 & 1 }
+
+func (recordCountingSrc) CellRule(row int, column string) bool {
+	switch column {
+	case "c0":
+		return false
+	case "c5", "c6", "c7":
+		return row%3 != 2
+	default:
+		return row%3 == 0
+	}
+}
+
 // TestGridCellAllocs measures Go allocations per grid cell over far scroll
 // jumps, where every visible cell is prepared again.
 func TestGridCellAllocs(t *testing.T) {
 	skipInSafeMode(t)
 	onMain(t, func() {
 		src := newCountingSrc()
-		tbl := NewTable(src, TableOptions{})
-		win := NewWindow("grid-allocs", MakeRect(0, 0, 900, 500))
-		defer objc.Msg(win, "close")
-
-		AddFilling(objc.Msg(win, "contentView"), tbl.Scroll, 0)
-
-		cols := make([]TableColumn, 0, allocCols)
-		for _, id := range src.ids {
-			cols = append(cols, TableColumn{ID: id, Title: id, Width: 100})
-		}
-
-		tbl.SetColumns(cols)
-		tbl.Reload()
-		objc.Msg(win, "orderFront:", objc.Nil)
-
-		jump := func(row int) {
-			objc.Msg(tbl.View, "scrollRowToVisible:", int64(row))
-			objc.Msg(objc.Msg(win, "contentView"), "layoutSubtreeIfNeeded")
-			objc.Msg(win, "displayIfNeeded")
-		}
-
-		// Warm up: fill the reuse queue and every lazy cache.
-		for i := range 10 {
-			jump((i + 1) * 4999)
-		}
-
-		var before, after runtime.MemStats
-
-		calls0 := src.calls
-
-		runtime.ReadMemStats(&before)
-
-		for i := range 40 {
-			jump((i*37_123 + 11_000) % allocRows)
-		}
-
-		runtime.ReadMemStats(&after)
-
-		cells := src.calls - calls0
-		if cells == 0 {
-			// Errorf, not Fatal: Goexit on the main thread hangs the suite.
-			t.Error("scroll jumps prepared no cells")
-
-			return
-		}
-
-		perCell := float64(after.Mallocs-before.Mallocs) / float64(cells)
-		t.Logf("grid cells=%d mallocs=%d allocs/cell=%.1f", cells, after.Mallocs-before.Mallocs, perCell)
-
-		if perCell > gridAllocBudget {
-			t.Errorf("allocs per grid cell = %.1f, budget %.1f", perCell, gridAllocBudget)
-		}
+		measureGridAllocs(t, src, src, TableOptions{}, nil)
 	})
+}
+
+// TestGridCellAllocsRecords is TestGridCellAllocs on a results grid of
+// nested records (one zebra band per record, cell rules) with a cell
+// selection, as the results and preview grids are, under the same budget.
+func TestGridCellAllocsRecords(t *testing.T) {
+	skipInSafeMode(t)
+	onMain(t, func() {
+		defer SetZebraRows(zebraRows)
+
+		SetZebraRows(true)
+
+		src := newCountingSrc()
+		measureGridAllocs(t, src, recordCountingSrc{src}, TableOptions{CellSelection: true, RowHeader: "c0"},
+			func(tbl *Table) {
+				// The first measured jump lands on these rows.
+				tbl.SelectCells(11_000, "c2", 11_012, "c4")
+			})
+	})
+}
+
+// measureGridAllocs fills a window with a table of ts (whose cells counter
+// counts), runs prepare, and checks the Go allocations per cell over far
+// scroll jumps against gridAllocBudget.
+func measureGridAllocs(t *testing.T, counter *countingSrc, ts TableSource, opts TableOptions, prepare func(*Table)) {
+	t.Helper()
+
+	tbl := NewTable(ts, opts)
+	win := NewWindow("grid-allocs", MakeRect(0, 0, 900, 500))
+	defer objc.Msg(win, "close")
+
+	AddFilling(objc.Msg(win, "contentView"), tbl.Scroll, 0)
+
+	cols := make([]TableColumn, 0, allocCols)
+	for _, id := range counter.ids {
+		cols = append(cols, TableColumn{ID: id, Title: id, Width: 100})
+	}
+
+	tbl.SetColumns(cols)
+	tbl.Reload()
+	objc.Msg(win, "orderFront:", objc.Nil)
+
+	if prepare != nil {
+		prepare(tbl)
+	}
+
+	jump := func(row int) {
+		objc.Msg(tbl.View, "scrollRowToVisible:", int64(row))
+		objc.Msg(objc.Msg(win, "contentView"), "layoutSubtreeIfNeeded")
+		objc.Msg(win, "displayIfNeeded")
+	}
+
+	// Warm up: fill the reuse queue and every lazy cache.
+	for i := range 10 {
+		jump((i + 1) * 4999)
+	}
+
+	var before, after runtime.MemStats
+
+	calls0 := counter.calls
+
+	runtime.ReadMemStats(&before)
+
+	for i := range 40 {
+		jump((i*37_123 + 11_000) % allocRows)
+	}
+
+	runtime.ReadMemStats(&after)
+
+	cells := counter.calls - calls0
+	if cells == 0 {
+		// Errorf, not Fatal: Goexit on the main thread hangs the suite.
+		t.Error("scroll jumps prepared no cells")
+
+		return
+	}
+
+	perCell := float64(after.Mallocs-before.Mallocs) / float64(cells)
+	t.Logf("grid cells=%d mallocs=%d allocs/cell=%.2f", cells, after.Mallocs-before.Mallocs, perCell)
+
+	if perCell > gridAllocBudget {
+		t.Errorf("allocs per grid cell = %.2f, budget %.1f", perCell, gridAllocBudget)
+	}
 }
 
 // skipInSafeMode skips allocation budgets that only the objc bridge's fast
