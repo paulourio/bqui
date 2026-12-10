@@ -28,11 +28,6 @@ var gridRowViewClass = objc.LazyClass("BQUIGridRowView", "NSTableRowView", nil, 
 			objc.SendSuperOf[objc.ID](self, objc.Cls("NSTableRowView"), cmd, selected)
 			syncRowFills(self)
 		}},
-		// A record table's row takes its record's zebra band whatever
-		// colour AppKit gives it (gridrecord_darwin.go).
-		{Sel: "setBackgroundColor:", Fn: func(self objc.ID, cmd objc.SEL, color objc.ID) {
-			objc.SendSuperOf[objc.ID](self, objc.Cls("NSTableRowView"), cmd, recordBackground(self, color))
-		}},
 		// A cell placed in a row (new or reused) follows its selection.
 		{Sel: "didAddSubview:", Fn: func(self objc.ID, cmd objc.SEL, sub objc.ID) {
 			objc.SendSuperOf[objc.ID](self, objc.Cls("NSTableRowView"), cmd, sub)
@@ -47,3 +42,40 @@ var gridRowViewClass = objc.LazyClass("BQUIGridRowView", "NSTableRowView", nil, 
 // gridRowClass returns the class of new grid row views (tests swap in the
 // stock NSTableRowView as a control).
 var gridRowClass = gridRowViewClass
+
+// recordRowMethods override a record table's row view: the row takes its
+// record's zebra band whatever colour AppKit gives it
+// (gridrecord_darwin.go). AppKit sets the colour of every row it prepares
+// on macOS 27, so only record tables' rows carry this Go callback.
+func recordRowMethods() []objc.Method {
+	return []objc.Method{
+		{Sel: "setBackgroundColor:", Fn: func(self objc.ID, cmd objc.SEL, color objc.ID) {
+			objc.SendSuperIDs(self, objc.Cls("NSTableRowView"), cmd, recordBackground(self, color))
+		}},
+	}
+}
+
+// recordRowViewClass is the row view of record tables.
+var recordRowViewClass = objc.LazyClass("BQUIRecordGridRowView", "BQUIGridRowView", nil, func() []objc.Method {
+	gridRowViewClass() // the superclass must exist first
+
+	return recordRowMethods()
+})
+
+// rowViewClass returns the reuse identifier and the class of t's row
+// views: a cell-selecting table's rows draw the cell selection
+// (cellselect_darwin.go), a record table's take their record's band.
+func (t *Table) rowViewClass() (rowID, class objc.ID) {
+	_, record := t.src.(RecordSource)
+
+	switch {
+	case t.opts.CellSelection && record:
+		return identifierString(&cellRecordRowViewNS, cellRecordRowViewID), cellRecordRowViewClass()
+	case t.opts.CellSelection:
+		return identifierString(&cellRowViewNS, cellRowViewID), cellRowViewClass()
+	case record:
+		return identifierString(&recordRowViewNS, recordRowViewID), recordRowViewClass()
+	default:
+		return identifierString(&rowViewNS, rowViewID), gridRowClass()
+	}
+}
