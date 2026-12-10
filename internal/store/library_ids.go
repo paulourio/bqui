@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/paulourio/bqui/internal/fsbound"
 )
@@ -60,7 +59,7 @@ func (s *idScanner) run(ctx context.Context, root string) error {
 }
 
 func (s *idScanner) walkDir(ctx context.Context, dirPath string, depth int, entries []fs.DirEntry) error {
-	for _, e := range treeQueries(entries) {
+	for _, e := range treeQueries(entries, s.f.lib.queryExts()) {
 		if cerr := ctx.Err(); cerr != nil {
 			return cerr
 		}
@@ -170,14 +169,13 @@ func (s *idScanner) headID(path string) (id string, ok bool) {
 	return q.ID, true
 }
 
-// treeQueries keeps the entries Library.Queries lists: a .sql name not
-// starting with a dot, not a folder (links included).
-func treeQueries(es []fs.DirEntry) []fs.DirEntry {
+// treeQueries keeps the entries Library.Queries lists: a name with one of
+// exts not starting with a dot, not a folder (links included).
+func treeQueries(es []fs.DirEntry, exts []string) []fs.DirEntry {
 	var out []fs.DirEntry
 
 	for _, e := range es {
-		name, ok := strings.CutSuffix(e.Name(), sqlExt)
-		if ok && !e.IsDir() && !strings.HasPrefix(name, ".") {
+		if _, _, ok := cutQueryExt(e.Name(), exts); ok && !e.IsDir() {
 			out = append(out, e)
 		}
 	}

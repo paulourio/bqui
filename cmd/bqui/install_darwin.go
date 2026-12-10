@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -139,7 +140,7 @@ func resolveForwardTarget(target string) string {
 		return store.CanonicalPath(target)
 	}
 
-	if st, err := os.Stat(target); err == nil && (st.IsDir() || strings.HasSuffix(strings.ToLower(target), ".sql")) {
+	if st, err := os.Stat(target); err == nil && (st.IsDir() || hasDefaultQueryExt(target)) {
 		if abs, aerr := filepath.Abs(target); aerr == nil {
 			return store.CanonicalPath(abs)
 		}
@@ -150,6 +151,15 @@ func resolveForwardTarget(target string) string {
 	}
 
 	return ""
+}
+
+// hasDefaultQueryExt reports whether name ends in one of the default query
+// extensions, in any case. The forward runs before the user file is read,
+// so an extension only [ui.folders] adds reads as a library name.
+func hasDefaultQueryExt(name string) bool {
+	lower := strings.ToLower(name)
+
+	return slices.ContainsFunc(store.DefaultQueryExts(), func(ext string) bool { return strings.HasSuffix(lower, ext) })
 }
 
 func isLibraryPathSpec(spec string) bool {

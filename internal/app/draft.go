@@ -3,7 +3,6 @@ package app
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -75,7 +74,7 @@ func (w *Workspace) OpenDraft(ref bq.JobRef, workbook, sql string, now time.Time
 		return err
 	}
 
-	d.Path = filepath.Join(lib.Root, filepath.FromSlash(d.Workbook), d.Name+".sql")
+	d.Path = lib.NewQueryPath(d.Workbook, d.Name)
 
 	if w.Tab().File != "" && w.Dirty() {
 		if err := w.Save(); err != nil {
@@ -208,7 +207,7 @@ func (w *Workspace) EnsureDraftWorkbook(now time.Time) error {
 	if w.draft == d {
 		nd := *d
 		nd.Workbook, nd.Placeholder = wb.Name, false
-		nd.Path = filepath.Join(lib.Root, filepath.FromSlash(nd.Workbook), nd.Name+".sql")
+		nd.Path = lib.NewQueryPath(nd.Workbook, nd.Name)
 		w.draft = &nd
 	}
 

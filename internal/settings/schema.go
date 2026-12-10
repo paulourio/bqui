@@ -150,6 +150,15 @@ var coreUISettings = []Setting{
 	uiKey("ui.appearance.icon", "App Icon",
 		"Application icon in the Dock and app switcher: switch to the Christmas capybara in December (auto), or keep the default or christmas icon.",
 		bqconfig.KindEnum, "auto", []string{"auto", "default", "christmas"}, oneOf("auto", "default", "christmas")),
+	{
+		Path: "ui.folders.extensions", Title: "Query File Extensions",
+		Description: "File extensions the Folders section lists as queries. " +
+			"A new query takes the first one; a renamed or moved query keeps its own. Folders holding none of them are left out. " +
+			"Matching is case-sensitive.",
+		Kind: bqconfig.KindStringList, Default: store.DefaultQueryExts(), Combine: bqconfig.CombineNearest,
+		UserOnly: true, convert: asQueryExts,
+		docValues: fmt.Sprintf("list of at most %d extensions, such as `[\".sql\", \".bql\"]`", store.MaxQueryExts),
+	},
 	fontFamilySetting(EditorFontFamily, "Editor Font Family",
 		"Font family of the query editor: the name of an installed family. The Settings list offers the monospaced ones. "+
 			"A family that is not installed falls back to Fira Code, with a warning.",
@@ -481,6 +490,30 @@ func asInts(v any) (any, error) {
 	}
 
 	return out, nil
+}
+
+// asQueryExts reads [ui.folders] extensions with the store's own check, so
+// the Settings window, the doc and the sidebar accept the same lists.
+func asQueryExts(v any) (any, error) {
+	var list []string
+
+	switch l := v.(type) {
+	case []string:
+		list = l
+	case []any:
+		for _, item := range l {
+			s, ok := item.(string)
+			if !ok {
+				return nil, fmt.Errorf("%v: use an extension such as \".sql\"", item)
+			}
+
+			list = append(list, s)
+		}
+	default:
+		return nil, fmt.Errorf("use a list of extensions such as [\".sql\", \".bql\"], not %v", v)
+	}
+
+	return store.CheckQueryExts(list)
 }
 
 // maxProjectGlobs bounds [ui.catalog] exclude_projects.

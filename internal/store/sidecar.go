@@ -57,16 +57,28 @@ type Sidecar struct {
 func (s Sidecar) IsEmpty() bool { return s.Styles == nil && s.Chart == nil && len(s.extra) == 0 }
 
 // LegacySidecarPath returns the pre-.bqlang sidecar path beside queryPath
-// (<stem>.bqui.json).
+// (<stem>.bqui.json; see sidecarStem).
 func LegacySidecarPath(queryPath string) string {
-	return strings.TrimSuffix(queryPath, filepath.Ext(queryPath)) + LegacySidecarExt
+	return filepath.Join(filepath.Dir(queryPath), sidecarStem(filepath.Base(queryPath))+LegacySidecarExt)
+}
+
+// sidecarStem names a query's sidecar after its file: the stem for a .sql
+// file, as sidecars always were, and the whole name for any other, so
+// q.sql and q.bql in one folder never share a sidecar (and run history).
+func sidecarStem(name string) string {
+	if stem, ok := strings.CutSuffix(name, sqlExt); ok {
+		return stem
+	}
+
+	return name
 }
 
 // SidecarPath returns the sidecar path of queryPath under its metadata anchor:
-// <anchor>/.bqlang/bqui/queries/<rel-stem>.json.
+// <anchor>/.bqlang/bqui/queries/<rel-stem>.json (see sidecarStem).
 func SidecarPath(queryPath string) string {
 	anchor, rel := sidecarAnchorRel(queryPath)
-	stem := strings.TrimSuffix(rel, filepath.Ext(rel))
+	dir, base := filepath.Split(rel)
+	stem := dir + sidecarStem(base)
 
 	return filepath.Join(anchor, filepath.FromSlash(BquiMetaSubdir), QueriesMetaSubdir, stem+SidecarExt)
 }
@@ -276,26 +288,27 @@ func WriteSidecar(queryPath string, s Sidecar) error {
 
 // nameTaken reports whether a query named stem+.sql in dir would clash with an
 // existing .sql file or an orphaned sidecar.
-func nameTaken(dir, stem string) bool {
-	q := filepath.Join(dir, stem+sqlExt)
+func nameTaken(dir, stem string, exts []string) bool {
+	for _, ext := range exts {
+		q := filepath.Join(dir, stem+ext)
+		if pathExists(q) || pathExists(SidecarPath(q)) || pathExists(LegacySidecarPath(q)) {
+			return true
+		}
+	}
 
-	return pathExists(q) || pathExists(SidecarPath(q)) || pathExists(LegacySidecarPath(q))
+	return false
 }
 
 // nameTakenExcept is nameTaken allowing a rename onto the same underlying file
 // (such as an APFS case-only rename "Revenue.sql" -> "revenue.sql").
-func nameTakenExcept(dir, stem, sameAsQueryPath string) bool {
-	q := filepath.Join(dir, stem+sqlExt)
-	if !SameFileOrAbsent(sameAsQueryPath, q) {
-		return true
-	}
-
-	if !SameFileOrAbsent(SidecarPath(sameAsQueryPath), SidecarPath(q)) {
-		return true
-	}
-
-	if !SameFileOrAbsent(LegacySidecarPath(sameAsQueryPath), LegacySidecarPath(q)) {
-		return true
+func nameTakenExcept(dir, stem string, exts []string, sameAsQueryPath string) bool {
+	for _, ext := range exts {
+		q := filepath.Join(dir, stem+ext)
+		if !SameFileOrAbsent(sameAsQueryPath, q) ||
+			!SameFileOrAbsent(SidecarPath(sameAsQueryPath), SidecarPath(q)) ||
+			!SameFileOrAbsent(LegacySidecarPath(sameAsQueryPath), LegacySidecarPath(q)) {
+			return true
+		}
 	}
 
 	return false

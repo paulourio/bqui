@@ -779,6 +779,9 @@ func (s *Shell) applyUserSettings() {
 	_, lineageWarnings := app.LineageEnabled(cfg.UI)
 	warnings = append(warnings, lineageWarnings...)
 
+	_, folderWarnings := app.FolderExtensions(cfg.UI) // App applies them to every library
+	warnings = append(warnings, folderWarnings...)
+
 	keep, keepWarnings := app.SnapshotKeep(cfg.UI)
 	s.Workspace.SetSnapshotKeep(keep)
 	warnings = append(warnings, keepWarnings...)

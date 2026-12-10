@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/paulourio/bqui/internal/fsbound"
 )
@@ -107,7 +106,7 @@ func walkChildrenQueries(dirs []DirNode, queries []Query, children []TreeChild, 
 }
 
 // ReadTree scans l.Root recursively within lim, pruning directories that hold
-// no .sql queries directly or in descendants, and applying custom sibling order
+// no queries (files with l's query extensions) directly or in descendants, and applying custom sibling order
 // and custom query titles from <anchor>/.bqlang/bqui/tree.json.
 func (l *Library) ReadTree(ctx context.Context, lim TreeLimits) Tree {
 	budget := lim.MaxEntries
@@ -151,6 +150,7 @@ func (l *Library) ReadTree(ctx context.Context, lim TreeLimits) Tree {
 
 	s := treeScanner{
 		lib:       l,
+		exts:      l.queryExts(),
 		ctx:       ctx,
 		meta:      meta,
 		folderLim: folderLim,
@@ -167,6 +167,7 @@ func (l *Library) ReadTree(ctx context.Context, lim TreeLimits) Tree {
 
 type treeScanner struct {
 	lib       *Library
+	exts      []string
 	ctx       context.Context
 	meta      TreeMeta
 	folderLim int
@@ -206,8 +207,8 @@ func (s *treeScanner) partitionEntries(dirPath, relDir string, entries []fs.DirE
 			continue
 		}
 
-		stem, ok := strings.CutSuffix(name, sqlExt)
-		if !ok || strings.HasPrefix(stem, ".") {
+		stem, _, ok := cutQueryExt(name, s.exts)
+		if !ok {
 			continue
 		}
 

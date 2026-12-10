@@ -439,6 +439,6 @@ func relinkWindowUnderMovedDir(o *Shell, cleanFrom, prefix, newDirPath string) {
 		}
 	}
 
-	stem := strings.TrimSuffix(filepath.Base(newPath), ".sql")
+	stem := strings.TrimSuffix(filepath.Base(newPath), filepath.Ext(newPath))
 	o.Workspace.Relink(store.Query{Path: f}, store.Query{Name: stem, Path: newPath})
 }

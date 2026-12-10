@@ -91,6 +91,9 @@ type App struct {
 	// libraries ref-counts open *store.Library roots across windows so shared
 	// folders share one Library and release their AnchorStore on last close.
 	libraries map[string]*openLibrary
+	// queryExts is [ui.folders] extensions, given to each library on open
+	// (applyFolderExtensions).
+	queryExts []string
 	// results are the open results windows (at most MaxResultsWindows).
 	results []*ResultsWindow
 	// inspectors are the open inspector windows (at most MaxInspectorWindows).
@@ -169,6 +172,8 @@ func NewApp(opts Options) (*App, error) {
 	}
 	a.applyCatalogIndex() // before the first window: its editor shares the coordinator
 	a.watchCatalogIndex()
+
+	a.applyFolderExtensions() // before the first window reads its folder
 
 	firstID := a.primaryLaunchWindowID(opts.Workspace)
 	if opts.Workspace != nil && opts.Workspace.Library() != nil {
@@ -467,6 +472,7 @@ func (a *App) Flush() error {
 func (a *App) ApplyUserSettings() {
 	a.applyAppearance()
 	a.applyFontFamilies()
+	a.applyFolderExtensions()
 
 	for _, s := range a.windows {
 		s.applyUserSettings()

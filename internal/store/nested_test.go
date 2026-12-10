@@ -282,12 +282,12 @@ func TestReadTreePruningOrderingAndMoves(t *testing.T) {
 		t.Fatalf("sidecar after MoveDir = %+v, exists=%v, err=%v", sc, exists, rerr)
 	}
 
-	// FolderHasNonSQLFiles detects non-SQL files in empty-nested vs pure-SQL archive.
-	if has, _, ferr := FolderHasNonSQLFiles(filepath.Join(repo, "empty-nested")); ferr != nil || !has {
-		t.Errorf("FolderHasNonSQLFiles(empty-nested) = %v, %v; want true", has, ferr)
+	// FolderHasNonQueryFiles detects non-query files in empty-nested vs pure-SQL archive.
+	if has, _, ferr := l.FolderHasNonQueryFiles(filepath.Join(repo, "empty-nested")); ferr != nil || !has {
+		t.Errorf("FolderHasNonQueryFiles(empty-nested) = %v, %v; want true", has, ferr)
 	}
-	if has, _, ferr := FolderHasNonSQLFiles(filepath.Join(repo, "archive")); ferr != nil || has {
-		t.Errorf("FolderHasNonSQLFiles(archive) = %v, %v; want false", has, ferr)
+	if has, _, ferr := l.FolderHasNonQueryFiles(filepath.Join(repo, "archive")); ferr != nil || has {
+		t.Errorf("FolderHasNonQueryFiles(archive) = %v, %v; want false", has, ferr)
 	}
 }
 
