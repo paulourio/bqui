@@ -102,9 +102,18 @@ type EnvVar struct {
 }
 
 type newSessionParams struct {
-	Cwd        string         `json:"cwd"`
-	MCPServers []MCPServer    `json:"mcpServers"`
-	Meta       map[string]any `json:"_meta,omitempty"`
+	Cwd          string         `json:"cwd"`
+	MCPServers   []MCPServer    `json:"mcpServers"`
+	SystemPrompt *systemPrompt  `json:"systemPrompt,omitempty"`
+	Meta         map[string]any `json:"_meta,omitempty"`
+}
+
+// systemPrompt is session/new's systemPrompt, which the agent appends to
+// its own instructions. Only an agent that advertises the systemPrompt
+// session capability gets one (codex-acp 2.13).
+type systemPrompt struct {
+	Mode    string         `json:"mode"` // always "append"
+	Content []ContentBlock `json:"content"`
 }
 
 type newSessionResult struct {
@@ -236,9 +245,15 @@ type sessionNotification struct {
 
 func (n sessionNotification) toolEvent() ToolEvent {
 	u := n.Update
-	name := u.Name
+	name, server, input := u.Name, u.Meta.Kiro.ServerName, u.RawInput
 	if name == "" {
 		name = u.Meta.Kiro.ToolName
+	}
+
+	if name == "" && server == "" {
+		if s, tool, args, ok := mcpCall(u.Title, u.RawInput); ok {
+			server, name, input = s, tool, args
+		}
 	}
 
 	return ToolEvent{
@@ -247,9 +262,27 @@ func (n sessionNotification) toolEvent() ToolEvent {
 		Name:       name,
 		Title:      u.Title,
 		Status:     u.Status,
-		ServerName: u.Meta.Kiro.ServerName,
-		RawInput:   u.RawInput,
+		ServerName: server,
+		RawInput:   input,
 	}
+}
+
+// mcpCall reads an MCP tool call as codex-acp reports it: rawInput
+// {"server":"bqui","tool":"describe_table","arguments":{...}} under the
+// title "bqui: describe_table". The two must agree. args are the tool's
+// own arguments, as other agents give them in rawInput.
+func mcpCall(title string, raw json.RawMessage) (server, tool string, args json.RawMessage, ok bool) {
+	var in struct {
+		Server    string          `json:"server"`
+		Tool      string          `json:"tool"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+
+	if json.Unmarshal(raw, &in) != nil || in.Server == "" || in.Tool == "" || title != in.Server+": "+in.Tool {
+		return "", "", nil, false
+	}
+
+	return in.Server, in.Tool, in.Arguments, true
 }
 
 func (e ToolEvent) permissionRequest(sessionID string) PermissionRequest {

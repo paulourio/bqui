@@ -35,6 +35,10 @@ type SessionParams struct {
 	// to Antigravity's system prompt (verified 2026-11-29; a plain string
 	// is ignored).
 	Meta map[string]any
+	// SystemPrompt, when set, goes in session/new's systemPrompt for the
+	// agent to append to its instructions, if the agent advertises that
+	// session capability. Session.HasSystemPrompt says whether it went.
+	SystemPrompt string
 }
 
 // Session is one ACP session on an Agent. It runs one turn at a time:
@@ -45,6 +49,8 @@ type Session struct {
 	agent     *Agent
 	id        string
 	allowPerm func(PermissionRequest) bool
+	// sysPrompt is set when session/new carried SessionParams.SystemPrompt.
+	sysPrompt bool
 
 	// cfgMu guards the model state: replies change it, and so do the
 	// agent's config_option_update notifications, on the reader goroutine.
@@ -83,8 +89,13 @@ func (a *Agent) NewSession(ctx context.Context, p SessionParams) (*Session, erro
 		servers[i] = srv
 	}
 
+	params := newSessionParams{Cwd: p.Cwd, MCPServers: servers, Meta: p.Meta}
+	if p.SystemPrompt != "" && slices.Contains(a.Info().SessionCapabilities, "systemPrompt") {
+		params.SystemPrompt = &systemPrompt{Mode: "append", Content: []ContentBlock{Text(p.SystemPrompt)}}
+	}
+
 	var res newSessionResult
-	if err := a.call(ctx, "session/new", newSessionParams{Cwd: p.Cwd, MCPServers: servers, Meta: p.Meta}, &res); err != nil {
+	if err := a.call(ctx, "session/new", params, &res); err != nil {
 		return nil, err
 	}
 
@@ -93,7 +104,7 @@ func (a *Agent) NewSession(ctx context.Context, p SessionParams) (*Session, erro
 	}
 
 	s := &Session{
-		agent: a, id: res.SessionID, allowPerm: p.AllowPermission,
+		agent: a, id: res.SessionID, allowPerm: p.AllowPermission, sysPrompt: params.SystemPrompt != nil,
 		busy: make(chan struct{}, 1), cfgChanged: make(chan struct{}, 1),
 	}
 
@@ -242,6 +253,10 @@ func (s *Session) SelectEffort(ctx context.Context, effort string) error {
 
 // ID is the agent's session ID.
 func (s *Session) ID() string { return s.id }
+
+// HasSystemPrompt reports whether session/new carried the session's
+// SystemPrompt. When it did not, the caller sends the text another way.
+func (s *Session) HasSystemPrompt() bool { return s.sysPrompt }
 
 // Agent is the process the session runs on.
 func (s *Session) Agent() *Agent { return s.agent }
@@ -393,15 +408,37 @@ type turn struct {
 	mu         sync.Mutex
 	raw        strings.Builder
 	toolEvents []ToolEvent
-	start      time.Time
-	firstAt    time.Time
-	lastAt     time.Time
-	tools      int
-	messages   int
-	unknown    int
-	fail       *Error // a limit the reader hit
-	stopped    bool   // the caller gave up; late updates are dropped
-	wake       chan struct{}
+	// calls names the tools of the turn's tool_call events by toolCallId,
+	// for a permission request that gives only the ID (codex-acp). It
+	// holds at most maxQueuedToolEvents; a call past that stays unnamed,
+	// so its request is refused.
+	calls    map[string]toolIdentity
+	start    time.Time
+	firstAt  time.Time
+	lastAt   time.Time
+	tools    int
+	messages int
+	unknown  int
+	fail     *Error // a limit the reader hit
+	stopped  bool   // the caller gave up; late updates are dropped
+	wake     chan struct{}
+}
+
+// toolIdentity is the tool and server a tool_call event named.
+type toolIdentity struct{ name, server string }
+
+// noteCall records the tool a tool_call event names, up to
+// maxQueuedToolEvents calls. t.mu is held.
+func (t *turn) noteCall(ev ToolEvent) {
+	if ev.Kind != "tool_call" || ev.ToolCallID == "" || ev.Name == "" || len(t.calls) >= maxQueuedToolEvents {
+		return
+	}
+
+	if t.calls == nil {
+		t.calls = map[string]toolIdentity{}
+	}
+
+	t.calls[ev.ToolCallID] = toolIdentity{ev.Name, ev.ServerName}
 }
 
 func (t *turn) signal() {
@@ -750,6 +787,8 @@ func (a *Agent) noteTool(sessionID string) {
 func (a *Agent) noteToolEvent(sessionID string, ev ToolEvent, refused bool) {
 	if t := a.turnFor(sessionID); t != nil {
 		t.mu.Lock()
+		t.noteCall(ev)
+
 		if a.count(t) {
 			if refused {
 				t.tools++
@@ -773,6 +812,26 @@ func (a *Agent) noteToolEvent(sessionID string, ev ToolEvent, refused bool) {
 	if refused {
 		a.log.Info("acp tool call refused", "agent", a.name, "session", sessionID, "tool", ev.Name, "title", ev.Title)
 	}
+}
+
+// named fills in the tool and server of a permission request that gives
+// only its toolCallId, from the turn's tool_call event with that ID.
+func (a *Agent) named(req PermissionRequest) PermissionRequest {
+	if req.ToolName != "" || req.ServerName != "" || req.ToolCallID == "" {
+		return req
+	}
+
+	if t := a.turnFor(req.SessionID); t != nil {
+		t.mu.Lock()
+		id, ok := t.calls[req.ToolCallID]
+		t.mu.Unlock()
+
+		if ok {
+			req.ToolName, req.ServerName = id.name, id.server
+		}
+	}
+
+	return req
 }
 
 // noteUnknown counts a message bqui does not understand. Beyond MaxUnknown

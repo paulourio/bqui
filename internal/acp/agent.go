@@ -530,7 +530,7 @@ func (a *Agent) handleRequest(m *message) {
 		var p permissionParams
 		_ = json.Unmarshal(m.Params, &p)
 
-		req := p.request()
+		req := a.named(p.request())
 		if a.permissionAllowed(p.SessionID, req) {
 			if out, ok := approval(p); ok {
 				a.noteActivity(p.SessionID)

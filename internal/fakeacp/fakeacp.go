@@ -36,8 +36,9 @@ type Script struct {
 	// ModelStyle "kiro" offers models only as the "model" config option
 	// and fails session/set_model with -32603; "kiro38" does the same but
 	// leaves the option out of session/new and sends it only in
-	// set_config_option replies, as Kiro 3.8.0 does; anything else also
-	// lists them under "models", as Antigravity does.
+	// set_config_option replies, as Kiro 3.8.0 does; "codex" lists them
+	// once per effort level as model[effort], as codex-acp does; anything
+	// else also lists them under "models", as Antigravity does.
 	ModelStyle string `json:"modelStyle,omitempty"`
 	// CatalogDelayMS, with a Kiro style, lists only the current model
 	// until this long after session/new, then sends the whole catalog as
@@ -528,7 +529,31 @@ func (a *agent) newSession(m *msg) {
 		res["configOptions"] = []map[string]any{}
 	}
 
-	if !a.kiroStyle() {
+	switch {
+	case s.ModelStyle == "codex":
+		// codex-acp 2.13 (createModelState): each model once per effort
+		// level as model[effort], and the model and reasoning_effort
+		// config options beside them.
+		res["models"] = map[string]any{
+			"availableModels": []map[string]any{
+				{"modelId": "big-1[medium]", "name": "Big 1 (medium)"},
+				{"modelId": "deep-1[minimal]", "name": "Deep 1 (minimal)"},
+				{"modelId": "deep-1[low]", "name": "Deep 1 (low)"},
+				{"modelId": "deep-1[high]", "name": "Deep 1 (high)"},
+			},
+			"currentModelId": "big-1[medium]",
+		}
+		res["configOptions"] = []map[string]any{
+			{
+				"id": "model", "category": "model", "type": "select", "currentValue": "big-1",
+				"options": []map[string]any{{"value": "big-1", "name": "Big 1"}, {"value": "deep-1", "name": "Deep 1"}},
+			},
+			{
+				"id": "reasoning_effort", "category": "thought_level", "type": "select", "currentValue": "medium",
+				"options": []map[string]any{{"value": "medium", "name": "Medium"}},
+			},
+		}
+	case !a.kiroStyle():
 		res["models"] = map[string]any{
 			// deep-1 is listed per effort level, as Antigravity lists its
 			// models.
