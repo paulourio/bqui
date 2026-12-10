@@ -18,7 +18,6 @@ const (
 	diagsSearchW          = 220.0
 	diagsSearchMinW       = 52.0
 	diagsCountMinW        = 48.0
-	diagsSearchPrefPrio   = float32(200)
 	diagsEmptyNote        = "No problems in this query."
 	diagsNoMatchNote      = "No problems match."
 	diagsCopyAllTip       = "Copy All Diagnostics"
@@ -96,7 +95,7 @@ func newDiagnosticsPane(s *Shell) *DiagnosticsPane {
 	}
 
 	searchPrefW := appkit.EqualConst(appkit.Anchor(p.search, "widthAnchor"), diagsSearchW)
-	objc.Msg(searchPrefW, "setPriority:", diagsSearchPrefPrio)
+	objc.Msg(searchPrefW, "setPriority:", tabPrefPrio)
 
 	top, lead, trail := appkit.Anchor(p.View, "topAnchor"), appkit.Anchor(p.View, "leadingAnchor"), appkit.Anchor(p.View, "trailingAnchor")
 	appkit.Activate(

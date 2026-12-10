@@ -56,6 +56,7 @@ type ResultsWindow struct {
 	drawer *rowDrawer
 	tabs   *appkit.Segmented
 	views  []objc.ID // the tabs' panes, by tab
+	deck   *tabDeck  // hosts views, one shown
 	run    *app.Run
 	// shell is the window that opened this one: its runner opens the
 	// picked statements, its job cache serves them (scripts).
@@ -303,10 +304,8 @@ func (w *ResultsWindow) content(initialTab int) objc.ID {
 	w.views = []objc.ID{tabs[spResults], tabs[spJSON], tabs[spChart], tabs[spPlan], tabs[spGraph], w.panes.Job.View}
 
 	panes := appkit.NewView()
-	for j, v := range w.views {
-		appkit.SetHidden(v, j != initialTab)
-		appkit.AddFilling(panes, v, 0)
-	}
+	w.deck = newTabDeck(panes, w.views)
+	w.deck.show(initialTab)
 
 	v := appkit.NewView()
 	for _, c := range []objc.ID{header, w.tabs.View, panes} {
@@ -636,9 +635,8 @@ func (w *ResultsWindow) SelectTab(i int) {
 
 	w.tabs.Select(i)
 
-	for j, v := range w.views {
-		appkit.SetHidden(v, j != i)
-	}
+	w.deck.show(i)
+	w.pick.list.fitSuperview() // the tab shown sets the tree's bound (see Shell.SelectTab)
 
 	if snap, ok := w.panes.Results.Snapshot(); ok {
 		w.hydrateTab(i, snap)

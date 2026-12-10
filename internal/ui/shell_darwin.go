@@ -209,6 +209,7 @@ type Shell struct {
 	tabMoreWant  bool      // whether it should show (showTabMore)
 	tabMoreSoon  bool      // set while showTabMore waits for the next turn
 	tabViews     []objc.ID // by tab ID
+	tabDeck      *tabDeck  // hosts tabViews, one shown
 	tabOrder     []int     // tab IDs in segment order (bottomTabOrder)
 	lineage      *lineageCtl
 	sqlErrorBar  objc.ID // holds SQLErrors with its margin
@@ -956,9 +957,7 @@ func (s *Shell) bottomPane() objc.ID {
 	appkit.UseAutoLayout(content)
 	objc.Msg(v, "addSubview:", content)
 
-	for _, tv := range s.tabViews {
-		appkit.AddFilling(content, tv, 0)
-	}
+	s.tabDeck = newTabDeck(content, s.tabViews)
 
 	s.tabHeight = appkit.EqualConst(appkit.Anchor(tabScroll, "heightAnchor"), tabHeight)
 	s.tabMoreW = appkit.EqualConst(appkit.Anchor(s.tabMore, "widthAnchor"), 0)
@@ -1108,9 +1107,12 @@ func (s *Shell) SelectTab(i int) {
 	s.tabs.Select(seg)
 	s.scrollTabToVisible(seg)
 
-	for j, tv := range s.tabViews {
-		appkit.SetHidden(tv, j != i)
-	}
+	s.tabDeck.show(i)
+	// The tab shown sets the tree's bound: the tree gives way to a tab
+	// that needs more room, here, before layout would take it from the
+	// window's sidebar or inspector, and takes back a dragged width when
+	// the room returns.
+	s.pick.list.fitSuperview()
 
 	s.Chart.SetVisible(i == TabChart)
 
