@@ -3,7 +3,9 @@
 package ui
 
 import (
+	"math"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -361,4 +363,64 @@ func TestJobListShrinkAndWidenSuperview(t *testing.T) {
 	})
 
 	defer onMain(t, func() { objc.Msg(win, "close") })
+}
+
+// TestJobTreeBoundCountsOnlyNeeds: the tab beside the tree limits the
+// tree by what it needs, not by what it would like. A label that
+// truncates (compression resistance 250) leaves the tree its widest,
+// however long its text; a button's title (compression resistance 750)
+// still holds the tree back. A script's Plan tab once capped the tree
+// at 186 pt in a 1280 pt window with its statement labels.
+func TestJobTreeBoundCountsOnlyNeeds(t *testing.T) {
+	long := strings.Repeat("a statement that truncates ", 24)
+
+	for _, tc := range []struct {
+		name string
+		view func() objc.ID
+		wide bool // a required width the tree must leave
+	}{
+		{"label", func() objc.ID {
+			l := appkit.Label(long, 0)
+			appkit.SetCompressionResistance(l, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
+
+			return l
+		}, false},
+		{"button", func() objc.ID {
+			return objc.Msg(objc.Cls("NSButton"), "buttonWithTitle:target:action:", objc.String(long[:70]), objc.Nil, objc.SEL(0))
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			onMain(t, func() {
+				win, pane, _, content, list := buildJobListHost()
+				defer objc.Msg(win, "close")
+
+				v := tc.view()
+				appkit.UseAutoLayout(v)
+				objc.Msg(content, "addSubview:", v)
+				appkit.Activate(
+					appkit.Equal(appkit.Anchor(v, "leadingAnchor"), appkit.Anchor(content, "leadingAnchor"), 8),
+					appkit.Equal(appkit.Anchor(v, "trailingAnchor"), appkit.Anchor(content, "trailingAnchor"), -8),
+					appkit.Equal(appkit.Anchor(v, "topAnchor"), appkit.Anchor(content, "topAnchor"), 8),
+				)
+
+				list.SetFolded(false)
+				objc.Msg(pane, "layoutSubtreeIfNeeded")
+
+				full := objc.Send[appkit.Size](v, "intrinsicContentSize").Width
+				bound := list.MaxWidth()
+
+				if !tc.wide {
+					if want := min(jobListMaxWidth, testHostW-jobListMinContentW); bound != want {
+						t.Errorf("a %.0f pt truncating label: bound %.1f, want %.1f", full, bound, want)
+					}
+
+					return
+				}
+
+				if want := testHostW - (full + 16); full+16 <= jobListMinContentW || want >= jobListMaxWidth || math.Abs(bound-want) > 1 {
+					t.Errorf("a %.0f pt button: bound %.1f, want %.1f", full, bound, want)
+				}
+			})
+		})
+	}
 }

@@ -7,12 +7,6 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
-// tabPrefPrio is the priority of a preferred width inside a tab, such as
-// a search field's 220 pt: below NSLayoutPriorityFittingSizeCompression
-// (50), so the tab's fitting width, and with it the job tree's bound,
-// counts what the tab needs rather than what it would like.
-const tabPrefPrio = float32(48)
-
 // tabHiddenWidthPrio holds a hidden tab at the parent's width: above the
 // tab's own wishes (hugging, a preferred width), so it keeps the width it
 // would have when shown, and below required, so a tab that needs more
