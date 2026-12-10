@@ -280,7 +280,7 @@ func (p Picks) Validate() error {
 	}
 
 	if _, ok := p.Precision.Decimals(); !p.Precision.IsAuto() && (!ok || p.Format == "") {
-		return fmt.Errorf("%w: precision %d without a number format", ErrBadPicks, p.Precision)
+		return fmt.Errorf("%w: precision %v without a number format", ErrBadPicks, p.Precision)
 	}
 
 	return nil

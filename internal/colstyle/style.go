@@ -119,6 +119,20 @@ func (p Precision) Decimals() (n int, ok bool) {
 	return int(p) - 1, true
 }
 
+// String is p's decimal count, "auto", or the stored value of an invalid
+// p, for messages.
+func (p Precision) String() string {
+	if n, ok := p.Decimals(); ok {
+		return strconv.Itoa(n)
+	}
+
+	if p.IsAuto() {
+		return "auto"
+	}
+
+	return "invalid(" + strconv.Itoa(int(p)) + ")"
+}
+
 // Precisions lists the precision choices in menu order (Auto, then 0–6).
 var Precisions = []Precision{
 	PrecisionAuto,
