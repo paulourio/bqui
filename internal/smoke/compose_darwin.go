@@ -567,7 +567,8 @@ func composeChecks(rep *Report, r composeResult) {
 		"workbooks stayed focused %v, reply phase %q (error %+v), close restored editor focus %v",
 		r.Focus.Away, r.Focus.Reply.Phase, r.Focus.Reply.Error, r.Focus.CloseBack)
 	rep.check("compose-sessions-deleted", r.Deletes >= 4, "%d session/delete calls, want 4", r.Deletes)
-	rep.check("compose-settings-section", r.PrefsAgent == "fake" && r.PrefsKeepWarm == "30m" && r.PrefsAgents == 5 &&
+	// The agent menu: Automatic, Kiro, Antigravity, Codex, fake and Off.
+	rep.check("compose-settings-section", r.PrefsAgent == "fake" && r.PrefsKeepWarm == "30m" && r.PrefsAgents == 6 &&
 		strings.HasPrefix(r.PrefsStatus, "fake running, "),
 		"agent %q of %d, keep warm %q, status %q", r.PrefsAgent, r.PrefsAgents, r.PrefsKeepWarm, r.PrefsStatus)
 	rep.check("compose-stop-agents", len(r.AgentsBefore) == 1 && r.AgentsBefore[0].Bytes > 0 && len(r.AgentsAfter) == 0,

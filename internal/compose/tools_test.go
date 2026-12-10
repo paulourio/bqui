@@ -260,6 +260,7 @@ func TestControllerMCPToolsEndToEnd(t *testing.T) {
 	}{
 		{"agy", "fake", "agy"},
 		{"kiro", "kiro", "kiro"},
+		{"codex", "codex", "codex"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, rec := fakeService(t, tc.key, fakeacp.Script{

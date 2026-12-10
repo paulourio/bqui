@@ -300,7 +300,8 @@
 
     // nearestLevel mirrors Go's nearestLevel: effort, else the closest
     // level, the lower of two equally close; 'high' when effort is ''.
-    var EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+    // EFFORTS is Go's compose.Efforts (TestPageEfforts).
+    var EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
     function effortRank(e) { var i = EFFORTS.indexOf(e); return i < 0 ? EFFORTS.length : i; }
     function nearestLevel(levels, effort) {
       var want = effortRank(effort || 'high');

@@ -198,3 +198,139 @@ func TestToolEventsAndSilenceActivity(t *testing.T) {
 		t.Errorf("tool events = %+v", got)
 	}
 }
+
+// codex-acp reports an MCP call as a tool_call titled "<server>: <tool>"
+// with rawInput {server, tool, arguments}, then asks with only the
+// call's ID. The policy sees the server and tool of that tool_call.
+func TestCodexMCPPermission(t *testing.T) {
+	t.Parallel()
+
+	allow := func(req PermissionRequest) bool { return req.ServerName == "bqui" && req.ToolName == "describe_table" }
+
+	for _, tc := range []struct {
+		server, tool string
+		wantOpt      string
+		allowed      bool
+	}{
+		{"bqui", "describe_table", `"optionId":"approved"`, true},
+		{"bqui", "run_query", `"optionId":"cancel"`, false},
+		{"other", "describe_table", `"optionId":"cancel"`, false},
+	} {
+		t.Run(tc.server+"/"+tc.tool, func(t *testing.T) {
+			t.Parallel()
+
+			f := newFake(t, fakeacp.Script{Turns: []fakeacp.Turn{{
+				MCPCalls: []fakeacp.MCPCallScript{{Server: tc.server, Tool: tc.tool, Style: "codex", NoList: true}},
+				Chunks:   []string{"ok"},
+			}}})
+
+			a, err := Start(t.Context(), f.cmd, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(a.Close)
+
+			sess, err := a.NewSession(t.Context(), SessionParams{Cwd: f.cmd.Dir, AllowPermission: allow})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sess.Close(context.WithoutCancel(t.Context()))
+
+			res, err := sess.Prompt(t.Context(), []ContentBlock{Text("hi")}, PromptOptions{Total: 5 * time.Second})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if (res.Tools == 0) != tc.allowed {
+				t.Errorf("res.Tools = %d, allowed %v", res.Tools, tc.allowed)
+			}
+
+			lines := f.lines(t)
+			if !slices.ContainsFunc(lines, func(l string) bool {
+				return strings.Contains(l, `"permissionOutcome"`) && strings.Contains(l, tc.wantOpt)
+			}) {
+				t.Errorf("permissionOutcome did not contain %s in %v", tc.wantOpt, lines)
+			}
+		})
+	}
+}
+
+// A permission request naming only a toolCallId that no tool_call of the
+// turn named stays unnamed, and the policy refuses it.
+func TestNamedUnknownCall(t *testing.T) {
+	t.Parallel()
+
+	a := &Agent{turns: map[string]*turn{"s": {calls: map[string]toolIdentity{"c1": {"describe_table", "bqui"}}}}}
+
+	if got := a.named(PermissionRequest{SessionID: "s", ToolCallID: "c1"}); got.ToolName != "describe_table" || got.ServerName != "bqui" {
+		t.Errorf("known call = %+v", got)
+	}
+
+	for _, req := range []PermissionRequest{
+		{SessionID: "s", ToolCallID: "c2"},
+		{SessionID: "other", ToolCallID: "c1"},
+	} {
+		if got := a.named(req); got.ToolName != "" || got.ServerName != "" {
+			t.Errorf("named(%+v) = %+v, want no tool", req, got)
+		}
+	}
+
+	// A request that names its tool keeps it.
+	if got := a.named(PermissionRequest{SessionID: "s", ToolCallID: "c1", ToolName: "mcp_x_y"}); got.ToolName != "mcp_x_y" || got.ServerName != "" {
+		t.Errorf("named request = %+v", got)
+	}
+}
+
+func TestMCPCall(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		title, raw         string
+		server, tool, args string
+	}{
+		{"bqui: describe_table", `{"server":"bqui","tool":"describe_table","arguments":{"table":"a.b"}}`, "bqui", "describe_table", `{"table":"a.b"}`},
+		{"describe_table", `{"server":"bqui","tool":"describe_table"}`, "", "", ""}, // title disagrees
+		{"bqui: describe_table", `{"table":"a.b"}`, "", "", ""},
+		{"bqui: describe_table", `["bqui"]`, "", "", ""},
+		{"", ``, "", "", ""},
+	} {
+		s, tool, args, ok := mcpCall(tc.title, json.RawMessage(tc.raw))
+		if s != tc.server || tool != tc.tool || string(args) != tc.args || ok != (tc.tool != "") {
+			t.Errorf("mcpCall(%q, %s) = %q, %q, %s, %v; want %q, %q, %s", tc.title, tc.raw, s, tool, args, ok, tc.server, tc.tool, tc.args)
+		}
+	}
+}
+
+// SystemPrompt goes in session/new only to an agent that advertises the
+// systemPrompt session capability.
+func TestSystemPrompt(t *testing.T) {
+	t.Parallel()
+
+	for _, caps := range [][]string{{"systemPrompt"}, nil} {
+		f := newFake(t, fakeacp.Script{SessionCaps: caps})
+
+		a, err := Start(t.Context(), f.cmd, Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(a.Close)
+
+		sess, err := a.NewSession(t.Context(), SessionParams{Cwd: f.cmd.Dir, SystemPrompt: "BRIEF"})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		want := caps != nil
+		if sess.HasSystemPrompt() != want {
+			t.Errorf("caps %v: HasSystemPrompt = %v", caps, !want)
+		}
+
+		sent := slices.ContainsFunc(f.lines(t), func(l string) bool {
+			return strings.Contains(l, `"method":"session/new"`) &&
+				strings.Contains(l, `"systemPrompt":{"mode":"append","content":[{"type":"text","text":"BRIEF"}]}`)
+		})
+		if sent != want {
+			t.Errorf("caps %v: systemPrompt sent = %v", caps, sent)
+		}
+	}
+}

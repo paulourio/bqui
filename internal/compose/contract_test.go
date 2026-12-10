@@ -3,6 +3,8 @@ package compose
 import (
 	"encoding/json"
 	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/paulourio/bqui/internal/editor"
@@ -69,5 +71,28 @@ func TestPageContract(t *testing.T) {
 		if seen == 0 {
 			t.Errorf("no %s in the page: the test no longer finds its reads", c.ref)
 		}
+	}
+}
+
+// The page's level picker ranks efforts as Go does: its EFFORTS is
+// Efforts.
+func TestPageEfforts(t *testing.T) {
+	page, err := editor.Open("/bqui-compose.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := regexp.MustCompile(`var EFFORTS = \[([^\]]*)\];`).FindSubmatch(page.Body)
+	if m == nil {
+		t.Fatal("no EFFORTS in the page")
+	}
+
+	var got []string
+	if err := json.Unmarshal([]byte("["+strings.ReplaceAll(string(m[1]), "'", `"`)+"]"), &got); err != nil {
+		t.Fatal(err)
+	}
+
+	if !slices.Equal(got, Efforts) {
+		t.Errorf("page EFFORTS %q, Go Efforts %q", got, Efforts)
 	}
 }

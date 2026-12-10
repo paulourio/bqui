@@ -84,7 +84,7 @@ Compose, the inline AI edit (⇧⌘I), is described in [compose.md](compose.md).
 <!-- generated: ui.compose -->
 | Key | Values | Default | Description |
 |---|---|---|---|
-| `agent` | `"auto"`, `"kiro"`, `"agy"`, a key under `[ui.compose.agents]`, or `"off"` | `"auto"` | The CLI that answers Compose boxes; auto tries Kiro, then Antigravity. |
+| `agent` | `"auto"`, `"kiro"`, `"agy"`, `"codex"`, a key under `[ui.compose.agents]`, or `"off"` | `"auto"` | The CLI that answers Compose boxes; auto tries Kiro, then Antigravity, then Codex. |
 | `keep_warm` | duration from `"0s"` to `"24h"` | `"30m"` | How long an agent CLI keeps running after its last box closes; 0s stops it at once. |
 | `send_schemas` | `true` or `false` | `true` | Send the metadata of the query's tables with each request. |
 | `format_result` | `true` or `false` | `true` | Format an answer with bqlang's formatter; one that does not parse stays as written. |
@@ -94,10 +94,10 @@ Compose, the inline AI edit (⇧⌘I), is described in [compose.md](compose.md).
 | `total_timeout` | duration from `"1s"` to `"30m"` | `"180s"` | How long a whole answer may take. |
 | `rules` | a file path | none | A file of your own rules added to every request, at most 64 KiB; ~/ is the home folder. |
 | `path` | list of at most 64 absolute folders, such as `["~/.local/bin"]` | none | Folders searched first for the agent CLIs and put first on their PATH, which an app started from Finder lacks; ~/ is the home folder. |
-| `agents` | tables `[ui.compose.agents.<key>]` | none | Profiles by key: command (a list such as ["/usr/local/bin/kiro-cli", "acp"]), model, and effort (low, medium, high, xhigh or max) for a model with levels; kiro and agy override the built-in ones. |
+| `agents` | tables `[ui.compose.agents.<key>]` | none | Profiles by key: command (a list such as ["/usr/local/bin/kiro-cli", "acp"]), model, and effort (none, minimal, low, medium, high, xhigh, max or ultra) for a model with levels; kiro, agy and codex override the built-in ones. |
 <!-- end generated -->
 
-A table `[ui.compose.agents.<key>]` takes `command`, a list such as `["/usr/local/bin/kiro-cli", "acp"]`, `model` and `effort`. For `kiro` and `agy` it overrides the built-in profile; any other key adds an ACP agent. The `effort` key is `"low"`, `"medium"`, `"high"`, `"xhigh"` or `"max"`, and applies to a model with effort levels. Antigravity lists such a model once per level, so `model` names it without the level, such as `"claude-opus-5-5"`. Kiro lists the model once with the levels it accepts, so `model` is its ID, such as `"claude-haiku-4.5"`. A model that lacks the level gets its nearest one. With no `effort`, a Kiro model starts on its own default level and an Antigravity model on `"high"`. A model without levels ignores `effort`.
+A table `[ui.compose.agents.<key>]` takes `command`, a list such as `["/usr/local/bin/kiro-cli", "acp"]`, `model` and `effort`. For `kiro`, `agy` and `codex` it overrides the built-in profile; any other key adds an ACP agent. The `effort` key is `"none"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"` or `"ultra"`, and applies to a model with effort levels. Antigravity and Codex list such a model once per level, so `model` names it without the level, such as `"claude-opus-5-5"` for Antigravity's `claude-opus-5-5-high` or `"gpt-9-mini"` for Codex's `gpt-9-mini[low]`. Kiro lists the model once with the levels it accepts, so `model` is its ID, such as `"claude-haiku-4.5"`. A model that lacks the level gets its nearest one. With no `effort`, a Kiro model starts on its own default level, and an Antigravity or Codex model on `"high"`. A model without levels ignores `effort`. Without a `model`, Codex runs `gpt-6-luna`, else `gpt-5.6-luna`, at its highest level; when the account lists neither, Codex's own default runs at low effort.
 
 ```toml
 [ui.compose]

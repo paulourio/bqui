@@ -1,8 +1,8 @@
 # Compose: inline AI edits in the editor
 
-Compose lets the user type an instruction into a box inside the editor, sends it to an AI coding CLI (Kiro CLI or Antigravity CLI), and applies the answer to the query only after the user reviews it. bqui talks to both CLIs through the Agent Client Protocol (ACP, JSON-RPC over stdio), keeps one warm process per CLI, refuses every tool request, and runs each CLI with bqui's own instructions instead of the user's skills and steering. The answer names its scope (cursor, selection, statement, whole query, or no edit), and bqui merges it with any edits the user made while waiting.
+Compose lets the user type an instruction into a box inside the editor, sends it to an AI coding CLI (Kiro CLI, Antigravity CLI, or Codex through its ACP adapter), and applies the answer to the query only after the user reviews it. bqui talks to every CLI through the Agent Client Protocol (ACP, JSON-RPC over stdio), keeps one warm process per CLI, refuses every tool request, and runs each CLI with bqui's own instructions instead of the user's skills and steering. The answer names its scope (cursor, selection, statement, whole query, or no edit), and bqui merges it with any edits the user made while waiting.
 
-Status: design agreed with the user on 2026-11-28; built on 2026-11-29. The ACP client (`internal/acp`) passes live runs against both CLIs, and the box passes the VM smoke against the fake agent. Measurements behind the choices are in [Measurements](#measurements).
+Status: design agreed with the user on 2026-11-28; built on 2026-11-29. The ACP client (`internal/acp`) passes live runs against Kiro and Antigravity, and the box passes the VM smoke against the fake agent. The Codex profile, added on 2026-12-10, passed live runs on the Linux host the same day. Measurements behind the choices are in [Measurements](#measurements).
 
 ## User flow
 
@@ -103,18 +103,20 @@ The brief allows a question only when the readings of the instruction give clear
 
 ## Agents
 
-bqui knows two agent profiles. A profile holds the launch command, the fast default model, and the quirks needed to isolate the CLI.
+bqui knows three agent profiles. A profile holds the launch command, the fast default model, and the quirks needed to isolate the CLI.
 
-| | Kiro CLI | Antigravity CLI |
-| :--- | :--- | :--- |
-| Launch | `kiro-cli acp` | `agy acp --gemini-dir <compose dir>/agy-home` |
-| Default model | `claude-haiku-5.5`, effort `high`; `claude-haiku-4.5` when the account lacks it | `gemini-4-hydrogen-low` |
-| Effort levels | per model, in the model choice's `_meta.kiro.effortLevels` (with `defaultEffortLevel`); set through the `effortLevel` option (category `thought_level`), which Kiro offers only while the selected model has levels | one model ID per level, such as `claude-opus-5-5-high` named "Claude Opus 5.5 (High)" |
-| Model selection | `session/set_config_option` with `configId: "model"` (`session/set_model` fails with -32603) | `session/set_model` |
-| Model list for the picker | `configOptions` entry `model` in the `session/new` reply, or from 3.8.0 only in `session/set_config_option` replies | `models.availableModels` in the `session/new` reply |
-| Extra session setup | set `autopilot` to `off` before the model, since its reply lists the models; select bqui's agent with `_meta.kiro.modeId` | none |
-| Brief delivery | body of the workspace agent file | `_meta.antigravity.systemPrompt.append` in `session/new` (a plain string there is ignored) |
-| Usage reporting | none | `usage` in the `session/prompt` result |
+| | Kiro CLI | Antigravity CLI | Codex |
+| :--- | :--- | :--- | :--- |
+| Launch | `kiro-cli acp` | `agy acp --gemini-dir <compose dir>/agy-home` | `codex-acp`, with `CODEX_HOME` and `HOME` in bqui's folder |
+| Default model | `claude-haiku-5.5`, effort `high`; `claude-haiku-4.5` when the account lacks it | `gemini-4-hydrogen-low` | `gpt-6-luna` at its highest level (`max`); `gpt-5.6-luna` at its highest when the account lacks it |
+| Effort levels | per model, in the model choice's `_meta.kiro.effortLevels` (with `defaultEffortLevel`); set through the `effortLevel` option (category `thought_level`), which Kiro offers only while the selected model has levels | one model ID per level, such as `claude-opus-5-5-high` named "Claude Opus 5.5 (High)" | one model ID per level, such as `gpt-9-mini[low]` named "9 Mini (low)"; levels run from `none` and `minimal` to `ultra` |
+| Model selection | `session/set_config_option` with `configId: "model"` (`session/set_model` fails with -32603) | `session/set_model` | `session/set_model` |
+| Model list for the picker | `configOptions` entry `model` in the `session/new` reply, or from 3.8.0 only in `session/set_config_option` replies | `models.availableModels` in the `session/new` reply | `models.availableModels` in the `session/new` reply |
+| Extra session setup | set `autopilot` to `off` before the model, since its reply lists the models; select bqui's agent with `_meta.kiro.modeId` | none | none |
+| Brief delivery | body of the workspace agent file | `_meta.antigravity.systemPrompt.append` in `session/new` (a plain string there is ignored) | `systemPrompt` in `session/new` (`{"mode": "append", "content": [text]}`), sent when `initialize` lists the `systemPrompt` session capability, else in the first prompt |
+| Usage reporting | none | `usage` in the `session/prompt` result | not checked yet |
+
+The program `codex-acp` is the ACP adapter for the Codex CLI, published as `@agentclientprotocol/codex-acp` (`npm install -g @agentclientprotocol/codex-acp`); it starts `codex app-server` and translates between the two protocols. Zed's earlier adapter `@zed-industries/codex-acp` was archived in July 2026. The Codex column comes from the adapter's 2.13.0 source and from live runs of that adapter, which bundles codex-cli 0.172, on 2026-12-10 ([Measurements](#measurements)).
 
 Any other ACP agent can be configured by command, but bqui cannot isolate it from the user's setup and says so in the box.
 
@@ -125,14 +127,16 @@ Each CLI runs in a folder bqui owns, `os.UserCacheDir()/bqui/compose` (`~/Librar
 - **Antigravity:** `--gemini-dir` points at the empty folder `agy-home`. That flag drops the user's `~/.gemini/GEMINI.md` and skills: input per request fell from 34,067 tokens to 9,838 while login kept working. bqui empties `agy-home` at launch, because Antigravity writes its conversations there.
 - **Kiro:** bqui runs `kiro-cli acp` with `HOME` set to `kiro-home` inside its folder, which hides the user's `~/.kiro` (steering, hooks, agents, saved sessions) and `~/.agents/skills`. A link from `kiro-home` to Kiro's real data folder keeps the login; on Linux that folder is `$XDG_DATA_HOME/kiro-cli` (`~/.local/share/kiro-cli`), and `XDG_DATA_HOME` is pointed into `kiro-home` too. bqui also writes `.kiro/agents/bqui-compose.md` into the workspace, with `tools: []`, `includeMcpJson: false` and `includePowers: false` in the front matter and the brief as the body, and selects it with `_meta.kiro.modeId`. Ghost text's `bqui-complete.md` sits beside it, with `tools: []` always and the completion brief. Kiro's documented switch, `chat.disableInheritingDefaultResources` in the workspace's `.kiro/settings/cli.json`, was tried first and did not drop the user's 1,513 skills ([Measurements](#measurements)). Kiro 3.7.1 advertises `session/delete`, which removes the saved session's files, so bqui deletes each session when its box closes.
 
-Both CLIs also get the same guards:
+- **Codex:** bqui runs `codex-acp` with `CODEX_HOME` set to `codex-home` inside its folder, which hides the user's `config.toml` (model, MCP servers, plugins, hooks), global `AGENTS.md`, skills and sessions, and with `HOME` set to `codex-user`, which hides `~/.agents/skills`. bqui empties `codex-home` at launch, because Codex writes its sessions and state database there, and keeps `codex-user`, where `npx` keeps its package cache. A link `codex-home/auth.json` points at the user's `$CODEX_HOME/auth.json` (`~/.codex/auth.json`) and keeps the login: Codex resolves that link before it replaces the file on a token refresh, so the user's own file stays current. The link is made even when the file is missing, so a later `codex login` works without restarting bqui. A login kept in the system keyring is not found, because Codex keys it by the `CODEX_HOME` path; `CODEX_API_KEY` and `OPENAI_API_KEY` pass through. bqui writes `codex-home/config.toml`: `shell_tool`, `apps`, `plugins`, `hooks`, `multi_agent`, image, browser, computer-use, memory and goal features off, `[agents] enabled = false` (without it the model still gets Codex's subagent tools), `web_search = "disabled"`, `sandbox_mode = "read-only"`, `approval_policy = "on-request"`, no history file, and `model_reasoning_effort = "low"`. codex-cli 0.172 and 0.175 read every key of that file (`codex features list` shows each feature off). The environment also sets `NO_BROWSER=1`, since bqui cannot open the adapter's browser login, and `INITIAL_AGENT_MODE=read-only`. A custom model provider in the user's own `config.toml` is not carried over.
+
+Every CLI also gets the same guards:
 - **Tools:** bqui refuses every `session/request_permission` and advertises no `fs` or `terminal` capability.
 - **Instructions:** the brief tells the model not to use tools.
 - **Empty answers:** an answer with no text counts as an error. In one probe Antigravity tried to run a shell command, the request was cancelled, and the turn ended with no text.
 
 ### Choosing the backend
 
-The `agent` setting picks the backend: `auto` (the default), `kiro`, `agy`, a key under `[ui.compose.agents]`, or `off`. With `auto`, bqui uses the first profile whose binary it finds, trying `kiro` before `agy` because Kiro with Haiku answered fastest. Detection only looks for the binary; bqui never starts a CLI before the user's first Compose, so a launch costs nothing and sends nothing.
+The `agent` setting picks the backend: `auto` (the default), `kiro`, `agy`, `codex`, a key under `[ui.compose.agents]`, or `off`. With `auto`, bqui uses the first profile whose binary it finds, trying `kiro` before `agy` because Kiro with Haiku answered fastest, then `codex`, which came last. Detection only looks for the binary; bqui never starts a CLI before the user's first Compose, so a launch costs nothing and sends nothing.
 
 An app started from Finder does not inherit the shell's `PATH`, so bqui looks for a binary in this order:
 1. The absolute `command` from the settings, when one is set.
@@ -142,7 +146,7 @@ An app started from Finder does not inherit the shell's `PATH`, so bqui looks fo
 
 The CLI runs with the `path` folders, then the found binary's folder and the folder of its link target, in front of bqui's own `PATH`. A CLI that starts helpers by name, or a script started through `env`, finds them although Finder gave bqui a bare `PATH`. On macOS `kiro-cli` is a launcher that starts `kiro-cli-chat` from `$HOME/.local/bin` or `PATH`, so for Kiro bqui also puts the real `~/.local/bin` on `PATH` and links it into `kiro-home`.
 
-bqui caches the result for the launch and detects again when `[ui.compose]` changes or the user presses Retry. When nothing is found, **Compose…** stays in the menus and opens the box with "No agent found: install kiro-cli or agy, or set [ui.compose] agent". With `agent = "off"`, **Compose…** is disabled.
+bqui caches the result for the launch and detects again when `[ui.compose]` changes or the user presses Retry. When nothing is found, **Compose…** stays in the menus and opens the box with "No agent found: install kiro-cli, agy or codex-acp, or set [ui.compose] agent". With `agent = "off"`, **Compose…** is disabled.
 
 ## Failure handling
 
@@ -189,7 +193,7 @@ Failures never open a dialog. Each one appears inside the box, keeps the instruc
 
 | Problem | Box | Actions |
 | :--- | :--- | :--- |
-| No CLI found | ⚠ No agent found. Compose works with kiro-cli or agy. | **How to set up** (expands to the install commands and `[ui.compose]` lines, with copy buttons), **Open settings**, **Retry** |
+| No CLI found | ⚠ No agent found. Compose works with kiro-cli, agy or codex-acp. | **How to set up** (expands to the install commands and `[ui.compose]` lines, with copy buttons), **Open settings**, **Retry** |
 | Not logged in | ⚠ Kiro isn't logged in. Run `kiro-cli login` in a terminal. | **Copy command**, **Retry**, **Use agy** |
 | CLI broken (crash, not ACP, start timeout) | ✕ kiro-cli stopped unexpectedly (exit 2). | **Retry**, **Show details** (version, command line, stderr tail, **Copy details**), **Use agy** |
 | Failure after Send (credits, timeout, crash) | ✕ the reason, for example "No reply after 60 s" | **Retry** resends the same instruction; the query is unchanged |
@@ -215,6 +219,8 @@ A logged-out Kiro 3.7.1, tested on 2026-11-28, behaves like this:
 The capabilities a process reports belong to its login state, and Kiro asks the client to reconnect after a login. On `-32000` bqui therefore kills the process instead of keeping it warm, and the next request starts and initializes a new one. The box shows the agent's own message, cut to 300 characters, which also names `KIRO_API_KEY`; bqui passes the environment through unchanged, so that variable works.
 
 A logged-out Antigravity 1.5.20, tested on macOS on 2026-11-29, behaves the same way. Its `initialize` succeeds and lists four `authMethods` (Google, Gemini Enterprise, a Gemini API key, Agent Platform), and `session/new` fails with "Authentication required". Antigravity keeps its login in the macOS keychain, outside `--gemini-dir`, so bqui's empty folder does not hide it. In an SSH session, though, it switches to file-based token storage ("Using file-based token storage because SSH session detected"), so a login made in the GUI looks absent there. Tests that run Antigravity from SSH must launch through `open`, as `make vm-smoke` does.
+
+A logged-out Codex fails `session/new` with ACP's auth-required error `-32000` ("Authentication required") within a second, which bqui already handles as above; the box names `codex login`. With `NO_BROWSER=1`, `initialize` lists only the API-key method.
 
 ## Prompt
 
@@ -383,15 +389,16 @@ Compose gives the agent two read-only tools, `describe_table` and `search_tables
 
 ### Transport
 
-ACP lets the client name MCP servers in `session/new`, and both CLIs start them and pass their tools to the model. A probe on 2026-12-01 ran agy 1.5.21 with Gemini 4 Hydrogen (Low) and Kiro 3.7 with Claude Haiku 4.5, each against a stub server whose table had an invented column `zq_status_cd`. Both models called the tool before answering and wrote the invented column into their SQL.
+ACP lets the client name MCP servers in `session/new`, and every CLI starts them and pass their tools to the model. A probe on 2026-12-01 ran agy 1.5.21 with Gemini 4 Hydrogen (Low) and Kiro 3.7 with Claude Haiku 4.5, each against a stub server whose table had an invented column `zq_status_cd`. Both models called the tool before answering and wrote the invented column into their SQL.
 
 - **Server:** `{"name": "bqui", "command": <bqui executable>, "args": ["--compose-mcp"], "env": [...]}`, a stdio server. agy advertises no HTTP transport, so stdio serves both CLIs. The child process is bqui itself in a helper mode, as with `--fake-acp`. It connects back to the app over a Unix socket in the Compose folder, which is mode 0700, and presents a random token from its environment; the app refuses any other client.
 - **Kiro:** the agent file lists `tools: ["@bqui"]` instead of `tools: []`. Before the first call Kiro runs its own "Tool Load" step, which asks no permission.
 - **Antigravity:** no change; the empty `--gemini-dir` already hides the user's own servers.
+- **Codex:** no change; the isolated `CODEX_HOME` hides the user's own servers. The adapter takes stdio servers from `session/new`. Every model Codex offered on 2026-12-10 is marked `code_mode_only`: the model gets one `exec` tool that runs JavaScript in a V8 isolate, and calls `mcp__bqui__describe_table` from inside it. With bqui's `config.toml` that isolate reaches only bqui's two tools, `apply_patch`, `clock__curr_time` and the three MCP resource readers. The isolate reserves more address space than an 8 GB `ulimit -v` allows; under that cap every `exec` failed with "code-mode host transport failed", and the model answered that the catalog was unavailable.
 
 ### Permission rule
 
-bqui allows a `session/request_permission` (with `allow_once`) only for its own server's tools and refuses every other request, as today. agy names the tool in `toolCall.name` (`mcp_bqui_describe_table`). Kiro titles the request `@bqui/describe_table` and adds `_meta.kiro.serverName = "bqui"`. bqui matches on the name and the server, never on the title alone.
+bqui allows a `session/request_permission` (with `allow_once`) only for its own server's tools and refuses every other request, as today. agy names the tool in `toolCall.name` (`mcp_bqui_describe_table`). Kiro titles the request `@bqui/describe_table` and adds `_meta.kiro.serverName = "bqui"`. codex-acp first reports the call as a `tool_call` titled `bqui: describe_table` with `rawInput` `{"server": "bqui", "tool": "describe_table", "arguments": {...}}`, then asks with a request that carries only that call's `toolCallId`; bqui names the request from the turn's `tool_call` with that ID, and only when the title and `rawInput` agree. In the live run Codex asked no permission for `search_tables` or `describe_table` and sent no `tool_call` for them, so this path is tested against the fake agent only; the box's tool status still comes from bqui's own server. bqui matches on the name and the server, never on the title alone.
 
 ### Tools
 
@@ -438,7 +445,7 @@ Compose reads `[ui.compose]` from the user file only. A folder's `.bqlang/config
 
 ```toml
 [ui.compose]
-agent = "auto"                 # "auto", "kiro", "agy", a key under [ui.compose.agents], or "off"
+agent = "auto"                 # "auto", "kiro", "agy", "codex", a key under [ui.compose.agents], or "off"
 first_text_timeout = "60s"
 silence_timeout = "30s"
 total_timeout = "180s"
@@ -451,14 +458,19 @@ keep_warm = "30m"              # how long a CLI keeps running after its last box
 [ui.compose.agents.kiro]
 command = ["/Users/me/.local/bin/kiro-cli", "acp"]
 model = "claude-haiku-5.5"
-effort = "high"                # "low", "medium", "high", "xhigh" or "max"; the nearest level the model has
+effort = "high"                # "none", "minimal", "low", "medium", "high", "xhigh", "max" or "ultra"; the nearest level the model has
 
 [ui.compose.agents.agy]
 model = "claude-opus-5-5"      # a model Antigravity lists per level, named without the level
 effort = "medium"
+
+[ui.compose.agents.codex]
+command = ["npx", "-y", "@agentclientprotocol/codex-acp"]  # when codex-acp is not installed
+model = "gpt-9-mini"        # Codex lists gpt-9-mini[low], gpt-9-mini[medium], ...
+effort = "low"
 ```
 
-The `kiro` and `agy` profiles work without an agents table. A table only overrides the command, the model or the effort. A `model` that is a full ID the agent lists, such as `gemini-4-hydrogen-low`, is used as written and `effort` is ignored. A settings change stops the running CLI; the next Compose starts the new one. A change of `model` or `effort` alone keeps it running, since each session selects its model when it opens. An invalid value is reported as a configuration warning and that key keeps its default, as with `[ui.editor]`.
+The `kiro`, `agy` and `codex` profiles work without an agents table. A table only overrides the command, the model or the effort. A `model` that is a full ID the agent lists, such as `gemini-4-hydrogen-low`, is used as written and `effort` is ignored. A settings change stops the running CLI; the next Compose starts the new one. A change of `model` or `effort` alone keeps it running, since each session selects its model when it opens. An invalid value is reported as a configuration warning and that key keeps its default, as with `[ui.editor]`.
 
 The app changes the common keys too, and writes them back into the same file:
 - **Settings window (⌘,):** a Compose section on the User tab with a row for each `[ui.compose]` key; `agents` opens in the TOML view. The agent menu lists the profiles the user file defines. The section ends with the CLIs that run and how much memory each holds, with **Stop Agents Now**. Each change is written at once, as everywhere in the window (see [settings-window.md](settings-window.md)).
@@ -516,6 +528,8 @@ bqui changes only the lines of the keys it sets, so comments, other keys and oth
 - **VM smoke:** the UI runs only on macOS. The VM target `make vm-smoke` runs the bqui binary itself as the fake agent (`--fake-acp`) and drives the box: open, an edit under review, Run held during the review, Accept, Stop, a text answer, Discard, a deleted session per closed box, and a round of questions answered in the Compose window that ends in a review. Timeouts and conflicts are covered by the host tests of `internal/acp` and `internal/compose`.
 
 ## To verify during implementation
+
+- Codex on macOS, and on Linux: that a token refresh writes through the `auth.json` link, that Codex refuses an `apply_patch` once bqui refuses its permission request, and the memory held by the `node` adapter plus `codex app-server`.
 
 - Kiro isolation on macOS. The `HOME` override was verified on Linux only. On macOS Kiro's data folder is probably `~/Library/Application Support/kiro-cli`, and the login might live in the keychain instead, which a different `HOME` does not hide. One run on a Mac settles both.
 - How each CLI reports exhausted credits or a rate limit.
@@ -576,6 +590,10 @@ On 2026-12-01, Antigravity 1.5.21 no longer offered Gemini 3.8 Flash (Low), so a
 On 2026-12-04, Antigravity 1.5.23 listed each model once per effort level it supports: Claude Opus and Sonnet 5.5 at Low, Medium and High, and Gemini 4 Neon and Hydrogen with XHigh as well. The pickers group those levels under one model. Kiro's engine 3.8.2 gives each model choice its levels in `_meta.kiro.effortLevels`, and offers the `effortLevel` option once such a model is selected; no model on the Linux host's account had levels, so they are tested against the fake agent only. Kiro 3.8.0 also no longer lists its models in `session/new`; the list comes only in the reply to `session/set_config_option`, which accepts any value without an error. Before bqui read those replies, it found no models, refused the configured `claude-haiku-4.5` with "unavailable; using the agent's default", and every Kiro box ran on Kiro's `auto`. bqui now sets `autopilot` first and selects the model from that reply's list. While Kiro's model catalog has not loaded, which one live run hit on 2026-12-04, its replies list only the current model and the catalog arrives later as a `config_option_update`. bqui applies those updates, and a box whose configured model is missing from a list of one model waits up to 5 s for the catalog; `TestLiveModels` against kiro-cli 3.8.0 lists 8 models and selects `claude-haiku-4.5` with no warning.
 
 The same day, at the user's request, Kiro's default moved to Claude Haiku 5.5 at effort High: Haiku 5.5 at its lowest level answered Compose requests poorly on the corporate account, where Kiro offers it. Haiku is a Kiro model only; Antigravity lists none. The Linux host's Kiro account lists no Haiku 5.5, so the profile falls back to `claude-haiku-4.5` without a warning. The Haiku 5.5 default has not been measured with `TestLiveCompose`, and its ID, `claude-haiku-5.5`, comes from the model policy example on Kiro's enterprise page (https://kiro.dev/enterprise/), which lists `claude-sonnet-5.5`, `claude-haiku-5.5` and `claude-opus-5.5`. Kiro's model docs give display names only, and the Linux host's catalog spells Haiku 4.5 the same way (`claude-haiku-4.5`). The corporate Mac's model menu remains the final check.
+
+On 2026-12-10, `codex-acp` 2.13.0 (bundling codex-cli 0.172) ran from the Linux host on a ChatGPT login linked into bqui's `CODEX_HOME`. The `initialize` reply lists `systemPrompt` among the session capabilities, so the brief goes in `session/new`. The `session/new` reply lists every model once per level, such as `<model>[low]` named "<Name> (low)", with levels from `low` to `ultra`; bqui added `ultra` to its levels. With no model set, the box ran Codex's own default model at `low`, from bqui's `config.toml`. The live test `TestLiveCompose` passed 11 of its 12 tasks, each reply taking 2.2–7.7 s. The failing task, "new query below", asks for a second query after the first: at `low` the model replaced the statement in five of five runs when the prompt carried a table block, and inserted the query in five of five without one. At `medium` it inserted the query in three of three runs with the table block, at about 7 s a reply against 3–5 s at `low`. The live test `TestLiveGhost` passed, with suggestions in 1.6–2.4 s and a request after a cancel answered normally. A box asked to find a table by description called `search_tables` and then `describe_table` from Codex's `exec` tool, and answered with the columns only that call returns, in 10–13 s.
+
+The same day, at the user's request, Codex's default became the cheapest model at its highest level: GPT-6 Luna, at $0.10 per million input tokens and $0.50 per million output tokens in December 2026 (third-party price lists; GPT-5.6 Luna, the fallback, costs about $1.20 per million output tokens), at `max`, the highest level it lists. The profile asks for `ultra`, so a later Luna that lists `ultra` gets it. A fallback model now takes the profile's effort, where it took the agent's default before. On the Linux host, `TestLiveCompose` passed 9 of 12 tasks at `max`, with replies in 6–31 s: both "new query below" tasks replaced the statement, and "empty query" asked a question about the time range. Ghost suggestions took 6–20 s. The same model at `low` passed 10 of 12, failing only the two "new query below" tasks, with replies in 2.3–6.2 s and ghost suggestions in 1.0–4.1 s, apart from one 16.5 s request.
 
 ## Roadmap after the first version
 

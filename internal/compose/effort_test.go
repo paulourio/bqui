@@ -88,6 +88,48 @@ func TestFamiliesKiro(t *testing.T) {
 	}
 }
 
+// codexModels is the shape codex-acp 2.13 gives session/new's models
+// (createModelState): each model once per level as model[effort], named
+// with the level in lower case. The model names are invented.
+var codexModels = []acp.Model{
+	{ID: "gpt-9-mini[minimal]", Name: "9 Mini (minimal)"},
+	{ID: "gpt-9-mini[low]", Name: "9 Mini (low)"},
+	{ID: "gpt-9-mini[high]", Name: "9 Mini (high)"},
+	{ID: "gpt-9[none]", Name: "9 (none)"},
+	{ID: "gpt-9[xhigh]", Name: "9 (xhigh)"},
+	{ID: "gpt-9[ultra]", Name: "9 (ultra)"},
+	{ID: "local[odd]", Name: "local (odd)"}, // a level bqui does not know
+}
+
+func TestFamiliesCodex(t *testing.T) {
+	want := strings.Join([]string{
+		"gpt-9-mini=9 Mini minimal:gpt-9-mini[minimal]:minimal low:gpt-9-mini[low]:low high:gpt-9-mini[high]:high",
+		"gpt-9=9 none:gpt-9[none]:none xhigh:gpt-9[xhigh]:xhigh ultra:gpt-9[ultra]:ultra",
+		"local[odd]=local (odd)",
+	}, "\n")
+
+	if got := familyText(Families(codexModels)); got != want {
+		t.Errorf("Families:\n%s\nwant:\n%s", got, want)
+	}
+
+	for _, c := range []struct{ model, effort, want string }{
+		{"gpt-9-mini", "low", "gpt-9-mini[low]"},
+		{"gpt-9-mini", "none", "gpt-9-mini[minimal]"}, // nearest
+		{"gpt-9-mini", "", "gpt-9-mini[high]"},
+		{"gpt-9", "medium", "gpt-9[xhigh]"}, // xhigh is two levels away, none three, ultra four
+		{"gpt-9", "ultra", "gpt-9[ultra]"},
+		{"gpt-9-mini[low]", "high", "gpt-9-mini[low]"}, // a listed ID as it is
+	} {
+		if got, ok := ResolveModel(codexModels, c.model, c.effort); !ok || pickText(got) != c.want {
+			t.Errorf("ResolveModel(%q, %q) = %q, %v; want %q", c.model, c.effort, pickText(got), ok, c.want)
+		}
+	}
+
+	if m, e := SettingModel(codexModels, Pick{Model: "gpt-9-mini[minimal]"}); m != "gpt-9-mini" || e != "minimal" {
+		t.Errorf("SettingModel = %q, %q", m, e)
+	}
+}
+
 func TestResolveModel(t *testing.T) {
 	for _, c := range []struct {
 		models              []acp.Model
@@ -197,5 +239,30 @@ func TestProfileModel(t *testing.T) {
 
 	if got := profileModel(withHaiku, profile(set, "kiro")); got != (Pick{Model: "claude-haiku-5.5", Effort: "medium"}) {
 		t.Errorf("effort only: %+v", got)
+	}
+	// Codex starts on GPT-6 Luna at its highest level, else on GPT-5.6
+	// Luna at its highest, else on the agent's own default.
+	codex := profile(DefaultSettings(), "codex")
+	luna := []acp.Model{
+		{ID: "gpt-6-sol[low]", Name: "6 Sol (low)"},
+		{ID: "gpt-6-sol[ultra]", Name: "6 Sol (ultra)"},
+		{ID: "gpt-6-luna[low]", Name: "6 Luna (low)"},
+		{ID: "gpt-6-luna[max]", Name: "6 Luna (max)"},
+		{ID: "gpt-5.6-luna[low]", Name: "5.6 Luna (low)"},
+		{ID: "gpt-5.6-luna[max]", Name: "5.6 Luna (max)"},
+	}
+
+	for _, c := range []struct {
+		name   string
+		models []acp.Model
+		want   Pick
+	}{
+		{"GPT-6 Luna", luna, Pick{Model: "gpt-6-luna[max]"}},
+		{"GPT-5.6 Luna", slices.Delete(slices.Clone(luna), 2, 4), Pick{Model: "gpt-5.6-luna[max]"}},
+		{"neither", luna[:2], Pick{Model: "gpt-6-luna"}},
+	} {
+		if got := profileModel(c.models, codex); got != c.want {
+			t.Errorf("codex, %s: %+v, want %+v", c.name, got, c.want)
+		}
 	}
 }

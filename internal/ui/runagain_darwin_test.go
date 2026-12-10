@@ -146,6 +146,14 @@ func TestRunJobAgainIsBlockedWhileRunning(t *testing.T) {
 func newLibraryShell(t *testing.T, texts ...string) (*Shell, *store.Library, []store.Query) {
 	t.Helper()
 
+	return newLibraryShellWith(t, nil, texts...)
+}
+
+// newLibraryShellWith is newLibraryShell with set, when not nil, changing
+// the Shell's options before it is built.
+func newLibraryShellWith(t *testing.T, set func(*Options), texts ...string) (*Shell, *store.Library, []store.Query) {
+	t.Helper()
+
 	tmp := t.TempDir()
 
 	lib, err := store.OpenLibrary(filepath.Join(tmp, "libraries"), store.DefaultLibrary)
@@ -184,10 +192,15 @@ func newLibraryShell(t *testing.T, texts ...string) (*Shell, *store.Library, []s
 	onMain(t, func() {
 		var serr error
 
-		s, serr = NewShell(Options{
+		opts := Options{
 			Deterministic: true, Backend: fake, Queries: fake, Jobs: fake, Workspace: w,
 			SpillDir: t.TempDir(), Settings: &store.Settings{BillingProject: "bqui-test"},
-		})
+		}
+		if set != nil {
+			set(&opts)
+		}
+
+		s, serr = NewShell(opts)
 		if serr != nil {
 			t.Fatal(serr)
 		}

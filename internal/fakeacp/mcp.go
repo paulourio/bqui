@@ -50,7 +50,7 @@ type MCPCallScript struct {
 	Server     string         `json:"server,omitempty"` // defaults to "bqui"
 	Tool       string         `json:"tool"`             // e.g. "describe_table", "search_tables"
 	Arguments  map[string]any `json:"arguments,omitempty"`
-	Style      string         `json:"style,omitempty"` // "agy" (default) or "kiro"
+	Style      string         `json:"style,omitempty"` // "agy" (default), "kiro" or "codex"
 	DelayMS    int            `json:"delayMs,omitempty"`
 	SkipPerm   bool           `json:"skipPerm,omitempty"`
 	NoList     bool           `json:"noList,omitempty"`
@@ -104,15 +104,29 @@ func (a *agent) runOneMCPCall(sid string, servers []MCPServer, i int, c MCPCallS
 	callID := fmt.Sprintf("mcp-%d", i+1)
 	permName, permTitle, permServer := mcpCallIdentity(srvName, c.Tool, c.Style)
 
-	if !c.SkipPerm && !a.askPermission(sid, PermissionScript{
-		ToolName: permName, Title: permTitle, ServerName: permServer, RawInput: rawArgs,
-	}) {
-		a.record(map[string]any{"mcpCall": mcpCallResult{Tool: c.Tool, Allowed: false}})
+	if c.Style == "codex" {
+		// codex-acp reports the call first, rawInput {server, tool,
+		// arguments}, then asks with only its toolCallId.
+		permTitle = srvName + ": " + c.Tool
+		input, _ := json.Marshal(map[string]any{"server": srvName, "tool": c.Tool, "arguments": c.Arguments})
+		a.emitMCPStart(sid, callID, c.Tool, "", permTitle, "", input)
 
-		return "", true
+		if !c.SkipPerm && !a.askCodexPermission(sid, callID) {
+			a.record(map[string]any{"mcpCall": mcpCallResult{Tool: c.Tool, Allowed: false}})
+
+			return "", true
+		}
+	} else {
+		if !c.SkipPerm && !a.askPermission(sid, PermissionScript{
+			ToolName: permName, Title: permTitle, ServerName: permServer, RawInput: rawArgs,
+		}) {
+			a.record(map[string]any{"mcpCall": mcpCallResult{Tool: c.Tool, Allowed: false}})
+
+			return "", true
+		}
+
+		a.emitMCPStart(sid, callID, c.Tool, permName, permTitle, permServer, rawArgs)
 	}
-
-	a.emitMCPStart(sid, callID, c.Tool, permName, permTitle, permServer, rawArgs)
 
 	if c.DelayMS > 0 && !sleep(msDuration(c.DelayMS), cancel) {
 		return "", false
@@ -223,6 +237,32 @@ func (a *agent) askPermission(sid string, ps PermissionScript) bool {
 	_ = json.Unmarshal(r, &out)
 
 	return out.Outcome.Outcome == "selected" && out.Outcome.OptionID == "yes"
+}
+
+// askCodexPermission asks as codex-acp asks to run an MCP tool: the
+// toolCall holds only the ID of the tool_call already reported, and the
+// options are allow_once and a reject_once Cancel.
+func (a *agent) askCodexPermission(sid, callID string) bool {
+	r := a.request("session/request_permission", map[string]any{
+		"sessionId": sid,
+		"toolCall":  map[string]any{"toolCallId": callID, "kind": "execute", "status": "pending"},
+		"_meta":     map[string]any{"is_mcp_tool_approval": true},
+		"options": []map[string]any{
+			{"optionId": "approved", "name": "Allow", "kind": "allow_once"},
+			{"optionId": "cancel", "name": "Cancel", "kind": "reject_once"},
+		},
+	})
+	a.record(map[string]json.RawMessage{"permissionOutcome": r})
+
+	var out struct {
+		Outcome struct {
+			Outcome  string `json:"outcome"`
+			OptionID string `json:"optionId"`
+		} `json:"outcome"`
+	}
+	_ = json.Unmarshal(r, &out)
+
+	return out.Outcome.Outcome == "selected" && out.Outcome.OptionID == "approved"
 }
 
 type stdioMCPClient struct {
