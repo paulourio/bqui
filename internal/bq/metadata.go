@@ -34,6 +34,10 @@ func (c *Client) ListProjects(ctx context.Context) ([]Project, error) {
 
 	err := c.svc.Projects.List().MaxResults(pageSize).Pages(ctx, func(page *bigquery.ProjectList) error {
 		for _, p := range page.Projects {
+			if p == nil {
+				continue
+			}
+
 			if len(out) >= limit {
 				return errStopPaging
 			}
@@ -83,6 +87,10 @@ func (c *Client) ListDatasets(ctx context.Context, project string, all bool) ([]
 
 	err = c.svc.Datasets.List(project).All(all).MaxResults(pageSize).Pages(ctx, func(page *bigquery.DatasetList) error {
 		for _, d := range page.Datasets {
+			if d == nil || d.DatasetReference == nil {
+				continue
+			}
+
 			if len(out) >= limit {
 				return errStopPaging
 			}
@@ -126,6 +134,10 @@ func (c *Client) ListTables(ctx context.Context, ds DatasetRef) ([]TableEntry, e
 
 	err := c.svc.Tables.List(ds.Project, ds.Dataset).MaxResults(pageSize).Pages(ctx, func(page *bigquery.TableList) error {
 		for _, t := range page.Tables {
+			if t == nil || t.TableReference == nil {
+				continue
+			}
+
 			if len(out) >= limit {
 				return errStopPaging
 			}

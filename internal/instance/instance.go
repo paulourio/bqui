@@ -91,8 +91,12 @@ type Options struct {
 	// Key scopes single-instance coordination (for example, "app").
 	Key string
 	// Command is sent when forwarding to an already-running primary; empty
-	// defaults to CommandNewWindow.
+	// defaults to CommandNewWindow (ignored when Commands is non-empty).
 	Command string
+	// Commands are sent in order over a single IPC connection when forwarding
+	// to an already-running primary. When empty, Command is used (or
+	// CommandNewWindow if both are empty).
+	Commands []string
 	// DialTimeout bounds how long a secondary waits to reach the primary socket.
 	DialTimeout time.Duration
 	// IOTimeout bounds read/write deadlines on each IPC connection.
@@ -106,8 +110,13 @@ type Instance struct {
 	sockPath  string
 	ioTimeout time.Duration
 
-	serveOnce sync.Once
+	mu        sync.Mutex
+	serving   bool
+	closed    bool
+	closing   chan struct{}
+	conns     map[net.Conn]struct{}
 	closeOnce sync.Once
+	closeErr  error
 	wg        sync.WaitGroup
 }
 
@@ -143,12 +152,20 @@ func Acquire(opts Options) (*Instance, bool, error) {
 		opts.IOTimeout = defaultIOTimeout
 	}
 
-	fwdCmd := opts.Command
-	if fwdCmd == "" {
-		fwdCmd = CommandNewWindow
+	var cmds []string
+	switch {
+	case len(opts.Commands) > 0:
+		cmds = opts.Commands
+	case opts.Command != "":
+		cmds = []string{opts.Command}
+	default:
+		cmds = []string{CommandNewWindow}
 	}
-	if !isValidCommand(fwdCmd) || len(fwdCmd)+1 > MaxCommandBytes {
-		return nil, false, errors.New("invalid instance command")
+
+	for _, cmd := range cmds {
+		if !isValidCommand(cmd) || len(cmd)+1 > MaxCommandBytes {
+			return nil, false, errors.New("invalid instance command")
+		}
 	}
 
 	lockPath, sockPath, err := resolvePaths(dir, opts.Key)
@@ -168,7 +185,7 @@ func Acquire(opts Options) (*Instance, bool, error) {
 			return inst, false, nil
 		}
 
-		sendErr := sendCommand(sockPath, fwdCmd, opts.DialTimeout, opts.IOTimeout)
+		sendErr := sendCommands(sockPath, cmds, opts.DialTimeout, opts.IOTimeout)
 		if sendErr == nil {
 			return nil, true, nil
 		}
@@ -198,55 +215,133 @@ func (i *Instance) Serve(onCommand func(cmd string) error) {
 		return
 	}
 
-	i.serveOnce.Do(func() {
-		sem := make(chan struct{}, maxConcurrentConns)
+	i.mu.Lock()
+	if i.closed || i.serving {
+		i.mu.Unlock()
+
+		return
+	}
+
+	i.serving = true
+	sem := make(chan struct{}, maxConcurrentConns)
+
+	i.wg.Go(func() {
+		i.acceptLoop(sem, onCommand)
+	})
+	i.mu.Unlock()
+}
+
+func (i *Instance) acceptLoop(sem chan struct{}, onCommand func(cmd string) error) {
+	for {
+		conn, err := i.listener.Accept()
+		if err != nil {
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+
+			select {
+			case <-i.closing:
+				return
+			default:
+				continue
+			}
+		}
+
+		if !i.trackConn(conn) {
+			_ = conn.Close()
+
+			return
+		}
+
+		select {
+		case sem <- struct{}{}:
+		case <-i.closing:
+			i.untrackConn(conn)
+			_ = conn.Close()
+
+			return
+		}
+
+		i.mu.Lock()
+		if i.closed {
+			i.mu.Unlock()
+			<-sem
+			i.untrackConn(conn)
+			_ = conn.Close()
+
+			return
+		}
 
 		i.wg.Go(func() {
-			for {
-				conn, err := i.listener.Accept()
-				if err != nil {
-					if errors.Is(err, net.ErrClosed) {
-						return
-					}
+			defer func() {
+				<-sem
+				i.untrackConn(conn)
+			}()
 
-					continue
-				}
-
-				sem <- struct{}{}
-				i.wg.Go(func() {
-					defer func() { <-sem }()
-					i.handleConn(conn, onCommand)
-				})
-			}
+			i.handleConn(conn, onCommand)
 		})
-	})
+		i.mu.Unlock()
+	}
+}
+
+func (i *Instance) trackConn(conn net.Conn) bool {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+
+	if i.closed {
+		return false
+	}
+
+	if i.conns == nil {
+		i.conns = make(map[net.Conn]struct{})
+	}
+
+	i.conns[conn] = struct{}{}
+
+	return true
+}
+
+func (i *Instance) untrackConn(conn net.Conn) {
+	i.mu.Lock()
+	delete(i.conns, conn)
+	i.mu.Unlock()
 }
 
 func (i *Instance) handleConn(conn net.Conn, onCommand func(cmd string) error) {
 	defer func() { _ = conn.Close() }()
 
-	_ = conn.SetDeadline(time.Now().Add(i.ioTimeout))
+	br := bufio.NewReaderSize(conn, MaxCommandBytes+1)
 
-	line, err := readBoundedLine(conn, MaxCommandBytes)
-	if err != nil {
-		_, _ = io.WriteString(conn, replyErr+"\n")
+	for {
+		_ = conn.SetDeadline(time.Now().Add(i.ioTimeout))
 
-		return
+		line, err := readBoundedLineFrom(br, MaxCommandBytes)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				return
+			}
+
+			_, _ = io.WriteString(conn, replyErr+"\n")
+
+			return
+		}
+
+		if !isValidCommand(line) || onCommand == nil {
+			_, _ = io.WriteString(conn, replyErr+"\n")
+
+			return
+		}
+
+		if err := onCommand(line); err != nil {
+			_, _ = io.WriteString(conn, replyErr+"\n")
+
+			return
+		}
+
+		if _, err := io.WriteString(conn, replyOK+"\n"); err != nil {
+			return
+		}
 	}
-
-	if !isValidCommand(line) || onCommand == nil {
-		_, _ = io.WriteString(conn, replyErr+"\n")
-
-		return
-	}
-
-	if err := onCommand(line); err != nil {
-		_, _ = io.WriteString(conn, replyErr+"\n")
-
-		return
-	}
-
-	_, _ = io.WriteString(conn, replyOK+"\n")
 }
 
 // Close stops accepting connections, removes the socket file, and releases the
@@ -256,32 +351,61 @@ func (i *Instance) Close() error {
 		return nil
 	}
 
-	var firstErr error
+	stopErr := i.stopAccepting()
+
+	i.wg.Wait()
 
 	i.closeOnce.Do(func() {
-		if i.listener != nil {
-			if err := i.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-				firstErr = err
-			}
-		}
-
-		i.wg.Wait()
-
-		if i.sockPath != "" {
-			if err := os.Remove(i.sockPath); err != nil && !errors.Is(err, os.ErrNotExist) && firstErr == nil {
-				firstErr = err
-			}
-		}
-
-		if i.lockFile != nil {
-			_ = unix.Flock(int(i.lockFile.Fd()), unix.LOCK_UN)
-			if err := i.lockFile.Close(); err != nil && firstErr == nil {
-				firstErr = err
-			}
-		}
+		i.closeErr = i.cleanupResources(stopErr)
 	})
 
-	return firstErr
+	return i.closeErr
+}
+
+func (i *Instance) stopAccepting() error {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+
+	if i.closed {
+		return nil
+	}
+
+	i.closed = true
+	if i.closing != nil {
+		close(i.closing)
+	}
+
+	var stopErr error
+	if i.listener != nil {
+		if err := i.listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			stopErr = err
+		}
+	}
+
+	for conn := range i.conns {
+		_ = conn.Close()
+	}
+
+	return stopErr
+}
+
+func (i *Instance) cleanupResources(stopErr error) error {
+	closeErr := stopErr
+
+	if i.sockPath != "" {
+		if err := os.Remove(i.sockPath); err != nil && !errors.Is(err, os.ErrNotExist) && closeErr == nil {
+			closeErr = err
+		}
+	}
+
+	if i.lockFile != nil {
+		_ = unix.Flock(int(i.lockFile.Fd()), unix.LOCK_UN)
+		if err := i.lockFile.Close(); err != nil && closeErr == nil {
+			closeErr = err
+		}
+	}
+
+	return closeErr
 }
 
 func tryClaim(lockPath, sockPath string, ioTimeout time.Duration) (*Instance, bool, error) {
@@ -331,14 +455,14 @@ func tryClaim(lockPath, sockPath string, ioTimeout time.Duration) (*Instance, bo
 		listener:  ln,
 		sockPath:  sockPath,
 		ioTimeout: ioTimeout,
+		closing:   make(chan struct{}),
+		conns:     make(map[net.Conn]struct{}),
 	}, true, nil
 }
 
-func sendCommand(sockPath, cmd string, dialTimeout, ioTimeout time.Duration) error {
+func dialSocket(sockPath string, dialTimeout time.Duration) (net.Conn, error) {
 	deadline := time.Now().Add(dialTimeout)
 	var dialer net.Dialer
-
-	var conn net.Conn
 	var lastErr error
 
 	for {
@@ -348,7 +472,7 @@ func sendCommand(sockPath, cmd string, dialTimeout, ioTimeout time.Duration) err
 				lastErr = errors.New("timed out connecting to running instance")
 			}
 
-			return lastErr
+			return nil, lastErr
 		}
 
 		ctx, cancel := context.WithTimeout(context.Background(), rem)
@@ -356,48 +480,100 @@ func sendCommand(sockPath, cmd string, dialTimeout, ioTimeout time.Duration) err
 		cancel()
 
 		if err == nil {
-			conn = c
-
-			break
+			return c, nil
 		}
 
 		lastErr = err
 		time.Sleep(min(dialRetryInterval, rem))
 	}
+}
 
+func sendCommands(sockPath string, cmds []string, dialTimeout, ioTimeout time.Duration) error {
+	conn, err := dialSocket(sockPath, dialTimeout)
+	if err != nil {
+		return err
+	}
+
+	var payload strings.Builder
+	for _, cmd := range cmds {
+		payload.WriteString(cmd)
+		payload.WriteByte('\n')
+	}
+
+	var writeMu sync.Mutex
+	var writeErr error
+	var wg sync.WaitGroup
+	defer wg.Wait()
 	defer func() { _ = conn.Close() }()
 
-	_ = conn.SetDeadline(time.Now().Add(ioTimeout))
+	wg.Go(func() {
+		_, err := io.WriteString(conn, payload.String())
+		if err == nil {
+			if uc, ok := conn.(*net.UnixConn); ok {
+				_ = uc.CloseWrite()
+			}
+		}
 
-	if _, err := io.WriteString(conn, cmd+"\n"); err != nil {
-		return fmt.Errorf("sending command to running instance: %w", err)
-	}
+		writeMu.Lock()
+		writeErr = err
+		writeMu.Unlock()
+	})
 
-	reply, err := readBoundedLine(conn, MaxCommandBytes)
-	if err != nil {
-		return fmt.Errorf("reading reply from running instance: %w", err)
-	}
+	br := bufio.NewReaderSize(conn, MaxCommandBytes+1)
+	for _, cmd := range cmds {
+		_ = conn.SetReadDeadline(time.Now().Add(ioTimeout))
 
-	if reply != replyOK {
-		return fmt.Errorf("running instance rejected %q: %q", cmd, reply)
+		reply, err := readBoundedLineFrom(br, MaxCommandBytes)
+		if err != nil {
+			writeMu.Lock()
+			werr := writeErr
+			writeMu.Unlock()
+			if werr != nil {
+				return fmt.Errorf("sending command to running instance: %w", werr)
+			}
+
+			return fmt.Errorf("reading reply from running instance: %w", err)
+		}
+
+		if reply != replyOK {
+			return fmt.Errorf("running instance rejected %q: %q", cmd, reply)
+		}
 	}
 
 	return nil
 }
 
 func readBoundedLine(r io.Reader, limit int64) (string, error) {
-	br := bufio.NewReaderSize(io.LimitReader(r, limit+1), int(limit+1))
+	return readBoundedLineFrom(bufio.NewReaderSize(r, int(limit+1)), limit)
+}
 
-	line, err := br.ReadString('\n')
-	if err != nil && !errors.Is(err, io.EOF) {
-		return "", err
+func readBoundedLineFrom(br *bufio.Reader, limit int64) (string, error) {
+	if limit <= 0 {
+		return "", errors.New("invalid command limit")
 	}
 
-	if int64(len(line)) > limit {
+	frag, err := br.ReadSlice('\n')
+	if errors.Is(err, bufio.ErrBufferFull) {
 		return "", fmt.Errorf("command exceeds %d bytes", limit)
 	}
 
-	trimmed := strings.TrimSpace(line)
+	if err != nil {
+		if errors.Is(err, io.EOF) {
+			if len(frag) == 0 {
+				return "", io.EOF
+			}
+
+			return "", io.ErrUnexpectedEOF
+		}
+
+		return "", err
+	}
+
+	if int64(len(frag)) > limit {
+		return "", fmt.Errorf("command exceeds %d bytes", limit)
+	}
+
+	trimmed := strings.TrimRight(string(frag), "\r\n")
 	if trimmed == "" {
 		return "", errors.New("empty command")
 	}

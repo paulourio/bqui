@@ -38,6 +38,16 @@ func DecodeRows(fields []*bigquery.TableFieldSchema, rows []*bigquery.TableRow) 
 	out := make([][]any, len(rows))
 
 	for i, r := range rows {
+		if r == nil {
+			return nil, fmt.Errorf("row %d: %w: null row", i, ErrBadRow)
+		}
+
+		for _, c := range r.F {
+			if c == nil {
+				return nil, fmt.Errorf("row %d: %w: null cell", i, ErrBadRow)
+			}
+		}
+
 		vals, err := decodeCells(fields, r.F, func(c *bigquery.TableCell) any { return c.V })
 		if err != nil {
 			return nil, fmt.Errorf("row %d: %w", i, err)

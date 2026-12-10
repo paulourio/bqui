@@ -157,6 +157,7 @@ type guard struct {
 	reason atomic.Pointer[error] // why the guard closed the connection
 
 	mu        sync.Mutex
+	closed    bool
 	timer     *time.Timer
 	stopOwner func() bool
 }
@@ -215,6 +216,10 @@ func (g *guard) start(p []byte) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
+	if g.closed {
+		return
+	}
+
 	g.timer = time.AfterFunc(g.limit, func() { g.fail(timeout) })
 
 	if own := g.owner; own != nil {
@@ -232,6 +237,8 @@ func (g *guard) fail(err error) {
 func (g *guard) stopHooks() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+
+	g.closed = true
 
 	if g.timer != nil {
 		g.timer.Stop()

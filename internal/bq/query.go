@@ -315,24 +315,36 @@ func (c *Client) attachJob(ctx context.Context, res *QueryResult) error {
 	}
 
 	if st := job.Statistics; st != nil {
-		res.SlotMs = st.TotalSlotMs
-
-		if q := st.Query; q != nil {
-			res.Statement = q.StatementType
-			res.BytesBilled = q.TotalBytesBilled
-			res.CacheHit = q.CacheHit
-
-			if res.BytesProc == 0 {
-				res.BytesProc = q.TotalBytesProcessed
-			}
-		}
-
-		if st.SessionInfo != nil && res.SessionID == "" {
-			res.SessionID = st.SessionInfo.SessionId
-		}
+		applyJobStatistics(res, st)
 	}
 
 	return nil
+}
+
+func applyJobStatistics(res *QueryResult, st *bigquery.JobStatistics) {
+	res.SlotMs = st.TotalSlotMs
+
+	if q := st.Query; q != nil {
+		res.Statement = q.StatementType
+		res.BytesBilled = q.TotalBytesBilled
+		res.CacheHit = q.CacheHit
+
+		if res.BytesProc == 0 {
+			res.BytesProc = q.TotalBytesProcessed
+		}
+
+		if res.DML == nil {
+			res.DML = q.DmlStats
+		}
+
+		if res.DMLAffected == 0 {
+			res.DMLAffected = q.NumDmlAffectedRows
+		}
+	}
+
+	if st.SessionInfo != nil && res.SessionID == "" {
+		res.SessionID = st.SessionInfo.SessionId
+	}
 }
 
 // ResultPage fetches a further page of a job's results.

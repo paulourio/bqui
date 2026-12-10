@@ -36,9 +36,10 @@ var nonProjectKinds = []catalog.SearchObjectKind{
 	catalog.SearchKindModel,
 }
 
-var tableOnlyKinds = []catalog.SearchObjectKind{
+var tableLeafObjectKinds = []catalog.SearchObjectKind{
 	catalog.SearchKindTable,
 	catalog.SearchKindShardGroup,
+	catalog.SearchKindModel,
 }
 
 type catalogSearchPlan struct {
@@ -216,7 +217,10 @@ func catalogGrammarKinds(terms []search.Term, tableObjectsOnly bool) []catalog.S
 		}
 	}
 	if hasTB {
-		return tableOnlyKinds
+		if tableObjectsOnly {
+			return tableLeafObjectKinds
+		}
+		return catalog.SearchKindsLeaf()
 	}
 	if hasDS {
 		if tableObjectsOnly {
@@ -412,7 +416,7 @@ func (s *Session) emitCatalogHits(hits []catalog.SearchHit, plan *catalogSearchP
 		}
 		if plan.isGrammar {
 			row := catalogHitRow(obj)
-			if !matchesCatalogGrammar(plan.query, plan.terms, &row) {
+			if !matchesCatalogGrammar(plan.terms, &row) {
 				continue
 			}
 		}
@@ -527,10 +531,7 @@ func catalogHitDetail(obj catalog.SearchHit) string {
 	return strings.TrimSpace(strings.Join(parts, " "))
 }
 
-func matchesCatalogGrammar(q search.Query, terms []search.Term, row *catalogSearchRow) bool {
-	if q.Match(row) {
-		return true
-	}
+func matchesCatalogGrammar(terms []search.Term, row *catalogSearchRow) bool {
 	for _, t := range terms {
 		if !matchCatalogTerm(t, row) {
 			return false
@@ -544,7 +545,10 @@ func matchCatalogTerm(t search.Term, row *catalogSearchRow) bool {
 		return rowFieldContains(row, t.Field, t.Text) != t.Negated
 	}
 	if t.Negated {
-		return !rowFieldContains(row, "name", t.Text) && !rowFieldContains(row, "detail", t.Text)
+		return !rowFieldContains(row, "name", t.Text) &&
+			!rowFieldContains(row, "detail", t.Text) &&
+			!rowFieldContains(row, "ds", t.Text) &&
+			!rowFieldContains(row, "p", t.Text)
 	}
 	return rowFieldContains(row, "name", t.Text) ||
 		rowFieldContains(row, "detail", t.Text) ||
@@ -614,7 +618,7 @@ func (s *Session) searchExplorerObjects(ctx context.Context, m *matcher, plan *c
 
 func matchExplorerEntry(plan *catalogSearchPlan, obj catalog.SearchHit, row *catalogSearchRow) (bool, int) {
 	if plan.isGrammar {
-		if !matchesCatalogGrammar(plan.query, plan.terms, row) {
+		if !matchesCatalogGrammar(plan.terms, row) {
 			return false, 0
 		}
 		return true, catalogNameScore(plan.scoreMatcher, obj)

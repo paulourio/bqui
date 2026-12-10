@@ -307,7 +307,7 @@ func previewSummary(parts ...string) string {
 			b.WriteByte('\n')
 		}
 		n := min(len(part), previewBytes-b.Len())
-		for n > 0 && n < len(part) && !utf8.RuneStart(part[n]) {
+		for steps := 0; n > 0 && n < len(part) && !utf8.RuneStart(part[n]) && steps < utf8.UTFMax-1; steps++ {
 			n--
 		}
 		b.WriteString(part[:n])
@@ -323,12 +323,12 @@ func previewMemory(ctx context.Context, body string, h Hit) (string, error) {
 		return h.Excerpt, nil
 	}
 	start := h.previewOffset
-	for start < len(body) && !utf8.RuneStart(body[start]) {
+	for steps := 0; start < len(body) && !utf8.RuneStart(body[start]) && steps < utf8.UTFMax-1; steps++ {
 		start++
 	}
 	end := min(len(body), start+previewBytes)
 	if end < len(body) {
-		for end > start && !utf8.RuneStart(body[end]) {
+		for steps := 0; end > start && !utf8.RuneStart(body[end]) && steps < utf8.UTFMax-1; steps++ {
 			end--
 		}
 	}
@@ -377,7 +377,7 @@ func previewLines(ctx context.Context, body string, h Hit) (string, error) {
 			prefix = "› "
 		}
 		limit := min(len(line), previewBytes-b.Len())
-		for limit > 0 && limit < len(line) && !utf8.RuneStart(line[limit]) {
+		for steps := 0; limit > 0 && limit < len(line) && !utf8.RuneStart(line[limit]) && steps < utf8.UTFMax-1; steps++ {
 			limit--
 		}
 		fmt.Fprintf(&b, "%s%4d  %s\n", prefix, n, line[:limit])
