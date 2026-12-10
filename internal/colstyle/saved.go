@@ -130,7 +130,9 @@ func (s Styles) With(column string, st Style) (out Styles, dropped []string, err
 // format, zone, precision, alignment or background, or a title over
 // MaxTitleBytes, drops that part of that column only. Retired kinds
 // ("localtime", "ratio", "ratio2", "ratio4") decode to their replacement
-// kind and option.
+// kind and option. Ratio with explicit decimals is still saved under a
+// retired kind, {"kind":"ratio","precision":5}, so that an older bqui
+// shows the same decimals (savedFormatOf).
 // Forward compatibility has a limit: a newer bqui's options that this
 // version does not know are dropped when it saves the record again, and a
 // newer kind it does not know resets that part of the column.
@@ -161,11 +163,7 @@ func Encode(s Styles) ([]byte, error) {
 	for _, e := range s.entries {
 		c := savedColumn{Name: e.Column, Title: e.Style.Title, Align: e.Style.Align}
 		if e.Style.Format != (Format{}) {
-			sf := savedFormat{Kind: e.Style.Format.Kind, Zone: e.Style.Format.Zone}
-			if dec, ok := e.Style.Format.Precision.Decimals(); ok {
-				sf.Precision = &dec
-			}
-
+			sf := savedFormatOf(e.Style.Format)
 			c.Format = &sf
 		}
 
@@ -239,6 +237,34 @@ func Decode(b []byte) (s Styles, notes []string, err error) {
 	return s, notes, nil
 }
 
+// savedFormatOf is f's saved object. Ratio with explicit decimals is
+// saved under a retired Ratio kind, so that a bqui before the Precision
+// menu shows the same text: it reads "ratiofull" with a precision as at
+// most that many decimals, but "ratio" with precision 1–6 as exactly that
+// many. It ignores precision 0, so Ratio with 0 decimals is saved as
+// "ratio2", the fewest fixed decimals it knows; Decode reads both back as
+// Ratio with the saved precision.
+func savedFormatOf(f Format) savedFormat {
+	sf := savedFormat{Kind: f.Kind, Zone: f.Zone}
+
+	dec, ok := f.Precision.Decimals()
+	if !ok {
+		return sf
+	}
+
+	sf.Precision = &dec
+
+	switch {
+	case f.Kind != FormatRatio:
+	case dec == 0:
+		sf.Kind = kindRatio2
+	default:
+		sf.Kind = kindRatio3
+	}
+
+	return sf
+}
+
 func (c savedColumn) style() (Style, []string) {
 	var (
 		st    Style
@@ -279,10 +305,18 @@ func (c savedColumn) style() (Style, []string) {
 // Mac's zone, and the Ratio kinds had fixed decimals before Precision.
 var retired = map[FormatKind]Format{
 	"localtime": {Zone: ZoneLocal},
-	"ratio2":    {Kind: FormatRatio, Precision: Decimals(2)},
-	"ratio":     {Kind: FormatRatio, Precision: Decimals(3)},
-	"ratio4":    {Kind: FormatRatio, Precision: Decimals(4)},
+	kindRatio2:  {Kind: FormatRatio, Precision: Decimals(2)},
+	kindRatio3:  {Kind: FormatRatio, Precision: Decimals(3)},
+	kindRatio4:  {Kind: FormatRatio, Precision: Decimals(4)},
 }
+
+// The retired Ratio kinds, which an older bqui shows with 2, 3 and 4
+// fixed decimals.
+const (
+	kindRatio2 FormatKind = "ratio2"
+	kindRatio3 FormatKind = "ratio"
+	kindRatio4 FormatKind = "ratio4"
+)
 
 // RetiredFormat is the format the retired saved kind k reads as; ok is
 // false for every other kind. A saved zone or precision next to k
@@ -291,6 +325,19 @@ func RetiredFormat(k FormatKind) (f Format, ok bool) {
 	f, ok = retired[k]
 
 	return f, ok
+}
+
+// RetiredKind is the retired saved kind that reads as exactly f, for a
+// saved form an older bqui must show the same; ok is false when no
+// retired kind does.
+func RetiredKind(f Format) (k FormatKind, ok bool) {
+	for k, old := range retired {
+		if old == f {
+			return k, true
+		}
+	}
+
+	return "", false
 }
 
 // format reads the column's saved format: an unknown kind, zone or

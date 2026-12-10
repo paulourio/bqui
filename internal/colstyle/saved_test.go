@@ -156,6 +156,52 @@ func TestDecodeRatio(t *testing.T) {
 	}
 }
 
+// TestEncodeRatio saves Ratio with explicit decimals under a retired
+// Ratio kind, which a bqui before the Precision menu shows with the same
+// decimals ("ratiofull" with a precision there means at most that many),
+// and reads each form back as the same Ratio.
+func TestEncodeRatio(t *testing.T) {
+	t.Parallel()
+
+	want := map[Precision]string{
+		PrecisionAuto: `{"kind":"ratiofull"}`,
+		Decimals(0):   `{"kind":"ratio2","precision":0}`,
+		Decimals(1):   `{"kind":"ratio","precision":1}`,
+		Decimals(2):   `{"kind":"ratio","precision":2}`,
+		Decimals(3):   `{"kind":"ratio","precision":3}`,
+		Decimals(4):   `{"kind":"ratio","precision":4}`,
+		Decimals(5):   `{"kind":"ratio","precision":5}`,
+		Decimals(6):   `{"kind":"ratio","precision":6}`,
+	}
+	if len(want) != len(Precisions) {
+		t.Fatalf("%d cases for %d precisions", len(want), len(Precisions))
+	}
+
+	for _, prec := range Precisions {
+		s := mustWith(t, Styles{}, "r", Style{Format: Format{Kind: FormatRatio, Precision: prec}})
+
+		b, err := Encode(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if w := `{"v":1,"columns":[{"name":"r","format":` + want[prec] + `}]}`; string(b) != w {
+			t.Errorf("Ratio precision %v: got  %s\nwant %s", prec, b, w)
+		}
+
+		got, notes, err := Decode(b)
+		if err != nil || len(notes) != 0 || !reflect.DeepEqual(got, s) {
+			t.Errorf("Ratio precision %v round trip: %+v, %v %v", prec, got.Get("r").Format, notes, err)
+		}
+	}
+
+	// Control: other kinds keep their own kind next to a precision.
+	b, err := Encode(mustWith(t, Styles{}, "n", Style{Format: Format{Kind: FormatNumber, Precision: Decimals(3)}}))
+	if err != nil || !strings.Contains(string(b), `"format":{"kind":"number","precision":3}`) {
+		t.Errorf("Number precision 3: %s, %v", b, err)
+	}
+}
+
 func TestDecodeTolerant(t *testing.T) {
 	t.Parallel()
 

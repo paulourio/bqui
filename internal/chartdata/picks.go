@@ -331,7 +331,14 @@ func (p Picks) Encode() ([]byte, error) {
 		w.Rows = p.Rows.String()
 	}
 
-	if dec, ok := p.Precision.Decimals(); ok {
+	// An older bqui ignores the precision but knows the retired Ratio
+	// kinds, so Ratio with 2, 3 or 4 decimals is saved as "ratio2",
+	// "ratio" or "ratio4" and shows the same there. Ratio with other
+	// decimals stays "ratiofull" with its precision, which an older bqui
+	// shows at full precision.
+	if k, ok := colstyle.RetiredKind(colstyle.Format{Kind: p.Format, Precision: p.Precision}); ok {
+		w.Format = string(k)
+	} else if dec, ok := p.Precision.Decimals(); ok {
 		w.Precision = &dec
 	}
 

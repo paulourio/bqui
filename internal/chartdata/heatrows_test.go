@@ -211,6 +211,25 @@ func TestPicksPrecision(t *testing.T) {
 		t.Fatalf("explicit 0 precision encodes as %s, %v", b, err)
 	}
 
+	// Ratio with 2, 3 or 4 decimals is saved as the retired kind with
+	// those decimals, which an older bqui shows the same; it ignores a
+	// precision, so other decimals keep "ratiofull" and the precision.
+	for prec, want := range map[colstyle.Precision]string{
+		colstyle.PrecisionAuto: `"format":"ratiofull","hide`,
+		colstyle.Decimals(0):   `"format":"ratiofull","precision":0`,
+		colstyle.Decimals(1):   `"format":"ratiofull","precision":1`,
+		colstyle.Decimals(2):   `"format":"ratio2","hide`,
+		colstyle.Decimals(3):   `"format":"ratio","hide`,
+		colstyle.Decimals(4):   `"format":"ratio4","hide`,
+		colstyle.Decimals(5):   `"format":"ratiofull","precision":5`,
+		colstyle.Decimals(6):   `"format":"ratiofull","precision":6`,
+	} {
+		b, err := Picks{Kind: Heatmap, X: "x", Y: []string{"v"}, Format: colstyle.FormatRatio, Precision: prec, HideValues: true}.Encode()
+		if err != nil || !strings.Contains(string(b), want) {
+			t.Errorf("Ratio precision %v encodes as %s, %v; want %s", prec, b, err, want)
+		}
+	}
+
 	// Retired Ratio kinds decode to Ratio with their decimals, as in
 	// sidecars; "ratiofull" is today's Ratio with Auto. A stored precision
 	// overrides the one a retired kind implies; an out-of-range one keeps
