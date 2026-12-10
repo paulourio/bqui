@@ -1878,6 +1878,50 @@
       return out;
     }
 
+    // Monaco's SuggestModel re-enters _onNewContext while the list is open
+    // and a typed text starts a new word (" AND y"): its shouldAutoTrigger
+    // tokenizes the line, the token event flushes the editor's pending
+    // content event, and that event refilters again inside the first call.
+    // The inner call retriggers, which drops the completion model the outer
+    // call goes on to read, and Monaco logs "undefined is not an object
+    // (evaluating 'this._completionModel.getItemsByProvider')". So a call
+    // that arrives during another only marks the context stale; once the
+    // outer call returns, the model refilters for the cursor as it is then,
+    // as Monaco's own _refilterCompletionItems would. The names are the
+    // vendored Monaco's (TestVendoredAssetsMatchPins); if they change, the
+    // page says so on the console, which the smoke's editor-console checks.
+    function guardSuggestRefilter(ed) {
+      var ctl = ed.getContribution('editor.contrib.suggestController');
+      var sm = ctl && ctl.model;
+      if (!sm || typeof sm._onNewContext !== 'function') {
+        console.error('bqui: Monaco suggest model not found; the refilter guard is off');
+        return;
+      }
+      var onNewContext = sm._onNewContext, busy = false, stale = false;
+      sm._onNewContext = function (ctx) {
+        if (busy) {
+          stale = true;
+          return;
+        }
+        busy = true;
+        try {
+          onNewContext.call(this, ctx);
+          // Each pass runs with the line tokenized, so a second is rare
+          // and a third would mean a loop: stop there.
+          for (var n = 0; stale && n < 3; n++) {
+            stale = false;
+            if (this._triggerState === undefined || !ed.hasModel()) break;
+            var opts = Object.assign({}, this._triggerState, { refilter: true });
+            onNewContext.call(this, new ctx.constructor(ed.getModel(), ed.getPosition(), opts));
+          }
+        } finally {
+          busy = false;
+          stale = false;
+        }
+      };
+    }
+    guardSuggestRefilter(ed);
+
     // Monaco neither opens the list for a word that reads as a number
     // (LineContext.shouldAutoTrigger) nor asks again for one while the list
     // is open, so FROM 3040 would show nothing or a stale list. A typed
