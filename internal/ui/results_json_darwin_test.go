@@ -16,11 +16,23 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/compose"
+	"github.com/paulourio/bqui/internal/fakeacp"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/results"
 )
 
 func TestMain(m *testing.M) {
+	// The binary doubles as the fake Compose agent and its MCP helper
+	// (compose_codex_darwin_test.go), before AppKit loads.
+	if len(os.Args) > 1 && os.Args[1] == compose.MCPFlag {
+		os.Exit(compose.RunMCP(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
+
+	if os.Getenv(fakeAgentEnv) == "1" {
+		os.Exit(fakeacp.Run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	}
+
 	runtime.LockOSThread()
 
 	if err := objc.Load(); err != nil {
