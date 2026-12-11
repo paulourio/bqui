@@ -19,7 +19,9 @@ Rejected alternative: moving the grammar parser into `bqlang`. The grammar cover
 
 ## 2. Unified `bqui` Search Grammar
 
-Every search box parses input with `internal/search.Parse`. Parsing never fails: unclosed quotes run to the end of input, and undeclared `name:value` tokens stay bare text. Matching is case-insensitive, all terms are ANDed, and `-` negates any bare term, phrase, or qualifier.
+Every search box (History, the sidebar, the Explorer filter and Telescope) parses input with one grammar: `internal/search.Parse` under `search.NewGrammar`, which declares every prefix of section 2.1 in every box. Parsing never fails: unclosed quotes run to the end of input, and a `name:value` token whose name is not in the table stays bare text. Matching is case-insensitive, all terms are ANDed, and `-` negates any bare term, phrase, or qualifier.
+
+A qualifier filters the kinds of object it describes (the Applies-to column). A result of another kind fails a positive qualifier and passes a negated one: `l:team=data` drops local runs and snapshots, which have no labels, and `-l:team=data` keeps them. A box that lists none of the kinds a typed qualifier describes ignores that qualifier, runs the rest of the search, and names what it ignored in a note: beside the History search field, under the sidebar's field, and in Telescope's status line. Examples: `w: doesn't apply to jobs` in History, `q: doesn't apply to the sidebar` (the sidebar never reads a query's SQL), and `state: doesn't apply to the catalog or queries` in Telescope with only those two sources checked.
 
 ### 2.1 Prefix Table
 
@@ -60,17 +62,24 @@ Removed prefixes: `pj:` (replaced by `p:`), `id:` (replaced by `j:` and `job:`),
 | `-q:` | Skip SQL-body matching; return name and metadata hits only. |
 
 Negated empty non-kind prefixes (`-u:`, `-l:`, `-state:`, `-type:`, `-error:`, `-past:`, `-between:`) stay no-ops until a value is typed. In the Explorer tree, a negated `-p:` or `-ds:` hides the matching project or dataset together with everything under it, so `tb:orders -ds:staging` lists the orders tables outside datasets whose name contains `staging`.
-### 2.3 Job Time Windows (`past:` and `between:`)
 
-`bqui` resolves relative offsets against `time.Now()` before filtering jobs:
+In Telescope, a positive qualifier with a value also narrows the sources to those that list what it describes: `state:error` searches jobs only, `w:finance` queries and snapshots only, and `p:prod` the catalog and jobs. A negated qualifier narrows nothing. A qualifier that none of the checked sources can use is ignored with a note, as above, instead of emptying the list.
+### 2.3 Time Windows (`past:` and `between:`)
+
+The app resolves relative offsets against one instant per search: the time History last fetched, or the time Telescope first saw the window.
 
 - Supported units: `m` (minutes), `h` (hours), `d` (days, 24 h), `w` (weeks, 7 d).
-- `past:30d` sets `minCreationTime = now - 30d` with no upper bound.
-- `between:30d-15d` sets `[now - 30d, now - 15d]`. Reversed bounds (`between:15d-30d`) normalize so the earlier timestamp is always `minCreationTime`.
-- When querying BigQuery `jobs.list`, `bqui` forwards `minCreationTime` and `maxCreationTime` to the API and applies the same bounds to loaded rows. When a window exceeds the configured page cap, the History status bar reports the truncation bound explicitly.
-- Malformed durations (`past:abc`, `between:30d-`) match no time constraint while the user finishes typing.
+- `past:30d` is the window from `now - 30d` to now. The window `between:30d-15d` is `[now - 30d, now - 15d]`; reversed bounds (`between:15d-30d`) normalize. Several windows intersect, and a negated `-past:1d` is an upper bound (`now - 1d`).
+- An object passes a window when its creation time or its modification time falls in it. An object with neither time fails it. A job's modification time is its end time; a local run's is its start plus its elapsed time; a saved query has its file's modification time only; a snapshot has the time it was taken.
+- A negated `-between:` window hides an object whose creation time (or, without one, its modification time) falls in it. Objects without times stay. This keeps History's meaning of `-between:`.
+- BigQuery `jobs.list` filters by creation time: `bqui` forwards the window as `minCreationTime` and `maxCreationTime`. History applies the same window to its loaded rows; when a window holds more jobs than its page cap, the History status bar names the cut. Telescope fetches up to four History pages (200 jobs) per distinct window, again when the window changes, and says when pages were left.
+- Malformed durations (`past:abc`, `between:30d-`) and spans no time fits in a single term (`past:0h`) add no term while the user finishes typing.
 
-### 2.4 `internal/search` Schema Additions
+Phase 1 (this release): catalog objects carry no times yet, so a window drops every catalog result. Boxes that list the catalog say `past: and between: don't search the catalog yet.` in their note while a window is on, and in their help.
+
+Phase 2 (planned, with `bqlang` v1.30.0): catalog times come from the catalog cache only, never fetched while searching. Creation times come from `tables.list`, `routines.list` and `models.list`; modification times from cached `tables.get` payloads and, when the catalog indexes with `INFORMATION_SCHEMA`, from its time views. Tables never opened or indexed match on their creation time only.
+
+### 2.4 `internal/search` API
 
 `search.Schema` maps each alias to its field, so callers match the canonical field names without a switch branch per synonym:
 
@@ -82,9 +91,17 @@ type Schema struct {
 }
 ```
 
-The function `Parse` resolves an alias to its canonical lower-case `Term.Field`. The file `internal/search/help.go` holds the one prefix table: each prefix's aliases, description, example and whether it applies to jobs only. The function `NewSchema(defaults, fields...)` builds a schema and its aliases from that table, `Help(schema)` renders the help text a field's "?" button shows, and `Undocumented(schema)` lists accepted prefixes with no description, which a test keeps empty. The function `Extract(input, schema, take)` takes the terms `take` accepts out of the input and returns the rest as typed; Telescope reads its exclusion tokens that way.
+The function `Parse` resolves an alias to its canonical lower-case `Term.Field`. The file `internal/search/help.go` holds the one prefix table: each prefix's aliases, the kinds of object it describes (`Prefix.Scope`, a `search.Kind` set), its description and an example. A test compares that table with section 2.1, so the two cannot drift apart.
 
-In Telescope, `p:` filters jobs by their project as well as catalog hits, and a positive `ds:` or `tb:` drops jobs, because both name catalog objects. One part of the table is not implemented yet: History's Runs scope still uses the local database's full-text search, so prefixes and time windows apply to My jobs and Project jobs only.
+- `NewGrammar(defaults...)` returns the grammar every box parses with: every prefix of the table and its aliases, with `defaults` as the fields a bare term searches.
+- `Box{Kinds, Skip, Noun}` describes a search box: the kinds it lists, the prefixes it skips although they describe one of them (the sidebar skips `q:`), and the noun its note uses. The method `Box.Filter(q)` drops the qualifiers the box cannot apply; `Box.Note(q)` names them; `Help(box)` renders the help a field's "?" button shows.
+- Rows implement `Row` (`Field(name)`), and optionally `Labeled` (`RowLabels()`, which `l:` reads) and `Timed` (`RowTimes()`, which the windows read). A row that is not `Labeled` has no labels, and one that is not `Timed` has no times.
+- `Query.Window()` returns the positive window, `Query.At(now)` resolves windows at an instant, and `Query.Keep(take)` keeps some terms and recomputes the windows from them.
+- `Extract(input, schema, take)` takes the terms `take` accepts out of the input and returns the rest as typed; Telescope reads its exclusion tokens that way.
+
+The per-box schemas (`NewSchema`, `Undocumented`, `Prefix.JobsOnly`) are gone: with one table, no box can accept a prefix the table does not describe.
+
+One part of the table is not implemented yet: History's Runs scope still uses the local database's full-text search, so prefixes and time windows apply to My jobs and Project jobs only.
 
 ---
 
@@ -144,7 +161,7 @@ func SearchKindsLeaf() []SearchObjectKind {
 }
 ```
 
-`SearchPredicate` omits time ranges on purpose because `past:` and `between:` apply to jobs only.
+The type `SearchPredicate` has no time window yet. Phase 2 adds `SearchPredicate.Window` (`bqlang` v1.30.0) so the catalog applies `past:` and `between:` before its limit (section 2.3).
 
 ### 3.2 Entry Points
 
