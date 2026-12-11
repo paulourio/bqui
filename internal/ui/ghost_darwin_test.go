@@ -20,7 +20,7 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
-// Ghost Text lives in the Compose pull-down, Off by default. A mode chosen
+// Ghost Text lives in the Compose pull-down, On Request by default. A mode chosen
 // there is written to [ui.completion] ai, and Query ▸ Ghost Text, built
 // from the same list, checks it too.
 func TestGhostTextMenu(t *testing.T) {
@@ -55,7 +55,7 @@ func TestGhostTextMenu(t *testing.T) {
 
 	onMain(t, func() {
 		got, automatic := modes()
-		if got != "✓Off|On Request|Automatic" {
+		if got != "Off|✓On Request|Automatic" {
 			t.Fatalf("fresh config: %q", got)
 		}
 

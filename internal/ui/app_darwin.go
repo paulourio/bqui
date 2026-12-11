@@ -165,7 +165,7 @@ func NewApp(opts Options) (*App, error) {
 	a.lineageOn = a.readLineageOn()
 	a.keys.keymap = app.DefaultKeymap(app.Tabs{Lineage: a.lineageOn})
 	a.gateMenuItems()
-	a.ghost.mode, a.ghost.source = compose.GhostOff, ghostSourceAgent
+	a.ghost.mode, a.ghost.source = compose.GhostOnRequest, ghostSourceAgent
 	a.newAppCompose()
 	if opts.Live {
 		a.ghost.complete = complete.New().Complete

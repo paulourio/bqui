@@ -217,4 +217,26 @@ func TestGhostAskKey(t *testing.T) {
 			t.Errorf("%s: status %q, want %q", c.text, status(), c.want)
 		}
 	}
+
+	// Off hides bqpls' ghost text too, which On Request shows (control).
+	const local = `
+		reset('SELECT CASE WHEN TRUE THEN 1 ELSE 0');
+		type(' ');
+		await new Promise(r=>setTimeout(r,1000));
+		return String(!!visible())`
+	if got := eval(local); got != "true" {
+		t.Fatalf("local ghost text under On Request: %s", got)
+	}
+	onMain(t, func() {
+		settings, _ := app.EditorOptions(map[string]any{"completion": map[string]any{"ai": "off"}})
+		s.applyGhostOptions(settings)
+		s.Editor.SetOptions(settings)
+	})
+	if got := eval(local); got != "false" {
+		t.Fatalf("local ghost text under Off: %s", got)
+	}
+	ask()
+	if !waitFor(4*time.Second, func() bool { return status() == ghostOffText }) {
+		t.Errorf("⌃\\ under Off: status %q, want %q", status(), ghostOffText)
+	}
 }

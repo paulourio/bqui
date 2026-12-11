@@ -1,6 +1,6 @@
 # Ghost text: inline completions in the editor
 
-Ghost text shows a grey suggestion after the cursor that Tab accepts. bqui fills it from two layers. The first is bqpls, bqlang's language server running inside bqui, which knows the query's structure and schemas, costs nothing and runs automatically. The second is AI completion, off by default, with two sources:
+Ghost text shows a grey suggestion after the cursor that Tab accepts. bqui fills it from two layers. The first is bqpls, bqlang's language server running inside bqui, which knows the query's structure and schemas, costs nothing and runs automatically. The second is AI completion, which asks nothing until the user presses ⌃\ by default, with two sources:
 
 - **The Compose agent** (`ai_source = "compose"`, the default): the agent CLI that Compose runs ([compose.md](compose.md)), in a session of its own with the GoogleSQL guide that Compose's brief carries. It sees up to 32 KiB of the query, the table schemas and the temp tables, and answers with several lines when the query calls for them. A warm Kiro answered in 1.1–1.5 s on 2026-12-09, with Claude Haiku 4.5 at 0.40× credits; each request spends agent credits.
 - **Kiro's autocomplete API** (`ai_source = "kiro_api"`): an answer within a few hundred milliseconds from 10,240 characters around the cursor, usually short.
@@ -35,14 +35,14 @@ bqui shows no ghost text and sends no request in four cases:
 
 The `[ui.completion]` settings pick when each layer runs, which source the AI layer asks, and how long a pause in typing must be before it asks. [settings.md](settings.md#uicompletion) lists the keys with their ranges, generated from the settings schema:
 
-- `bqpls`: `"automatic"` (the default) or `"off"`, after a `bqpls_delay` pause (150 ms).
-- `ai`: `"off"` (the default), `"on_request"` or `"automatic"`.
+- `bqpls`: `"automatic"` (the default) or `"off"`, after a `bqpls_delay` pause (150 ms). It applies while `ai` is not `"off"`.
+- `ai`: `"off"`, `"on_request"` (the default) or `"automatic"`.
 - `ai_source`: `"compose"` (the default) or `"kiro_api"`.
 - `agent_delay` (1 s) and `ai_delay` (300 ms): the automatic pause for the agent and for the autocomplete API. The agent's pause is longer because each request spends agent credits.
 
 The AI modes:
-- **Off:** no AI request at all. This mode is the default: each request sends query text and table schemas to the vendor and spends the account's quota or credits, and some workplaces restrict where query text may go.
-- **On request:** the AI layer asks only when the user presses ⌃\, so ordinary typing sends nothing.
+- **Off:** no ghost text at all: no AI request, and bqpls' ghost text hidden too, so the menu's Off means what it says.
+- **On request:** the default. bqpls' ghost text shows, and the AI layer asks only when the user presses ⌃\, so ordinary typing sends nothing. Each request sends query text and table schemas to the vendor and spends the account's quota or credits, and some workplaces restrict where query text may go: the first one in a launch waits for the permission notice below.
 - **Automatic:** asks after a pause in typing, only when bqpls has nothing at the cursor.
 
 The status bar's Compose pull-down holds a Ghost Text submenu: Off, On Request and Automatic, then the source, Compose Agent or Kiro Autocomplete API. Query ▸ Ghost Text shows the same items, built from the same list (`compose.GhostMenu`). Both write the user file. When the source in use cannot answer, such as an agent that is not logged in, the submenu starts with the reason, and the health popover's Autocomplete row turns to an error with it.

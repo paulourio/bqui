@@ -391,8 +391,8 @@ func (s *Shell) ghostMenu() appkit.MenuItem {
 	return appkit.MenuItem{Title: "Ghost Text", Symbol: "sparkles", Submenu: &appkit.Menu{Title: "Ghost Text", Items: items}}
 }
 
-// ghostOffText answers Ask for AI Completion while AI ghost text is off.
-const ghostOffText = "AI ghost text is off: choose On Request or Automatic in Query ▸ Ghost Text."
+// ghostOffText answers Ask for AI Completion while ghost text is off.
+const ghostOffText = "Ghost text is off: choose On Request or Automatic in Query ▸ Ghost Text."
 
 // askGhostText asks the AI source for ghost text at the editor's cursor,
 // or says why it cannot while AI ghost text is off.

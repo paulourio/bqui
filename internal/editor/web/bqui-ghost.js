@@ -4,7 +4,7 @@ window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
 
   // Go sends the configuration, with each source's context windows (in
   // code points) and how long an answer may take (applyGhostOptions).
-  var config = { bqpls: 'automatic', ai: 'off', ai_source: 'compose', bqpls_delay: 150, ai_delay: 300, agent_delay: 1000,
+  var config = { bqpls: 'automatic', ai: 'on_request', ai_source: 'compose', bqpls_delay: 150, ai_delay: 300, agent_delay: 1000,
     before: 32768, after: 8192, timeout: 20000 };
   var pending = null, sequence = 0;
   var asking = false;
@@ -83,8 +83,9 @@ window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
   // agent, whose requests spend credits.
   function aiDelay(c) { return c.ai_source === 'kiro_api' ? c.ai_delay : c.agent_delay; }
 
+  // ai 'off' hides all ghost text, bqpls' included.
   async function provide(model, pos, context, token) {
-    if (token.isCancellationRequested || context.selectedSuggestionInfo || !available(model, pos)) return empty;
+    if (config.ai === 'off' || token.isCancellationRequested || context.selectedSuggestionInfo || !available(model, pos)) return empty;
     var range = monaco.Range.fromPositions(pos, pos);
     if (tail && tail.model === model && tail.at === model.getOffsetAt(pos)) return suggestion(range, showing(tail));
     if (asking) return empty;
