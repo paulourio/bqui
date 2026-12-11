@@ -17,7 +17,9 @@ The keys follow VS Code, Kiro and Cursor. The editor uses the Tab rules in [the 
 | Accept one word | ⌘→ | only while ghost text is visible and the cursor sits right before it; otherwise end of line |
 | Accept one line | ⌘↓ | Monaco's `acceptNextLine`, which has no default key; bqui binds it while ghost text is visible |
 | Reject | Esc, or keep typing | a typed character that matches the ghost text keeps it; any other character drops it |
-| Ask now | ⌥\ | requests an AI suggestion at the cursor, unless AI ghost text is off |
+| Ask now | ⌃\ | the command `bqui.askGhostText` (Query ▸ Ghost Text ▸ Ask for AI Completion) requests an AI suggestion at the cursor; while AI ghost text is off, the status bar says so |
+
+Ask now takes ⌃ where VS Code, Kiro and Cursor use ⌥\: on layouts such as Dvorak, ⌥ with a character key types an accent and the key never arrives. As a bqui command, it can be rebound in [keybindings.json](keybindings.md).
 
 The ⇧Tab binding in Monaco applies only to "next edit" suggestions elsewhere in the file. bqui shows only ghost text at the cursor, so ⇧Tab keeps outdenting.
 
@@ -38,12 +40,12 @@ The `[ui.completion]` settings pick when each layer runs, which source the AI la
 
 The AI modes:
 - **Off:** no AI request at all. This mode is the default: each request sends query text and table schemas to the vendor and spends the account's quota or credits, and some workplaces restrict where query text may go.
-- **On request:** the AI layer asks only when the user presses ⌥\, so ordinary typing sends nothing.
+- **On request:** the AI layer asks only when the user presses ⌃\, so ordinary typing sends nothing.
 - **Automatic:** asks after a pause in typing, only when bqpls has nothing at the cursor.
 
 The status bar's Compose pull-down holds a Ghost Text submenu: Off, On Request and Automatic, then the source, Compose Agent or Kiro Autocomplete API. Query ▸ Ghost Text shows the same items, built from the same list (`compose.GhostMenu`). Both write the user file. When the source in use cannot answer, such as an agent that is not logged in, the submenu starts with the reason, and the health popover's Autocomplete row turns to an error with it.
 
-Before the first AI completion in a launch, the status bar's message area asks for permission, once per source. For the autocomplete API it asks to send nearby SQL, the filename and table schemas to AWS (Kiro); for the agent, to send the SQL around the cursor and table schemas to the Compose agent, with a reminder that each request spends agent credits. Clicking the notice allows that source in every window for the rest of the launch. In on-request mode, press ⌥\ again at the desired cursor. In automatic mode the next eligible typing pause can trigger a request.
+Before the first AI completion in a launch, the status bar's message area asks for permission, once per source. For the autocomplete API it asks to send nearby SQL, the filename and table schemas to AWS (Kiro); for the agent, to send the SQL around the cursor and table schemas to the Compose agent, with a reminder that each request spends agent credits. Clicking the notice allows that source in every window for the rest of the launch. In on-request mode, press ⌃\ again at the desired cursor. In automatic mode the next eligible typing pause can trigger a request.
 
 ## Layer 1: bqpls
 
@@ -64,7 +66,7 @@ The type `compose.Ghost` asks the Compose agent, through `internal/acp` and the 
 - **Its own session.** Ghost text never shares a Compose box's conversation. Each request carries the query around the cursor, the table block with the cursor's statement first, and the `CREATE TEMP TABLE` statements that the cursor's statement names when they lie above the text sent, all inline. The session has no MCP server and refuses every tool request. Since each request stands alone, the session is replaced after 8 requests or 256 KiB, so its context stays small.
 - **Parsing.** Text outside the tag is ignored, and so are stray markers and one Markdown fence. A leading newline stays, except after a cursor that starts its line; a trailing newline goes when the text after the cursor starts a line.
 - **Cancel.** A keystroke, a cursor move or a document switch cancels the request through its context, and `internal/acp` sends `session/cancel`. In the live run, the request after a cancelled one answered in 1.4 s, as an uncancelled one does. A cold CLI keeps starting in the background, so typing never keeps it from warming up, and the next request finds the session open.
-- **Failures.** A missing login, a missing CLI, Compose turned off and repeated start failures block requests until the Compose settings change or Compose is retried, since only those fix them. A timeout, a crash or an agent error shows nothing, adds a status warning after ⌥\, and pauses automatic requests for 1 s, doubling to a minute. A crashed CLI restarts on the next request, as for Compose.
+- **Failures.** A missing login, a missing CLI, Compose turned off and repeated start failures block requests until the Compose settings change or Compose is retried, since only those fix them. A timeout, a crash or an agent error shows nothing, adds a status warning after ⌃\, and pauses automatic requests for 1 s, doubling to a minute. A crashed CLI restarts on the next request, as for Compose.
 - **Idle.** An idle completion session closes after `keep_warm`, so it never keeps the CLI running longer than Compose would.
 
 Live results on 2026-12-09 from the Linux host, Kiro 3.8.2, one explicit request each (`TestLiveGhost`). The Kiro profile asks for Claude Haiku 5.5 at its High level; this account does not list that model, so the session took the profile's fallback, Claude Haiku 4.5, without levels. A second run took within 0.2 s of these times, except 6.0 s for the cold start. Three of its suggestions were the same; the others chose `LEFT JOIN` and also selected the customer columns, or other aggregates. Both runs compared the `TIMESTAMP` partition column with `CURRENT_DATE()` in the first row, which BigQuery rejects: the guide does not yet cover that mistake.
@@ -80,7 +82,7 @@ Live results on 2026-12-09 from the Linux host, Kiro 3.8.2, one explicit request
 
 ### Request flow
 
-1. **Trigger:** the user presses ⌥\, or, in automatic mode, typing pauses for `agent_delay` (1 s) or `ai_delay` (300 ms) after bqpls had nothing.
+1. **Trigger:** the user presses ⌃\, or, in automatic mode, typing pauses for `agent_delay` (1 s) or `ai_delay` (300 ms) after bqpls had nothing.
 2. **Context.** For the autocomplete API, referenced table schemas appear as SQL comments in up to 4,096 characters, the SQL nearest the cursor fills the rest of the 10,240-character prefix, and up to 10,240 characters after the cursor follow. The agent gets the [larger windows below](#bounds). See [table metadata](compose.md#table-metadata).
 3. **Cancel:** at most one request is in flight. A keystroke, a cursor move or a document switch cancels it through its context, and an answer for an older document version is dropped.
 4. **Timeout:** 2 s for the autocomplete API, 20 s for the agent. A later answer is useless for ghost text.
@@ -165,7 +167,7 @@ The agent's bounds are constants in `internal/compose/ghost.go`, and each has a 
 - `internal/complete` manages the autocomplete API's shared login, cache, auth retry and backoff. The editor gives the local provider first choice on automatic requests.
 - `internal/kiroapi`: token reading and the HTTP client.
 - `internal/compose`: `Ghost`, the agent backend, with its brief, bounds and session; `GhostTemps` picks the temp tables; `GhostMenu` is the Ghost Text submenu both menus show.
-- The Monaco provider in `bqui-ghost.js` uses the existing LSP transport for bqpls and a cancellable app message for AI. It binds ⌘↓ and ⌥\.
+- The Monaco provider in `bqui-ghost.js` uses the existing LSP transport for bqpls and a cancellable app message for AI. It binds ⌘↓, and registers the Ask now action that the keymap's ⌃\ runs.
 
 ## Testing
 

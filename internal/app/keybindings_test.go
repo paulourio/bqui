@@ -60,8 +60,8 @@ func TestZoomKeys(t *testing.T) {
 		{"+", "", ModCmd, "bqui.zoomIn"}, // a layout with a + key
 		{"-", "", ModCmd, "bqui.zoomOut"},
 		{"0", "", ModCmd, "bqui.actualSize"},
-		{"0", "", ModCmd | ModAlt, "bqui.showExplorer"},
-		{"0", "", ModCmd | ModShift, ""}, // control: another chord stays unbound
+		{")", "0", ModCmd | ModShift, "bqui.showExplorer"}, // US ⇧⌘0
+		{"0", "", ModCmd | ModAlt, ""},                     // control: another chord stays unbound
 	} {
 		cmd, _, _ := km.Lookup(KeyCandidates(k.chars, k.unshifted, k.mods), 0)
 		if cmd != k.want {
@@ -98,7 +98,9 @@ func TestDefaultKeymap(t *testing.T) {
 	for key, want := range map[string]string{
 		"cmd+n": "bqui.newQuery", "cmd+shift+n": "bqui.newWindow", "cmd+i": "bqui.insertReference",
 		"cmd+.": "bqui.stop", "cmd+s": "bqui.save", "cmd+enter": "bqui.run",
-		"f12": "bqui.goToDefinition", "ctrl+j": "bqui.showHover",
+		"f12": "bqui.goToDefinition", "ctrl+j": "bqui.showHover", "ctrl+\\": "bqui.askGhostText",
+		"ctrl+cmd+o": "bqui.openFolder", "cmd+shift+0": "bqui.showExplorer", "cmd+shift+1": "bqui.showWorkbooks",
+		"ctrl+shift+1": "bqui.inspectorSchema", "ctrl+shift+4": "bqui.inspectorPartitions",
 	} {
 		for _, ctx := range []Context{0, CtxEditor | CtxTextInput, CtxList | CtxExplorer} {
 			if cmd, editor, ok := lookup(t, km, key, ctx); !ok || editor || cmd != want {

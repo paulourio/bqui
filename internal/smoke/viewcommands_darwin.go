@@ -15,7 +15,6 @@ import (
 
 const (
 	nsControlKey = 1 << 18
-	nsOptionKey  = 1 << 19
 	viewKeyWait  = 2 * time.Second
 )
 
@@ -68,15 +67,15 @@ func viewCommandsFlow(s *ui.Shell) viewCommandsResult {
 	press("1", ctrlCmd, func() bool { return s.SelectedTab() == ui.TabResults })
 	onMain(func() { r.ResultsTab = s.SelectedTab() })
 
-	press("1", nsOptionKey|nsCommandKey, func() bool { return s.SidebarSection() == ui.SidebarWorkbooks })
+	press("1", nsShiftKey|nsCommandKey, func() bool { return s.SidebarSection() == ui.SidebarWorkbooks })
 	onMain(func() { r.Workbooks = s.SidebarSection() })
-	press("0", nsOptionKey|nsCommandKey, func() bool { return s.SidebarSection() == ui.SidebarExplorer })
+	press("0", nsShiftKey|nsCommandKey, func() bool { return s.SidebarSection() == ui.SidebarExplorer })
 	onMain(func() { r.Explorer = s.SidebarSection() })
 
-	allMods := uint64(nsControlKey | nsOptionKey | nsCommandKey)
-	press("2", allMods, func() bool { return s.Inspector.Segment() == 1 })
+	ctrlShift := uint64(nsControlKey | nsShiftKey)
+	press("2", ctrlShift, func() bool { return s.Inspector.Segment() == 1 })
 	onMain(func() { r.DetailsSeg = s.Inspector.Segment() })
-	press("1", allMods, func() bool { return s.Inspector.Segment() == 0 })
+	press("1", ctrlShift, func() bool { return s.Inspector.Segment() == 0 })
 	onMain(func() { r.SchemaSeg = s.Inspector.Segment() })
 
 	viewContentTitle(s, &r, ctrlCmd)
@@ -195,9 +194,9 @@ func viewCommandsChecks(rep *Report, r viewCommandsResult) {
 	rep.check("view-keys-bottom-tabs", r.ChartTab == ui.TabChart && r.ResultsTab == ui.TabResults,
 		"⌃⌘3 → tab %d, ⌃⌘1 → tab %d", r.ChartTab, r.ResultsTab)
 	rep.check("view-keys-sidebar", r.Workbooks == ui.SidebarWorkbooks && r.Explorer == ui.SidebarExplorer,
-		"⌥⌘1 → sidebar %d, ⌥⌘0 → sidebar %d", r.Workbooks, r.Explorer)
+		"⇧⌘1 → sidebar %d, ⇧⌘0 → sidebar %d", r.Workbooks, r.Explorer)
 	rep.check("view-keys-inspector", r.DetailsSeg == 1 && r.SchemaSeg == 0,
-		"⌃⌥⌘2 → segment %d, ⌃⌥⌘1 → segment %d", r.DetailsSeg, r.SchemaSeg)
+		"⌃⇧2 → segment %d, ⌃⇧1 → segment %d", r.DetailsSeg, r.SchemaSeg)
 	rep.check("view-content-title", r.TitleShown == "Hide Editor and Results" && r.Collapsed &&
 		r.TitleCollapsed == "Show Editor and Results" && r.ShownAgain,
 		"title %q, ⌃⌘E collapsed %v, title %q, shown again %v", r.TitleShown, r.Collapsed, r.TitleCollapsed, r.ShownAgain)

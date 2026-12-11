@@ -152,8 +152,9 @@ window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
     ed.trigger('keyboard', 'editor.action.inlineSuggest.acceptNextLine', {});
   }, 'editorTextFocus && inlineSuggestionVisible && cursorBeforeGhostText && !suggestWidgetVisible && !inSnippetMode');
   ed.addAction({
-    id: 'bqui.askInlineCompletion', label: 'Ask for AI Completion',
-    keybindings: [monaco.KeyMod.Alt | monaco.KeyCode.Backslash],
+    // Run by the bqui.askGhostText command (⌃\ by default), which the
+    // keymap binds; a Monaco key binding here would be out of its reach.
+    id: 'bqui.askGhostText', label: 'Ask for AI Completion',
     precondition: 'editorTextFocus && !editorHasSelection && !suggestWidgetVisible && !inSnippetMode',
     run: async function () {
       var model = ed.getModel(), pos = ed.getPosition();

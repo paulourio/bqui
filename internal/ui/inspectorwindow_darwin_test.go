@@ -415,7 +415,7 @@ func TestInspectorWindowPreviewDrawerAndKeys(t *testing.T) {
 			t.Errorf("main inspector changed to %q", s.Inspector.Current().Name)
 		}
 
-		// Keys: ⌘= zooms preview locally; ⌃⌥⌘2 switches tab locally; ⌘↩ is blocked.
+		// Keys: ⌘= zooms preview locally; ⌃⇧2 switches tab locally; ⌘↩ is blocked.
 		mainZoom := s.zoom.Level(app.ZoomPreview)
 		if !w.HandleKey(appkit.KeyEvent{Chars: "=", Flags: appkit.ModCommand}) || w.ZoomLevel() != mainZoom+1 {
 			t.Errorf("⌘= in inspector window: zoom %d, want %d", w.ZoomLevel(), mainZoom+1)
@@ -425,9 +425,9 @@ func TestInspectorWindowPreviewDrawerAndKeys(t *testing.T) {
 			t.Error("⌘= in inspector window zoomed main window")
 		}
 
-		cmdCtrlOpt := appkit.ModCommand | appkit.ModControl | appkit.ModOption
-		if !w.HandleKey(appkit.KeyEvent{Chars: "2", Unshifted: "2", Flags: cmdCtrlOpt}) || w.Inspector().Segment() != segDetails {
-			t.Errorf("⌃⌥⌘2 in inspector window: seg %d, want Details (%d)", w.Inspector().Segment(), segDetails)
+		// AppKit reports ⌃⇧2 as "@" on a US layout, "2" without Shift.
+		if !w.HandleKey(appkit.KeyEvent{Chars: "@", Unshifted: "2", Flags: appkit.ModControl | appkit.ModShift}) || w.Inspector().Segment() != segDetails {
+			t.Errorf("⌃⇧2 in inspector window: seg %d, want Details (%d)", w.Inspector().Segment(), segDetails)
 		}
 
 		if !w.HandleKey(appkit.KeyEvent{Chars: "\r", Flags: appkit.ModCommand}) {

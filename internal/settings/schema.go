@@ -206,7 +206,7 @@ var coreUISettings = []Setting{
 		bqconfig.KindBool, true, nil, asBool),
 	uiKey("ui.completion.bqpls", "Local Ghost Text", "Show suggestions from the local SQL language server while typing.",
 		bqconfig.KindEnum, "automatic", []string{"automatic", "off"}, oneOf("automatic", "off")),
-	uiKey("ui.completion.ai", "AI Ghost Text", "Ask the AI source with ⌥\\, also after a typing pause when local ghost text has nothing, or never.",
+	uiKey("ui.completion.ai", "AI Ghost Text", "Ask the AI source with ⌃\\, also after a typing pause when local ghost text has nothing, or never.",
 		bqconfig.KindEnum, "off", []string{"off", "on_request", "automatic"}, oneOf("off", "on_request", "automatic")),
 	uiKey("ui.completion.ai_source", "AI Source",
 		"Who writes AI ghost text: the Compose agent, with the GoogleSQL guide and multi-line answers (compose), or Kiro's autocomplete API, "+

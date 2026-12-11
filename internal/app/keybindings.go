@@ -88,6 +88,7 @@ var Commands = []Command{
 	{"bqui.runStatement", "Run Statement at Cursor"},
 	{"bqui.stop", "Stop"},
 	{"bqui.compose", "Compose…"},
+	{"bqui.askGhostText", "Ask for AI Completion"},
 	{"bqui.format", "Format"},
 	{"bqui.fixAll", "Fix All Lint Problems"},
 	{"bqui.goToDefinition", "Go to Definition"},
@@ -148,20 +149,23 @@ var defaultKeys = []defaultKey{
 	{"cmd+n", "bqui.newQuery", false},
 	{"cmd+shift+n", "bqui.newWindow", false},
 	{"cmd+o", "bqui.open", false},
-	{"cmd+alt+o", "bqui.openFolder", false},
+	{"ctrl+cmd+o", "bqui.openFolder", false},
 	{"cmd+s", "bqui.save", false},
 	{"cmd+shift+s", "bqui.saveAs", false},
 	// The sidebar, bottom pane and inspector tabs, numbered by position
 	// as in Xcode; ⌘1 to ⌘9 stay with the query slots. ⌘Y comes before
-	// History's ⌃⌘ digit, so its menu item shows ⌘Y.
-	{"cmd+alt+0", "bqui.showExplorer", false},
-	{"cmd+alt+1", "bqui.showWorkbooks", false},
+	// History's ⌃⌘ digit, so its menu item shows ⌘Y. No default uses ⌥:
+	// on layouts such as Dvorak, ⌥ with a character key types an accent
+	// instead. ⌃⇧⌘3 and ⌃⇧⌘4 take screenshots, so the inspector takes
+	// ⌃⇧ digits.
+	{"cmd+shift+0", "bqui.showExplorer", false},
+	{"cmd+shift+1", "bqui.showWorkbooks", false},
 	{"cmd+t", "bqui.searchEverywhere", false},
 	{"cmd+y", "bqui.showHistory", false},
-	{"ctrl+alt+cmd+1", "bqui.inspectorSchema", false},
-	{"ctrl+alt+cmd+2", "bqui.inspectorDetails", false},
-	{"ctrl+alt+cmd+3", "bqui.inspectorPreview", false},
-	{"ctrl+alt+cmd+4", "bqui.inspectorPartitions", false},
+	{"ctrl+shift+1", "bqui.inspectorSchema", false},
+	{"ctrl+shift+2", "bqui.inspectorDetails", false},
+	{"ctrl+shift+3", "bqui.inspectorPreview", false},
+	{"ctrl+shift+4", "bqui.inspectorPartitions", false},
 	// ⌘1 to ⌘9 open the first nine queries of the open query's workbook.
 	{"cmd+1", "bqui.openQuery1", false},
 	{"cmd+2", "bqui.openQuery2", false},
@@ -194,6 +198,8 @@ var defaultKeys = []defaultKey{
 	// ⌘I is Insert Reference; ⌘K starts Monaco's chords (⌘K ⌘C); ⌘J is Join
 	// Lines in many editors. Monaco binds ⇧⌘I only on Linux.
 	{"cmd+shift+i", "bqui.compose", false},
+	// VS Code's ⌥\ with ⌃, which types no accent on any layout.
+	{"ctrl+\\", "bqui.askGhostText", false},
 }
 
 // commandAliases maps retired command IDs to the command that does their
