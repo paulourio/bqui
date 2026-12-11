@@ -5,7 +5,6 @@ package ui
 import (
 	"context"
 	"log/slog"
-	"strings"
 	"time"
 
 	bigquery "google.golang.org/api/bigquery/v2"
@@ -13,6 +12,7 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/store"
 )
 
 // scriptRefreshEvery is how often a running script's statements are
@@ -35,6 +35,11 @@ type pickHost interface {
 	// of it, which showChild hands to Results.
 	openChild(ref bq.JobRef) (*app.Run, func())
 	showChild(r *app.Run, release func())
+	// showPast shows a run of a past run's job (or of one of its
+	// statements') as Show Results does; fileID is the query file the
+	// past run came from; root says it is the run's own job, not a
+	// statement's.
+	showPast(r *app.Run, release func(), fileID string, root bool)
 	// showListing shows a script's statement listing in the tabs that
 	// follow the pick (the script itself is picked; state is the run's),
 	// hideListing their own views again.
@@ -66,7 +71,9 @@ type pickHost interface {
 // jobPick is a run's job tree and the job its panes show. Picking a
 // statement shows a run of its job (app.Runner.OpenJob) in Results, which
 // every other tab follows; the script's own run is held meanwhile and
-// shown again when the root is picked. Main thread only.
+// shown again when the root is picked. The tree also lists the open
+// query's past runs (setPast): picking one, or one of its statements,
+// shows its job the same way. Main thread only.
 type jobPick struct {
 	host  pickHost
 	list  *JobList
@@ -83,6 +90,15 @@ type jobPick struct {
 	pickedJob string
 	// pickedKey is the picked group's statement (nil: no group picked).
 	pickedKey *app.StatementKey
+	// pickedPast is the past run the pick is in (its store ID; 0: the
+	// current run). picked, pickedJob and pickedKey then name a node
+	// of that run, which only pickPast and show read.
+	pickedPast int64
+	// past are the open query's past runs in the tree; expiry is when the
+	// oldest leaves the 24-hour window (expirePast).
+	past        app.PastList
+	expiry      time.Time
+	expireTimer *time.Timer
 	// formatter words a group's summary (pricing, time zone).
 	formatter app.Formatter
 
@@ -132,11 +148,9 @@ type jobPick struct {
 func newJobPick(host pickHost, store *app.ScriptStore) *jobPick {
 	p := &jobPick{host: host, store: store, picked: -1}
 	p.list = newJobList(p.userPick)
-	p.list.onPickGroup = p.userPickGroup
 	p.list.onReclick = p.userReclick
-	p.list.onReclickGroup = p.userReclickGroup
 	p.list.onDoubleClick = p.userDoubleClick
-	p.list.onDoubleClickGroup = p.userDoubleClickGroup
+	p.list.onExpandPast = p.expandPast
 	p.list.menu = p.menu
 
 	return p
@@ -316,7 +330,7 @@ func (p *jobPick) loaded(sc app.Script, final bool) {
 	p.show()
 	p.reopenChild()
 
-	if final && !p.stayOnScript && !p.userPicked && !p.endPicked {
+	if final && !p.stayOnScript && !p.userPicked && !p.endPicked && p.pickedPast == 0 {
 		p.endPicked = true
 
 		if i := sc.ResultStatement(); i >= 0 {
@@ -344,42 +358,66 @@ func (p *jobPick) schedule() {
 	})
 }
 
-// show lists the run's job and its statements in the tree.
+// show lists the run's job and its statements in the tree, with the
+// query's past runs, and the picked script's listing in the panes.
 func (p *jobPick) show() {
-	if p.run == nil || p.snap.Job == nil {
-		p.list.Show(nil, "")
+	tree := app.JobTree{}
+	tree.Past, tree.Cut = p.past.Nodes()
+	p.expirePast()
+	note, state := "", ""
+
+	if p.run != nil && p.snap.Job != nil {
+		tree.Current = app.JobListRows(p.parent, p.script, time.Now())
+		if state = runNodeState(p.snap, p.parent); tree.Current[0].ToolTip == "" {
+			tree.Current[0].ToolTip = p.snap.Job.JobID
+		}
+		tree.Current[0].State = state
+		tree.CurrentJob = p.snap.Job.JobID
+		// The job's creation time, else the run's start until BigQuery
+		// describes the job.
+		tree.CurrentStart = p.snap.Started
+		if st := p.parent; st != nil && st.Statistics != nil && st.Statistics.CreationTime > 0 {
+			tree.CurrentStart = time.UnixMilli(st.Statistics.CreationTime)
+		}
+
+		if note = p.script.Note(); p.listFailed != "" {
+			note = p.listFailed
+		}
+	}
+
+	// The picked run's script: its groups mark the picked group.
+	sc, parent := p.script, p.parent
+	if p.pickedPast != 0 {
+		sc, parent = app.Script{}, nil
+		if n, ok := p.pastEntry(p.pickedPast); ok && n.Script != nil {
+			sc, parent = *n.Script, n.Parent
+		}
+	}
+
+	groups := app.GroupStatements(sc)
+	view, g := p.view(groups)
+	if p.list.picked.group = g; g >= 0 {
+		p.list.picked.stmt = -1
+	}
+
+	p.list.Show(tree.Rows(time.Now()), note)
+
+	switch {
+	case p.pickedPast == 0 && state != "" && p.held == nil && p.picked < 0 && app.IsScriptJob(p.parent):
+		p.prefetch()
+		p.host.showListing(p.parent, p.script, state, p.details, view)
+	case p.pickedPast != 0 && p.picked < 0 && app.IsScriptJob(parent):
+		// A past script's statements show what their listing gives:
+		// no statement's job is read for its stage counts.
+		p.host.showListing(parent, sc, app.JobState(parent), stageDetails{}, view)
+	default:
 		p.host.hideListing()
 
 		return
 	}
 
-	rows := app.JobListRows(p.parent, p.script, time.Now())
-	if !strings.Contains(rows[0].Label, " · ") && !p.snap.Started.IsZero() {
-		rows[0].Label += " · " + p.snap.Started.Local().Format("15:04") // the job's creation time is not known yet
-	}
-	if rows[0].State = runNodeState(p.snap, p.parent); rows[0].ToolTip == "" {
-		rows[0].ToolTip = p.snap.Job.JobID
-	}
-
-	groups := app.GroupStatements(p.script)
-	view, g := p.view(groups)
-	p.list.pickedGroup = g
-	note := p.script.Note()
-	if p.listFailed != "" {
-		note = p.listFailed
-	}
-
-	p.list.Show(rows, note)
-
-	if p.held == nil && p.picked < 0 && app.IsScriptJob(p.parent) {
-		p.prefetch()
-		p.host.showListing(p.parent, p.script, rows[0].State, p.details, view)
-
-		if g >= 0 {
-			p.host.showGroupInfo(app.GroupSummary(p.script, groups[g], p.formatter))
-		}
-	} else {
-		p.host.hideListing()
+	if g >= 0 {
+		p.host.showGroupInfo(app.GroupSummary(sc, groups[g], p.formatter))
 	}
 }
 
@@ -410,7 +448,7 @@ func (p *jobPick) view(groups []app.StatementGroup) (listingView, int) {
 func (p *jobPick) userPickGroup(g int) {
 	groups := app.GroupStatements(p.script)
 	if p.run == nil || g < 0 || g >= len(groups) {
-		p.list.SelectGroup(p.list.pickedGroup)
+		p.list.SelectNode(p.list.picked) // the pick before
 
 		return
 	}
@@ -427,50 +465,55 @@ func (p *jobPick) userPickGroup(g int) {
 	p.show()
 }
 
-// userReclick reveals an already-picked statement's beginning in the editor
-// again without reloading its run.
-func (p *jobPick) userReclick(stmt int) {
-	if p.run == nil || stmt < 0 || stmt >= len(p.script.Statements) {
-		return
-	}
-
-	st := p.script.Statements[stmt]
-	p.host.revealStatement(&st, p.runSQL(), p.snap.ID)
-}
-
-// userReclickGroup reveals an already-picked group's statement in the editor.
-func (p *jobPick) userReclickGroup(g int) {
-	groups := app.GroupStatements(p.script)
-	if p.run == nil || g < 0 || g >= len(groups) || len(groups[g].Runs) == 0 {
-		return
-	}
-
-	st := p.script.Statements[groups[g].Runs[0]]
-	p.host.revealStatement(&st, p.runSQL(), p.snap.ID)
-}
-
-// userDoubleClick moves the editor cursor and keyboard focus to statement stmt.
-func (p *jobPick) userDoubleClick(stmt int) {
-	if p.run == nil || stmt < 0 || stmt >= len(p.script.Statements) {
-		return
-	}
-
-	if st := p.script.Statements[stmt]; st.Pos.Line > 0 {
-		p.goTo(st)
+// userReclick reveals an already-picked node's statement in the editor
+// again without reloading its run (a root: nothing).
+func (p *jobPick) userReclick(n treeNode) {
+	if st, sql, run, ok := p.nodeStatement(n); ok {
+		p.host.revealStatement(&st, sql, run)
 	}
 }
 
-// userDoubleClickGroup moves the editor cursor and keyboard focus to group g's
-// statement.
-func (p *jobPick) userDoubleClickGroup(g int) {
-	groups := app.GroupStatements(p.script)
-	if p.run == nil || g < 0 || g >= len(groups) || len(groups[g].Runs) == 0 {
-		return
+// userDoubleClick moves the editor cursor and keyboard focus to node
+// n's statement (a root: nothing).
+func (p *jobPick) userDoubleClick(n treeNode) {
+	if st, sql, run, ok := p.nodeStatement(n); ok && st.Pos.Line > 0 {
+		p.host.goToStatement(st, sql, run)
+	}
+}
+
+// nodeStatement is the statement node n stands for (a group: its first
+// run), with its run's SQL and editor run ID; ok is false for a root or
+// a node no longer listed.
+func (p *jobPick) nodeStatement(n treeNode) (st app.Statement, sql string, run int, ok bool) {
+	sc, sql, run, ok := p.runOf(n.past)
+
+	switch {
+	case !ok:
+	case n.group >= 0:
+		if groups := app.GroupStatements(sc); n.group < len(groups) && len(groups[n.group].Runs) > 0 {
+			return sc.Statements[groups[n.group].Runs[0]], sql, run, true
+		}
+	case n.stmt >= 0 && n.stmt < len(sc.Statements):
+		return sc.Statements[n.stmt], sql, run, true
 	}
 
-	if st := p.script.Statements[groups[g].Runs[0]]; st.Pos.Line > 0 {
-		p.goTo(st)
+	return app.Statement{}, "", 0, false
+}
+
+// runOf is run past's (0: the current run's) script, SQL and editor run
+// ID (0 for a past run); ok is false when the run is not in the tree or
+// its statements are not listed.
+func (p *jobPick) runOf(past int64) (sc app.Script, sql string, run int, ok bool) {
+	if past == 0 {
+		return p.script, p.runSQL(), p.snap.ID, p.run != nil
 	}
+
+	n, ok := p.pastEntry(past)
+	if !ok || n.Script == nil {
+		return app.Script{}, "", 0, false
+	}
+
+	return *n.Script, n.Run.SQL, 0, true
 }
 
 // runNodeState is the root's state: the run's outcome once it ended (its
@@ -603,7 +646,7 @@ const pickGone = -2
 
 // resolvePick finds the picked statement in a new listing by its job.
 func (p *jobPick) resolvePick() {
-	if p.pickedJob == "" {
+	if p.pickedJob == "" || p.pickedPast != 0 {
 		return
 	}
 
@@ -618,11 +661,28 @@ func (p *jobPick) resolvePick() {
 	}
 }
 
-// userPick is a pick the user made in the tree, the listing or View
-// Results.
-func (p *jobPick) userPick(stmt int) {
+// userPick is a pick the user made in the tree.
+func (p *jobPick) userPick(n treeNode) {
+	if n.past != 0 {
+		p.pickPast(n)
+
+		return
+	}
+
+	if n.group >= 0 {
+		p.userPickGroup(n.group)
+
+		return
+	}
+
+	p.pickStatement(n.stmt)
+}
+
+// pickStatement is a pick of the script's statement stmt (-1: the
+// script) the user made in the tree, the listing or View Results.
+func (p *jobPick) pickStatement(stmt int) {
 	if p.run == nil {
-		p.list.Select(p.picked)
+		p.list.SelectNode(p.list.picked) // the pick before
 
 		return
 	}
@@ -640,7 +700,7 @@ func (p *jobPick) userPick(stmt int) {
 // that statement's job otherwise.
 func (p *jobPick) pick(stmt int) {
 	if stmt >= len(p.script.Statements) || stmt < -1 {
-		p.list.Select(p.picked)
+		p.list.SelectNode(p.list.picked) // the pick before
 
 		return
 	}
@@ -663,7 +723,7 @@ func (p *jobPick) pick(stmt int) {
 	}
 
 	st := p.script.Statements[stmt]
-	p.picked, p.pickedJob = stmt, st.Ref.JobID
+	p.picked, p.pickedJob, p.pickedPast = stmt, st.Ref.JobID, 0
 	p.list.Select(stmt)
 	child, release := p.host.openChild(st.Ref)
 	p.child = child
@@ -677,7 +737,7 @@ func (p *jobPick) pick(stmt int) {
 // backToScript picks the script's own run in the tree and the panes,
 // without showing the listing yet.
 func (p *jobPick) backToScript() {
-	p.picked, p.pickedJob = -1, ""
+	p.picked, p.pickedJob, p.pickedPast = -1, "", 0
 	p.list.Select(-1)
 
 	if h := p.held; h != nil {
@@ -693,7 +753,7 @@ func (p *jobPick) backToScript() {
 // reopenChild opens the shown statement again once the listing reports
 // it finished: it was opened running, with a partial plan and rows.
 func (p *jobPick) reopenChild() {
-	if p.child == nil || !p.childRunning || p.picked < 0 || p.picked >= len(p.script.Statements) {
+	if p.child == nil || !p.childRunning || p.pickedPast != 0 || p.picked < 0 || p.picked >= len(p.script.Statements) {
 		return
 	}
 
@@ -726,9 +786,93 @@ const (
 	stillRunningTip    = "The statement is still running"
 )
 
-// menu is node stmt's context menu (-1: the run's job): Open in New
-// Window, Copy as JSON.
-func (p *jobPick) menu(stmt int) []appkit.MenuItem {
+// menu is node n's context menu: a statement's or a root's (a group's:
+// none).
+func (p *jobPick) menu(n treeNode) []appkit.MenuItem {
+	switch {
+	case n.group >= 0:
+		return nil
+	case n.past != 0:
+		return p.pastMenu(n)
+	}
+
+	return p.statementMenu(n.stmt)
+}
+
+// pastMenu is a past run's node's context menu: Open in New Window and
+// Copy as JSON, and Go to Statement for a statement.
+func (p *jobPick) pastMenu(n treeNode) []appkit.MenuItem {
+	node, ok := p.pastEntry(n.past)
+	if !ok {
+		return nil
+	}
+
+	ref := node.Ref()
+
+	var st *app.Statement
+
+	if n.stmt >= 0 {
+		if node.Script == nil || n.stmt >= len(node.Script.Statements) {
+			return nil
+		}
+
+		s := node.Script.Statements[n.stmt]
+		st, ref = &s, s.Ref
+	}
+
+	items := []appkit.MenuItem{
+		{Title: openJobWindowTitle, Symbol: "macwindow.badge.plus", Run: func() { p.host.openWindow(nil, ref) }},
+		{Title: copyJobJSONTitle, Symbol: "curlybraces", Run: func() { p.host.copyJSON(ref) }},
+	}
+
+	if st != nil && st.Pos.Line > 0 {
+		sql := node.Run.SQL
+		items = append(items, appkit.MenuItem{
+			Title: goToStatementTitle, Symbol: "text.cursor",
+			Run: func() { p.host.goToStatement(*st, sql, 0) },
+		})
+	}
+
+	return items
+}
+
+// pickListed picks statement i of the script the listing shows: a past
+// run's while one is picked, else the current run's (the listing and
+// View Results).
+func (p *jobPick) pickListed(i int) {
+	if p.pickedPast != 0 {
+		p.pickPast(treeNode{past: p.pickedPast, stmt: i, group: -1})
+
+		return
+	}
+
+	p.pickStatement(i)
+}
+
+// listedMenu is the context menu of the listing's statement i.
+func (p *jobPick) listedMenu(i int) []appkit.MenuItem {
+	if p.pickedPast != 0 {
+		return p.menu(treeNode{past: p.pickedPast, stmt: i, group: -1})
+	}
+
+	return p.statementMenu(i)
+}
+
+// goToListed moves the editor to a statement of the script the listing
+// shows.
+func (p *jobPick) goToListed(st app.Statement) {
+	if n, ok := p.pastEntry(p.pickedPast); ok {
+		p.host.goToStatement(st, n.Run.SQL, 0)
+
+		return
+	}
+
+	p.goTo(st)
+}
+
+// statementMenu is statement stmt's context menu (-1: the run's job):
+// Open in New Window, Copy as JSON, and Go to Statement for a statement.
+func (p *jobPick) statementMenu(stmt int) []appkit.MenuItem {
 	if p.run == nil || p.snap.Job == nil || stmt >= len(p.script.Statements) {
 		return nil
 	}
@@ -807,14 +951,14 @@ func (p *jobPick) drop(keep *app.Run) {
 
 	p.held, p.child = nil, nil
 	p.reset()
-	p.list.Show(nil, "")
-	p.host.hideListing()
+	p.list.picked = runRoot(0)
+	p.show() // the past runs stay
 	p.host.focusLineage(nil, "", 0)
 	p.host.tintStatement(nil, "", 0)
 	p.host.revealStatement(nil, "", 0)
 }
 
-// reset forgets the run: its tree, pick and loads.
+// reset forgets the run: its tree, pick and loads. The past runs stay.
 func (p *jobPick) reset() {
 	if p.cancel != nil {
 		p.cancel()
@@ -837,7 +981,7 @@ func (p *jobPick) reset() {
 	p.gen++
 	p.run, p.snap, p.parent, p.script = nil, app.RunSnapshot{}, nil, app.Script{}
 	p.picked, p.userPicked, p.stayOnScript, p.endPicked, p.unfolded = -1, false, false, false, false
-	p.pickedKey, p.pickedJob = nil, ""
+	p.pickedKey, p.pickedJob, p.pickedPast = nil, "", 0
 	p.loading, p.again, p.finalLoaded, p.loadedAt, p.unsettled = false, false, false, time.Time{}, 0
 	p.listFailures, p.listFailed = 0, ""
 }
@@ -846,10 +990,196 @@ func (p *jobPick) reset() {
 // statement of script run id: ok is false for any other result, and
 // reason says why the statement cannot be edited ("": it can).
 func (p *jobPick) sortTarget(id int, cur *app.Run) (st app.Statement, reason string, ok bool) {
-	if p.run == nil || p.snap.ID != id || p.child == nil || cur != p.child ||
+	if p.run == nil || p.snap.ID != id || p.child == nil || cur != p.child || p.pickedPast != 0 ||
 		p.picked < 0 || p.picked >= len(p.script.Statements) || p.script.Statements[p.picked].Ref.JobID != p.pickedJob {
 		return app.Statement{}, "", false
 	}
 
 	return p.script.Statements[p.picked], app.StatementEditRefusal(p.script, p.picked), true
+}
+
+// setPast lists the open query's past runs (app.PastRuns, newest first)
+// in the tree; a run still listed keeps its statements. The fold state
+// stays. When the picked past run left the list, the panes keep its job
+// and the tree marks nothing, as for a statement that left a listing.
+func (p *jobPick) setPast(runs []store.Run, cut bool) {
+	p.past.Set(runs, cut)
+
+	if p.pickedPast != 0 && !p.past.Has(p.pickedPast) {
+		p.pickedPast, p.picked, p.pickedJob, p.pickedKey = 0, pickGone, "", nil
+		p.list.picked = treeNode{stmt: pickGone, group: -1}
+	}
+
+	p.show()
+}
+
+// pastEntry is past run id's entry (ok false: not listed).
+func (p *jobPick) pastEntry(id int64) (app.PastEntry, bool) { return p.past.Entry(id) }
+
+// expirePast shows the tree again when its oldest past run leaves the
+// 24-hour window (app.JobTree.Rows then leaves it out), so a window open
+// for long never lists a run older than that. One timer at a time.
+func (p *jobPick) expirePast() {
+	at := p.past.NextExpiry(time.Now())
+	if at.IsZero() || !p.expiry.IsZero() && !at.Before(p.expiry) {
+		return
+	}
+
+	if p.expireTimer != nil {
+		p.expireTimer.Stop()
+	}
+
+	p.expiry = at
+	p.expireTimer = time.AfterFunc(time.Until(at)+time.Second, func() {
+		p.host.main(func() {
+			p.expiry, p.expireTimer = time.Time{}, nil
+			p.show()
+		})
+	})
+}
+
+// expandPast lists past script id's statements once the user unfolds
+// it.
+func (p *jobPick) expandPast(id int64) {
+	p.past.Touch(id)
+	p.listPast(id)
+}
+
+// pickPast shows past run n.past's job (its root or a group) or one of
+// its statements' in the panes, through Runner.OpenJob as Show Results
+// does; the current run is held meanwhile, as for a statement. It never
+// runs the query.
+func (p *jobPick) pickPast(n treeNode) {
+	node, ok := p.pastEntry(n.past)
+	if !ok {
+		p.list.SelectNode(p.list.picked) // the pick before
+
+		return
+	}
+
+	ref := node.Ref()
+
+	var (
+		st  *app.Statement
+		key *app.StatementKey
+	)
+
+	switch {
+	case n.group >= 0:
+		var groups []app.StatementGroup
+		if node.Script != nil {
+			groups = app.GroupStatements(*node.Script)
+		}
+
+		if n.group >= len(groups) {
+			p.list.SelectNode(p.list.picked)
+
+			return
+		}
+
+		k, s := groups[n.group].Key, node.Script.Statements[groups[n.group].Runs[0]]
+		key, st = &k, &s
+	case n.stmt >= 0:
+		if node.Script == nil || n.stmt >= len(node.Script.Statements) {
+			p.list.SelectNode(p.list.picked)
+
+			return
+		}
+
+		s := node.Script.Statements[n.stmt]
+		st, ref = &s, s.Ref
+	}
+
+	if p.run != nil && p.held == nil {
+		if p.held = p.host.detachShown(); p.held == nil {
+			p.list.SelectNode(p.list.picked) // nothing to show it in
+
+			return
+		}
+	}
+
+	// The root and its groups show the same job: picking one after the
+	// other opens it once.
+	same := p.child != nil && p.pickedPast == n.past && p.picked < 0 && n.stmt < 0
+
+	p.pickedPast, p.picked, p.pickedJob, p.pickedKey = n.past, n.stmt, "", key
+	p.userPicked = true
+	p.past.Touch(n.past)
+	p.list.SelectNode(n)
+
+	if !same {
+		child, release := p.host.openChild(ref)
+		p.child, p.childRunning = child, false
+		p.host.hideListing()
+		// Only the run's own job is the query the editor holds: a
+		// statement's job may be one a loop or EXECUTE IMMEDIATE ran.
+		p.host.showPast(child, release, node.Run.FileID, n.stmt < 0)
+	}
+
+	if n.stmt < 0 {
+		p.listPast(n.past) // a script's root shows its listing
+	}
+
+	sql := node.Run.SQL
+	p.host.focusLineage(st, sql, 0)
+	p.host.tintStatement(st, sql, 0)
+	p.host.revealStatement(st, sql, 0)
+	p.show()
+}
+
+// listPast lists past script id's statements off the main thread, as
+// app.PastList allows (at most app.PastListers at once; the rest wait).
+func (p *jobPick) listPast(id int64) {
+	ref, ok := p.past.Start(id)
+	if !ok {
+		return
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), metadataTimeout)
+		defer cancel()
+
+		parent, err := p.store.Job(ctx, ref)
+
+		var sc app.Script
+
+		if err == nil {
+			var total int64
+			if parent != nil && parent.Statistics != nil {
+				total = parent.Statistics.NumChildJobs
+			}
+
+			sc, err = p.store.Script(ctx, ref, true, total)
+		}
+
+		p.host.main(func() {
+			if err != nil {
+				slog.Default().Warn("past script statements", "job", ref.JobID, "error", err)
+			}
+
+			p.listedPast(id, parent, sc, err)
+		})
+	}()
+}
+
+// listedPast takes a past script's listing: a failed one folds the node,
+// which lists again when it is unfolded or picked, unless the user
+// unfolded it again meanwhile (it lists again now); the listings dropped
+// for the bound fold theirs. Queued listings start.
+func (p *jobPick) listedPast(id int64, parent *bigquery.Job, sc app.Script, err error) {
+	out := p.past.Listed(id, parent, sc, err, p.pickedPast)
+
+	if out.Again {
+		p.listPast(id)
+	}
+
+	for _, f := range out.Fold {
+		p.list.CollapsePast(f)
+	}
+
+	for _, next := range out.Next {
+		p.listPast(next)
+	}
+
+	p.showSoon()
 }

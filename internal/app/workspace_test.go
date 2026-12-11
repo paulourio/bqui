@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/paulourio/bqlang/bqconfig"
+	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/store"
@@ -388,5 +389,75 @@ func TestFileRunsReportsTheCut(t *testing.T) {
 
 	if runs, more, ferr := w.FileRuns(ctx, ""); ferr != nil || len(runs) != searchRunLimit || !more {
 		t.Fatalf("over the bound: %d runs, more %v, %v", len(runs), more, ferr)
+	}
+}
+
+func TestWorkspaceRecentRuns(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+
+	lib, err := store.OpenLibrary(filepath.Join(tmp, "libraries"), store.DefaultLibrary)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := store.Open(filepath.Join(tmp, "bqui.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	w, err := OpenWorkspace(WorkspaceOptions{DB: db, Library: lib, InitialSQL: "SELECT 1", Delay: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	id, now := w.FileID(), time.Now()
+	script := &bigquery.Job{Statistics: &bigquery.JobStatistics{NumChildJobs: 3}}
+
+	w.Finished(RunSnapshot{
+		Kind: RunKindQuery, SQL: "SELECT 1; SELECT 2", State: RunDone, Started: now.Add(-time.Hour),
+		Job: &bq.JobRef{Project: "p", Location: "US", JobID: "j_script"}, JobDetails: script,
+	}, "p", id)
+	w.Finished(RunSnapshot{
+		Kind: RunKindQuery, SQL: "SELECT 1", State: RunDone, Started: now.Add(-time.Minute),
+		Job: &bq.JobRef{Project: "p", Location: "US", JobID: "j_query"},
+	}, "p", id)
+
+	if err = db.RecordRun(ctx, store.Run{Started: now, Project: "p", JobID: "j_other", State: "done", FileID: "other"}); err != nil {
+		t.Fatal(err)
+	}
+
+	var runs []store.Run
+
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) { // Finished records asynchronously
+		if runs, _, err = w.RecentRuns(ctx, time.Now()); err == nil && len(runs) == 2 {
+			break
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("recent runs = %+v %v", runs, err)
+		}
+	}
+
+	if runs[0].JobID != "j_query" || runs[0].Script || runs[1].JobID != "j_script" || !runs[1].Script {
+		t.Errorf("recent runs = %+v", runs)
+	}
+
+	if err = w.OpenDraft(bq.JobRef{Project: "p", Location: "US", JobID: "j_draft"}, "", "SELECT 3", now); err != nil {
+		t.Fatal(err)
+	}
+
+	if runs, _, err = w.RecentRuns(ctx, time.Now()); err != nil || len(runs) != 0 {
+		t.Errorf("draft runs = %+v %v", runs, err)
+	}
+
+	nodb, err := OpenWorkspace(WorkspaceOptions{QueriesDir: t.TempDir(), InitialSQL: "SELECT 1", Delay: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if runs, _, err = nodb.RecentRuns(ctx, time.Now()); err != nil || len(runs) != 0 {
+		t.Errorf("no database runs = %+v %v", runs, err)
 	}
 }

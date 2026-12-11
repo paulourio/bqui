@@ -426,6 +426,25 @@ func (w *Workspace) FileRuns(ctx context.Context, query string) (runs []store.Ru
 	return runs, more, err
 }
 
+// RecentRuns returns the open query's past runs for the job tree
+// (PastRuns of its runs since now - PastRunWindow); none for a draft or
+// without a database.
+func (w *Workspace) RecentRuns(ctx context.Context, now time.Time) (runs []store.Run, cut bool, err error) {
+	id := w.FileID() // "" for a draft
+	if w.opts.DB == nil || id == "" {
+		return nil, false, nil
+	}
+
+	runs, err = w.opts.DB.RecentFileRuns(ctx, id, now.Add(-PastRunWindow), PastRunScan)
+	if err != nil {
+		return nil, false, err
+	}
+
+	runs, cut = PastRuns(runs, now)
+
+	return runs, cut, nil
+}
+
 // Tab returns a copy of the current tab state.
 func (w *Workspace) Tab() store.Tab {
 	w.mu.Lock()
@@ -1035,6 +1054,7 @@ func (w *Workspace) Finished(snap RunSnapshot, project, fileID string) {
 
 	if snap.JobDetails != nil {
 		r.User = snap.JobDetails.UserEmail
+		r.Script = IsScriptJob(snap.JobDetails)
 	}
 
 	if snap.Grid != nil {

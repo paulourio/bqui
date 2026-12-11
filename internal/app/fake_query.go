@@ -1072,6 +1072,10 @@ func (f *FakeBackend) ListJobs(ctx context.Context, filter bq.JobFilter) (*bq.Jo
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
+	if filter.ParentJobID != "" {
+		f.lists++
+	}
+
 	f.seedJobs()
 
 	var matched []*bigquery.Job

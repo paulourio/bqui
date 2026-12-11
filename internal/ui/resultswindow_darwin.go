@@ -245,9 +245,9 @@ func (w *ResultsWindow) build(title string, initialTab int) {
 		Post: w.main, Notify: w.notify, NotifyError: w.notifyError, Fail: w.fail, Rows: w.drawer, Jobs: w.app.opts.Jobs,
 		Chart: chartHost{post: w.main, app: w.app, notify: w.notify, notifyError: w.notifyError},
 		Listing: &listingHost{
-			pick:        func(i int) { w.pick.userPick(i) },
+			pick:        func(i int) { w.pick.pickStatement(i) },
 			viewResults: w.viewStatementResults,
-			menu:        func(i int) []appkit.MenuItem { return w.pick.menu(i) },
+			menu:        func(i int) []appkit.MenuItem { return w.pick.statementMenu(i) },
 			goTo:        func(st app.Statement) { w.pick.goTo(st) },
 		},
 	})
@@ -466,6 +466,12 @@ func (w *ResultsWindow) showListing(parent *bigquery.Job, sc app.Script, state s
 
 func (w *ResultsWindow) hideListing() { w.panes.Script.hide() }
 
+// showPast shows a past run's job; a window's tree lists no past runs,
+// so it is never asked to.
+func (w *ResultsWindow) showPast(r *app.Run, release func(), _ string, _ bool) {
+	w.showChild(r, release)
+}
+
 // showGroupInfo shows a picked group's summary in the window's Job info.
 func (w *ResultsWindow) showGroupInfo(sections []app.Section) {
 	w.jobShown = "-group"
@@ -519,7 +525,7 @@ func (w *ResultsWindow) copyJSON(ref bq.JobRef) {
 
 // viewStatementResults is a listing row's View Results in the window.
 func (w *ResultsWindow) viewStatementResults(stmt int) {
-	w.pick.userPick(stmt)
+	w.pick.pickStatement(stmt)
 	w.SelectTab(TabResults)
 	w.focusChild = w.pick.child
 }

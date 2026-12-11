@@ -15,15 +15,19 @@ import (
 
 // Job tree geometry.
 const (
-	jobListWidth        = 220.0
-	jobListMinWidth     = 140.0
-	jobListMaxWidth     = 480.0
-	jobListMinContentW  = 240.0
-	jobListFoldedWidth  = 28.0
-	jobListDurWidth     = 52.0
-	jobListColumnPad    = 8.0
-	jobListDividerWidth = 6.0
-	jobListEmpty        = "No job yet"
+	jobListWidth       = 220.0
+	jobListMinWidth    = 140.0
+	jobListMaxWidth    = 480.0
+	jobListMinContentW = 240.0
+	jobListFoldedWidth = 28.0
+	// jobListTrailMinWidth is the trailing column's floor; it widens to
+	// its widest value (measureTrail). jobListMinLabelWidth is what the
+	// label column keeps at least: the icon and a few characters.
+	jobListTrailMinWidth = 24.0
+	jobListMinLabelWidth = 48.0
+	jobListColumnPad     = 8.0
+	jobListDividerWidth  = 6.0
+	jobListEmpty         = "No job yet"
 
 	jobListNoAutoresizing uint64 = 0 // NSTableViewNoColumnAutoresizing
 )
@@ -69,11 +73,18 @@ var (
 	})
 )
 
-// Job tree item handles: the run's job is the root, statement i is i+2,
-// group g is groupItemBase+g.
+// Job tree item handles. The current run's job is the root, statement i
+// is i+2, group g is groupItemBase+g. A past run's items set pastItemBit
+// and carry its store ID above pastLocalBits bits that name the node in
+// it: 0 its root, 2+i statement i, pastGroupBase+g group g (statements
+// and groups are each fewer than app.MaxChildJobs).
 const (
 	jobRootItem   uint64 = 1
 	groupItemBase uint64 = 1 << 40
+	pastItemBit   uint64 = 1 << 62
+	pastLocalBits        = 12
+	pastGroupBase uint64 = 1 << 11
+	pastLocalMask uint64 = 1<<pastLocalBits - 1
 )
 
 func jobItem(stmt int) uint64 { return uint64(stmt + 2) } //nolint:gosec // stmt ≥ -1
@@ -81,6 +92,67 @@ func jobItem(stmt int) uint64 { return uint64(stmt + 2) } //nolint:gosec // stmt
 func jobStmt(item uint64) int { return int(item) - 2 } //nolint:gosec // handles are small
 
 func groupItem(g int) uint64 { return groupItemBase + uint64(g) } //nolint:gosec // g ≥ 0
+
+// treeNode names a node of the job tree: a run (past: its store ID, 0
+// for the current run), and in it a statement (-1: none) or a group
+// (-1: none). The run's root is {past, -1, -1}.
+type treeNode struct {
+	past  int64
+	stmt  int
+	group int
+}
+
+// runRoot is the root node of run past (0: the current run).
+func runRoot(past int64) treeNode { return treeNode{past: past, stmt: -1, group: -1} }
+
+// nodeItem is node n's outline item (0: none, for a statement that left
+// the listing, pickGone).
+func nodeItem(n treeNode) uint64 {
+	if n.group < 0 && n.stmt < -1 {
+		return 0
+	}
+
+	if n.past == 0 {
+		if n.group >= 0 {
+			return groupItem(n.group)
+		}
+
+		return jobItem(n.stmt)
+	}
+
+	var local uint64
+
+	switch {
+	case n.group >= 0:
+		local = pastGroupBase + uint64(n.group)
+	case n.stmt >= 0:
+		local = uint64(n.stmt + 2)
+	}
+
+	return pastItemBit | uint64(n.past)<<pastLocalBits | local //nolint:gosec // store IDs are positive
+}
+
+// itemNode is the node of outline item item.
+func itemNode(item uint64) treeNode {
+	if item&pastItemBit != 0 {
+		n := runRoot(int64((item &^ pastItemBit) >> pastLocalBits))
+
+		switch local := item & pastLocalMask; {
+		case local >= pastGroupBase:
+			n.group = int(local - pastGroupBase)
+		case local > 0:
+			n.stmt = int(local) - 2
+		}
+
+		return n
+	}
+
+	if item >= groupItemBase {
+		return treeNode{stmt: -1, group: int(item - groupItemBase)} //nolint:gosec // small
+	}
+
+	return treeNode{stmt: jobStmt(item), group: -1}
+}
 
 var (
 	foldJobsIcon   = appkit.Icon{Symbol: "chevron.left.2"}
@@ -95,7 +167,7 @@ const (
 // JobList is the job tree at the leading edge of the bottom pane: the
 // run's job as the root, a script's statements as its children, each with
 // a status icon and duration. It starts folded to a narrow strip; picking
-// a node calls onPick with the statement's index (-1: the root).
+// a node calls onPick with the node.
 type JobList struct {
 	View    objc.ID
 	outline *appkit.Outline
@@ -115,38 +187,55 @@ type JobList struct {
 	measured     int // contentNeed calls (tests: a folded tree measures nothing)
 	observedHost objc.ID
 	isFolded     bool
+	// trailW is the trailing column's width: its widest value, at least
+	// jobListTrailMinWidth (measureTrail); trailCache holds the widths of
+	// the trailing texts the last Show listed, in the current font, and
+	// trailMeasured counts the texts measured (tests).
+	trailW        float64
+	trailCache    map[string]float64
+	trailMeasured int
 
+	// all are the listed nodes (app.JobTree.Rows); rows are the current
+	// run's, in order, and items their outline items.
+	all    []app.JobListRow
 	rows   []app.JobListRow
-	picked int // -1: the root (or a group: pickedGroup)
-	// pickedGroup is the picked group node (-1: none).
-	pickedGroup int
+	items  []uint64
+	picked treeNode
 	// pending is a selection made in the outline that selected has not
 	// handled yet (0: none).
-	pending            uint64
-	onPick             func(stmt int)
-	onPickGroup        func(g int)
-	onReclick          func(stmt int)
-	onReclickGroup     func(g int)
-	onDoubleClick      func(stmt int)
-	onDoubleClickGroup func(g int)
-	// tree is rows as outline items: each row's item, the root's
-	// children, a group's runs, and the row of each item.
-	items []uint64
-	top   []uint64
-	runs  map[uint64][]uint64
+	pending       uint64
+	onPick        func(treeNode)
+	onReclick     func(treeNode)
+	onDoubleClick func(treeNode)
+	// onExpandPast lists a past script's statements when the user
+	// unfolds its node (Lazy); opening holds those nodes until their
+	// statements arrive, to keep them unfolded across the reload.
+	onExpandPast func(runID int64)
+	opening      map[uint64]bool
+	// tree is all as outline items: the run roots in order, each node's
+	// children (a root's top rows, a group's runs), the past roots whose
+	// statements are not listed yet, and the row in all of each item.
+	roots []uint64
+	kids  map[uint64][]uint64
+	lazy  map[uint64]bool
 	rowOf map[uint64]int
 	shape string // the tree's structure, to reload only when it changes
 	// menu builds a node's context menu (nil: none).
-	menu func(stmt int) []appkit.MenuItem
+	menu func(treeNode) []appkit.MenuItem
 }
 
 // newJobList builds a folded, empty job tree.
-func newJobList(onPick func(int)) *JobList {
-	l := &JobList{picked: -1, pickedGroup: -1, onPick: onPick, isFolded: true}
+func newJobList(onPick func(treeNode)) *JobList {
+	l := &JobList{picked: runRoot(0), onPick: onPick, isFolded: true, trailW: appkit.UISize(jobListTrailMinWidth)}
 
 	l.outline = appkit.NewOutline(jobListSource{l}, appkit.OutlineOptions{
-		Columns:            []appkit.Column{{ID: "job", Width: jobListWidth - jobListDurWidth - 8}, {ID: "dur", Width: jobListDurWidth}},
+		Columns: []appkit.Column{
+			{ID: "job", Width: jobListWidth - jobListTrailMinWidth - jobListColumnPad},
+			{ID: "dur", Width: jobListTrailMinWidth},
+		},
 		OnSelect:           l.selected,
+		OnExpand:           l.expanding,
+		OnCollapse:         func(item uint64) { delete(l.opening, item) },
 		OnSelectNow:        l.selecting,
 		OnReclick:          l.reclicked,
 		OnDoubleClick:      l.doubleClicked,
@@ -156,11 +245,19 @@ func newJobList(onPick func(int)) *JobList {
 				return nil
 			}
 
-			return l.menu(jobStmt(item))
+			return l.menu(itemNode(item))
 		},
 	})
 	objc.Msg(l.outline.View, "setHeaderView:", objc.Nil)
 	objc.Msg(l.outline.View, "setColumnAutoresizingStyle:", jobListNoAutoresizing)
+	// A legacy scroller appearing as rows overflow narrows the clip view:
+	// the columns fit it again. Column widths do not move the clip view
+	// (no horizontal scrolling), so this cannot loop.
+	appkit.OnFrameChange(objc.Msg(l.outline.Scroll, "contentView"), func() {
+		if !l.isFolded {
+			l.fitColumns(l.Width())
+		}
+	})
 
 	title := appkit.SecondaryLabel("Jobs")
 	fold := appkit.IconButton(foldJobsIcon, foldJobsTip, func() { l.SetFolded(true) })
@@ -287,16 +384,22 @@ func (l *JobList) paneWidth() float64 {
 // toolbar), so the tree never takes room the pane does not have, which
 // AppKit would take from the window's sidebar or inspector instead
 // (user feedback 2026-12-07).
+//
+// The tree is never narrower than its trailing column, which shows
+// every value in full, plus a few characters of the labels: a pane too
+// narrow for that lets the minimum win, as jobListMinWidth does.
 func (l *JobList) clampWidth(w float64) float64 {
-	maxW := jobListMaxWidth
+	minW := max(jobListMinWidth, l.trailW+jobListColumnPad+appkit.UISize(jobListMinLabelWidth))
+
+	maxW := max(jobListMaxWidth, minW)
 	if pw := l.paneWidth(); pw > 0 {
 		maxW = min(jobListMaxWidth, pw-max(jobListMinContentW, l.contentNeed()))
-		if maxW < jobListMinWidth {
-			maxW = jobListMinWidth
+		if maxW < minW {
+			maxW = minW
 		}
 	}
 
-	return min(max(w, jobListMinWidth), maxW)
+	return min(max(w, minW), maxW)
 }
 
 // needProbePrio is the priority at which contentNeed squeezes the tab
@@ -323,15 +426,99 @@ func (l *JobList) contentNeed() float64 {
 	return objc.Send[appkit.Size](l.place.content, "fittingSize").Width
 }
 
+// fitColumns splits the tree's width w between its columns: the
+// trailing one gets its measured width (trailW), the labels the rest of
+// the clip view, which a legacy vertical scroller narrows.
 func (l *JobList) fitColumns(w float64) {
 	if l.outline == nil || l.outline.View == objc.Nil {
 		return
 	}
 
-	durW := jobListDurWidth
-	jobW := max(0.0, w-durW-jobListColumnPad)
-	l.outline.SetColumnWidth("job", jobW)
-	l.outline.SetColumnWidth("dur", durW)
+	avail := w - 1 // the scroll view's trailing inset
+	if cw := appkit.ViewBounds(objc.Msg(l.outline.Scroll, "contentView")).Size.Width; cw > 0 {
+		avail = cw
+	}
+
+	l.outline.SetColumnWidth("job", max(0.0, avail-l.trailW-jobListColumnPad))
+	l.outline.SetColumnWidth("dur", l.trailW)
+}
+
+// trailText is what a row's trailing cell shows: its note, else its
+// duration ("" none).
+func trailText(r app.JobListRow) string {
+	switch {
+	case r.Note != "":
+		return r.Note
+	case r.Duration > 0:
+		return shortDuration(r.Duration)
+	}
+
+	return ""
+}
+
+// measureTrail sets trailW to the widest trailing text of the listed
+// rows, collapsed ones included (unfolding a group never changes the
+// columns), in the cell font. The texts of the last Show keep their
+// widths; the new ones are measured together. The cache holds only the
+// texts listed now, so it is bounded by the rows.
+func (l *JobList) measureTrail() {
+	next := make(map[string]float64, len(l.trailCache))
+
+	var missing []string
+
+	for _, r := range l.all {
+		t := trailText(r)
+		if t == "" {
+			continue
+		}
+
+		if _, seen := next[t]; seen {
+			continue
+		}
+
+		w, ok := l.trailCache[t]
+		if !ok {
+			missing = append(missing, t)
+			w = -1
+		}
+
+		next[t] = w
+	}
+
+	if len(missing) > 0 {
+		for i, w := range l.outline.CellTextWidths(missing, appkit.CellText{Secondary: true, Right: true}) {
+			next[missing[i]] = w
+		}
+
+		l.trailMeasured += len(missing)
+	}
+
+	widest := 0.0
+	for _, w := range next {
+		widest = max(widest, w)
+	}
+
+	l.trailCache = next
+	l.trailW = max(appkit.UISize(jobListTrailMinWidth), widest)
+}
+
+// refitTrail measures the trailing column of the unfolded tree and, when
+// its width changed, applies the tree's width and columns again.
+func (l *JobList) refitTrail() {
+	if l.isFolded {
+		return
+	}
+
+	old := l.trailW
+	if l.measureTrail(); math.Abs(l.trailW-old) < 0.5 {
+		return
+	}
+
+	w := l.clampWidth(l.unfoldedWidth())
+	objc.Msg(l.width, "setConstant:", w)
+	objc.Msg(l.treeWidth, "setConstant:", w)
+	l.place.sync(false, w)
+	l.fitColumns(w)
 }
 
 func (l *JobList) setWidth(w float64) {
@@ -380,6 +567,8 @@ func (l *JobList) dividerMouseUp(objc.ID) {
 func (l *JobList) syncFold() {
 	if l.isFolded {
 		l.dragging = false
+	} else {
+		l.measureTrail()
 	}
 
 	unfolded := l.clampWidth(l.unfoldedWidth())
@@ -426,6 +615,7 @@ func (l *JobList) fitSuperview() {
 }
 
 func (l *JobList) rescaleUI() {
+	l.trailCache = nil // measured in the old font
 	l.syncFold()
 }
 
@@ -506,18 +696,20 @@ func (l *JobList) placeBeside(top, bottom, lead, tabBar, content objc.ID, tabIns
 }
 
 func (l *JobList) syncEmpty() {
-	empty := len(l.rows) == 0
+	empty := len(l.all) == 0
 	appkit.SetHidden(l.empty, !empty)
 	appkit.SetHidden(l.outline.Scroll, empty)
 }
 
-// Show lists rows (app.JobListRows: the root first) with note under the
-// tree, keeps the picked node selected and expanded into view, and
-// expands the root. Nil rows show "No job yet". The tree reloads only
-// when its shape changes; otherwise the rows on screen redraw.
+// Show lists rows (app.JobTree.Rows: each run's root followed by its
+// nodes) with note under the tree, keeps the picked node selected and
+// expanded into view, and expands the current run's root when it has
+// statements. Nil rows show "No job yet". The tree reloads only when its
+// shape changes; otherwise the rows on screen redraw.
 func (l *JobList) Show(rows []app.JobListRow, note string) {
-	l.rows = rows
+	l.all = rows
 	shape := l.index()
+	l.refitTrail()
 
 	appkit.SetString(l.note, note)
 	appkit.SetHidden(l.note, note == "")
@@ -530,78 +722,123 @@ func (l *JobList) Show(rows []app.JobListRow, note string) {
 		l.outline.RedrawVisible()
 	}
 
-	if len(rows) > 1 && !l.outline.IsExpanded(jobRootItem) {
+	if len(l.kids[jobRootItem]) > 0 && !l.outline.IsExpanded(jobRootItem) {
 		l.outline.Expand(jobRootItem, false)
 	}
 
-	switch {
-	case l.pending != 0: // a selection on its way to selected: leave it
-	case l.pickedGroup >= 0:
-		l.SelectGroup(l.pickedGroup)
-	default:
-		l.Select(l.picked)
+	for item := range l.opening {
+		if !l.lazy[item] {
+			delete(l.opening, item)
+
+			if len(l.kids[item]) > 0 && !l.outline.IsExpanded(item) {
+				l.outline.Expand(item, false)
+			}
+		}
+	}
+
+	if l.pending == 0 { // else a selection on its way to selected: leave it
+		l.SelectNode(l.picked)
 	}
 }
 
 // index maps rows to outline items and returns the tree's shape.
 func (l *JobList) index() string {
-	l.items, l.top = l.items[:0], l.top[:0]
-	l.runs, l.rowOf = map[uint64][]uint64{}, make(map[uint64]int, len(l.rows))
+	l.rows, l.items, l.roots = l.rows[:0], l.items[:0], l.roots[:0]
+	l.kids, l.lazy, l.rowOf = map[uint64][]uint64{}, map[uint64]bool{}, make(map[uint64]int, len(l.all))
 
 	var shape strings.Builder
 
-	for i, r := range l.rows {
-		item := jobRootItem
+	for i, r := range l.all {
+		item := nodeItem(treeNode{past: r.Past, stmt: r.Stmt, group: r.Group})
 
 		switch {
-		case i == 0:
-		case r.Group >= 0:
-			item = groupItem(r.Group)
-			l.top = append(l.top, item)
+		case r.Stmt < 0 && r.Group < 0:
+			l.roots = append(l.roots, item)
+			l.lazy[item] = r.Lazy
 		case r.InGroup >= 0:
-			item = jobItem(r.Stmt)
-			g := groupItem(r.InGroup)
-			l.runs[g] = append(l.runs[g], item)
+			g := nodeItem(treeNode{past: r.Past, stmt: -1, group: r.InGroup})
+			l.kids[g] = append(l.kids[g], item)
 		default:
-			item = jobItem(r.Stmt)
-			l.top = append(l.top, item)
+			root := nodeItem(runRoot(r.Past))
+			l.kids[root] = append(l.kids[root], item)
 		}
 
-		l.items = append(l.items, item)
+		if r.Past == 0 {
+			l.rows = append(l.rows, r)
+			l.items = append(l.items, item)
+		}
+
 		l.rowOf[item] = i
-		fmt.Fprintf(&shape, "%d.%d,", item, r.InGroup)
+		fmt.Fprintf(&shape, "%d.%d.%t,", item, r.InGroup, r.Lazy)
 	}
 
 	return shape.String()
 }
 
-// Select selects node stmt (-1: the root) without calling onPick,
-// expanding its group if it is a run.
-func (l *JobList) Select(stmt int) {
-	l.picked, l.pickedGroup = stmt, -1
+// expanding lists a past script's statements when its node unfolds
+// before they are listed.
+func (l *JobList) expanding(item uint64) {
+	if !l.lazy[item] {
+		return
+	}
 
-	i, ok := l.rowOf[jobItem(stmt)]
+	if l.opening == nil {
+		l.opening = map[uint64]bool{}
+	}
+
+	l.opening[item] = true
+
+	if l.onExpandPast != nil {
+		l.onExpandPast(itemNode(item).past)
+	}
+}
+
+// CollapsePast folds past run id's node (its statements were dropped, or
+// could not be listed).
+func (l *JobList) CollapsePast(id int64) {
+	item := nodeItem(runRoot(id))
+	delete(l.opening, item)
+
+	if l.outline.IsExpanded(item) {
+		l.outline.Collapse(item, false)
+	}
+}
+
+// Select selects the current run's node stmt (-1: the root) without
+// calling onPick, expanding its group if it is a run.
+func (l *JobList) Select(stmt int) { l.SelectNode(treeNode{stmt: stmt, group: -1}) }
+
+// SelectGroup selects the current run's group node g without calling
+// back.
+func (l *JobList) SelectGroup(g int) { l.SelectNode(treeNode{stmt: -1, group: g}) }
+
+// SelectNode selects node n without calling onPick, expanding its run's
+// root (a past run's) and its group into view.
+func (l *JobList) SelectNode(n treeNode) {
+	l.picked = n
+	item := nodeItem(n)
+
+	i, ok := l.rowOf[item]
 	if !ok {
-		l.outline.Deselect() // a pick no longer listed: mark nothing
+		if n.group < 0 {
+			l.outline.Deselect() // a pick no longer listed: mark nothing
+		}
 
 		return
 	}
 
-	if g := l.rows[i].InGroup; g >= 0 && !l.outline.IsExpanded(groupItem(g)) {
-		l.outline.Expand(groupItem(g), false)
+	if root := nodeItem(runRoot(n.past)); n.past != 0 && item != root && !l.outline.IsExpanded(root) {
+		l.outline.Expand(root, false)
 	}
 
-	if l.outline.Selected() != jobItem(stmt) {
-		l.outline.Select(jobItem(stmt))
+	if g := l.all[i].InGroup; g >= 0 {
+		if gi := nodeItem(treeNode{past: n.past, stmt: -1, group: g}); !l.outline.IsExpanded(gi) {
+			l.outline.Expand(gi, false)
+		}
 	}
-}
 
-// SelectGroup selects group node g without calling back.
-func (l *JobList) SelectGroup(g int) {
-	l.picked, l.pickedGroup = -1, g
-
-	if _, ok := l.rowOf[groupItem(g)]; ok && l.outline.Selected() != groupItem(g) {
-		l.outline.Select(groupItem(g))
+	if l.outline.Selected() != item {
+		l.outline.Select(item)
 	}
 }
 
@@ -619,13 +856,7 @@ func (l *JobList) selecting(item uint64) {
 }
 
 // pickedItem is the item of the pick the tree shows.
-func (l *JobList) pickedItem() uint64 {
-	if l.pickedGroup >= 0 {
-		return groupItem(l.pickedGroup)
-	}
-
-	return jobItem(l.picked)
-}
+func (l *JobList) pickedItem() uint64 { return nodeItem(l.picked) }
 
 func (l *JobList) selected(item uint64) {
 	l.pending = 0
@@ -634,60 +865,36 @@ func (l *JobList) selected(item uint64) {
 		return
 	}
 
-	if item >= groupItemBase {
-		if g := int(item - groupItemBase); g != l.pickedGroup && l.onPickGroup != nil { //nolint:gosec // small
-			l.onPickGroup(g)
-		}
-
-		return
-	}
-
-	if stmt := jobStmt(item); (stmt != l.picked || l.pickedGroup >= 0) && l.onPick != nil {
-		l.onPick(stmt)
+	if n := itemNode(item); n != l.picked && l.onPick != nil {
+		l.onPick(n)
 	}
 }
 
 func (l *JobList) reclicked(item uint64) {
-	if item == 0 {
-		return
-	}
-
-	if item >= groupItemBase {
-		if l.onReclickGroup != nil {
-			l.onReclickGroup(int(item - groupItemBase)) //nolint:gosec // small
-		}
-
-		return
-	}
-
-	if stmt := jobStmt(item); stmt >= 0 && l.onReclick != nil {
-		l.onReclick(stmt)
+	if item != 0 && l.onReclick != nil {
+		l.onReclick(itemNode(item))
 	}
 }
 
 func (l *JobList) doubleClicked(item uint64) {
-	if item == 0 {
-		return
-	}
-
-	if item >= groupItemBase {
-		if l.onDoubleClickGroup != nil {
-			l.onDoubleClickGroup(int(item - groupItemBase)) //nolint:gosec // small
-		}
-
-		return
-	}
-
-	if stmt := jobStmt(item); stmt >= 0 && l.onDoubleClick != nil {
-		l.onDoubleClick(stmt)
+	if item != 0 && l.onDoubleClick != nil {
+		l.onDoubleClick(itemNode(item))
 	}
 }
 
-// GroupItem is the outline item of group g (smoke checks).
+// GroupItem is the outline item of the current run's group g (smoke
+// checks).
 func (l *JobList) GroupItem(g int) uint64 { return groupItem(g) }
 
-// PickedGroup is the picked group (-1: none; smoke checks).
-func (l *JobList) PickedGroup() int { return l.pickedGroup }
+// PickedGroup is the current run's picked group (-1: none; smoke
+// checks).
+func (l *JobList) PickedGroup() int {
+	if l.picked.past != 0 {
+		return -1
+	}
+
+	return l.picked.group
+}
 
 // IsExpanded reports whether group g shows its runs (smoke checks).
 func (l *JobList) IsExpanded(g int) bool { return l.outline.IsExpanded(groupItem(g)) }
@@ -704,6 +911,10 @@ func (l *JobList) Folded() bool { return l.isFolded }
 // Width is the tree's width constraint (smoke checks).
 func (l *JobList) Width() float64 { return objc.Send[float64](l.width, "constant") }
 
+// TrailWidth is the trailing column's measured width (tests and smoke
+// checks).
+func (l *JobList) TrailWidth() float64 { return l.trailW }
+
 // MaxWidth is the widest the unfolded tree may be in its pane now: the
 // bound clampWidth applies to unfolding, a drag, a resize and a restore
 // alike (tests and smoke checks).
@@ -712,16 +923,70 @@ func (l *JobList) MaxWidth() float64 { return l.clampWidth(jobListMaxWidth) }
 // Divider is the tree's trailing resize handle (tests and smoke checks).
 func (l *JobList) Divider() objc.ID { return l.divider }
 
-// Rows returns the listed nodes, the root first (smoke checks).
+// Rows returns the current run's nodes, its root first (smoke checks).
 func (l *JobList) Rows() []app.JobListRow { return l.rows }
 
-// Picked is the picked node: a statement's index, -1 for the root.
-func (l *JobList) Picked() int { return l.picked }
+// PastRows returns the past runs' nodes in tree order (smoke checks).
+func (l *JobList) PastRows() []app.JobListRow {
+	var out []app.JobListRow
+
+	for _, r := range l.all {
+		if r.Past != 0 {
+			out = append(out, r)
+		}
+	}
+
+	return out
+}
+
+// PastItem is the outline item of past run runID's node stmt (-1: its
+// root; tests and smoke checks).
+func (l *JobList) PastItem(runID int64, stmt int) uint64 {
+	return nodeItem(treeNode{past: runID, stmt: stmt, group: -1})
+}
+
+// PastSymbol is the status icon past run runID's root shows on screen
+// ("" when it is not listed; smoke checks).
+func (l *JobList) PastSymbol(runID int64) string {
+	item := nodeItem(runRoot(runID))
+
+	i, ok := l.rowOf[item]
+	if !ok {
+		return ""
+	}
+
+	if sym, shown := l.outline.ShownSymbol(item); shown {
+		return sym
+	}
+
+	return treeSymbol(l.all[i].State)
+}
+
+// TrailText is what the trailing column shows for row r (smoke checks).
+func TrailText(r app.JobListRow) string { return trailText(r) }
+
+// pickedPastNode is what Picked gives while a past run's node is picked.
+const pickedPastNode = -3
+
+// Picked is the current run's picked node: a statement's index, -1 for
+// the root or a group; pickedPastNode while a past run's node is picked.
+func (l *JobList) Picked() int {
+	if l.picked.past != 0 {
+		return pickedPastNode
+	}
+
+	if l.picked.group >= 0 {
+		return -1
+	}
+
+	return l.picked.stmt
+}
 
 // Outline is the tree's outline view (smoke checks drive it).
 func (l *JobList) Outline() *appkit.Outline { return l.outline }
 
-// Item is the outline item of node stmt (-1: the root).
+// Item is the outline item of the current run's node stmt (-1: the
+// root).
 func (l *JobList) Item(stmt int) uint64 { return jobItem(stmt) }
 
 // Symbol is the status icon node i (0: the root) shows on screen; a node
@@ -742,13 +1007,13 @@ func (l *JobList) Symbol(i int) string {
 // Note is the line under the tree (smoke checks).
 func (l *JobList) Note() string { return appkit.StringValue(l.note) }
 
-// Menu is node stmt's context menu (smoke checks).
+// Menu is the current run's node stmt's context menu (smoke checks).
 func (l *JobList) Menu(stmt int) []appkit.MenuItem {
 	if l.menu == nil {
 		return nil
 	}
 
-	return l.menu(stmt)
+	return l.menu(treeNode{stmt: stmt, group: -1})
 }
 
 // treeSymbol is the SF Symbol of a job state.
@@ -775,18 +1040,15 @@ func treeSymbol(state string) string {
 type jobListSource struct{ l *JobList }
 
 func (s jobListSource) Children(parent uint64) []uint64 {
-	switch {
-	case parent == 0 && len(s.l.rows) > 0:
-		return []uint64{jobRootItem}
-	case parent == jobRootItem:
-		return s.l.top
+	if parent == 0 {
+		return s.l.roots
 	}
 
-	return s.l.runs[parent]
+	return s.l.kids[parent]
 }
 
 func (s jobListSource) Expandable(item uint64) bool {
-	return item == jobRootItem && len(s.l.top) > 0 || len(s.l.runs[item]) > 0
+	return len(s.l.kids[item]) > 0 || s.l.lazy[item]
 }
 
 func (s jobListSource) row(item uint64) (app.JobListRow, bool) {
@@ -795,7 +1057,7 @@ func (s jobListSource) row(item uint64) (app.JobListRow, bool) {
 		return app.JobListRow{}, false
 	}
 
-	return s.l.rows[i], true
+	return s.l.all[i], true
 }
 
 func (s jobListSource) Cell(item uint64) appkit.OutlineCell {
@@ -813,15 +1075,12 @@ func (s jobListSource) CellText(item uint64, column string) appkit.CellText {
 		return appkit.CellText{}
 	}
 
-	if r.Note != "" {
-		return appkit.CellText{Text: r.Note, Secondary: true, Right: true}
-	}
-
-	if r.Duration <= 0 {
+	t := trailText(r)
+	if t == "" {
 		return appkit.CellText{}
 	}
 
-	return appkit.CellText{Text: shortDuration(r.Duration), Secondary: true, Right: true}
+	return appkit.CellText{Text: t, Secondary: true, Right: true}
 }
 
 // shortDuration is a duration in the tree: "850 ms", "4.2 s", "3m5s".

@@ -3,6 +3,7 @@
 package appkit
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -124,6 +125,48 @@ func TestOutlineContentWidthsSkipColumn(t *testing.T) {
 
 		if full["val"] <= w["val"] {
 			t.Errorf("unskipped val width %.0f not wider than header-only skipped width %.0f", full["val"], w["val"])
+		}
+	})
+}
+
+// textsSrc shows texts[i] in column "val" of row i.
+type textsSrc struct {
+	manyRowsSrc
+	texts []string
+	cell  CellText
+}
+
+func (s *textsSrc) CellText(item uint64, col string) CellText {
+	if col != "val" {
+		return CellText{}
+	}
+
+	c := s.cell
+	c.Text = s.texts[item-1]
+
+	return c
+}
+
+// CellTextWidths measures texts as ContentWidths measures the cells
+// showing them.
+func TestOutlineCellTextWidths(t *testing.T) {
+	onMain(t, func() {
+		texts := []string{"850 ms", "1,000 failed", "100h0m0s", ""}
+		cell := CellText{Secondary: true, Right: true}
+		src := &textsSrc{texts: texts, cell: cell}
+		src.n, src.wide = len(texts), -1
+		o := NewOutline(src, OutlineOptions{Columns: []Column{{ID: "key", Title: "K"}, {ID: "val"}}})
+		o.Reload(0)
+
+		want := o.ContentWidths()["val"]
+		widths := o.CellTextWidths(texts, cell)
+
+		if got := slices.Max(widths); got != want || got <= 0 || len(widths) != len(texts) {
+			t.Errorf("CellTextWidths = %v, ContentWidths = %v", widths, want)
+		}
+
+		if widths[3] != 0 {
+			t.Errorf("CellTextWidths of an empty text = %v, want 0", widths[3])
 		}
 	})
 }

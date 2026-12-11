@@ -4,6 +4,7 @@ package ui
 
 import (
 	"context"
+	"log/slog"
 	"maps"
 	"strconv"
 	"time"
@@ -75,13 +76,16 @@ func (s *Shell) followPanes(prevRun *editorRun) {
 		// The launch restores the saved results, if any (restoreLayout);
 		// it never loads a past run by itself (safe mode relies on it).
 		s.offerPastRun(false)
+		s.loadPastRuns()
 
 		return
 	}
 
+	s.pick.setPast(nil, false) // the previous query's runs
 	s.parkPanes(prev, prevRun)
 	s.autoPast = nil
 	s.restorePanes(key)
+	s.loadPastRuns()
 }
 
 // parkPanes stores the panes' run and tab under key, leaving the run
@@ -150,6 +154,80 @@ func (s *Shell) openChild(ref bq.JobRef) (*app.Run, func()) {
 	r := s.Runner.OpenJob(ref)
 
 	return r, r.Release
+}
+
+// showPast shows a run of a past run's job (the job tree's pick) as Show
+// Results does, on Results unless the selected tab follows picks.
+// Results takes the creator's ownership (release is r.Release). Only a
+// past run's own job (root) binds the editor run, so sorting it can
+// edit the query: a statement's job may be one a loop or EXECUTE
+// IMMEDIATE ran, which the query does not hold as sent. The binding of
+// an earlier past pick goes first.
+func (s *Shell) showPast(r *app.Run, _ func(), fileID string, root bool) {
+	s.showRunCore(r, s.chartSource(r))
+	s.dropPastBinding()
+
+	switch {
+	case fileID == "":
+	case root && fileID == s.Workspace.FileID():
+		s.adoptPastRun(r, fileID)
+		s.pastBound = r.Snapshot().ID
+	default:
+		s.noteResultsFile(r, fileID) // the query file's column styles
+	}
+
+	switch s.SelectedTab() {
+	case TabLineage, TabDiags, TabHistory:
+		s.SelectTab(TabResults)
+	}
+}
+
+// dropPastBinding forgets the editor run a past pick bound (or is
+// waiting to bind), with its marks; another run's stays.
+func (s *Shell) dropPastBinding() {
+	id := s.pastBound
+	if id == 0 {
+		return
+	}
+
+	s.pastBound = 0
+
+	if s.sortEdits.bindID == id {
+		s.sortEdits.bindID, s.sortEdits.bindDoc = 0, ""
+	}
+
+	if er := s.editorRun; er != nil && er.id == id {
+		s.clearEditorRun()
+	}
+}
+
+// loadPastRuns reads the open query's past runs off the main thread and
+// lists them in the job tree (a draft or an unsaved query: none). A
+// failed read keeps the list shown.
+func (s *Shell) loadPastRuns() {
+	if s.pick == nil {
+		return
+	}
+
+	s.pastListGen++
+	gen := s.pastListGen
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), runsTimeout)
+		defer cancel()
+
+		runs, cut, err := s.Workspace.RecentRuns(ctx, time.Now())
+
+		s.main(func() {
+			switch {
+			case gen != s.pastListGen:
+			case err != nil:
+				slog.Default().Warn("past runs", "err", err)
+			default:
+				s.pick.setPast(runs, cut)
+			}
+		})
+	}()
 }
 
 // showChild shows a statement's run; the script's editor run keeps its
@@ -658,17 +736,24 @@ type autoPast struct {
 func (s *Shell) openPastJob(ref bq.JobRef, fileID string) *app.Run {
 	run := s.Runner.OpenJob(ref)
 	s.showRun(run)
-
-	if fileID != "" {
-		s.noteResultsFile(run, fileID) // the query file's column styles
-		if fileID == s.Workspace.FileID() {
-			s.bindRestoredRun(run)
-		}
-	}
-
+	s.adoptPastRun(run, fileID)
 	s.SelectTab(TabResults)
 
 	return run
+}
+
+// adoptPastRun ties run, which reads a recorded job of query file fileID
+// ("" none), to that file: its column styles and, when it is the open
+// query, the editor's marks.
+func (s *Shell) adoptPastRun(run *app.Run, fileID string) {
+	if fileID == "" {
+		return
+	}
+
+	s.noteResultsFile(run, fileID) // the query file's column styles
+	if fileID == s.Workspace.FileID() {
+		s.bindRestoredRun(run)
+	}
 }
 
 // pastRunEnded follows the run of a past job the open query loaded by

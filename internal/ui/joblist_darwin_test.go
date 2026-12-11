@@ -5,12 +5,15 @@ package ui
 import (
 	"math"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/theme"
 )
 
 const (
@@ -53,6 +56,14 @@ func buildJobListHost() (win, pane, tabBar, content objc.ID, list *JobList) {
 	objc.Msg(pane, "layoutSubtreeIfNeeded")
 
 	return win, pane, tabBar, content, list
+}
+
+// jobListLabelWidth is the label column's width the tree's clip view
+// leaves beside the trailing column.
+func jobListLabelWidth(l *JobList) float64 {
+	clip := appkit.ViewBounds(objc.Msg(l.outline.Scroll, "contentView")).Size.Width
+
+	return clip - l.trailW - jobListColumnPad
 }
 
 func dragJobDivider(div objc.ID, deltas ...float64) {
@@ -133,11 +144,11 @@ func TestJobListDividerDrag(t *testing.T) {
 			t.Errorf("after +80 drag: content frame = %+v, want x=300 w=500", cf)
 		}
 
-		if got := list.Outline().ColumnWidth("dur"); got != jobListDurWidth {
-			t.Errorf("after +80 drag: dur column = %v, want %v", got, jobListDurWidth)
+		if got := list.Outline().ColumnWidth("dur"); got != jobListTrailMinWidth {
+			t.Errorf("after +80 drag: dur column = %v, want %v", got, jobListTrailMinWidth)
 		}
 
-		wantJobW := 300 - jobListDurWidth - jobListColumnPad
+		wantJobW := jobListLabelWidth(list)
 		if got := list.Outline().ColumnWidth("job"); got != wantJobW {
 			t.Errorf("after +80 drag: job column = %v, want %v", got, wantJobW)
 		}
@@ -153,11 +164,11 @@ func TestJobListDividerDrag(t *testing.T) {
 			t.Errorf("after -120 drag: content origin X = %v, want 180", got)
 		}
 
-		if got := list.Outline().ColumnWidth("dur"); got != jobListDurWidth {
-			t.Errorf("after -120 drag: dur column = %v, want %v", got, jobListDurWidth)
+		if got := list.Outline().ColumnWidth("dur"); got != jobListTrailMinWidth {
+			t.Errorf("after -120 drag: dur column = %v, want %v", got, jobListTrailMinWidth)
 		}
 
-		wantJobW = 180 - jobListDurWidth - jobListColumnPad
+		wantJobW = jobListLabelWidth(list)
 		if got := list.Outline().ColumnWidth("job"); got != wantJobW {
 			t.Errorf("after -120 drag: job column = %v, want %v", got, wantJobW)
 		}
@@ -273,13 +284,13 @@ func TestJobListDividerFoldPreservesWidthAndDisablesDrag(t *testing.T) {
 			t.Error("divider still hidden after unfolding")
 		}
 
-		wantJobW := 310 - jobListDurWidth - jobListColumnPad
+		wantJobW := jobListLabelWidth(list)
 		if got := list.Outline().ColumnWidth("job"); got != wantJobW {
 			t.Errorf("unfolded job column = %v, want %v", got, wantJobW)
 		}
 
-		if got := list.Outline().ColumnWidth("dur"); got != jobListDurWidth {
-			t.Errorf("unfolded dur column = %v, want %v", got, jobListDurWidth)
+		if got := list.Outline().ColumnWidth("dur"); got != jobListTrailMinWidth {
+			t.Errorf("unfolded dur column = %v, want %v", got, jobListTrailMinWidth)
 		}
 	})
 
@@ -423,4 +434,306 @@ func TestJobTreeBoundCountsOnlyNeeds(t *testing.T) {
 			})
 		})
 	}
+}
+
+// trailRows are a root and n statements whose trailing cells show wide
+// values (wide: a note wider than the tree's minimum leaves room for).
+func trailRows(n int, wide bool) []app.JobListRow {
+	rows := []app.JobListRow{{Stmt: -1, Group: -1, InGroup: -1, Label: "Script", State: app.StatementDone, Note: "1,000 failed"}}
+	durs := []time.Duration{100 * time.Hour, 850 * time.Millisecond, 4200 * time.Millisecond}
+
+	for i := range n {
+		rows = append(rows, app.JobListRow{
+			Stmt: i, Group: -1, InGroup: -1, Label: "statement " + strconv.Itoa(i+1), State: app.StatementDone,
+			Duration: durs[i%len(durs)],
+		})
+	}
+
+	if wide {
+		rows[1].Note = "1,000 failed, 1,000 handled, 1,000 cancelled"
+	}
+
+	return rows
+}
+
+// trailShown checks that the tree's trailing column shows every value in
+// full and ends inside the clip view.
+func trailShown(t *testing.T, step string, l *JobList) {
+	t.Helper()
+
+	need := l.Outline().ContentWidths()["dur"]
+	if got := l.Outline().ColumnWidth("dur"); got < need {
+		t.Errorf("%s: dur column %.1f, its values need %.1f", step, got, need)
+	}
+
+	clip := appkit.ViewBounds(objc.Msg(l.outline.Scroll, "contentView")).Size.Width
+	col := objc.Send[int64](l.outline.View, "columnWithIdentifier:", objc.String("dur"))
+	r := objc.Send[appkit.Rect](l.outline.View, "rectOfColumn:", col)
+
+	if end := r.Origin.X + r.Size.Width; end > clip+0.5 {
+		t.Errorf("%s: dur column ends at %.1f, past the clip view's %.1f", step, end, clip)
+	}
+}
+
+// The trailing column always shows its values in full: at the tree's
+// minimum width, in a pane too narrow for it, with a legacy scroller
+// taking room, and at a larger UI size.
+func TestJobListTrailNeverTruncates(t *testing.T) {
+	var (
+		win, pane objc.ID
+		list      *JobList
+	)
+
+	onMain(t, func() {
+		win, pane, _, _, list = buildJobListHost()
+		objc.Msg(list.outline.Scroll, "setScrollerStyle:", int64(0)) // NSScrollerStyleLegacy
+		objc.Msg(list.outline.Scroll, "setAutohidesScrollers:", false)
+		list.SetFolded(false)
+
+		// Control: short values leave today's bound.
+		list.Show([]app.JobListRow{{Stmt: -1, Group: -1, InGroup: -1, Label: "Query", Duration: time.Second}}, "")
+		objc.Msg(pane, "layoutSubtreeIfNeeded")
+
+		if got, want := list.MaxWidth(), min(jobListMaxWidth, testHostW-jobListMinContentW); got != want {
+			t.Errorf("short values: bound %.1f, want %.1f", got, want)
+		}
+
+		list.Show(trailRows(40, false), "")
+		list.setWidth(jobListMinWidth)
+		objc.Msg(pane, "layoutSubtreeIfNeeded")
+
+		if list.Width() != jobListMinWidth {
+			t.Errorf("width %.1f, want the minimum %.1f", list.Width(), jobListMinWidth)
+		}
+
+		trailShown(t, "minimum width", list)
+
+		// A note wider than the minimum leaves room for: the tree widens
+		// to show it with a few characters of the labels.
+		list.Show(trailRows(40, true), "")
+		objc.Msg(win, "setContentSize:", appkit.Size{Width: 300, Height: testHostH})
+		objc.Msg(pane, "layoutSubtreeIfNeeded")
+
+		minW := list.trailW + jobListColumnPad + appkit.UISize(jobListMinLabelWidth)
+		if minW <= jobListMinWidth {
+			t.Fatalf("the wide note needs %.1f pt only", list.trailW)
+		}
+
+		if got := list.Width(); got < minW-0.5 {
+			t.Errorf("narrow pane: width %.1f, want at least %.1f", got, minW)
+		}
+
+		trailShown(t, "narrow pane", list)
+
+		objc.Msg(win, "setContentSize:", appkit.Size{Width: testHostW, Height: testHostH})
+		objc.Msg(pane, "layoutSubtreeIfNeeded")
+	})
+
+	onMain(t, func() {
+		defer func() { appkit.SetUIFontSize(theme.DefaultUIFontSize); list.rescaleUI() }()
+
+		appkit.SetUIFontSize(theme.DefaultUIFontSize + 6)
+		list.rescaleUI()
+		objc.Msg(pane, "layoutSubtreeIfNeeded")
+		trailShown(t, "larger UI size", list)
+	})
+
+	defer onMain(t, func() { objc.Msg(win, "close") })
+}
+
+// pastTreeRows are a current run with one statement, then past runs:
+// lazy (a script not listed yet) and listed (a script with two
+// statements, when listed is set), each with a root at least.
+func pastTreeRows(front, lazy, listedID int64, listed bool) []app.JobListRow {
+	root := func(past int64, label string, lazy bool) app.JobListRow {
+		return app.JobListRow{Stmt: -1, Group: -1, InGroup: -1, Past: past, Label: label, State: app.StatementDone, Lazy: lazy}
+	}
+	stmt := func(past int64, i int) app.JobListRow {
+		return app.JobListRow{Stmt: i, Group: -1, InGroup: -1, Past: past, Label: "statement " + strconv.Itoa(i+1), State: app.StatementDone}
+	}
+
+	rows := []app.JobListRow{root(0, "Today 14:32", false), stmt(0, 0)}
+	if front != 0 {
+		rows = append(rows, root(front, "Today 14:00", false))
+	}
+
+	rows = append(rows, root(lazy, "Today 13:10", !listed))
+	if listed {
+		rows = append(rows, stmt(lazy, 0))
+	}
+
+	return append(rows, root(listedID, "Yesterday 17:20", false), stmt(listedID, 0), stmt(listedID, 1))
+}
+
+// The tree lists past runs beside the current one: a lazy past script
+// unfolds once and asks for its statements, a past statement's pick
+// calls back with its node, and a reload that shifts the past runs keeps
+// what was unfolded and picked.
+func TestJobListPastNodes(t *testing.T) {
+	var (
+		l        *JobList
+		picked   []treeNode
+		expanded []int64
+	)
+
+	onMain(t, func() {
+		l = newJobList(func(n treeNode) { picked = append(picked, n); l.SelectNode(n) })
+		l.onExpandPast = func(id int64) { expanded = append(expanded, id) }
+		keepView(l.View)
+		l.SetFolded(false)
+		l.Show(pastTreeRows(0, 7, 5, false), "")
+
+		src := jobListSource{l}
+		if got := src.Children(0); len(got) != 3 || got[0] != jobRootItem || got[1] != l.PastItem(7, -1) || got[2] != l.PastItem(5, -1) {
+			t.Errorf("roots %v", got)
+		}
+
+		if !src.Expandable(l.PastItem(7, -1)) || len(src.Children(l.PastItem(7, -1))) != 0 {
+			t.Error("the lazy root is not expandable with no children")
+		}
+
+		if len(l.Rows()) != 2 || l.Rows()[0].Past != 0 {
+			t.Errorf("current rows %+v", l.Rows())
+		}
+
+		l.Outline().Expand(l.PastItem(7, -1), false)
+
+		if len(expanded) != 1 || expanded[0] != 7 {
+			t.Errorf("expanding the lazy root asked for %v, want [7]", expanded)
+		}
+
+		l.Outline().Expand(l.PastItem(5, -1), false)
+
+		if len(expanded) != 1 {
+			t.Errorf("expanding a listed root asked for %v", expanded)
+		}
+
+		l.SelectNode(treeNode{past: 5, stmt: 1, group: -1}) // no callback
+	})
+
+	time.Sleep(50 * time.Millisecond)
+
+	onMain(t, func() {
+		if len(picked) != 0 {
+			t.Errorf("SelectNode called back: %v", picked)
+		}
+
+		l.Outline().Select(l.PastItem(5, 0)) // as a click does
+	})
+
+	waitMain(t, "the past pick", func() bool { return len(picked) == 1 })
+
+	onMain(t, func() {
+		if want := (treeNode{past: 5, stmt: 0, group: -1}); picked[0] != want {
+			t.Errorf("picked %+v, want %+v", picked[0], want)
+		}
+
+		// A new run in front, and the lazy script listed.
+		l.Show(pastTreeRows(9, 7, 5, true), "")
+
+		if !l.Outline().IsExpanded(l.PastItem(5, -1)) || l.Outline().Selected() != l.PastItem(5, 0) {
+			t.Errorf("after the shift: run 5 expanded %v, selected %#x", l.Outline().IsExpanded(l.PastItem(5, -1)), l.Outline().Selected())
+		}
+
+		if !l.Outline().IsExpanded(l.PastItem(7, -1)) {
+			t.Error("the past script unfolded before its statements came is folded")
+		}
+
+		if l.Outline().IsExpanded(l.PastItem(9, -1)) {
+			t.Error("a new past root unfolded by itself")
+		}
+
+		if n := l.Picked(); n != pickedPastNode {
+			t.Errorf("Picked() = %d with a past node picked", n)
+		}
+
+		l.CollapsePast(7)
+
+		if l.Outline().IsExpanded(l.PastItem(7, -1)) {
+			t.Error("CollapsePast left run 7 open")
+		}
+	})
+}
+
+// Past runs alone hide "No job yet" and leave the tree folded.
+func TestJobListEmptyOnlyWithoutRows(t *testing.T) {
+	onMain(t, func() {
+		l := newJobList(nil)
+		keepView(l.View)
+
+		hidden := func() bool { return objc.Send[bool](l.empty, "isHidden") }
+
+		if hidden() {
+			t.Error("an empty tree hides No job yet")
+		}
+
+		l.Show(pastTreeRows(0, 7, 5, false)[2:], "")
+
+		if !hidden() || !l.Folded() || len(l.Rows()) != 0 {
+			t.Errorf("past rows only: No job yet hidden %v, folded %v, %d current rows", hidden(), l.Folded(), len(l.Rows()))
+		}
+
+		l.Show(nil, "")
+
+		if hidden() {
+			t.Error("no rows: No job yet hidden")
+		}
+	})
+}
+
+// trailDurRows are a root and n statements: distinct gives each its own
+// duration text, else three texts are shared.
+func trailDurRows(n int, distinct bool) []app.JobListRow {
+	rows := []app.JobListRow{{Stmt: -1, Group: -1, InGroup: -1, Label: "Script", State: app.StatementDone}}
+
+	for i := range n {
+		d := time.Duration(i%3+1) * time.Second
+		if distinct {
+			d = time.Minute + time.Duration(i)*time.Second
+		}
+
+		rows = append(rows, app.JobListRow{Stmt: i, Group: -1, InGroup: -1, Label: "s" + strconv.Itoa(i), State: app.StatementDone, Duration: d})
+	}
+
+	return rows
+}
+
+// The trailing column measures each text once while it stays listed,
+// however many there are, and keeps only the texts listed now.
+func TestJobListTrailMeasuresOnce(t *testing.T) {
+	var (
+		win  objc.ID
+		list *JobList
+	)
+
+	onMain(t, func() {
+		win, _, _, _, list = buildJobListHost()
+		list.SetFolded(false)
+	})
+
+	defer onMain(t, func() { objc.Msg(win, "close") })
+
+	onMain(t, func() {
+		many := trailDurRows(600, true)
+
+		list.Show(many, "")
+		first := list.trailMeasured
+
+		if first != 600 {
+			t.Errorf("600 texts measured %d times", first)
+		}
+
+		list.Show(many, "")
+		list.Show(many, "")
+
+		if got := list.trailMeasured - first; got != 0 {
+			t.Errorf("showing the same 600 texts again measured %d", got)
+		}
+
+		list.Show(trailDurRows(600, false), "")
+
+		if n := len(list.trailCache); n != 3 {
+			t.Errorf("the cache keeps %d texts with 3 listed", n)
+		}
+	})
 }

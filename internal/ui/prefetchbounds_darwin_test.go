@@ -89,10 +89,11 @@ func (b *listedJobs) counts() (gets, peak int) {
 // stubPickHost records what the job tree asks of its window.
 type stubPickHost struct{ details stageDetails }
 
-func (*stubPickHost) detachShown() *parked                   { return nil }
-func (*stubPickHost) showHeld(*parked)                       {}
-func (*stubPickHost) openChild(bq.JobRef) (*app.Run, func()) { return nil, nil }
-func (*stubPickHost) showChild(*app.Run, func())             {}
+func (*stubPickHost) detachShown() *parked                    { return nil }
+func (*stubPickHost) showHeld(*parked)                        {}
+func (*stubPickHost) openChild(bq.JobRef) (*app.Run, func())  { return nil, nil }
+func (*stubPickHost) showChild(*app.Run, func())              {}
+func (*stubPickHost) showPast(*app.Run, func(), string, bool) {}
 func (h *stubPickHost) showListing(_ *bigquery.Job, _ app.Script, _ string, d stageDetails, _ listingView) {
 	h.details = d
 }

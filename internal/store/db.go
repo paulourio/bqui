@@ -181,6 +181,9 @@ var schema = []string{
 	// The account that ran each job (jobs.get user_email), so a query
 	// opens only the current account's results by itself (RunUser).
 	`ALTER TABLE runs ADD COLUMN user_email TEXT NOT NULL DEFAULT ''`,
+	// Whether the run's job was a script, so the job tree can offer its
+	// statements.
+	`ALTER TABLE runs ADD COLUMN script INTEGER NOT NULL DEFAULT 0`,
 }
 
 // DB is bqui's local database: editor tabs (sessions) and run history.
@@ -393,6 +396,7 @@ type Run struct {
 	FileID   string // query file the run came from ("" if none)
 	FilePath string // that file's path at the run ("" unknown)
 	User     string // account that ran the job ("" unknown: no job, or recorded before accounts were)
+	Script   bool   // the job ran as a script (false: a single statement, or recorded before this was)
 }
 
 // RecordRun appends a run to the local history, capping stored SQL and error
@@ -407,9 +411,9 @@ func (d *DB) RecordRun(ctx context.Context, r Run) error {
 	}
 
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO runs (started, project, job_id, location, sql, state, rows, bytes, elapsed_ms, error, file_id, file_path, user_email)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.Started.UnixMilli(), r.Project, r.JobID, r.Location, sqlText, r.State, r.Rows, r.Bytes, r.Elapsed.Milliseconds(), errText, r.FileID, r.FilePath, r.User); err != nil {
+		INSERT INTO runs (started, project, job_id, location, sql, state, rows, bytes, elapsed_ms, error, file_id, file_path, user_email, script)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.Started.UnixMilli(), r.Project, r.JobID, r.Location, sqlText, r.State, r.Rows, r.Bytes, r.Elapsed.Milliseconds(), errText, r.FileID, r.FilePath, r.User, r.Script); err != nil {
 		_ = tx.Rollback()
 
 		return fmt.Errorf("store: record run: %w", err)
@@ -451,7 +455,7 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 // SearchRuns returns runs newest first; a non-empty query matches SQL text
 // and job IDs with FTS5 (each word as a prefix).
 func (d *DB) SearchRuns(ctx context.Context, query string, limit int) ([]Run, error) {
-	q := `SELECT id, started, project, job_id, location, sql, state, rows, bytes, elapsed_ms, error, file_id, user_email FROM runs`
+	q := `SELECT id, started, project, job_id, location, sql, state, rows, bytes, elapsed_ms, error, file_id, user_email, script FROM runs`
 	args := []any{}
 
 	if terms := ftsQuery(query); terms != "" {
@@ -465,7 +469,7 @@ func (d *DB) SearchRuns(ctx context.Context, query string, limit int) ([]Run, er
 // FileRuns returns a query file's runs, newest first. A non-empty query
 // keeps the runs whose SQL or job ID matches it, as in SearchRuns.
 func (d *DB) FileRuns(ctx context.Context, fileID, query string, limit int) ([]Run, error) {
-	q := `SELECT id, started, project, job_id, location, sql, state, rows, bytes, elapsed_ms, error, file_id, user_email
+	q := `SELECT id, started, project, job_id, location, sql, state, rows, bytes, elapsed_ms, error, file_id, user_email, script
 		FROM runs WHERE file_id = ?`
 	args := []any{fileID}
 
@@ -475,6 +479,15 @@ func (d *DB) FileRuns(ctx context.Context, fileID, query string, limit int) ([]R
 	}
 
 	return d.queryRuns(ctx, q, args, limit)
+}
+
+// RecentFileRuns returns a query file's runs that have a job and started
+// at or after since, newest first, at most limit.
+func (d *DB) RecentFileRuns(ctx context.Context, fileID string, since time.Time, limit int) ([]Run, error) {
+	q := `SELECT id, started, project, job_id, location, sql, state, rows, bytes, elapsed_ms, error, file_id, user_email, script
+		FROM runs WHERE file_id = ? AND job_id != '' AND started >= ?`
+
+	return d.queryRuns(ctx, q, []any{fileID, since.UnixMilli()}, limit)
 }
 
 // JobFile is the query file of the newest local run of the job: its ID
@@ -523,7 +536,7 @@ func (d *DB) queryRuns(ctx context.Context, q string, args []any, limit int) ([]
 			started, elapsed int64
 		)
 
-		if err := rows.Scan(&r.ID, &started, &r.Project, &r.JobID, &r.Location, &r.SQL, &r.State, &r.Rows, &r.Bytes, &elapsed, &r.Error, &r.FileID, &r.User); err != nil {
+		if err := rows.Scan(&r.ID, &started, &r.Project, &r.JobID, &r.Location, &r.SQL, &r.State, &r.Rows, &r.Bytes, &elapsed, &r.Error, &r.FileID, &r.User, &r.Script); err != nil {
 			return nil, fmt.Errorf("store: search runs: %w", err)
 		}
 

@@ -78,6 +78,23 @@ func (o *Outline) ContentWidths(skip ...string) map[string]float64 {
 	return out
 }
 
+// CellTextWidths are the one-line widths of texts in a cell drawn as c
+// (its Text is not read), insets included: what ContentWidths counts for
+// a ColumnSource cell. The fonts are set up once for all of them.
+func (o *Outline) CellTextWidths(texts []string, c CellText) []float64 {
+	out := make([]float64, len(texts))
+
+	objc.WithPool(func() {
+		m := newCellMeasure(o.dataFamily)
+
+		for i, t := range texts {
+			out[i] = m.width(ClipFitText(t, DefaultFitLimits.TextBytes), c)
+		}
+	})
+
+	return out
+}
+
 type fitColumn struct {
 	id      string
 	index   int64

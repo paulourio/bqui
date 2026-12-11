@@ -50,6 +50,16 @@ type scriptJobsResult struct {
 	TabAfter      int
 	ScriptRunHeld bool
 
+	// The plain run as a past run of the query, beside the script.
+	PlainJob                  string
+	PastLabel, PastTrail      string
+	PastSymbol                string
+	PastBesideScript          bool
+	PastPickKind, PastPickJob string
+	PastBackSame              bool
+	TrailCol, TrailNeed       float64
+	TrailEnd, TrailClip       float64
+
 	// Picks.
 	Pick2Job, Pick2JSON    string
 	Pick2JSONRows          int64 // statement 2 is a CTAS: its created rows as JSON, after Load Rows
@@ -176,6 +186,12 @@ func treeSymbols(s *ui.Shell) []string {
 	return out
 }
 
+// runNodeLabel reports a run node's label: when it started, today or
+// yesterday.
+func runNodeLabel(label string) bool {
+	return strings.HasPrefix(label, "Today ") || strings.HasPrefix(label, "Yesterday ")
+}
+
 // pickNode selects node stmt (-1: the root) as a click does.
 func pickNode(s *ui.Shell, stmt int) {
 	onMain(func() { s.JobList().Outline().Select(s.JobList().Item(stmt)) })
@@ -237,6 +253,7 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 	waitRun(s, func() { s.RunSQL("SELECT 1") })
 	r.wait("scriptJobsFlow: len(s.JobList().Rows()) == 1", func() bool { return len(s.JobList().Rows()) == 1 })
 	onMain(func() {
+		r.PlainJob = shownJob(s)
 		r.PlainFolded = s.JobList().Folded()
 		objc.Msg(s.JobList().UnfoldButton(), "performClick:", objc.Nil)
 		r.PlainRows = treeLabels(s)
@@ -285,6 +302,8 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 		r.TabAfter = s.SelectedTab()
 		r.ScriptRunHeld = s.HeldRun() == run
 	})
+
+	scriptPastRun(s, run, &r)
 
 	// Statement 2: every tab shows its job.
 	pickNode(s, 1)
@@ -374,6 +393,60 @@ func scriptJobsFlow(s *ui.Shell) scriptJobsResult {
 }
 
 const nsLeftMouseUp = 2
+
+// pastRootOf is the job tree's past root of job jobID (zero: not
+// listed; main thread).
+func pastRootOf(s *ui.Shell, jobID string) app.JobListRow {
+	for _, row := range s.JobList().PastRows() {
+		if row.Stmt < 0 && row.Group < 0 && strings.HasPrefix(row.ToolTip, jobID) {
+			return row
+		}
+	}
+
+	return app.JobListRow{}
+}
+
+// scriptPastRun checks the flow's plain run as a past run of the query
+// beside the script run: its node, a pick of it and back to the script,
+// and the tree's trailing column shown in full.
+func scriptPastRun(s *ui.Shell, run *app.Run, r *scriptJobsResult) {
+	if r.PlainJob == "" {
+		return
+	}
+
+	r.wait("scriptPastRun: the plain run listed as a past run", func() bool { return pastRootOf(s, r.PlainJob).Past != 0 })
+
+	var past int64
+
+	onMain(func() {
+		l := s.JobList()
+		root := pastRootOf(s, r.PlainJob)
+		past = root.Past
+		r.PastLabel, r.PastTrail, r.PastSymbol = root.Label, ui.TrailText(root), l.PastSymbol(past)
+		r.PastBesideScript = len(l.Rows()) == 5 && len(l.PastRows()) == 1
+
+		layoutWindow(s.Window)
+		o := l.Outline()
+		r.TrailCol, r.TrailNeed = o.ColumnWidth("dur"), o.ContentWidths()["dur"]
+		col := objc.Send[int64](o.View, "columnWithIdentifier:", objc.String("dur"))
+		rect := objc.Send[appkit.Rect](o.View, "rectOfColumn:", col)
+		r.TrailEnd = rect.Origin.X + rect.Size.Width
+		r.TrailClip = appkit.ViewBounds(objc.Msg(o.Scroll, "contentView")).Size.Width
+
+		o.Select(l.PastItem(past, -1))
+	})
+
+	r.wait("scriptPastRun: the plain run's job shown", func() bool {
+		cur := s.Results.Current()
+
+		return cur != nil && shownJob(s) == r.PlainJob && cur.Snapshot().Kind == app.RunKindJob
+	})
+	onMain(func() { r.PastPickKind, r.PastPickJob = s.Results.Current().Snapshot().Kind, shownJob(s) })
+
+	pickNode(s, -1)
+	r.wait("scriptPastRun: the script back", func() bool { return s.Results.Current() == run })
+	onMain(func() { r.PastBackSame = s.Results.Current() == run && s.HeldRun() == nil })
+}
 
 // scriptDividerDrag drags the job tree's trailing divider 60 pt via real
 // mouse events after script-fold recorded the unfolded width, verifies
@@ -1027,12 +1100,20 @@ func scriptJobsChecks(rep *Report, r scriptJobsResult) {
 	r.checkPreconditions(rep, "script-jobs")
 
 	rep.check("script-folded-start", r.Err == "" && r.StartFolded && r.StartWidth == 28 && r.PlainFolded &&
-		len(r.PlainRows) == 1 && strings.HasPrefix(r.PlainRows[0], "Query"),
+		len(r.PlainRows) == 1 && runNodeLabel(r.PlainRows[0]),
 		"folded %v (%v pt), after SELECT 1 folded %v, unfolded rows %q %s", r.StartFolded, r.StartWidth, r.PlainFolded, r.PlainRows, r.Err)
-	rep.check("script-list", r.Unfolded && len(r.Labels) == 5 && strings.HasPrefix(r.Labels[0], "Script · ") &&
+	// The root is labelled by its start ("Yesterday" for a run across
+	// midnight).
+	rep.check("script-list", r.Unfolded && len(r.Labels) == 5 && runNodeLabel(r.Labels[0]) &&
 		r.Labels[1] == "1  CREATE TEMP smoke_a" && strings.HasPrefix(r.Labels[4], "4  WITH w AS") &&
 		slices.Equal(r.Symbols, []string{"checkmark.circle", "checkmark.circle", "checkmark.circle", "checkmark.circle", "checkmark.circle"}),
 		"unfolded %v, labels %q, symbols %q", r.Unfolded, r.Labels, r.Symbols)
+	rep.check("script-past-runs", runNodeLabel(r.PastLabel) && r.PastSymbol == "checkmark.circle" && r.PastTrail != "" && r.PastBesideScript,
+		"plain job %q: label %q, symbol %q, trailing %q, beside the script %v", r.PlainJob, r.PastLabel, r.PastSymbol, r.PastTrail, r.PastBesideScript)
+	rep.check("script-past-pick", r.PastPickKind == app.RunKindJob && r.PastPickJob == r.PlainJob && r.PastBackSame,
+		"past pick: a %s run of %q (want a job run of %q), the script back %v", r.PastPickKind, r.PastPickJob, r.PlainJob, r.PastBackSame)
+	rep.check("job-tree-trail", r.TrailCol >= r.TrailNeed && r.TrailEnd <= r.TrailClip+0.5,
+		"trailing column %.1f pt (its values need %.1f), ends at %.1f of the clip view's %.1f", r.TrailCol, r.TrailNeed, r.TrailEnd, r.TrailClip)
 	rep.check("script-pick-last", r.EndPicked == 3 && r.EndKind == app.RunKindJob && r.EndRows == 7 &&
 		r.TabBefore == r.TabAfter && r.ScriptRunHeld,
 		"picked %d (%s run, %d rows), tab %d → %d, script held %v", r.EndPicked, r.EndKind, r.EndRows, r.TabBefore, r.TabAfter, r.ScriptRunHeld)

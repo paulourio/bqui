@@ -441,6 +441,14 @@ func (f *FakeBackend) ChildGets() int {
 	return f.gets
 }
 
+// ChildListings counts ListJobs calls for a script's child jobs (tests).
+func (f *FakeBackend) ChildListings() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.lists
+}
+
 func (f *FakeBackend) hasJob(id string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
