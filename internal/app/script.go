@@ -352,6 +352,13 @@ type JobListRow struct {
 	// Note is the right-hand column in place of the duration ("3
 	// failed" on a group).
 	Note string
+	// Past is the store ID of the past run the row belongs to (0: a row
+	// of the current run).
+	Past int64
+	// Lazy marks a past script's root whose statements are not listed
+	// yet: the tree shows it expandable and lists them when it is
+	// expanded or picked.
+	Lazy bool
 }
 
 // JobState is a job's state as the job tree shows it.
@@ -389,7 +396,14 @@ func JobListRows(parent *bigquery.Job, s Script, now time.Time) []JobListRow {
 
 	rows = append(rows, root)
 
-	scriptSQL := parentSQL(parent)
+	return append(rows, scriptRows(s, parentSQL(parent), now)...)
+}
+
+// scriptRows are a script's statement nodes in tree order: in order of
+// first execution, each statement run once and each group of a
+// statement run more than once, the group followed by its runs.
+func scriptRows(s Script, scriptSQL string, now time.Time) []JobListRow {
+	rows := make([]JobListRow, 0, len(s.Statements))
 
 	for g, grp := range GroupStatements(s) {
 		if len(grp.Runs) == 1 {
