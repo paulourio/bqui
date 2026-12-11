@@ -21,7 +21,7 @@ func TestTreeTextVisibleFollowsGrammar(t *testing.T) {
 	}
 
 	shown := func(q string) []string {
-		vis := tr.textVisible(search.Parse(q, explorerGrammar))
+		vis := tr.textVisible(search.Parse(q, explorerGrammar), noLabels)
 
 		var out []string
 		for id, name := range names {

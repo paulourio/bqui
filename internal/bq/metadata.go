@@ -123,6 +123,8 @@ type TableEntry struct {
 	CreationTime int64    `json:"creationTime,omitempty"`
 	Partitioned  bool     `json:"partitioned,omitempty"`
 	Clustered    bool     `json:"clustered,omitempty"`
+	// Labels are the table's labels as tables.list returns them.
+	Labels map[string]string `json:"labels,omitempty"`
 }
 
 // ListTables returns the tables, views and other table-like objects of a
@@ -148,6 +150,7 @@ func (c *Client) ListTables(ctx context.Context, ds DatasetRef) ([]TableEntry, e
 				CreationTime: t.CreationTime,
 				Partitioned:  t.TimePartitioning != nil || t.RangePartitioning != nil,
 				Clustered:    t.Clustering != nil,
+				Labels:       t.Labels,
 			})
 		}
 

@@ -236,24 +236,33 @@ func (t *Tree) Len() int {
 	return len(t.nodes) - 1
 }
 
-// ExplorerGrammar is the explorer filter's grammar (shared with Telescope).
-// tb: matches table names, ds: the dataset a node sits in (a dataset is its
-// own), and p: the project. A bare term matches a node's own name or detail.
-var ExplorerGrammar = search.Schema{
-	Fields:  []string{"tb", "ds", "p"},
-	Default: []string{"name", "detail"},
-}
+// ExplorerGrammar is the one search grammar as the explorer filter (and
+// Telescope's catalog) reads it: a bare term matches a node's own name or
+// detail. tb: matches table names, ds: the dataset a node sits in (a
+// dataset is its own), p: the project and l: a dataset's or table's labels.
+var ExplorerGrammar = search.NewGrammar("name", "detail")
+
+// ExplorerBox is the explorer filter's search box: it lists the catalog,
+// so job and workbook qualifiers are ignored. The sidebar shows the note.
+var ExplorerBox = search.Box{Kinds: search.Catalog, Noun: "the catalog"}
 
 var explorerGrammar = ExplorerGrammar
 
 // treeRow is the explorer's view of one node for the filter grammar. ds and
 // pj are the names of the dataset and project the node sits in, or its own
-// when it is one. The walk reuses a single treeRow, so matching allocates
-// once per filter pass, not once per node.
+// when it is one, and labels the node's labels. The walk reuses a single
+// treeRow, so matching allocates once per filter pass, not once per node.
+// Nodes have no times yet, so a time window hides every node.
+//
+// phase 2: give dataset and table nodes their times (search.Timed).
 type treeRow struct {
 	node   *Node
 	ds, pj string
+	labels map[string]string
 }
+
+// RowLabels implements search.Labeled.
+func (r *treeRow) RowLabels() map[string]string { return r.labels }
 
 // Field implements search.Row.
 func (r *treeRow) Field(name string) (string, bool) {
@@ -288,8 +297,9 @@ func isTable(k NodeKind) bool {
 
 // textVisible returns the nodes the filter query q shows: those it matches,
 // their ancestors, and the descendants of matching containers. Placeholders
-// never match. It walks the tree once under one read lock.
-func (t *Tree) textVisible(q search.Query) map[uint64]bool {
+// never match. labels returns a node's labels (nil for none). It walks the
+// tree once under one read lock.
+func (t *Tree) textVisible(q search.Query, labels func(uint64) map[string]string) map[uint64]bool {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 
@@ -308,7 +318,7 @@ func (t *Tree) textVisible(q search.Query) map[uint64]bool {
 		}
 
 		// Match before descending: the children reuse row.
-		row.node, row.ds, row.pj = n, ds, pj
+		row.node, row.ds, row.pj, row.labels = n, ds, pj, labels(n.ID)
 		match := n.Kind != KindPlaceholder && q.Match(row)
 		childVisible := false
 

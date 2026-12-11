@@ -48,9 +48,10 @@ type ItemKind struct {
 
 // ExplorerItems converts the explorer tree under id into sidebar items, with
 // the children children lists: the model's Children for what it shows
-// (starred-only hides the rest), or the tree's own for every loaded node.
-// Placeholders stay unmatched.
-func ExplorerItems(tr *Tree, children func(uint64) []uint64, id uint64) []sidebar.Item[ItemKind] {
+// (starred-only hides the rest), or the tree's own for every loaded node,
+// and each node's labels (Explorer.Labels; nil gives none). Placeholders
+// stay unmatched.
+func ExplorerItems(tr *Tree, children func(uint64) []uint64, labels func(uint64) map[string]string, id uint64) []sidebar.Item[ItemKind] {
 	var out []sidebar.Item[ItemKind]
 
 	for _, c := range children(id) {
@@ -63,7 +64,10 @@ func ExplorerItems(tr *Tree, children func(uint64) []uint64, id uint64) []sideba
 			Detail:    n.Detail,
 			Table:     isTable(n.Kind),
 			Unmatched: n.Kind == KindPlaceholder,
-			Children:  ExplorerItems(tr, children, c),
+			Children:  ExplorerItems(tr, children, labels, c),
+		}
+		if labels != nil {
+			it.Labels = labels(c)
 		}
 
 		switch n.Kind {
@@ -84,8 +88,9 @@ func ExplorerItems(tr *Tree, children func(uint64) []uint64, id uint64) []sideba
 
 // QueryItems converts the saved-query tree into sidebar items, in the order
 // the tree displays them. A folder's children follow its Children order; when
-// that is empty, folders come before queries, as the tree lists them.
-func QueryItems(t store.Tree) []sidebar.Item[ItemKind] {
+// that is empty, folders come before queries, as the tree lists them. labels
+// returns a query file's header labels (see QueryLabels); nil gives none.
+func QueryItems(t store.Tree, labels func(path string) map[string]string) []sidebar.Item[ItemKind] {
 	var out []sidebar.Item[ItemKind]
 
 	if t.RootTruncated {
@@ -97,7 +102,7 @@ func QueryItems(t store.Tree) []sidebar.Item[ItemKind] {
 		))
 	}
 
-	out = append(out, queryLevel(t.Dirs, t.Queries, t.Children)...)
+	out = append(out, queryLevel(labels, t.Dirs, t.Queries, t.Children)...)
 
 	if t.SkippedDirs > 0 {
 		title := CountInt(int64(t.SkippedDirs)) + " more folders are not listed"
@@ -134,16 +139,16 @@ func queryNoteItem(key, title, detail string) sidebar.Item[ItemKind] {
 	}
 }
 
-func queryLevel(dirs []store.DirNode, queries []store.Query, children []store.TreeChild) []sidebar.Item[ItemKind] {
+func queryLevel(labels func(string) map[string]string, dirs []store.DirNode, queries []store.Query, children []store.TreeChild) []sidebar.Item[ItemKind] {
 	var out []sidebar.Item[ItemKind]
 
 	if len(children) == 0 {
 		for _, d := range dirs {
-			out = append(out, folderItem(d))
+			out = append(out, folderItem(labels, d))
 		}
 
 		for _, q := range queries {
-			out = append(out, queryItem(q))
+			out = append(out, queryItem(labels, q))
 		}
 
 		return out
@@ -152,22 +157,22 @@ func queryLevel(dirs []store.DirNode, queries []store.Query, children []store.Tr
 	for _, c := range children {
 		if c.IsDir {
 			if c.Index >= 0 && c.Index < len(dirs) {
-				out = append(out, folderItem(dirs[c.Index]))
+				out = append(out, folderItem(labels, dirs[c.Index]))
 			}
 
 			continue
 		}
 
 		if c.Index >= 0 && c.Index < len(queries) {
-			out = append(out, queryItem(queries[c.Index]))
+			out = append(out, queryItem(labels, queries[c.Index]))
 		}
 	}
 
 	return out
 }
 
-func folderItem(d store.DirNode) sidebar.Item[ItemKind] {
-	children := queryLevel(d.Dirs, d.Queries, d.Children)
+func folderItem(labels func(string) map[string]string, d store.DirNode) sidebar.Item[ItemKind] {
+	children := queryLevel(labels, d.Dirs, d.Queries, d.Children)
 	if d.Truncated {
 		noteKey := d.Path
 		if noteKey == "" {
@@ -187,17 +192,25 @@ func folderItem(d store.DirNode) sidebar.Item[ItemKind] {
 		Key:      "dir:" + d.RelDir,
 		Kind:     ItemKind{Source: SourceQueries, Query: QueryFolder},
 		Title:    d.Name,
+		Workbook: d.RelDir,
 		Children: children,
 	}
 }
 
-func queryItem(q store.Query) sidebar.Item[ItemKind] {
-	return sidebar.Item[ItemKind]{
-		Key:    "query:" + q.Path,
-		Kind:   ItemKind{Source: SourceQueries, Query: QuerySaved},
-		Title:  q.DisplayTitle(),
-		Detail: q.Name,
+func queryItem(labels func(string) map[string]string, q store.Query) sidebar.Item[ItemKind] {
+	it := sidebar.Item[ItemKind]{
+		Key:      "query:" + q.Path,
+		Kind:     ItemKind{Source: SourceQueries, Query: QuerySaved},
+		Title:    q.DisplayTitle(),
+		Detail:   q.Name,
+		Workbook: q.Workbook,
+		Modified: q.Modified,
 	}
+	if labels != nil {
+		it.Labels = labels(q.Path)
+	}
+
+	return it
 }
 
 // CurrentQueryKey is the key of the Current Query group for role i (0

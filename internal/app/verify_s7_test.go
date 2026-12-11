@@ -46,7 +46,7 @@ func TestAuditS7_8_QueryItemsSilentlyDropsAllFsboundTruncations(t *testing.T) {
 		},
 	}
 
-	items := QueryItems(tree)
+	items := QueryItems(tree, nil)
 	notes := collectQueryNotes(items)
 	if len(notes) != 4 {
 		t.Fatalf("got %d QueryNote items, want 4 (RootTruncated, SkippedDirs, HitDepthLimit, DirNode.Truncated): %+v", len(notes), notes)

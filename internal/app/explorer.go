@@ -38,6 +38,9 @@ type ObjectInfo struct {
 	Name      string   // table, view, routine or model ID; shard prefix for groups
 	TableType string   // TABLE, VIEW, MATERIALIZED_VIEW, EXTERNAL, SNAPSHOT, CLONE
 	Shards    []string // table IDs of a shard group, newest first
+	// Labels are a dataset's or table's labels from its listing, shared
+	// with it and never changed; nil for other kinds.
+	Labels map[string]string
 }
 
 // DatasetRef returns the dataset the object lives in.
@@ -465,6 +468,9 @@ func (e *Explorer) clearChildren(id uint64) {
 	e.cache.refs = nil
 }
 
+// Labels returns the labels of the node id from its listing, or nil.
+func (e *Explorer) Labels(id uint64) map[string]string { return e.info[id].Labels }
+
 // SetFilter shows only nodes that match q under the explorer grammar (see
 // search), their ancestors, and the descendants of matching containers. ""
 // clears it. With a catalog search (SetCatalogSearch) and two or more
@@ -472,7 +478,7 @@ func (e *Explorer) clearChildren(id uint64) {
 // its results, placing those the loaded tree lacks (searchCatalog).
 func (e *Explorer) SetFilter(q string) {
 	e.filter = strings.ToLower(strings.TrimSpace(q))
-	e.query = search.Parse(e.filter, explorerGrammar)
+	e.query = ExplorerBox.Filter(search.Parse(e.filter, explorerGrammar))
 	e.searchCatalog()
 	e.refilter()
 	e.changed(RootID)
@@ -582,7 +588,7 @@ func (e *Explorer) refilter() {
 }
 
 func (e *Explorer) textFilter() {
-	e.vis = e.tree.textVisible(e.query)
+	e.vis = e.tree.textVisible(e.query, e.Labels)
 }
 
 func (e *Explorer) fail(id uint64, err error) func() {
@@ -635,7 +641,7 @@ func (e *Explorer) loadProject(ctx context.Context, id uint64, o ObjectInfo, see
 				continue
 			}
 
-			e.info[k] = ObjectInfo{ID: k, Kind: KindDataset, Project: o.Project, Dataset: d.Ref.Dataset}
+			e.info[k] = ObjectInfo{ID: k, Kind: KindDataset, Project: o.Project, Dataset: d.Ref.Dataset, Labels: d.Labels}
 		}
 
 		if len(sets) == 0 {
@@ -715,7 +721,7 @@ func (e *Explorer) applyDatasetListing(id uint64, o ObjectInfo, l datasetListing
 		}
 
 		if en.info.Kind == KindShardGroup {
-			e.addShardChildren(k, o, en.info.Shards)
+			e.addShardChildren(k, o, en.info.Shards, l.tables)
 		}
 	}
 
@@ -738,14 +744,31 @@ func (e *Explorer) applyDatasetListing(id uint64, o ObjectInfo, l datasetListing
 	e.changed(id)
 }
 
-func (e *Explorer) addShardChildren(groupID uint64, o ObjectInfo, shards []string) {
+// addShardChildren adds a shard group's tables, each with its labels from
+// the dataset's tables (nil when the group was restored without them).
+func (e *Explorer) addShardChildren(groupID uint64, o ObjectInfo, shards []string, tables []bq.TableEntry) {
+	var labels map[string]map[string]string
+
+	for _, t := range tables {
+		if t.Labels != nil {
+			if labels == nil {
+				labels = make(map[string]map[string]string)
+			}
+
+			labels[t.Ref.Table] = t.Labels
+		}
+	}
+
 	for _, shard := range shards {
 		sk := e.tree.Add(groupID, KindTable, shard, "")
 		if sk == 0 {
 			continue
 		}
 
-		e.info[sk] = ObjectInfo{ID: sk, Kind: KindTable, Project: o.Project, Dataset: o.Dataset, Name: shard, TableType: "TABLE"}
+		e.info[sk] = ObjectInfo{
+			ID: sk, Kind: KindTable, Project: o.Project, Dataset: o.Dataset, Name: shard, TableType: "TABLE",
+			Labels: labels[shard],
+		}
 	}
 
 	e.state[groupID] = loaded
@@ -799,7 +822,7 @@ func buildDatasetEntries(o ObjectInfo, l datasetListing) []entry {
 		}
 
 		info := base
-		info.Kind, info.Name, info.TableType = tableKind(t.Type), t.Ref.Table, t.Type
+		info.Kind, info.Name, info.TableType, info.Labels = tableKind(t.Type), t.Ref.Table, t.Type, t.Labels
 		out = append(out, entry{title: t.Ref.Table, detail: tableDetail(t), info: info})
 	}
 

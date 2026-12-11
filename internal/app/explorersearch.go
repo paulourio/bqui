@@ -104,8 +104,10 @@ func (e *Explorer) NoteSelected(id uint64) {
 
 // catalogPredicate states the explorer filter for the catalog search. tb: is
 // the table-like name, ds: the dataset and p: the project; a bare term matches
-// a project, dataset or object name. Negated terms exclude. The catalog holds no
-// detail text, so a bare term does not match it there.
+// a project, dataset or object name, and l: a label ("key=value", "key" or
+// "=value"). Negated terms exclude. Other qualifiers describe no catalog
+// object and are left out. The catalog holds no detail text, so a bare term
+// does not match it there.
 func catalogPredicate(q search.Query) catalog.SearchPredicate {
 	var p catalog.SearchPredicate
 
@@ -113,12 +115,20 @@ func catalogPredicate(q search.Query) catalog.SearchPredicate {
 		f := &p.Any
 
 		switch t.Field {
+		case "":
 		case "tb":
 			f = &p.Leaf
 		case "ds":
 			f = &p.Dataset
 		case "p":
 			f = &p.Project
+		case "l":
+			key, value, _ := strings.Cut(t.Text, "=")
+			p.Labels = append(p.Labels, catalog.LabelFilter{Key: key, Value: value, Negated: t.Negated})
+
+			continue
+		default:
+			continue
 		}
 
 		if t.Negated {
@@ -146,7 +156,9 @@ func (e *Explorer) searchCatalog() {
 	s.inFlight = false
 
 	pred := catalogPredicate(e.query)
-	if s.cs == nil || utf8.RuneCountInString(e.filter) < searchMinChars || pred.Empty() {
+	// phase 2: pred.Window = the query's window resolved at now. Until the
+	// catalog has times, a window finds no catalog object.
+	if s.cs == nil || utf8.RuneCountInString(e.filter) < searchMinChars || pred.Empty() || !e.query.Window().IsZero() {
 		s.lastHits = nil
 		e.applyHits(nil)
 		e.searchStatus(SearchStatus{})
@@ -281,7 +293,12 @@ func (e *Explorer) placeHit(h catalog.SearchHit) []uint64 {
 
 	ds := e.child(proj, func(o ObjectInfo) bool { return o.Kind == KindDataset && o.Dataset == h.Dataset })
 	if ds == 0 {
-		ds = e.addSearchNode(proj, h.Dataset, h.Location, ObjectInfo{Kind: KindDataset, Project: h.Project, Dataset: h.Dataset})
+		info := ObjectInfo{Kind: KindDataset, Project: h.Project, Dataset: h.Dataset}
+		if h.Kind == catalog.SearchKindDataset {
+			info.Labels = h.Labels
+		}
+
+		ds = e.addSearchNode(proj, h.Dataset, h.Location, info)
 	}
 
 	if h.Kind == catalog.SearchKindDataset {
@@ -328,6 +345,7 @@ func hitObject(h catalog.SearchHit) (info ObjectInfo, title, detail string, ok b
 	case catalog.SearchKindTable:
 		info.TableType = string(h.TableType)
 		info.Kind = tableKind(info.TableType)
+		info.Labels = h.Labels
 	case catalog.SearchKindShardGroup:
 		if h.NewestShard == "" {
 			return info, "", "", false

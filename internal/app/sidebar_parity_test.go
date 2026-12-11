@@ -33,7 +33,7 @@ func TestSidebarFilterMatchesExplorerFilter(t *testing.T) {
 	tr.Add(od, KindSnapshot, "orders_snap", "")
 	tr.Add(RootID, KindPlaceholder, "Unavailable", "")
 
-	items := ExplorerItems(tr, tr.Children, RootID)
+	items := ExplorerItems(tr, tr.Children, nil, RootID)
 
 	queries := []string{
 		"orders", "sales", "daily", "partitioned", "loading", "unavailable",
@@ -50,7 +50,7 @@ func TestSidebarFilterMatchesExplorerFilter(t *testing.T) {
 			continue
 		}
 
-		vis := tr.textVisible(q)
+		vis := tr.textVisible(q, noLabels)
 
 		want := []string{}
 		for id := range vis {

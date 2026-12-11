@@ -23,7 +23,7 @@ func queryTree() store.Tree {
 
 // Folders come before the root queries when the tree gives no order.
 func TestQueryItemsFoldersThenQueries(t *testing.T) {
-	items := QueryItems(queryTree())
+	items := QueryItems(queryTree(), nil)
 
 	if len(items) != 2 {
 		t.Fatalf("got %d items, want 2 (folder, root query)", len(items))
@@ -45,7 +45,7 @@ func TestQueryItemsFoldersThenQueries(t *testing.T) {
 // A bare term keeps a query's folder path, and a folder's name matches as its
 // own name, so the same filter serves Queries as it serves the explorer.
 func TestQueryItemsFilterKeepsPath(t *testing.T) {
-	rows := sidebar.Build(QueryItems(queryTree()), sidebar.Parse("monthly", time.Time{}))
+	rows := sidebar.Build(QueryItems(queryTree(), nil), sidebar.Parse("monthly", time.Time{}))
 
 	var titles []string
 	for _, r := range rows {
@@ -96,7 +96,7 @@ func TestCurrentQueryItems(t *testing.T) {
 // A draft joins its folder when the folder is listed, creates the folders it
 // will need when not, and sits at the root without a folder.
 func TestWithDraft(t *testing.T) {
-	base := QueryItems(queryTree())
+	base := QueryItems(queryTree(), nil)
 
 	in := WithDraft(base, "reports", "Copy of job_1", "/lib/reports/Copy of job_1.sql")
 	if len(in) != 2 || len(in[0].Children) != 2 || in[0].Children[1].Kind.Query != QueryDraft {

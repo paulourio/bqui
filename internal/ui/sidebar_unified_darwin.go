@@ -215,7 +215,7 @@ func (u *UnifiedSidebar) sections() []sidebar.Item[app.ItemKind] {
 	var queries, current, explorer []sidebar.Item[app.ItemKind]
 
 	if u.s.Workbooks != nil {
-		queries = app.QueryItems(u.s.Workbooks.tree)
+		queries = app.QueryItems(u.s.Workbooks.tree, nil)
 		if d, ok := u.s.Workspace.Draft(); ok {
 			queries = app.WithDraft(queries, d.Workbook, d.Name, d.Path)
 		}
@@ -226,7 +226,7 @@ func (u *UnifiedSidebar) sections() []sidebar.Item[app.ItemKind] {
 	if u.s.Explorer != nil {
 		// The model's Children hide what starred-only hides.
 		m := u.s.Explorer.Model
-		explorer = app.ExplorerItems(m.Tree(), m.Children, app.RootID)
+		explorer = app.ExplorerItems(m.Tree(), m.Children, m.Labels, app.RootID)
 	}
 
 	return []sidebar.Item[app.ItemKind]{
