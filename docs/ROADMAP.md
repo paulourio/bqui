@@ -93,7 +93,7 @@ Completed `M0`–`M16` milestone specifications and shipped `M17` steps are arch
 
 ### M18 — Ghost text: inline completions from bqpls and an AI service
 
-**Status: implemented, with both AI sources; the agent source is built on `feat/ghost-acp` and not merged.** The editor shows local bqpls suggestions and AI completions from the Compose agent over ACP (the default source) or from Kiro's autocomplete API. AI ghost text is off by default, set in the Compose pull-down's Ghost Text submenu or Query ▸ Ghost Text. The spec is [ghost-text.md](ghost-text.md).
+**Status: implemented and merged, with both AI sources; a live run of the agent source in the Mac editor is owed.** The editor shows local bqpls suggestions and AI completions from the Compose agent over ACP (the default source) or from Kiro's autocomplete API. AI ghost text is off by default, set in the Compose pull-down's Ghost Text submenu or Query ▸ Ghost Text. The spec is [ghost-text.md](ghost-text.md).
 - **Keys:** Tab accepts, ⌘→ accepts a word, ⌘↓ a line, Esc rejects, ⌃\ asks now. Monaco's own rules keep Tab's indent, suggestion-list and snippet jobs.
 - **Layer 1, bqpls (automatic):** structural suggestions through LSP `textDocument/inlineCompletion`. bqlang serves them since v1.5.1; bqui shows them and lets them win over the AI.
 - **Layer 2, AI (off by default; on request or automatic):** each source shows its own one-time privacy notice per launch.
@@ -103,7 +103,7 @@ Completed `M0`–`M16` milestone specifications and shipped `M17` steps are arch
   1. **Done:** `internal/kiroapi` — token reading from Kiro's store and the HTTP client, with host tests and a `live` test.
   2. **Done:** bqlang serves `textDocument/inlineCompletion` since v1.5.1.
   3. **Done:** the Monaco provider, completion settings, first-use notice and menus. Each step has its own [editor acceptance checks](ghost-text.md#editor-implementation-order).
-  4. **Built on `feat/ghost-acp`:** the agent source (`compose.Ghost`), with fake-agent tests, Mac editor tests and a `live` run against Kiro on Linux. A live run in the Mac editor is owed.
+  4. **Done (merged in `be2ef073`):** the agent source (`compose.Ghost`), with fake-agent tests, Mac editor tests and a `live` run against Kiro on Linux. A live run in the Mac editor is owed.
 - **Open:** how Kiro refreshes an expired token, whether autocomplete API completions spend chat credits, and how many credits one agent completion spends. Google's own route (Antigravity's hidden `--hub` server, `v1internal` APIs) was investigated and rejected; the public Gemini API is a later option.
 
 ### M19 — Cross-project explorer search and background catalog indexing
