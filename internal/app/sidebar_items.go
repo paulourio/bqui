@@ -1,6 +1,7 @@
 package app
 
 import (
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -203,7 +204,7 @@ func queryItem(labels func(string) map[string]string, q store.Query) sidebar.Ite
 		Kind:     ItemKind{Source: SourceQueries, Query: QuerySaved},
 		Title:    q.DisplayTitle(),
 		Detail:   q.Name,
-		Workbook: q.Workbook,
+		Workbook: path.Join(q.Workbook, q.Name), // w: reads workbook and name, as Telescope does
 		Modified: q.Modified,
 	}
 	if labels != nil {
