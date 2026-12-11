@@ -99,3 +99,47 @@ func TestVarInkContrast(t *testing.T) {
 		}
 	}
 }
+
+func TestStepSpansLiteralTip(t *testing.T) {
+	t.Parallel()
+
+	const tip = "DATE 2025-02-04"
+
+	line := func(chip string) []app.StepSeg {
+		return []app.StepSeg{
+			{Text: "equal(", Kind: app.SQLFunction, Var: plan.NoVar},
+			{Text: chip, Var: 1},
+			{Text: ", ", Var: plan.NoVar},
+			{Text: "20123", Kind: app.SQLNumber, Var: plan.NoVar, Tip: tip},
+			{Text: ")", Var: plan.NoVar},
+		}
+	}
+	b := &app.StepBody{
+		Raw: [][]app.StepSeg{line("$1")}, Names: [][]app.StepSeg{line("event_date")},
+		Tips: map[int]app.VarTip{1: {Names: "n1", Raw: "r1"}},
+	}
+
+	for _, names := range []bool{true, false} {
+		var text strings.Builder
+
+		tips := map[string]string{}
+
+		for _, s := range stepSpans(b, names, plan.NoVar, "") {
+			text.WriteString(s.Text)
+			tips[s.Text] = s.Tip
+		}
+
+		chip, chipTip := "$1", "r1"
+		if names {
+			chip, chipTip = "event_date", "n1"
+		}
+
+		if want := "equal(" + chip + ", 20123)"; text.String() != want {
+			t.Errorf("names=%v: text %q; want %q", names, text.String(), want)
+		}
+
+		if tips["20123"] != tip || tips[chip] != chipTip || tips[", "] != "" || tips[")"] != "" {
+			t.Errorf("names=%v: tips %q", names, tips)
+		}
+	}
+}

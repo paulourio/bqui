@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/paulourio/bqlang/catalog"
 	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -60,6 +61,9 @@ type inspectorHost struct {
 	onPreviewInspect func(fields []results.Field, row []any, index int64, focus string)
 	onMoreMenu       func() []appkit.MenuItem
 	onPopOut         func()
+	// catalog is the catalog store that types plan step columns (nil, or
+	// returning nil: none).
+	catalog func() *catalog.Store
 }
 
 func shellInspectorHost(s *Shell) inspectorHost {
@@ -82,6 +86,7 @@ func shellInspectorHost(s *Shell) inspectorHost {
 		runner:      func() *app.Runner { return s.Runner },
 		jsonColors:  s.jsonColors,
 		onPopOut:    func() { s.OpenInspectorWindow() },
+		catalog:     s.catalogStore,
 	}
 }
 
@@ -120,6 +125,9 @@ type InspectorPane struct {
 	stageNext *stageJob
 	stageBusy bool
 	stageRuns int
+	// typesCancel stops the running load of the tables that type the
+	// shown stage's columns (nil: none runs).
+	typesCancel context.CancelFunc
 
 	gen     uint64
 	rows    *rowInspector // a result row, as a tree or JSON (inspector_rows_darwin.go)
