@@ -153,10 +153,11 @@ func TestCatalogTimesProgressInStatusBar(t *testing.T) {
 // context and request, waits for release when set, and reports a refresh
 // that queried something.
 type timesFake struct {
-	mu      sync.Mutex
-	ctxs    []context.Context
-	reqs    []catalog.ObjectTimesRequest
-	release chan struct{}
+	mu       sync.Mutex
+	ctxs     []context.Context
+	reqs     []catalog.ObjectTimesRequest
+	release  chan struct{}
+	returned int
 }
 
 func (f *timesFake) RefreshObjectTimes(ctx context.Context, req catalog.ObjectTimesRequest) (catalog.ObjectTimesRefresh, error) {
@@ -165,6 +166,12 @@ func (f *timesFake) RefreshObjectTimes(ctx context.Context, req catalog.ObjectTi
 	f.reqs = append(f.reqs, req)
 	release := f.release
 	f.mu.Unlock()
+
+	defer func() {
+		f.mu.Lock()
+		f.returned++
+		f.mu.Unlock()
+	}()
 
 	if release != nil {
 		select {
@@ -175,6 +182,13 @@ func (f *timesFake) RefreshObjectTimes(ctx context.Context, req catalog.ObjectTi
 	}
 
 	return catalog.ObjectTimesRefresh{Pairs: 1, Queried: 1, Queries: 1, Rows: 2}, nil
+}
+
+func (f *timesFake) returns() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	return f.returned
 }
 
 func (f *timesFake) CatalogIndexStatus() catalog.CatalogIndexStatus {
@@ -240,7 +254,7 @@ func TestTelescopeOpenRefreshesTimes(t *testing.T) {
 
 		s.openPicker() // a re-focus, not an open
 	})
-	time.Sleep(100 * time.Millisecond)
+	pumpMain(t) // a refresh starts as the session does, before New returns
 
 	if n := len(f.calls()); n != 1 {
 		t.Fatalf("typing and a re-focus ran the refresh: %d calls", n)
@@ -274,20 +288,23 @@ func TestTelescopeOpenRefreshesTimes(t *testing.T) {
 // and a new search only when the refresh read something while the same
 // Telescope is open with a window in its prompt.
 func TestTelescopeRefreshSearchesAgain(t *testing.T) {
+	s := newReleaseShell(t)
+	liveTelescope(t, s, &timesFake{})
+
 	for _, tc := range []struct {
 		prompt string
 		close  bool
 		want   bool
 	}{
+		// The closed case runs first: it must post no status line.
+		{"past:1d", true, false},
 		{"past:1d", false, true},
 		{"orders", false, false}, // no window
-		{"past:1d", true, false}, // closed first
 	} {
-		s := newReleaseShell(t)
 		f := &timesFake{release: make(chan struct{})}
-		liveTelescope(t, s, f)
+		onMain(t, func() { s.timesStore = f })
 
-		var gen uint64
+		var gen, posted uint64
 
 		onMain(t, func() { s.openPicker() })
 		waitUntil(t, "the refresh", func() bool { return len(f.calls()) == 1 })
@@ -295,7 +312,7 @@ func TestTelescopeRefreshSearchesAgain(t *testing.T) {
 			w := s.searchWin
 			w.request.Prompt = tc.prompt
 			w.search()
-			gen = w.generation
+			gen, posted = w.generation, s.Bar.Posted()
 
 			if tc.close {
 				s.closePicker()
@@ -303,7 +320,20 @@ func TestTelescopeRefreshSearchesAgain(t *testing.T) {
 		})
 
 		close(f.release)
-		time.Sleep(200 * time.Millisecond)
+		waitUntil(t, "the refresh to return", func() bool { return f.returns() == 1 })
+
+		if !tc.close {
+			// The outcome reaches the main thread with its status line.
+			waitUntil(t, "the outcome", func() bool {
+				var n uint64
+
+				onMain(t, func() { n = s.Bar.Posted() })
+
+				return n > posted
+			})
+		}
+
+		pumpMain(t)
 
 		onMain(t, func() {
 			again := s.searchWin != nil && s.searchWin.generation > gen
@@ -311,9 +341,11 @@ func TestTelescopeRefreshSearchesAgain(t *testing.T) {
 				t.Errorf("%q (closed %v): searched again %v, want %v", tc.prompt, tc.close, again, tc.want)
 			}
 
-			if posted := strings.Contains(s.Bar.Message().Text, "Catalog times read: 2 updates"); posted == tc.close {
+			if read := strings.Contains(s.Bar.Message().Text, "Catalog times read: 2 updates"); read == tc.close {
 				t.Errorf("%q (closed %v): status line %q", tc.prompt, tc.close, s.Bar.Message().Text)
 			}
+
+			s.closePicker()
 		})
 	}
 }
@@ -332,7 +364,7 @@ func TestUnifiedSidebarResolvesOncePerFilter(t *testing.T) {
 			t.Fatalf("the sidebar built at %v, the Explorer filters at %v", s.unified.builtAt, at)
 		}
 
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(2 * time.Millisecond) // the clock moves on
 		s.unified.Refresh()
 
 		if !s.unified.builtAt.Equal(at) {
