@@ -212,3 +212,14 @@ func ParseCivil(typ, s string) (time.Time, bool) {
 
 	return t, err == nil
 }
+
+// FormatCivil renders t as a DATE, DATETIME or TIME value's text, the
+// form ParseCivil reads; other types give false.
+func FormatCivil(typ string, t time.Time) (string, bool) {
+	layout, ok := civilLayouts[typ]
+	if !ok {
+		return "", false
+	}
+
+	return t.Format(layout), true
+}
