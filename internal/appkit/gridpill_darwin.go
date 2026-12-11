@@ -2,7 +2,11 @@
 
 package appkit
 
-import "github.com/paulourio/bqui/internal/objc"
+import (
+	"math"
+
+	"github.com/paulourio/bqui/internal/objc"
+)
 
 // Pill table cells: a rounded tinted badge around a single line of medium-weight
 // text (CellText.Pill). Pill cells are reused apart from grid cells, so the
@@ -44,6 +48,23 @@ var (
 		}
 	})
 )
+
+// pillLabelPad is the label's own text inset on each side, which AppKit adds
+// to the text's width.
+const pillLabelPad = 2.0
+
+// PillColumnWidth is the narrowest column width that shows every label in
+// a pill cell (CellText.Pill) at the table's font size, and the title.
+func (t *Table) PillColumnWidth(title string, labels []string) float64 {
+	font := SystemFont(max(t.FontSize()-1, pillMinFontSize), WeightMedium, false)
+	w := TextWidth(title, FontHeader) + 2*cellInset
+
+	for _, l := range labels {
+		w = max(w, FontTextWidth(l, font)+2*(pillLabelPad+pillPadX+cellInset))
+	}
+
+	return math.Ceil(w)
+}
 
 func (t *Table) pillCell(tv objc.ID, c CellText) objc.ID {
 	id := identifierString(&pillCellNS, pillCellID)

@@ -29,6 +29,10 @@ type TableColumn struct {
 	MaxWidth float64
 	// Fixed columns keep their width under auto-fit (a row-number gutter).
 	Fixed bool
+	// Fill columns take the table's spare width as the table grows or
+	// shrinks, down to MinWidth; the other columns keep theirs. A table
+	// without a Fill column never resizes its columns itself.
+	Fill bool
 	// Align aligns the title (AlignAuto: AppKit's natural alignment).
 	Align CellAlign
 	// Italic sets the title in italics (a results column shown in a
@@ -198,6 +202,7 @@ const (
 	autoresizeMinY     = uint64(1 << 3)
 	autoresizeMaxY     = uint64(1 << 5)
 	columnNoAutoSize   = uint64(0)
+	columnUniformSize  = uint64(1) // NSTableViewUniformColumnAutoresizingStyle
 	italicFontMask     = uint64(1)
 	boldFontMask       = uint64(2)
 	alignUnknown       = int64(-1)
@@ -940,8 +945,36 @@ func (t *Table) SetColumns(cols []TableColumn) {
 		}
 	})
 
+	t.setFillColumns(cols)
+
 	if hadRows && len(cols) > 0 && t.src.NumberOfRows() > 0 {
 		objc.Msg(t.View, "noteNumberOfRowsChanged")
+	}
+}
+
+// setFillColumns lets the Fill columns, and only them, take the table's
+// spare width (TableColumn.Fill); without one the columns keep their widths.
+func (t *Table) setFillColumns(cols []TableColumn) {
+	style := columnNoAutoSize
+	for _, c := range cols {
+		if c.Fill {
+			style = columnUniformSize
+		}
+	}
+
+	objc.Msg(t.View, "setColumnAutoresizingStyle:", style)
+
+	if style == columnNoAutoSize {
+		return
+	}
+
+	for _, c := range cols {
+		mask := columnResizeUserMask
+		if c.Fill {
+			mask |= columnResizeAutoMask
+		}
+
+		objc.Msg(t.colByID[c.ID], "setResizingMask:", mask)
 	}
 }
 
