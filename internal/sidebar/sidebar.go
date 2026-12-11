@@ -38,7 +38,9 @@ type Item[K comparable] struct {
 	// query's header labels. The map is shared, never changed.
 	Labels map[string]string
 	// Created and Modified are what past: and between: match; zero when
-	// unknown. Catalog items have none yet.
+	// unknown. Catalog items carry the times the Explorer knows: tables
+	// their creation time, routines and models both, and any object a
+	// catalog search hit placed the times that hit carried.
 	Created, Modified time.Time
 	// Unmatched items never match a term. Section headers, placeholders and
 	// notes are shown with their parents, and a term that names a section
@@ -88,8 +90,14 @@ func Help() string { return search.Help(Box) }
 // ancestor matches (so its whole subtree shows), or when a descendant matches
 // (so it keeps the path to that match). A query with only negated terms starts
 // from every item; an empty query shows every item.
+//
+// Time windows (past:, between:) apply to each item's own times and are not
+// passed down: an item that a text match, its own or an ancestor's, would
+// show also needs its own times in the window. Unmatched items (headers,
+// placeholders, notes) are exempt, and items on the path to a shown item
+// still show.
 func Build[K comparable](sections []Item[K], q search.Query) []Row[K] {
-	b := builder[K]{q: q, row: &itemRow{}}
+	b := builder[K]{q: q, text: q.Text(), row: &itemRow{}}
 
 	var out []Row[K]
 	for _, s := range sections {
@@ -106,6 +114,8 @@ type scope struct {
 
 type builder[K comparable] struct {
 	q search.Query
+	// text is q without its windows: the terms a match passes down.
+	text search.Query
 	// row is reused for every item, so a Build allocates it once.
 	row *itemRow
 }
@@ -125,11 +135,12 @@ func (b builder[K]) add(it Item[K], depth int, ancestorMatch bool, in scope, out
 	}
 
 	r := b.fill(it, sc)
-	if b.q.Excludes(r) {
+	if b.text.Excludes(r) {
 		return false
 	}
 
-	match := b.q.Empty() || !it.Unmatched && b.q.Includes(r)
+	match := b.q.Empty() || !it.Unmatched && b.text.Includes(r)
+	inWin := it.Unmatched || b.q.InWindow(r)
 
 	mark := len(*out)
 	*out = append(*out, Row[K]{Key: it.Key, Depth: depth, Kind: it.Kind, Title: it.Title, Detail: it.Detail})
@@ -141,7 +152,7 @@ func (b builder[K]) add(it Item[K], depth int, ancestorMatch bool, in scope, out
 		}
 	}
 
-	if match || ancestorMatch || childVisible {
+	if (match || ancestorMatch) && inWin || childVisible {
 		return true
 	}
 

@@ -289,6 +289,70 @@ func TestSidebarGrammarQualifiers(t *testing.T) {
 	}
 }
 
+// windowFixture has a finance folder with queries of two ages and a
+// dataset with times holding tables of two ages and a placeholder.
+func windowFixture() []Item[string] {
+	ago := func(d time.Duration) time.Time { return gNow.Add(-d) }
+	return []Item[string]{
+		{Key: "folders", Title: "Folders", Unmatched: true, Children: []Item[string]{
+			{Key: "q:finance", Title: "finance", Workbook: "finance", Children: []Item[string]{
+				{Key: "q:finance/new.sql", Title: "new.sql", Workbook: "finance", Modified: ago(time.Hour)},
+				{Key: "q:finance/old.sql", Title: "old.sql", Workbook: "finance", Modified: ago(48 * time.Hour)},
+				{Key: "q:finance/note", Title: "No more queries", Unmatched: true},
+			}},
+		}},
+		{Key: "explorer", Title: "Explorer", Unmatched: true, Children: []Item[string]{
+			{Key: "cat/proj", Title: "proj", Project: "proj", Children: []Item[string]{
+				{
+					Key: "cat/proj/recent", Title: "recent", Dataset: "recent",
+					Created: ago(400 * 24 * time.Hour), Modified: ago(2 * time.Hour),
+					Children: []Item[string]{
+						{Key: "cat/proj/recent/t_new", Title: "t_new", Table: true, Created: ago(3 * time.Hour)},
+						{Key: "cat/proj/recent/t_old", Title: "t_old", Table: true, Created: ago(40 * 24 * time.Hour)},
+						{Key: "cat/proj/recent/loading", Title: "Loading…", Unmatched: true},
+					},
+				},
+			}},
+		}},
+	}
+}
+
+// TestSidebarWindowsApplyPerItem checks that a window is not inherited: a
+// text match passes down to a subtree, but each item there must be in the
+// window on its own times.
+func TestSidebarWindowsApplyPerItem(t *testing.T) {
+	tests := []struct {
+		query string
+		want  []string
+	}{
+		// The folder matches by name and has no times; its recent query
+		// shows, its older one doesn't, and the note stays.
+		{"finance past:1d", []string{"folders", "q:finance", "q:finance/new.sql", "q:finance/note"}},
+		// The dataset is in the window itself, and shows only its recent
+		// table and its placeholder. Notes and placeholders are exempt.
+		{"past:1d", []string{
+			"folders", "q:finance", "q:finance/new.sql", "q:finance/note",
+			"explorer", "cat/proj", "cat/proj/recent", "cat/proj/recent/t_new", "cat/proj/recent/loading",
+		}},
+		// Nothing under the matching dataset is in the window, but its
+		// placeholder is exempt and keeps the path: tables still loading
+		// may fit.
+		{"recent between:30d-1d", []string{"explorer", "cat/proj", "cat/proj/recent", "cat/proj/recent/loading"}},
+		{"staging past:1d", nil},
+		{"-between:3d-1d finance", []string{"folders", "q:finance", "q:finance/new.sql", "q:finance/note"}},
+		// Controls without a window: a matching container shows its whole
+		// subtree, as before.
+		{"finance", []string{"folders", "q:finance", "q:finance/new.sql", "q:finance/old.sql", "q:finance/note"}},
+		{"recent", []string{
+			"explorer", "cat/proj", "cat/proj/recent",
+			"cat/proj/recent/t_new", "cat/proj/recent/t_old", "cat/proj/recent/loading",
+		}},
+	}
+	for _, tc := range tests {
+		check(t, tc.query, Build(windowFixture(), Parse(tc.query, gNow)), tc.want)
+	}
+}
+
 func TestSidebarIgnoresOtherKinds(t *testing.T) {
 	want := keys(Build(grammarFixture(), Parse("orders", gNow)))
 	if len(want) == 0 {
