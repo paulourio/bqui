@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/paulourio/bqlang/catalog"
 	bigquery "google.golang.org/api/bigquery/v2"
 	"google.golang.org/api/googleapi"
 
@@ -548,6 +549,15 @@ type snapshotColumns struct {
 	partitionType               string       // its partition_type column ("": none)
 	clusterArray                bool         // its cluster_column is an ARRAY<STRING>
 	extra                       []copyColumn // partition_column, partition_type, cluster_column, those it has
+
+	// modTime is the column holding when a partition last changed, with
+	// its type: last_modified_time when the copy has one of a time type,
+	// else its time-partitioning column; "" for neither. partField is the
+	// copy's own time-partitioning column with its type ("": none, as for
+	// ingestion-time or range partitioning). Catalog times read both; the
+	// Partitions tab needs neither.
+	modTime, modTimeType     string
+	partField, partFieldType string
 }
 
 // copyColumn is a column of the copy, as named there, and the name the
@@ -629,7 +639,75 @@ func snapshotColumnsOf(meta *bigquery.Table) (snapshotColumns, error) {
 		}
 	}
 
+	out.partField, out.partFieldType = timePartitionField(meta)
+	out.modTime, out.modTimeType = out.partField, out.partFieldType
+
+	if f := find("last_modified_time"); f != nil && f.Mode != "REPEATED" && isTimeType(f.Type) {
+		out.modTime, out.modTimeType = f.Name, timeTypeName(f.Type)
+	}
+
 	return out, nil
+}
+
+// timePartitionField is meta's time-partitioning column and its type, when
+// it is a TIMESTAMP, DATETIME or DATE column ("" otherwise).
+func timePartitionField(meta *bigquery.Table) (name, typ string) {
+	if meta == nil || meta.TimePartitioning == nil || meta.TimePartitioning.Field == "" {
+		return "", ""
+	}
+
+	f := fieldNamed(meta, meta.TimePartitioning.Field)
+	if f == nil || f.Mode == "REPEATED" || !isTimeType(f.Type) {
+		return "", ""
+	}
+
+	return f.Name, timeTypeName(f.Type)
+}
+
+// isTimeType reports whether a schema type is one a copy's time column
+// may have.
+func isTimeType(t string) bool {
+	switch timeTypeName(t) {
+	case "TIMESTAMP", "DATETIME", "DATE":
+		return true
+	}
+
+	return false
+}
+
+// timeTypeName is a schema type in the standard SQL name bqlang takes.
+func timeTypeName(t string) string { return strings.ToUpper(t) }
+
+// errNoCopyTimeColumn says a copy of INFORMATION_SCHEMA.PARTITIONS has
+// no column catalog times can read.
+var errNoCopyTimeColumn = errors.New("it has no last_modified_time column and no TIMESTAMP, DATETIME or DATE time-partitioning column")
+
+// PartitionsCopyOf is the catalog's request to read table modification
+// times from the copy of INFORMATION_SCHEMA.PARTITIONS at ref, whose
+// tables.get is meta, under maxBytes (0: bqlang's own cap). It detects
+// the columns as the Partitions tab does (snapshotColumnsOf).
+func PartitionsCopyOf(ref bq.TableRef, meta *bigquery.Table, maxBytes int64) (catalog.PartitionsCopy, error) {
+	cols, err := snapshotColumnsOf(meta)
+	if err != nil {
+		return catalog.PartitionsCopy{}, err
+	}
+
+	if cols.modTime == "" {
+		return catalog.PartitionsCopy{}, errNoCopyTimeColumn
+	}
+
+	return catalog.PartitionsCopy{
+		Table:           catalog.TableRef{Project: ref.Project, Dataset: ref.Dataset, Table: ref.Table},
+		Location:        meta.Location,
+		ProjectColumn:   cols.project,
+		DatasetColumn:   cols.dataset,
+		TableColumn:     cols.table,
+		TimeColumn:      cols.modTime,
+		TimeType:        cols.modTimeType,
+		PartitionColumn: cols.partField,
+		PartitionType:   cols.partFieldType,
+		MaxBytesBilled:  maxBytes,
+	}, nil
 }
 
 // Columns of a listing read from a copy that describe the partitioning;

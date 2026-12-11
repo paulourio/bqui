@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/paulourio/bqlang/catalog"
 	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/bq"
@@ -447,5 +448,105 @@ func TestSnapshotColumnsOf(t *testing.T) {
 	if _, err := snapshotColumnsOf(schema("project_id:STRING", "partition_id:STRING")); err == nil ||
 		!strings.Contains(err.Error(), "dataset_id or table_schema") {
 		t.Errorf("err = %v, want the missing columns named", err)
+	}
+}
+
+func TestPartitionsCopyOf(t *testing.T) {
+	t.Parallel()
+
+	ref := bq.TableRef{Project: "m", Dataset: "meta", Table: "partitions"}
+	copyOf := func(part string, fields ...string) *bigquery.Table {
+		t := &bigquery.Table{Location: "EU", Schema: &bigquery.TableSchema{}}
+		for _, f := range append([]string{"project_id:STRING", "dataset_id:STRING", "table_id:STRING", "partition_id:STRING"}, fields...) {
+			name, typ, _ := strings.Cut(f, ":")
+			t.Schema.Fields = append(t.Schema.Fields, &bigquery.TableFieldSchema{Name: name, Type: typ})
+		}
+
+		switch part {
+		case "":
+		case "ingestion":
+			t.TimePartitioning = &bigquery.TimePartitioning{Type: "DAY"}
+		default:
+			t.TimePartitioning = &bigquery.TimePartitioning{Type: "DAY", Field: part}
+		}
+
+		return t
+	}
+
+	tests := []struct {
+		name                     string
+		meta                     *bigquery.Table
+		timeCol, timeType        string
+		partCol, partType, error string
+	}{
+		{
+			name:    "last_modified_time and a partition column",
+			meta:    copyOf("updated_at", "last_modified_time:TIMESTAMP", "updated_at:TIMESTAMP"),
+			timeCol: "last_modified_time", timeType: "TIMESTAMP", partCol: "updated_at", partType: "TIMESTAMP",
+		},
+		{
+			name:    "the user's shape: partitioned by updated_at",
+			meta:    copyOf("updated_at", "updated_at:TIMESTAMP"),
+			timeCol: "updated_at", timeType: "TIMESTAMP", partCol: "updated_at", partType: "TIMESTAMP",
+		},
+		{
+			name:    "a DATE partition column",
+			meta:    copyOf("updated_at", "updated_at:DATE"),
+			timeCol: "updated_at", timeType: "DATE", partCol: "updated_at", partType: "DATE",
+		},
+		{
+			name:    "an INT64 last_modified_time falls back to the partition column",
+			meta:    copyOf("updated_at", "last_modified_time:INTEGER", "updated_at:DATETIME"),
+			timeCol: "updated_at", timeType: "DATETIME", partCol: "updated_at", partType: "DATETIME",
+		},
+		{
+			name:    "ingestion-time partitioning",
+			meta:    copyOf("ingestion", "last_modified_time:TIMESTAMP"),
+			timeCol: "last_modified_time", timeType: "TIMESTAMP",
+		},
+		{
+			name:  "neither",
+			meta:  copyOf("ingestion", "last_modified_time:INTEGER"),
+			error: "no last_modified_time column and no TIMESTAMP, DATETIME or DATE time-partitioning column",
+		},
+		{
+			name: "not a copy",
+			meta: &bigquery.Table{Schema: &bigquery.TableSchema{Fields: []*bigquery.TableFieldSchema{
+				{Name: "project_id", Type: "STRING"}, {Name: "partition_id", Type: "STRING"}, {Name: "updated_at", Type: "TIMESTAMP"},
+			}}},
+			error: "dataset_id or table_schema",
+		},
+	}
+
+	for _, tc := range tests {
+		got, err := PartitionsCopyOf(ref, tc.meta, 1<<30)
+		if tc.error != "" {
+			if err == nil || !strings.Contains(err.Error(), tc.error) {
+				t.Errorf("%s: err = %v, want %q", tc.name, err, tc.error)
+			}
+
+			continue
+		}
+
+		want := catalog.PartitionsCopy{
+			Table: catalog.TableRef{Project: "m", Dataset: "meta", Table: "partitions"}, Location: "EU",
+			ProjectColumn: "project_id", DatasetColumn: "dataset_id", TableColumn: "table_id",
+			TimeColumn: tc.timeCol, TimeType: tc.timeType, PartitionColumn: tc.partCol, PartitionType: tc.partType,
+			MaxBytesBilled: 1 << 30,
+		}
+		if err != nil || got != want {
+			t.Errorf("%s:\n got  %+v, %v\n want %+v", tc.name, got, err, want)
+		}
+	}
+
+	// INFORMATION_SCHEMA's own naming.
+	meta := copyOf("updated_at", "updated_at:TIMESTAMP")
+	for i, n := range []string{"table_catalog", "table_schema", "table_name"} {
+		meta.Schema.Fields[i].Name = n
+	}
+
+	got, err := PartitionsCopyOf(ref, meta, 0)
+	if err != nil || got.ProjectColumn != "table_catalog" || got.DatasetColumn != "table_schema" || got.TableColumn != "table_name" {
+		t.Errorf("INFORMATION_SCHEMA naming: %+v, %v", got, err)
 	}
 }
