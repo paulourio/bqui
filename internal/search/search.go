@@ -161,6 +161,10 @@ func (q Query) At(now time.Time) Query {
 	return q
 }
 
+// Instant is the time q's windows resolve at (At); zero when q has none
+// set, and then each match resolves at the current time.
+func (q Query) Instant() time.Time { return q.now }
+
 // Keep returns q with only the terms keep accepts, its windows recomputed
 // from them.
 func (q Query) Keep(keep func(Term) bool) Query {

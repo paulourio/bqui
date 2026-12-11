@@ -505,6 +505,11 @@ func (e *Explorer) SetFilter(q string) {
 	e.changed(RootID)
 }
 
+// FilterAt is the instant the filter's windows resolve at, set by
+// SetFilter: the unified sidebar resolves the same text at it, so both
+// test one window.
+func (e *Explorer) FilterAt() time.Time { return e.queryAt }
+
 // SetStarred replaces the starred datasets ("project.dataset" keys).
 func (e *Explorer) SetStarred(keys []string) {
 	e.starred = make(map[string]bool, len(keys))

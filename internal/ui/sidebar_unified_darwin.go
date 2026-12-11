@@ -47,7 +47,9 @@ type UnifiedSidebar struct {
 	labelsCancel func()
 
 	s     *Shell
-	query search.Query // the parsed filter; empty shows everything
+	query search.Query // the parsed filter, resolved once; empty shows everything
+	// builtAt is the instant the last rebuild resolved windows at (tests).
+	builtAt time.Time
 	// ids maps a row key to its outline item, assigned once so expansion
 	// and selection survive a filter change.
 	ids  map[string]uint64
@@ -276,9 +278,13 @@ func (u *UnifiedSidebar) SetFilter(text string) {
 	u.text = text
 	u.query = sidebar.Parse(text, time.Now())
 	u.setNote(u.noteText())
-	// The Explorer's own filter drives catalog search, so it sees the same text.
+	// The Explorer's own filter drives catalog search, so it sees the same
+	// text. The sidebar then resolves the windows at the Explorer's
+	// instant, so the tree, the sidebar and the catalog hits test one
+	// window until the filter changes.
 	if u.s.Explorer != nil {
 		u.s.Explorer.SetFilter(text)
+		u.query = u.query.At(u.s.Explorer.Model.FilterAt())
 	}
 	u.show()
 }
@@ -370,8 +376,11 @@ func (u *UnifiedSidebar) sections() []sidebar.Item[app.ItemKind] {
 func (u *UnifiedSidebar) show() {
 	u.pending = false
 	u.loadQueryLabels()
-	// Windows resolve now, not when the filter was typed.
-	rows := sidebar.Build(u.sections(), u.query.At(time.Now()))
+	// Windows resolve when the filter was set (SetFilter), not at each
+	// rebuild; builtAt records the instant this build used.
+	q := u.query
+	u.builtAt = q.Instant()
+	rows := sidebar.Build(u.sections(), q)
 	roots, kids := sidebar.Outline(rows)
 
 	ids := make([]uint64, len(rows))

@@ -2,6 +2,7 @@ package app
 
 import (
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -240,5 +241,61 @@ func TestExplorerHideWindowOnMergedTimes(t *testing.T) {
 		if got := titles(e, l, d1); !slices.Equal(got, []string{"t_recent"}) {
 			t.Errorf("with the hit %v: d1 shows %v, want t_recent", hit, got)
 		}
+	}
+}
+
+// TestExplorerWindowResolvesOncePerFilter moves the clock after SetFilter:
+// a refilter and a repeated catalog search keep the instant the filter was
+// set at, so an object at the window's bound neither drops out of the tree
+// nor leaves it out of step with the hits and the sidebar.
+func TestExplorerWindowResolvesOncePerFilter(t *testing.T) {
+	var (
+		mu  sync.Mutex
+		now = windowNow
+	)
+
+	fs := &fakeSearch{}
+	e, l, done, d1 := windowExplorer(t, fs)
+
+	l.do(func() {
+		e.now = func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+
+			return now
+		}
+		// t_recent was created exactly 20 days before windowNow.
+		e.SetFilter("past:20d")
+	})
+	waitSearch(t, done)
+
+	if got := titles(e, l, d1); !slices.Equal(got, []string{"t_recent"}) {
+		t.Fatalf("at the bound: d1 shows %v", got)
+	}
+
+	mu.Lock()
+	now = now.Add(time.Hour)
+	mu.Unlock()
+
+	l.do(func() {
+		e.SetStarred(nil) // a refilter
+		e.RefreshSearch()
+	})
+	waitSearch(t, done)
+
+	if got := titles(e, l, d1); !slices.Equal(got, []string{"t_recent"}) {
+		t.Errorf("an hour later, without a new filter: d1 shows %v", got)
+	}
+
+	if reqs := fs.requests(); !reqs[len(reqs)-1].Predicate.Window.Since.Equal(windowAgo(20 * windowDay)) {
+		t.Errorf("the repeated search resolved the window again: %+v", reqs[len(reqs)-1].Predicate.Window)
+	}
+
+	// Control: setting the filter again resolves at the new instant.
+	l.do(func() { e.SetFilter("past:20d") })
+	waitSearch(t, done)
+
+	if got := titles(e, l, d1); len(got) != 0 {
+		t.Errorf("a new filter an hour later: d1 shows %v", got)
 	}
 }
