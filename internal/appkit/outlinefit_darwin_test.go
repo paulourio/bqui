@@ -152,7 +152,8 @@ func TestOutlineCellTextWidth(t *testing.T) {
 	onMain(t, func() {
 		texts := []string{"850 ms", "1,000 failed", "100h0m0s", ""}
 		cell := CellText{Secondary: true, Right: true}
-		src := &textsSrc{manyRowsSrc: manyRowsSrc{n: len(texts), wide: -1}, texts: texts, cell: cell}
+		src := &textsSrc{texts: texts, cell: cell}
+		src.n, src.wide = len(texts), -1
 		o := NewOutline(src, OutlineOptions{Columns: []Column{{ID: "key", Title: "K"}, {ID: "val"}}})
 		o.Reload(0)
 
