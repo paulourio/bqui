@@ -85,7 +85,9 @@ Catalog objects match on the times the catalog cache holds; a search never fetch
 - Datasets have times only from `SCHEMATA`, so without `information_schema` a window drops them.
 - A view takes the latest of its own modification time and its base tables' times, through views of views up to depth 4.
 - A window applies to each object's own times. A container does not pass it to what it holds: `finance past:1d` lists the queries under `finance` changed in the last day, and a dataset in the window shows only its tables that are in it.
-- A `-between:` window hides a catalog object whose cached creation time (or, without one, modification time) falls in it. Objects the cache returned without times stay.
+- Placeholders and notes ("Loading…", "No tables", an error) pass a window only beside a positive bare term, which shows a matching container's subtree. A window alone, or with qualifiers only, shows the objects in it and their ancestors, not empty or failed containers. A window no time fits shows nothing.
+- Every surface resolves a window once per search and compares times at millisecond precision, as BigQuery keeps them.
+- A `-between:` window hides a catalog object whose creation time (or, without one, modification time) falls in it. A hit without times takes the times the loaded Explorer holds for the same object first. Objects with no known time stay. The catalog cannot apply a hide window itself, so it applies its limit first, and a list that a hide window thins out can come back short of the limit.
 
 ### 2.4 `internal/search` API
 
