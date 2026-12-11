@@ -263,6 +263,9 @@ var coreUISettings = []Setting{
 	uiKey("ui.catalog.information_schema", "Load Regions with INFORMATION_SCHEMA",
 		"Also load the tables of a whole region with one INFORMATION_SCHEMA.TABLES query, in the billing project, when many datasets there need refreshing, "+
 			"and read every table's partitioning and clustering columns from INFORMATION_SCHEMA.COLUMNS, once per metadata lifetime for each project and location. "+
+			"Opening Telescope also reads dataset times (SCHEMATA), table modification times (TABLE_STORAGE, or each dataset's __TABLES__ where that is refused) "+
+			"and view definitions (VIEWS), at most once a day per project and location and only the rows newer than the last read, "+
+			"so past: and between: match catalog objects on when they last changed. "+
 			"Each query bills at least 10 MB on demand, or uses slots, and stops at 100 MiB billed.",
 		bqconfig.KindBool, false, nil, asBool),
 	uiKey("ui.catalog.information_schema_locations", "INFORMATION_SCHEMA Locations",
@@ -283,11 +286,15 @@ var coreUISettings = []Setting{
 			"Empty: the copy is read whole.",
 		bqconfig.KindString, "", nil, asColumnName),
 	uiKey("ui.catalog.information_schema_partitions_table", "INFORMATION_SCHEMA.PARTITIONS Copy",
-		"A table or view, such as project.dataset.partitions, holding a copy of INFORMATION_SCHEMA.PARTITIONS across your projects, "+
-			"one current row per partition: project_id, dataset_id, table_id and partition_id, with records and bytes or INFORMATION_SCHEMA's "+
+		"A table or view, such as project.dataset.partitions, holding a copy of INFORMATION_SCHEMA.PARTITIONS across your projects: "+
+			"project_id, dataset_id, table_id and partition_id, with records and bytes or INFORMATION_SCHEMA's "+
 			"total_rows and total_logical_bytes, and partition_column, partition_type and cluster_column when it has them. "+
-			"The inspector's Partitions tab reads it whole for a view's base table you cannot read, such as behind an authorized view, "+
-			"with one query when the tab first shows that table and one per refresh, under the preview's byte limit. Empty: off.",
+			"The inspector's Partitions tab reads it for a view's base table you cannot read, such as behind an authorized view, "+
+			"with one query when the tab first shows that table and one per refresh, under the preview's byte limit. "+
+			"With a last_modified_time column, or a time-partitioning column such as updated_at holding when a partition's records last changed, "+
+			"opening Telescope also reads each table's latest time from it, at most once a day, with one aggregated query of the rows newer than the last read, "+
+			"under the preview's byte limit. That gives tables behind authorized views, and the views that read them, their modification times. "+
+			"A failure to read it shows under this setting and in the status bar. Empty: off.",
 		bqconfig.KindString, "", nil, asPartitionsTable),
 	uiKey("ui.labels.automatic", "Automatic Job Labels",
 		"Add run-by = bqui and bqui-workbook = the query's workbook to the labels of each job bqui runs. "+
