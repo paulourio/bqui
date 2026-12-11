@@ -35,6 +35,8 @@ const (
 	// field narrows, then the count truncates.
 	historySearchPrefPrio = appkit.HScrollFitPrio - 2
 	historyCountPrio      = appkit.HScrollFitPrio - 1
+	// The search note truncates first, before the search field narrows.
+	historyNotePrio = appkit.HScrollFitPrio - 3
 )
 
 // HistoryPane lists the open query's runs, or the project's jobs
@@ -51,11 +53,13 @@ type HistoryPane struct {
 	refresh objc.ID
 	count   objc.ID
 	search  objc.ID
-	help    *searchHelp
-	jobs    objc.ID // the jobs table under its empty-state note
-	note    objc.ID
-	shown   bool
-	asking  bool
+	// searchNote names the typed qualifiers that don't apply to jobs.
+	searchNote objc.ID
+	help       *searchHelp
+	jobs       objc.ID // the jobs table under its empty-state note
+	note       objc.ID
+	shown      bool
+	asking     bool
 	// shownN and shownFirst are the rows the table last showed, to tell an
 	// appended page from replaced rows.
 	shownN     int
@@ -85,6 +89,11 @@ func (p *HistoryPane) SetFilter(q string) {
 	p.filter = q
 	p.query = app.ParseJobQuery(q)
 	p.Runs.SetFilter(q)
+
+	note := p.query.Note()
+	appkit.SetString(p.searchNote, note)
+	appkit.SetToolTip(p.searchNote, note)
+	appkit.SetHidden(p.searchNote, note == "")
 
 	// A changed window refetches the jobs, which reports the change.
 	if p.Model.SetWindow(p.query.Window()) {
@@ -142,6 +151,10 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 	// the search field has narrowed to its own.
 	appkit.SetCompressionResistance(p.count, appkit.OrientHorizontal, historyCountPrio)
 	p.search = appkit.NewSearchField("Search, as u:ann past:1d", p.SetFilter)
+	p.searchNote = appkit.SecondaryLabel("")
+	appkit.SetIdentifier(p.searchNote, "history-search-note")
+	appkit.SetCompressionResistance(p.searchNote, appkit.OrientHorizontal, historyNotePrio)
+	appkit.SetHidden(p.searchNote, true)
 	p.help = newSearchHelp(app.JobSearchHelp(), s.opts.Deterministic)
 	s.searchHelps = append(s.searchHelps, p.help)
 
@@ -160,7 +173,7 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 	// The header row scrolls sideways when the pane is narrower than the
 	// row, so the History tab asks no minimum width of the pane for it.
 	row := appkit.NewView()
-	for _, v := range []objc.ID{p.scope.View, p.refresh, p.count, p.search, p.help.Button} {
+	for _, v := range []objc.ID{p.scope.View, p.refresh, p.count, p.searchNote, p.search, p.help.Button} {
 		appkit.UseAutoLayout(v)
 		objc.Msg(row, "addSubview:", v)
 	}
@@ -186,7 +199,9 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 		appkit.Equal(appkit.Anchor(p.refresh, "leadingAnchor"), appkit.Anchor(p.scope.View, "trailingAnchor"), historyInset),
 		appkit.Equal(appkit.Anchor(p.count, "centerYAnchor"), appkit.Anchor(p.scope.View, "centerYAnchor"), 0),
 		appkit.Equal(appkit.Anchor(p.count, "leadingAnchor"), appkit.Anchor(p.refresh, "trailingAnchor"), historyInset),
-		appkit.LessOrEqual(appkit.Anchor(p.count, "trailingAnchor"), appkit.Anchor(p.search, "leadingAnchor"), -historyInset),
+		appkit.LessOrEqual(appkit.Anchor(p.count, "trailingAnchor"), appkit.Anchor(p.searchNote, "leadingAnchor"), -historyInset),
+		appkit.Equal(appkit.Anchor(p.searchNote, "centerYAnchor"), appkit.Anchor(p.scope.View, "centerYAnchor"), 0),
+		appkit.Equal(appkit.Anchor(p.searchNote, "trailingAnchor"), appkit.Anchor(p.search, "leadingAnchor"), -historyInset),
 		appkit.GreaterOrEqualConst(appkit.Anchor(p.count, "widthAnchor"), historyCountMinW),
 		appkit.Equal(appkit.Anchor(p.search, "centerYAnchor"), appkit.Anchor(p.scope.View, "centerYAnchor"), 0),
 		appkit.Equal(appkit.Anchor(p.help.Button, "centerYAnchor"), appkit.Anchor(p.scope.View, "centerYAnchor"), 0),
@@ -215,6 +230,11 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 	p.showScope()
 
 	return p
+}
+
+// SearchNote returns the note beside the search field and whether it shows.
+func (p *HistoryPane) SearchNote() (text string, shown bool) {
+	return appkit.StringValue(p.searchNote), !objc.Send[bool](p.searchNote, "isHidden")
 }
 
 // HelpButton returns the search field's "?" button and the help it shows

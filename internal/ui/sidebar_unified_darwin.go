@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"context"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -30,6 +31,20 @@ type UnifiedSidebar struct {
 	Filter  objc.ID // the filter field
 	star    objc.ID // starred-only toggle
 	help    *searchHelp
+	// note is the line under the filter naming what the sidebar ignores;
+	// noteGap and filterGap hang the outline from it or from the filter.
+	note               objc.ID
+	noteGap, filterGap objc.ID
+	// text is the filter as typed.
+	text string
+	// queryLabels are the saved queries' header labels for l:, read off
+	// the main thread for the library scan labelsRead (0: none yet);
+	// labelsCut records that the read stopped at its byte budget.
+	queryLabels  map[string]map[string]string
+	labelsRead   int
+	labelsLoad   int
+	labelsCut    bool
+	labelsCancel func()
 
 	s     *Shell
 	query search.Query // the parsed filter; empty shows everything
@@ -110,7 +125,15 @@ func newUnifiedSidebar(s *Shell) *UnifiedSidebar {
 	u.help = newSearchHelp(sidebar.Help(), u.s.opts.Deterministic)
 	u.s.searchHelps = append(u.s.searchHelps, u.help)
 
+	u.note = appkit.SecondaryLabel("")
+	appkit.SetIdentifier(u.note, "sidebar-search-note")
+	// The note truncates rather than widen the sidebar (SidebarFit).
+	appkit.SetCompressionResistance(u.note, appkit.OrientHorizontal, 1)
+	appkit.SetHidden(u.note, true)
+
 	u.View = appkit.NewView()
+	appkit.UseAutoLayout(u.note)
+	objc.Msg(u.View, "addSubview:", u.note)
 	appkit.UseAutoLayout(u.Filter)
 	appkit.UseAutoLayout(u.star)
 	appkit.UseAutoLayout(u.Outline.Scroll)
@@ -128,19 +151,116 @@ func newUnifiedSidebar(s *Shell) *UnifiedSidebar {
 		appkit.Equal(appkit.Anchor(u.help.Button, "centerYAnchor"), appkit.Anchor(u.Filter, "centerYAnchor"), 0),
 		appkit.Equal(appkit.Anchor(u.help.Button, "trailingAnchor"), appkit.Anchor(u.star, "leadingAnchor"), -sidebarInset/2),
 		appkit.Equal(appkit.Anchor(u.Filter, "trailingAnchor"), appkit.Anchor(u.help.Button, "leadingAnchor"), -sidebarInset/2),
-		appkit.Equal(appkit.Anchor(u.Outline.Scroll, "topAnchor"), appkit.Anchor(u.Filter, "bottomAnchor"), sidebarInset/2),
+		appkit.Equal(appkit.Anchor(u.note, "topAnchor"), appkit.Anchor(u.Filter, "bottomAnchor"), sidebarInset/2),
+		appkit.Equal(appkit.Anchor(u.note, "leadingAnchor"), appkit.Anchor(u.View, "leadingAnchor"), sidebarInset),
+		appkit.LessOrEqual(appkit.Anchor(u.note, "trailingAnchor"), appkit.Anchor(u.View, "trailingAnchor"), -sidebarInset),
 		appkit.Equal(appkit.Anchor(u.Outline.Scroll, "leadingAnchor"), appkit.Anchor(u.View, "leadingAnchor"), 0),
 		appkit.Equal(appkit.Anchor(u.Outline.Scroll, "trailingAnchor"), appkit.Anchor(u.View, "trailingAnchor"), 0),
 		appkit.Equal(appkit.Anchor(u.Outline.Scroll, "bottomAnchor"), appkit.Anchor(u.View, "bottomAnchor"), 0),
 	)
 
+	u.filterGap = appkit.Equal(appkit.Anchor(u.Outline.Scroll, "topAnchor"), appkit.Anchor(u.Filter, "bottomAnchor"), sidebarInset/2)
+	u.noteGap = appkit.Equal(appkit.Anchor(u.Outline.Scroll, "topAnchor"), appkit.Anchor(u.note, "bottomAnchor"), sidebarInset/2)
+	appkit.Activate(u.filterGap)
+
 	return u
+}
+
+// setNote shows text under the filter, or hides the line when it is "".
+func (u *UnifiedSidebar) setNote(text string) {
+	appkit.SetString(u.note, text)
+	appkit.SetToolTip(u.note, text)
+	appkit.SetHidden(u.note, text == "")
+	on, off := u.noteGap, u.filterGap
+	if text == "" {
+		on, off = off, on
+	}
+
+	objc.Msg(off, "setActive:", false)
+	objc.Msg(on, "setActive:", true)
+}
+
+// SearchNote returns the note under the filter and whether it shows.
+func (u *UnifiedSidebar) SearchNote() (text string, shown bool) {
+	return appkit.StringValue(u.note), !objc.Send[bool](u.note, "isHidden")
+}
+
+// noteText is the filter's note: what the sidebar ignores, and that some
+// saved queries' labels were not read.
+func (u *UnifiedSidebar) noteText() string {
+	note := sidebar.Note(u.text)
+	if u.labelsCut && u.wantsLabels() {
+		cut := "some saved queries' labels were not read"
+		if note == "" {
+			return strings.ToUpper(cut[:1]) + cut[1:]
+		}
+
+		note += " · " + cut
+	}
+
+	return note
+}
+
+// wantsLabels reports whether the filter matches labels.
+func (u *UnifiedSidebar) wantsLabels() bool {
+	for _, t := range u.query.Terms() {
+		if t.Field == "l" {
+			return true
+		}
+	}
+
+	return false
+}
+
+// loadQueryLabels reads the saved queries' header labels off the main thread
+// when the filter matches labels and the library scan shown has none yet,
+// then shows the rows again.
+func (u *UnifiedSidebar) loadQueryLabels() {
+	w := u.s.Workbooks
+	if w == nil || !u.wantsLabels() || u.labelsRead == w.libraryReads || u.labelsLoad == w.libraryReads {
+		return
+	}
+
+	if u.labelsCancel != nil {
+		u.labelsCancel()
+	}
+
+	gen, tree := w.libraryReads, w.tree
+	ctx, cancel := context.WithCancel(context.Background())
+	u.labelsLoad, u.labelsCancel = gen, cancel
+
+	go func() {
+		labels, cut := app.QueryLabels(ctx, tree)
+		if ctx.Err() != nil {
+			return
+		}
+
+		u.s.main(func() {
+			if u.labelsLoad != gen {
+				return
+			}
+
+			u.queryLabels, u.labelsRead, u.labelsCut, u.labelsCancel = labels, gen, cut, nil
+			u.setNote(u.noteText())
+			u.show()
+		})
+	}()
+}
+
+// QueryLabelsRead reports whether the saved queries' labels shown match the
+// library scan shown (tests).
+func (u *UnifiedSidebar) QueryLabelsRead() bool {
+	return u.s.Workbooks != nil && u.labelsRead == u.s.Workbooks.libraryReads
 }
 
 // Close removes the filter field's key handling. The view is left alone.
 func (u *UnifiedSidebar) Close() {
 	if u.unbind != nil {
 		u.unbind()
+	}
+
+	if u.labelsCancel != nil {
+		u.labelsCancel()
 	}
 }
 
@@ -151,7 +271,9 @@ func (u *UnifiedSidebar) Refresh() { u.show() }
 // SetFilter shows the rows text matches under the search grammar. An empty
 // text shows the tree as it was before filtering.
 func (u *UnifiedSidebar) SetFilter(text string) {
+	u.text = text
 	u.query = sidebar.Parse(text, time.Now())
+	u.setNote(u.noteText())
 	// The Explorer's own filter drives catalog search, so it sees the same text.
 	if u.s.Explorer != nil {
 		u.s.Explorer.SetFilter(text)
@@ -215,7 +337,12 @@ func (u *UnifiedSidebar) sections() []sidebar.Item[app.ItemKind] {
 	var queries, current, explorer []sidebar.Item[app.ItemKind]
 
 	if u.s.Workbooks != nil {
-		queries = app.QueryItems(u.s.Workbooks.tree, nil)
+		var labels func(string) map[string]string
+		if u.labelsRead == u.s.Workbooks.libraryReads {
+			labels = func(path string) map[string]string { return u.queryLabels[path] }
+		}
+
+		queries = app.QueryItems(u.s.Workbooks.tree, labels)
 		if d, ok := u.s.Workspace.Draft(); ok {
 			queries = app.WithDraft(queries, d.Workbook, d.Name, d.Path)
 		}
@@ -240,7 +367,9 @@ func (u *UnifiedSidebar) sections() []sidebar.Item[app.ItemKind] {
 // restores its expansion and selection.
 func (u *UnifiedSidebar) show() {
 	u.pending = false
-	rows := sidebar.Build(u.sections(), u.query)
+	u.loadQueryLabels()
+	// Windows resolve now, not when the filter was typed.
+	rows := sidebar.Build(u.sections(), u.query.At(time.Now()))
 	roots, kids := sidebar.Outline(rows)
 
 	ids := make([]uint64, len(rows))
