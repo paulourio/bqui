@@ -3,6 +3,7 @@
 package appkit
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -146,9 +147,9 @@ func (s *textsSrc) CellText(item uint64, col string) CellText {
 	return c
 }
 
-// CellTextWidth measures texts as ContentWidths measures the cells
+// CellTextWidths measures texts as ContentWidths measures the cells
 // showing them.
-func TestOutlineCellTextWidth(t *testing.T) {
+func TestOutlineCellTextWidths(t *testing.T) {
 	onMain(t, func() {
 		texts := []string{"850 ms", "1,000 failed", "100h0m0s", ""}
 		cell := CellText{Secondary: true, Right: true}
@@ -158,12 +159,14 @@ func TestOutlineCellTextWidth(t *testing.T) {
 		o.Reload(0)
 
 		want := o.ContentWidths()["val"]
-		if got := o.CellTextWidth(texts, cell); got != want || got <= 0 {
-			t.Errorf("CellTextWidth = %v, ContentWidths = %v", got, want)
+		widths := o.CellTextWidths(texts, cell)
+
+		if got := slices.Max(widths); got != want || got <= 0 || len(widths) != len(texts) {
+			t.Errorf("CellTextWidths = %v, ContentWidths = %v", widths, want)
 		}
 
-		if got := o.CellTextWidth([]string{""}, cell); got != 0 {
-			t.Errorf("CellTextWidth of an empty text = %v, want 0", got)
+		if widths[3] != 0 {
+			t.Errorf("CellTextWidths of an empty text = %v, want 0", widths[3])
 		}
 	})
 }

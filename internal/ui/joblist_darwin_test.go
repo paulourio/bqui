@@ -680,3 +680,60 @@ func TestJobListEmptyOnlyWithoutRows(t *testing.T) {
 		}
 	})
 }
+
+// trailDurRows are a root and n statements: distinct gives each its own
+// duration text, else three texts are shared.
+func trailDurRows(n int, distinct bool) []app.JobListRow {
+	rows := []app.JobListRow{{Stmt: -1, Group: -1, InGroup: -1, Label: "Script", State: app.StatementDone}}
+
+	for i := range n {
+		d := time.Duration(i%3+1) * time.Second
+		if distinct {
+			d = time.Minute + time.Duration(i)*time.Second
+		}
+
+		rows = append(rows, app.JobListRow{Stmt: i, Group: -1, InGroup: -1, Label: "s" + strconv.Itoa(i), State: app.StatementDone, Duration: d})
+	}
+
+	return rows
+}
+
+// The trailing column measures each text once while it stays listed,
+// however many there are, and keeps only the texts listed now.
+func TestJobListTrailMeasuresOnce(t *testing.T) {
+	var (
+		win  objc.ID
+		list *JobList
+	)
+
+	onMain(t, func() {
+		win, _, _, _, list = buildJobListHost()
+		list.SetFolded(false)
+	})
+
+	defer onMain(t, func() { objc.Msg(win, "close") })
+
+	onMain(t, func() {
+		many := trailDurRows(600, true)
+
+		list.Show(many, "")
+		first := list.trailMeasured
+
+		if first != 600 {
+			t.Errorf("600 texts measured %d times", first)
+		}
+
+		list.Show(many, "")
+		list.Show(many, "")
+
+		if got := list.trailMeasured - first; got != 0 {
+			t.Errorf("showing the same 600 texts again measured %d", got)
+		}
+
+		list.Show(trailDurRows(600, false), "")
+
+		if n := len(list.trailCache); n != 3 {
+			t.Errorf("the cache keeps %d texts with 3 listed", n)
+		}
+	})
+}

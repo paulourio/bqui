@@ -25,9 +25,6 @@ const (
 	// label column keeps at least: the icon and a few characters.
 	jobListTrailMinWidth = 24.0
 	jobListMinLabelWidth = 48.0
-	// jobListTrailCacheMax bounds the measured trailing texts kept
-	// (running statements' durations change every second).
-	jobListTrailCacheMax = 512
 	jobListColumnPad     = 8.0
 	jobListDividerWidth  = 6.0
 	jobListEmpty         = "No job yet"
@@ -191,10 +188,12 @@ type JobList struct {
 	observedHost objc.ID
 	isFolded     bool
 	// trailW is the trailing column's width: its widest value, at least
-	// jobListTrailMinWidth (measureTrail); trailCache holds the measured
-	// texts' widths in the current font.
-	trailW     float64
-	trailCache map[string]float64
+	// jobListTrailMinWidth (measureTrail); trailCache holds the widths of
+	// the trailing texts the last Show listed, in the current font, and
+	// trailMeasured counts the texts measured (tests).
+	trailW        float64
+	trailCache    map[string]float64
+	trailMeasured int
 
 	// all are the listed nodes (app.JobTree.Rows); rows are the current
 	// run's, in order, and items their outline items.
@@ -459,19 +458,13 @@ func trailText(r app.JobListRow) string {
 
 // measureTrail sets trailW to the widest trailing text of the listed
 // rows, collapsed ones included (unfolding a group never changes the
-// columns), in the cell font. Texts measured before come from
-// trailCache.
+// columns), in the cell font. The texts of the last Show keep their
+// widths; the new ones are measured together. The cache holds only the
+// texts listed now, so it is bounded by the rows.
 func (l *JobList) measureTrail() {
-	if len(l.trailCache) > jobListTrailCacheMax {
-		l.trailCache = nil
-	}
+	next := make(map[string]float64, len(l.trailCache))
 
-	if l.trailCache == nil {
-		l.trailCache = map[string]float64{}
-	}
-
-	widest := 0.0
-	cell := appkit.CellText{Secondary: true, Right: true}
+	var missing []string
 
 	for _, r := range l.all {
 		t := trailText(r)
@@ -479,15 +472,33 @@ func (l *JobList) measureTrail() {
 			continue
 		}
 
-		w, ok := l.trailCache[t]
-		if !ok {
-			w = l.outline.CellTextWidth([]string{t}, cell)
-			l.trailCache[t] = w
+		if _, seen := next[t]; seen {
+			continue
 		}
 
+		w, ok := l.trailCache[t]
+		if !ok {
+			missing = append(missing, t)
+			w = -1
+		}
+
+		next[t] = w
+	}
+
+	if len(missing) > 0 {
+		for i, w := range l.outline.CellTextWidths(missing, appkit.CellText{Secondary: true, Right: true}) {
+			next[missing[i]] = w
+		}
+
+		l.trailMeasured += len(missing)
+	}
+
+	widest := 0.0
+	for _, w := range next {
 		widest = max(widest, w)
 	}
 
+	l.trailCache = next
 	l.trailW = max(appkit.UISize(jobListTrailMinWidth), widest)
 }
 
