@@ -449,26 +449,37 @@ func SearchStatusText(st SearchStatus) (string, StatusLevel) {
 // RevealCatalogHit resolves a hit for inspection. An ID of zero means the
 // regular Explorer listing must load its parents before the row can be selected.
 func (e *Explorer) RevealCatalogHit(hit catalog.SearchHit) (ObjectInfo, bool) {
-	if hit.Project == "" {
+	info, ok := CatalogObject(hit)
+	if !ok || (info.Kind == KindShardGroup && hit.NewestShard == "") {
+		// A shard group opens at its newest shard.
 		return ObjectInfo{}, false
-	}
-	var info ObjectInfo
-	switch hit.Kind {
-	case catalog.SearchKindProject:
-		info = ObjectInfo{Kind: KindProject, Project: hit.Project}
-	case catalog.SearchKindDataset:
-		info = ObjectInfo{Kind: KindDataset, Project: hit.Project, Dataset: hit.Dataset}
-	default:
-		var ok bool
-		info, _, _, ok = hitObject(hit)
-		if !ok {
-			return ObjectInfo{}, false
-		}
 	}
 	if id, ok := e.FindObject(info); ok {
 		return e.Info(id)
 	}
 	return info, true
+}
+
+// CatalogObject is the object a catalog search hit names, without looking
+// it up in the explorer's tree. A shard group whose newest shard is unknown
+// still names its prefix (Insert Reference needs no shard).
+func CatalogObject(hit catalog.SearchHit) (ObjectInfo, bool) {
+	if hit.Project == "" {
+		return ObjectInfo{}, false
+	}
+	switch hit.Kind {
+	case catalog.SearchKindProject:
+		return ObjectInfo{Kind: KindProject, Project: hit.Project}, true
+	case catalog.SearchKindDataset:
+		return ObjectInfo{Kind: KindDataset, Project: hit.Project, Dataset: hit.Dataset}, true
+	case catalog.SearchKindShardGroup:
+		if hit.NewestShard == "" {
+			return ObjectInfo{Kind: KindShardGroup, Project: hit.Project, Dataset: hit.Dataset, Name: hit.Name}, true
+		}
+	case catalog.SearchKindTable, catalog.SearchKindRoutine, catalog.SearchKindModel:
+	}
+	info, _, _, ok := hitObject(hit)
+	return info, ok
 }
 
 // FindObject disambiguates a table, routine or model sharing the same name.

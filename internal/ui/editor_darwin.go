@@ -201,6 +201,7 @@ type EditorPane struct {
 	// search (catalogSearchDone).
 	searchDone chan json.RawMessage
 	dropProbe  chan json.RawMessage
+	refProbe   chan json.RawMessage
 	syncProbe  chan json.RawMessage
 	ruleProbe  chan json.RawMessage
 	alignProbe chan json.RawMessage
@@ -264,7 +265,7 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 		opts.Post = objc.Main // no window: the probe and tests
 	}
 
-	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), tableProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1), undoProbe: make(chan json.RawMessage, 1), keyProbe: make(chan json.RawMessage, 1), searchDone: make(chan json.RawMessage, 1), dropProbe: make(chan json.RawMessage, 1), syncProbe: make(chan json.RawMessage, 1), ruleProbe: make(chan json.RawMessage, 1), composeProbe: make(chan json.RawMessage, 1), alignProbe: make(chan json.RawMessage, 1), layoutSlots: make(chan struct{}, maxLayoutsInFlight)}
+	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), tableProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1), undoProbe: make(chan json.RawMessage, 1), keyProbe: make(chan json.RawMessage, 1), searchDone: make(chan json.RawMessage, 1), dropProbe: make(chan json.RawMessage, 1), refProbe: make(chan json.RawMessage, 1), syncProbe: make(chan json.RawMessage, 1), ruleProbe: make(chan json.RawMessage, 1), composeProbe: make(chan json.RawMessage, 1), alignProbe: make(chan json.RawMessage, 1), layoutSlots: make(chan struct{}, maxLayoutsInFlight)}
 
 	web, err := webkit.New(webkit.Options{
 		Scheme:      editorScheme,
@@ -599,6 +600,15 @@ func (p *EditorPane) Changes() int {
 // InsertText inserts text at the cursor (replacing the selection).
 func (p *EditorPane) InsertText(text string) {
 	_ = p.Bridge.SendApp("insertText", map[string]string{"text": text})
+}
+
+// InsertReference inserts the catalog object id (project.dataset.name) at
+// the cursor, in the form the text around the cursor asks for: a query on
+// it in an empty document when table is set, the bare name closing an open
+// backtick or single quote, otherwise the name in backticks (Telescope's
+// ⌘I; referenceEdit in bqui-editor.js).
+func (p *EditorPane) InsertReference(id string, table bool) {
+	_ = p.Bridge.SendApp("insertReference", map[string]any{"id": id, "table": table})
 }
 
 // AppendText appends a statement at the end of the buffer and selects it.
@@ -1197,6 +1207,8 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		deliverProbe(p.alignProbe, params)
 	case "dropProbe":
 		deliverProbe(p.dropProbe, params)
+	case "referenceProbe":
+		deliverProbe(p.refProbe, params)
 	case "runMarkCleared":
 		p.onRunMarkCleared(params)
 	case "runMarkPlaced":
@@ -1434,6 +1446,30 @@ func (p *EditorPane) ProbeFocusRule(timeout time.Duration) (json.RawMessage, err
 // reports what each drop made (tests). Call from a worker goroutine.
 func (p *EditorPane) ProbeDrop(maxChars int, texts []string, timeout time.Duration) (json.RawMessage, error) {
 	return p.probe("dropProbe", map[string]any{"max": maxChars, "drops": texts}, p.dropProbe, timeout)
+}
+
+// ReferenceCase is one InsertReference run of ProbeReferences: the text,
+// the selection (1-based, as Monaco counts; an end of 0 is the start), and
+// the object.
+type ReferenceCase struct {
+	Text                             string
+	Line, Column, EndLine, EndColumn int
+	ID                               string
+	Table                            bool
+}
+
+// ProbeReferences runs InsertReference's edit on each case and returns the
+// page's report of the text and cursor after each (tests).
+func (p *EditorPane) ProbeReferences(cases []ReferenceCase, timeout time.Duration) (json.RawMessage, error) {
+	items := make([]map[string]any, len(cases))
+	for i, c := range cases {
+		items[i] = map[string]any{
+			"text": c.Text, "line": c.Line, "column": c.Column, "endLine": c.EndLine, "endColumn": c.EndColumn,
+			"id": c.ID, "table": c.Table,
+		}
+	}
+
+	return p.probe("referenceProbe", map[string]any{"cases": items}, p.refProbe, timeout)
 }
 
 // probe sends an app message with params and waits for the page's

@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -222,7 +223,11 @@ func (w *pickerWindow) layout(sources []objc.ID) {
 	a := appkit.Anchor
 	// The results take more width than the preview: their columns need it.
 	appkit.Activate(appkit.Equal(a(w.table.Scroll, "heightAnchor"), a(panes, "heightAnchor"), 0), appkit.Equal(a(w.preview.Scroll, "heightAnchor"), a(panes, "heightAnchor"), 0), appkit.EqualRatio(a(w.table.Scroll, "widthAnchor"), a(w.preview.Scroll, "widthAnchor"), 1.4))
-	foot := appkit.HStack(10, w.note, appkit.SecondaryLabel("↑ ↓  Move    Esc  Close"), w.action)
+	keys := "↑ ↓  Move    "
+	if sc, ok := w.s.keys.keymap.MenuShortcut("bqui.insertReference"); ok {
+		keys += sc.Symbols() + "  Insert    "
+	}
+	foot := appkit.HStack(10, w.note, appkit.SecondaryLabel(keys+"Esc  Close"), w.action)
 	// The field takes the row's width beside its "?" button.
 	fieldRow := appkit.HStack(6, w.field, w.help.Button)
 	objc.Msg(fieldRow, "setDistribution:", stackDistributionFill)
@@ -495,6 +500,35 @@ func (w *pickerWindow) activate() {
 	}
 	w.opening = true
 	w.load(true)
+}
+
+// isKey reports whether Telescope's panel is the key window, so Edit ▸
+// Insert Reference (⌘I) acts on its selection.
+func (w *pickerWindow) isKey() bool { return objc.Send[bool](w.window, "isKeyWindow") }
+
+// reference is the catalog object Insert Reference puts in the editor for
+// the selected row (picker.Hit.Reference).
+func (w *pickerWindow) reference() (app.ObjectInfo, bool) {
+	if w.index < 0 || w.index >= len(w.rows) {
+		return app.ObjectInfo{}, false
+	}
+	return w.rows[w.index].Reference()
+}
+
+// insertReference closes Telescope and inserts the selected catalog object
+// at the editor's cursor, in the form the text there asks for
+// (EditorPane.InsertReference). A row that names no insertable object
+// beeps and leaves Telescope open.
+func (w *pickerWindow) insertReference() {
+	info, ok := w.reference()
+	if !ok {
+		appkit.Beep()
+		return
+	}
+	s := w.s
+	objc.Msg(w.window, "close")
+	s.Editor.InsertReference(strings.Trim(info.SQLName(), "`"), info.HasTableSchema())
+	s.Editor.Focus()
 }
 
 func (w *pickerWindow) open(action picker.OpenAction) {

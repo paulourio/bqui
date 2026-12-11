@@ -30,6 +30,20 @@ const (
 	OpenSnapshot
 )
 
+// Reference returns the catalog object Insert Reference (⌘I) puts in the
+// editor for h, and false when h names none: queries, jobs, snapshots, and
+// the catalog objects Edit ▸ Insert Reference skips (app.ObjectInfo.CanInsert).
+func (h Hit) Reference() (app.ObjectInfo, bool) {
+	if h.Key.Source != Catalog {
+		return app.ObjectInfo{}, false
+	}
+	info, ok := app.CatalogObject(h.Object)
+	if !ok || !info.CanInsert() {
+		return app.ObjectInfo{}, false
+	}
+	return info, true
+}
+
 // OpenAction holds the resolved payload for activating a picker hit.
 type OpenAction struct {
 	Kind   OpenKind
