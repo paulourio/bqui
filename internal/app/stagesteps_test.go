@@ -52,7 +52,7 @@ func stepRows(t *testing.T, p *plan.Plan, id int64) []Detail {
 		t.Fatalf("no stage %d", id)
 	}
 
-	for _, sec := range StageSections(p, st) {
+	for _, sec := range StageSections(p, st, nil) {
 		if sec.Title == "Steps" {
 			return sec.Rows
 		}
@@ -238,9 +238,7 @@ func BenchmarkStageSectionsAtCaps(b *testing.B) {
 	}}})
 	st, _ := p.Stage(0)
 
-	b.ResetTimer()
-
-	for range b.N {
-		StageSections(p, st)
+	for b.Loop() {
+		StageSections(p, st, nil)
 	}
 }

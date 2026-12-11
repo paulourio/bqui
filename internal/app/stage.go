@@ -7,8 +7,9 @@ import (
 	"github.com/paulourio/bqui/internal/plan"
 )
 
-// StageSections renders one plan stage for the inspector.
-func StageSections(p *plan.Plan, s plan.Stage) []Section {
+// StageSections renders one plan stage for the inspector; types (nil:
+// none) gives the column types that decode compared numbers.
+func StageSections(p *plan.Plan, s plan.Stage, types ColumnTypes) []Section {
 	info := Section{Title: "Stage"}
 	info.add("Name", s.Name)
 	info.add("Status", s.Status)
@@ -44,7 +45,7 @@ func StageSections(p *plan.Plan, s plan.Stage) []Section {
 		data.add("Spilled to disk", Bytes(s.SpilledBytes))
 	}
 
-	return nonEmpty(info, flags, timing, data, stepSection(p, s))
+	return nonEmpty(info, flags, timing, data, stepSection(p, s, types))
 }
 
 // StepKey is a step row's key: its kind and an ⓘ, whose tooltip is
@@ -54,9 +55,9 @@ func StepKey(kind string) string { return kind + " ⓘ" }
 // stepSection is the Steps section: one row per step with its body, a
 // row for steps the cap left out, and a note when variables past the
 // stage's bounds are not linked.
-func stepSection(p *plan.Plan, s plan.Stage) Section {
+func stepSection(p *plan.Plan, s plan.Stage, types ColumnTypes) Section {
 	steps := Section{Title: "Steps"}
-	sr := NewStepRender(p)
+	sr := NewStepRender(p, types)
 
 	for i, st := range s.Steps {
 		d := Detail{Key: StepKey(st.Kind), KeyTip: StepHelp(st.Kind), Value: strings.Join(st.Substeps, "\n"), Mono: true}

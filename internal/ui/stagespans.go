@@ -16,9 +16,9 @@ import (
 type stepSpan struct {
 	Text     string
 	Kind     app.SQLKind
-	Var      int // plan.NoVar for text
-	Color    int // the chip's colour index (first appearance in the plan)
-	Tip      string
+	Var      int    // plan.NoVar for text
+	Color    int    // the chip's colour index (first appearance in the plan)
+	Tip      string // a chip's variable, or a number's decoded value
 	Selected bool
 	// Call marks a use of the call picked in the graph.
 	Call bool
@@ -38,7 +38,7 @@ func stepSpans(b *app.StepBody, names bool, selVar int, call string) []stepSpan 
 		}
 
 		for _, s := range line {
-			sp := stepSpan{Text: s.Text, Kind: s.Kind, Var: s.Var, Call: callUse(s, call)}
+			sp := stepSpan{Text: s.Text, Kind: s.Kind, Var: s.Var, Call: callUse(s, call), Tip: s.Tip}
 
 			if s.Var != plan.NoVar {
 				sp.Color = colorIndex(b.Order, s.Var)
@@ -49,6 +49,10 @@ func stepSpans(b *app.StepBody, names bool, selVar int, call string) []stepSpan 
 					sp.Tip = tip.Names
 				} else {
 					sp.Tip = tip.Raw
+				}
+
+				if s.Tip != "" { // the numbers the chip's label hides
+					sp.Tip += "\n" + s.Tip
 				}
 			}
 

@@ -115,7 +115,7 @@ func TestStageChipRestyle(t *testing.T) {
 	onMain(t, func() {
 		layoutShell(s)
 		s.Inspector.setStepNames(false)
-		s.Inspector.ShowSections(st.Name, "plan stage", app.StageSections(pl, st))
+		s.Inspector.ShowSections(st.Name, "plan stage", app.StageSections(pl, st, nil))
 		objc.Msg(objc.Msg(s.Window, "contentView"), "layoutSubtreeIfNeeded")
 
 		before := attrAt("NSBackgroundColor", 2)
@@ -192,7 +192,7 @@ func TestStagePanelBudgetTiming(t *testing.T) {
 		t.Fatalf("stage of %d bytes, cut %v", pl.StepBytes(), st.TextCut)
 	}
 
-	secs := app.StageSections(pl, st) // off the main thread, as showStage does
+	secs := app.StageSections(pl, st, nil) // off the main thread, as showStage does
 
 	s := newStageShell(t)
 
@@ -272,7 +272,7 @@ func TestStagePanelVisibleOnlyRestyleAndRedraw(t *testing.T) {
 		QueryPlan: []*bigquery.ExplainQueryStage{{Id: 0, Name: "S00: Many", Status: "COMPLETE", Steps: steps}},
 	}}})
 	st, _ := pl.Stage(0)
-	secs := app.StageSections(pl, st)
+	secs := app.StageSections(pl, st, nil)
 
 	s := newStageShell(t)
 

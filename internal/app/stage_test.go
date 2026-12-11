@@ -18,7 +18,7 @@ func TestStageSectionsFromRecordedPlan(t *testing.T) {
 
 	p := plan.FromJob(&j)
 	join, _ := p.Stage(9)
-	secs := StageSections(p, join)
+	secs := StageSections(p, join, nil)
 
 	if !strings.Contains(section(secs, "Stage")["Inputs"], "Build") || section(secs, "Steps") == nil {
 		t.Errorf("sections = %+v", secs)
@@ -45,7 +45,7 @@ func TestStageSectionsFromRecordedPlan(t *testing.T) {
 	nilSecs := StageSections(nil, plan.Stage{
 		ID: 1, Name: "S01: Join", Status: "COMPLETE",
 		Inputs: []int64{0}, ComputeAvgMs: 100, ComputeMaxMs: 900,
-	})
+	}, nil)
 	if section(nilSecs, "Stage")["Name"] != "S01: Join" {
 		t.Errorf("StageSections(nil) = %+v", nilSecs)
 	}

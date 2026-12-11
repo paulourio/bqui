@@ -3,8 +3,11 @@
 package ui
 
 import (
+	"context"
 	"slices"
 	"strings"
+
+	"github.com/paulourio/bqlang/catalog"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
@@ -69,9 +72,12 @@ func stepAppkitSpans(spans []stepSpan, sql map[app.SQLKind]objc.ID, dark bool) [
 	}
 
 	for i, s := range spans {
-		if s.Var == plan.NoVar {
+		switch {
+		case s.Var == plan.NoVar && withLinks:
+			out[i] = appkit.Span{Text: s.Text, Color: sql[s.Kind], ToolTip: s.Tip}
+		case s.Var == plan.NoVar:
 			out[i] = appkit.Span{Text: s.Text, Color: sql[s.Kind]}
-		} else {
+		default:
 			fg, bg := chips.ink(dark, s.Color, s.Selected)
 			out[i] = appkit.Span{Text: s.Text, Color: fg, Background: bg, ToolTip: s.Tip, Link: varLink(s.Var)}
 		}
@@ -297,6 +303,9 @@ type stageJob struct {
 	pl       *plan.Plan
 	st       plan.Stage
 	req, gen uint64
+	// types types the stage's columns from the catalog's memory (nil:
+	// no catalog); its Missing tables are loaded after the stage shows.
+	types *app.CatalogColumnTypes
 }
 
 // showStage shows stage id of pl in the Details tab. A large plan's
@@ -310,17 +319,35 @@ func (p *InspectorPane) showStage(pl *plan.Plan, id int64, post func(func())) {
 		return
 	}
 
+	p.stopStageTypes()
 	p.stageReq++
-	job := stageJob{pl: pl, st: st, req: p.stageReq, gen: p.gen}
+	job := stageJob{pl: pl, st: st, req: p.stageReq, gen: p.gen, types: app.NewCatalogColumnTypes(p.catalogStore())}
 
 	if pl.StepBytes() <= stageSyncBytes {
-		p.finishStage(job, app.StageSections(pl, st))
+		p.finishStage(job, app.StageSections(pl, st, job.types.Lookup()), post)
 
 		return
 	}
 
 	p.stageNext = &job
 	p.runStage(post)
+}
+
+// catalogStore is the store that types plan columns, nil for none.
+func (p *InspectorPane) catalogStore() *catalog.Store {
+	if p.host.catalog == nil {
+		return nil
+	}
+
+	return p.host.catalog()
+}
+
+// stopStageTypes cancels the running load of stage column types.
+func (p *InspectorPane) stopStageTypes() {
+	if p.typesCancel != nil {
+		p.typesCancel()
+		p.typesCancel = nil
+	}
 }
 
 // runStage starts the waiting render unless one is running.
@@ -334,21 +361,96 @@ func (p *InspectorPane) runStage(post func(func())) {
 	p.stageRuns++
 
 	go func() {
-		secs := app.StageSections(job.pl, job.st)
+		secs := app.StageSections(job.pl, job.st, job.types.Lookup())
 
 		post(func() {
 			p.stageBusy = false
-			p.finishStage(job, secs)
+			p.finishStage(job, secs, post)
 			p.runStage(post)
 		})
 	}()
 }
 
-// finishStage shows a rendered stage if it is still the one asked for.
-func (p *InspectorPane) finishStage(job stageJob, secs []app.Section) {
-	if job.req == p.stageReq && job.gen == p.gen {
-		p.ShowSections(job.st.Name, "plan stage · "+strings.ToLower(job.st.Status), secs)
+// finishStage shows a rendered stage if it is still the one asked for,
+// then loads the tables its column types still lack.
+func (p *InspectorPane) finishStage(job stageJob, secs []app.Section, post func(func())) {
+	if job.req != p.stageReq || job.gen != p.gen {
+		return
 	}
+
+	p.ShowSections(job.st.Name, "plan stage · "+strings.ToLower(job.st.Status), secs)
+
+	if len(job.types.Missing()) > 0 {
+		job.gen = p.gen // ShowSections bumped it
+		p.fillStageTypes(job, post)
+	}
+}
+
+// fillStageTypes waits, off the main thread and at most app.StageTypesWait,
+// for the tables that type the stage's columns, then renders the stage
+// again (once) and gives the shown steps the new tooltips, unless
+// something else was shown meanwhile.
+func (p *InspectorPane) fillStageTypes(job stageJob, post func(func())) {
+	ctx, cancel := context.WithTimeout(context.Background(), app.StageTypesWait)
+	p.typesCancel = cancel
+
+	go func() {
+		defer cancel()
+
+		if !job.types.WaitMissing(ctx) {
+			return
+		}
+
+		types := app.NewCatalogColumnTypes(job.types.Store())
+		secs := app.StageSections(job.pl, job.st, types.Lookup())
+
+		post(func() { p.filledStageTypes(job, secs) })
+	}()
+}
+
+// filledStageTypes gives the shown stage the steps of secs, rendered for
+// job with more column types, unless another stage or object was shown
+// since (main thread).
+func (p *InspectorPane) filledStageTypes(job stageJob, secs []app.Section) {
+	if p.gen == job.gen && p.stageReq == job.req {
+		p.applyStageTypes(secs)
+	}
+}
+
+// applyStageTypes gives the shown step rows the steps of secs, the same
+// stage rendered with more column types: only tooltips change, so the
+// rows keep their heights, the marked variable and the scroll position.
+func (p *InspectorPane) applyStageTypes(secs []app.Section) {
+	if p.detailsSrc.replaceSteps(secs) {
+		p.redrawSteps()
+	}
+}
+
+// replaceSteps swaps the step bodies of the shown step rows for those of
+// secs, in order; false, changing nothing, when the counts differ.
+func (s *detailsSource) replaceSteps(secs []app.Section) bool {
+	var steps []*app.StepBody
+
+	for _, sec := range secs {
+		for _, r := range sec.Rows {
+			if r.Step != nil {
+				steps = append(steps, r.Step)
+			}
+		}
+	}
+
+	items := s.stepItems()
+	if len(items) != len(steps) {
+		return false
+	}
+
+	for i, item := range items {
+		r := s.rows[item]
+		r.Step = steps[i]
+		s.rows[item] = r
+	}
+
+	return true
 }
 
 // StageRenders counts the stage renders started off the main thread
