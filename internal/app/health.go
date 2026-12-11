@@ -373,8 +373,10 @@ func (h HealthSnapshot) ShortLabel() string {
 }
 
 // CatalogHealth summarizes the catalog index for the health popover: how
-// much of the catalog it has seen, and what holds it back. Only an index
-// error counts as a problem; off, waiting and rate limiting are notes.
+// much of the catalog it has seen, and what holds it back. An index error
+// and a failed read of the PARTITIONS copy count as problems, the index
+// error first; off, waiting, rate limiting and reading object times are
+// notes.
 func CatalogHealth(live bool, st catalog.CatalogIndexStatus) ServiceHealth {
 	const name = "Catalog"
 
@@ -404,12 +406,19 @@ func CatalogHealth(live bool, st catalog.CatalogIndexStatus) ServiceHealth {
 			Name: name, State: HealthDegraded, Detail: trimHealthDetail(failed + " · " + cov),
 			Problem: newHealthProblem(st.LastErrorScope, st.LastErrorAt, st.LastError),
 		}
+	case st.ObjectTimes.CopyError != "":
+		return ServiceHealth{
+			Name: name, State: HealthDegraded, Detail: trimHealthDetail(st.ObjectTimes.CopyError + " · " + cov),
+			Problem: newHealthProblem("the INFORMATION_SCHEMA.PARTITIONS copy", st.ObjectTimes.CopyErrorAt, st.ObjectTimes.CopyError),
+		}
 	case st.RateLimited:
 		return ServiceHealth{Name: name, State: HealthOK, Detail: trimHealthDetail("Slowed by BigQuery rate limits · " + cov)}
 	case st.Running && st.LeaseHeld:
 		return ServiceHealth{Name: name, State: HealthOK, Detail: trimHealthDetail("Indexing · " + cov)}
 	case st.Running:
 		return ServiceHealth{Name: name, State: HealthOK, Detail: trimHealthDetail("Another bqui is indexing · " + cov)}
+	case st.ObjectTimes.Running:
+		return ServiceHealth{Name: name, State: HealthOK, Detail: trimHealthDetail(timesProgress(st.ObjectTimes) + " · " + cov)}
 	}
 
 	return ServiceHealth{Name: name, State: HealthOK, Detail: trimHealthDetail("Idle · " + cov)}
