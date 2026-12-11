@@ -284,9 +284,13 @@ func TestUnifiedSidebarRootRowsKeepGroupStyle(t *testing.T) {
 		{"star off", u.toggleStar, ""},
 		{"search set", func() { u.SetFilter("reports") }, ""},
 		{"search cleared", func() { u.SetFilter("") }, ""},
-		// A click selects; appkit.ClickItem cannot click these rows (they drag).
-		{"click a project", func() { u.Outline.Select(row(demo)) }, demo},
-		{"click a folder", func() { u.Outline.Select(row("dir:reports")) }, "dir:reports"},
+		// A click focuses the outline and selects; appkit.ClickItem cannot
+		// click these rows (they drag). Without the focus, any rebuild in
+		// the turns that follow (a catalog load landing late) would select
+		// the open query again over a Folders row, as selectOpen does when
+		// the user is not working in the sidebar.
+		{"click a project", func() { u.Outline.Focus(); u.Outline.Select(row(demo)) }, demo},
+		{"click a folder", func() { u.Outline.Focus(); u.Outline.Select(row("dir:reports")) }, "dir:reports"},
 		{"collapse a section", func() { u.Outline.Collapse(explorer, false) }, ""},
 		{"expand a section", func() { u.Outline.Expand(explorer, false) }, ""},
 		{"refresh", u.Refresh, ""},
