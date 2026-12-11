@@ -245,7 +245,7 @@ func (s *Shell) telescopeTimesRefresh(w *pickerWindow) func(context.Context) {
 	}
 
 	return s.objectTimes.Telescope(st, in, func(rep catalog.ObjectTimesRefresh, err error) {
-		objc.Main(func() {
+		s.main(func() {
 			if m := app.TimesDoneText(rep, err); m.Text != "" {
 				s.post(m)
 			}
