@@ -723,9 +723,11 @@ func partitionLabelSQL(id string, unit PartitionUnit) string {
 
 // partitionOrderSQL orders partitions newest (or highest) first. Time IDs
 // of one table share a length and range IDs are integers, so both order
-// as integers; the special IDs, which are not, come first.
+// as integers. __UNPARTITIONED__, which is not, comes first and __NULL__
+// last. At MaxPartitionRows, a table's 10,000 partitions plus both, the
+// listing's cut drops __NULL__.
 func partitionOrderSQL(id string) string {
-	return "SAFE_CAST(" + id + " AS INT64) DESC NULLS FIRST, " + id + " DESC"
+	return id + " = '__NULL__', SAFE_CAST(" + id + " AS INT64) DESC NULLS FIRST, " + id + " DESC"
 }
 
 // quoteIdent quotes a column name for GoogleSQL.

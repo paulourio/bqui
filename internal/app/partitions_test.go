@@ -391,7 +391,7 @@ func TestPartitionsSQL(t *testing.T) {
 	want := "SELECT partition_id AS `partition`, total_rows, total_logical_bytes, total_billable_bytes, last_modified_time, storage_tier\n" +
 		"FROM `p-1.d.INFORMATION_SCHEMA.PARTITIONS`\n" +
 		"WHERE table_name = 'it\\'s'\n" +
-		"ORDER BY SAFE_CAST(partition_id AS INT64) DESC NULLS FIRST, partition_id DESC\n" +
+		"ORDER BY partition_id = '__NULL__', SAFE_CAST(partition_id AS INT64) DESC NULLS FIRST, partition_id DESC\n" +
 		"LIMIT 10000"
 
 	if got != want {
