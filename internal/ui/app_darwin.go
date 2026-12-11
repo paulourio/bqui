@@ -134,7 +134,10 @@ func NewApp(opts Options) (*App, error) {
 
 	a := &App{
 		NSApp: appkit.SharedApplication(), opts: opts, settings: opts.Settings, State: opts.State,
-		stores: editor.NewSharedStores(nil), usage: opts.Usage, queryStatus: app.NewQueryStatus(),
+		// The catalog stores log to bqui.log: index failures and skipped
+		// scopes are the only record of what the Catalog health row sums up.
+		stores: editor.NewSharedStores(slog.Default().With("component", "catalog")),
+		usage:  opts.Usage, queryStatus: app.NewQueryStatus(),
 		libraries: map[string]*openLibrary{},
 	}
 	if a.usage == nil {
