@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/paulourio/bqlang/formatter"
 	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/bq"
@@ -17,11 +18,13 @@ import (
 
 // The Partitions tab's Query Partition(s) action writes a query of the
 // partitions selected in the listing: = for one, BETWEEN for rows that
-// follow each other in the listing, IN for others. A partition whose
-// column holds more than its start (a TIMESTAMP column split by day, a
-// month of dates, an integer range wider than 1) is filtered as a
-// half-open range instead, one per run of rows, so the filter keeps every
-// row of the partitions and prunes the others.
+// follow each other in the listing, IN for others. A TIMESTAMP or
+// DATETIME column split by day is compared as DATE(column), which
+// BigQuery prunes by. A partition whose column holds more than its start
+// otherwise (an hour, a month of dates, an integer range wider than 1) is
+// filtered as a half-open range instead, one per run of rows, so the
+// filter keeps every row of the partitions and prunes the others. The
+// query is formatted with bqfmt.
 
 // MaxPartitionTerms is the most values or ranges a partition filter
 // lists; a longer selection is refused.
@@ -95,8 +98,9 @@ type listedPartition struct {
 
 // PartitionWhere is the filter that keeps the picked partitions of col's
 // table: = for one partition, BETWEEN for a run of rows that follow each
-// other in the listing, IN for others; half-open ranges where the column
-// holds more than the partition start. The __NULL__ partition adds IS
+// other in the listing, IN for others, on DATE(column) for a TIMESTAMP or
+// DATETIME column split by day; half-open ranges where the column holds
+// more than the partition start. The __NULL__ partition adds IS
 // NULL. It refuses __UNPARTITIONED__, labels it cannot read, an integer
 // range of unknown width and more than MaxPartitionTerms values or
 // ranges.
@@ -221,6 +225,13 @@ func partitionTerms(col PartitionColumn, unit PartitionUnit, name string, parts 
 	runs := partitionRuns(parts)
 	lit := func(p listedPartition) string { return partitionLiteral(col, unit, p) }
 
+	if dayOfTime(col, unit) {
+		// DATE(column) holds only the day, so it reads as a DATE column.
+		return exactTerms("DATE("+name+")", runs, func(p listedPartition) string {
+			return "'" + p.start.Format(time.DateOnly) + "'"
+		})
+	}
+
 	if exactPartitions(col, unit) {
 		return exactTerms(name, runs, lit)
 	}
@@ -306,6 +317,14 @@ func partitionRuns(parts []listedPartition) [][]listedPartition {
 	return runs
 }
 
+// dayOfTime reports whether col is a TIMESTAMP or DATETIME column split
+// by day, filtered as DATE(column). The ingestion-time pseudo-column
+// holds only the starts and keeps its own literals.
+func dayOfTime(col PartitionColumn, unit PartitionUnit) bool {
+	return unit == UnitDay && (col.Type == "TIMESTAMP" || col.Type == "DATETIME") &&
+		!strings.EqualFold(col.Name, ingestionTime)
+}
+
 // exactPartitions reports whether col holds only partition starts, so
 // = and IN keep whole partitions: a DATE column split by day, the
 // ingestion-time pseudo-columns, or integer ranges of width 1.
@@ -385,10 +404,38 @@ var pseudoColumn = regexp.MustCompile(`(?i)^_PARTITION(TIME|DATE)$`)
 // Query template has.
 const partitionQueryLimit = 1000
 
-// PartitionQuerySQL is a new query of table's rows that where keeps.
-func PartitionQuerySQL(table bq.TableRef, where string) string {
+// PartitionQuerySQL is a new query of table's rows that where keeps,
+// formatted with bqfmt and opts (bqfmt's defaults when nil).
+func PartitionQuerySQL(table bq.TableRef, where string, opts *formatter.PrintOptions) string {
 	//nolint:unqueryvet // a template for the user to edit, as the explorer's Query is
-	return fmt.Sprintf("SELECT *\nFROM %s\nWHERE %s\nLIMIT %d;", table.SQL(), where, partitionQueryLimit)
+	return formatPartitionSQL(fmt.Sprintf("SELECT *\nFROM %s\nWHERE %s\nLIMIT %d;", table.SQL(), where, partitionQueryLimit), opts)
+}
+
+// formatPartitionSQL formats stmt, one statement, with bqfmt and opts,
+// keeping its blanks around it and its semicolon, which bqfmt drops from
+// a lone statement. A statement bqfmt cannot format, or one longer than
+// MaxFormatSQLBytes, stays as it is.
+func formatPartitionSQL(stmt string, opts *formatter.PrintOptions) string {
+	body := strings.TrimSpace(stmt)
+	lead := stmt[:strings.Index(stmt, body)]
+	trail := stmt[len(lead)+len(body):]
+
+	semi := strings.HasSuffix(body, ";")
+	if semi {
+		body = strings.TrimSpace(strings.TrimSuffix(body, ";"))
+	}
+
+	out, err := FormatBody(SQLBody{Text: body}, opts)
+	if err != nil || out == "" {
+		return stmt
+	}
+
+	out = strings.TrimSuffix(out, ";")
+	if semi {
+		out += ";"
+	}
+
+	return lead + out + trail
 }
 
 // selectStarStatement is a statement that only reads a whole table:
@@ -397,24 +444,20 @@ var selectStarStatement = regexp.MustCompile(`(?is)^\s*SELECT\s+\*\s+FROM\s+(\S+
 
 // AddPartitionWhere places where into stmt when stmt only reads table
 // (SELECT * FROM table, with or without a LIMIT, as the explorer's Query
-// writes it): it returns the byte offset in stmt to insert at, after the
-// table name, and the text to insert. defaultProject completes a
-// dataset.table name. ok is false for any other statement.
-func AddPartitionWhere(stmt string, table bq.TableRef, defaultProject, where string) (int, string, bool) {
+// writes it): it returns stmt with the filter after the table name,
+// formatted with bqfmt and opts, to replace stmt whole. defaultProject
+// completes a dataset.table name. ok is false for any other statement.
+func AddPartitionWhere(stmt string, table bq.TableRef, defaultProject, where string, opts *formatter.PrintOptions,
+) (string, bool) {
 	m := selectStarStatement.FindStringSubmatchIndex(stmt)
 	if m == nil {
-		return 0, "", false
+		return "", false
 	}
 
 	ref, err := bq.ParseTableRef(stmt[m[2]:m[3]], defaultProject)
 	if err != nil || ref != table {
-		return 0, "", false
+		return "", false
 	}
 
-	sep := " "
-	if strings.Contains(strings.TrimSpace(stmt), "\n") {
-		sep = "\n"
-	}
-
-	return m[3], sep + "WHERE " + where, true
+	return formatPartitionSQL(stmt[:m[3]]+" WHERE "+where+stmt[m[3]:], opts), true
 }

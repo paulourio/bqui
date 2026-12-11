@@ -8,6 +8,8 @@ import (
 
 	bigquery "google.golang.org/api/bigquery/v2"
 
+	"github.com/paulourio/bqlang/formatter"
+
 	"github.com/paulourio/bqui/internal/bq"
 )
 
@@ -52,15 +54,23 @@ func TestPartitionWhere(t *testing.T) {
 		},
 		{"null alone", dateDay, picks("0:__NULL__"), "`dt` IS NULL"},
 		{"null and a day", dateDay, picks("0:__NULL__", "1:2026-12-09"), "`dt` = '2026-12-09' OR `dt` IS NULL"},
-		// A TIMESTAMP column split by day holds more than the starts.
-		{
-			"timestamp day", tsDay, picks("0:2026-12-10"),
-			"`created_at` >= TIMESTAMP '2026-12-10' AND `created_at` < TIMESTAMP '2026-12-11'",
-		},
+		// A TIMESTAMP or DATETIME column split by day is filtered by its
+		// DATE, which holds only the partition starts.
+		{"timestamp day", tsDay, picks("0:2026-12-10"), "DATE(`created_at`) = '2026-12-10'"},
 		{
 			"timestamp runs", tsDay, picks("0:2026-12-10", "1:2026-12-09", "5:2026-12-01"),
-			"(`created_at` >= TIMESTAMP '2026-12-09' AND `created_at` < TIMESTAMP '2026-12-11') OR " +
-				"(`created_at` >= TIMESTAMP '2026-12-01' AND `created_at` < TIMESTAMP '2026-12-02')",
+			"DATE(`created_at`) BETWEEN '2026-12-09' AND '2026-12-10' OR DATE(`created_at`) = '2026-12-01'",
+		},
+		{
+			"timestamp apart", tsDay, picks("0:2026-12-10", "2:2026-12-08", "3:2026-12-07", "6:2026-12-03", "8:2026-12-01"),
+			"DATE(`created_at`) IN ('2026-12-10', '2026-12-03', '2026-12-01') OR " +
+				"DATE(`created_at`) BETWEEN '2026-12-07' AND '2026-12-08'",
+		},
+		{
+			"datetime day and null",
+			PartitionColumn{Name: "ts", Type: "DATETIME", Unit: UnitDay},
+			picks("0:__NULL__", "2:2026-12-09", "4:2026-12-07"),
+			"DATE(`ts`) IN ('2026-12-09', '2026-12-07') OR `ts` IS NULL",
 		},
 		{
 			"hours",
@@ -116,6 +126,7 @@ func TestPartitionWhere(t *testing.T) {
 			picks("0:2026-12-10 13:00"),
 			"`ts` >= TIMESTAMP '2026-12-10 13:00:00' AND `ts` < TIMESTAMP '2026-12-10 14:00:00'",
 		},
+		{"copy daily", PartitionColumn{Name: "ts", Type: "TIMESTAMP"}, picks("0:2026-12-10"), "DATE(`ts`) = '2026-12-10'"},
 		{"copy of unknown type", PartitionColumn{Name: "d"}, picks("0:2026-12-10"), "`d` >= '2026-12-10' AND `d` < '2026-12-11'"},
 	}
 
@@ -243,13 +254,15 @@ func TestAddPartitionWhere(t *testing.T) {
 	table := bq.TableRef{Project: "p", Dataset: "d", Table: "t"}
 	where := "dt = '2026-12-10'"
 
+	// The edited statement is formatted, keeping its blanks around it and
+	// its semicolon.
 	cases := []struct {
 		stmt, want string // want "" when the statement is not one to edit
 	}{
-		{"SELECT *\nFROM `p.d.t`\nLIMIT 1000;", "SELECT *\nFROM `p.d.t`\nWHERE dt = '2026-12-10'\nLIMIT 1000;"},
-		{"select * from `p`.`d`.`t`", "select * from `p`.`d`.`t` WHERE dt = '2026-12-10'"},
-		{"SELECT * FROM d.t;", "SELECT * FROM d.t WHERE dt = '2026-12-10';"},
-		{"  SELECT * FROM `p.d.t` LIMIT 10 ;\n", "  SELECT * FROM `p.d.t` WHERE dt = '2026-12-10' LIMIT 10 ;\n"},
+		{"SELECT *\nFROM `p.d.t`\nLIMIT 1000;", "SELECT *\n  FROM `p.d.t`\n WHERE dt = '2026-12-10'\n LIMIT 1000;"},
+		{"select * from `p`.`d`.`t`", "SELECT *\n  FROM `p`.`d`.`t`\n WHERE dt = '2026-12-10'"},
+		{"SELECT * FROM d.t;", "SELECT *\n  FROM d.t\n WHERE dt = '2026-12-10';"},
+		{"\nSELECT * FROM `p.d.t` LIMIT 10 ;\n", "\nSELECT *\n  FROM `p.d.t`\n WHERE dt = '2026-12-10'\n LIMIT 10;\n"},
 		{"SELECT * FROM `p.d.other`", ""},
 		{"SELECT a FROM `p.d.t`", ""},
 		{"SELECT * FROM `p.d.t` WHERE x = 1", ""},
@@ -258,17 +271,45 @@ func TestAddPartitionWhere(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		off, text, ok := AddPartitionWhere(tc.stmt, table, "p", where)
+		got, ok := AddPartitionWhere(tc.stmt, table, "p", where, nil)
 
 		switch {
 		case tc.want == "" && ok:
-			t.Errorf("%q: edited at %d with %q", tc.stmt, off, text)
-		case tc.want != "" && (!ok || tc.stmt[:off]+text+tc.stmt[off:] != tc.want):
-			t.Errorf("%q: got %v %q, want %q", tc.stmt, ok, tc.stmt[:off]+text+tc.stmt[off:], tc.want)
+			t.Errorf("%q: edited to %q", tc.stmt, got)
+		case tc.want != "" && (!ok || got != tc.want):
+			t.Errorf("%q: got %v %q, want %q", tc.stmt, ok, got, tc.want)
 		}
 	}
 
-	if got := PartitionQuerySQL(table, where); got != "SELECT *\nFROM `p.d.t`\nWHERE dt = '2026-12-10'\nLIMIT 1000;" {
-		t.Errorf("new query = %q", got)
+	// A filter bqfmt cannot parse goes in as it is.
+	if got, ok := AddPartitionWhere("SELECT * FROM `p.d.t`;", table, "p", "dt = (", nil); !ok ||
+		got != "SELECT * FROM `p.d.t` WHERE dt = (;" {
+		t.Errorf("unformattable: %v %q", ok, got)
+	}
+}
+
+func TestPartitionQuerySQL(t *testing.T) {
+	t.Parallel()
+
+	table := bq.TableRef{Project: "p", Dataset: "d", Table: "t"}
+	where, err := PartitionWhere(PartitionColumn{Name: "ts", Type: "TIMESTAMP", Unit: UnitDay},
+		picks("0:2026-12-10", "1:2026-12-09", "3:2026-12-07", "5:2026-12-05"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := "SELECT *\n  FROM `p.d.t`\n WHERE DATE(`ts`) BETWEEN '2026-12-09' AND '2026-12-10'\n" +
+		"    OR DATE(`ts`) IN ('2026-12-07', '2026-12-05')\n LIMIT 1000;"
+	if got := PartitionQuerySQL(table, where, nil); got != want {
+		t.Errorf("new query =\n%s\nwant\n%s", got, want)
+	}
+
+	// The user's format settings apply.
+	opts := formatter.DefaultPrintOptions()
+	opts.KeywordStyle = formatter.LowerCase
+
+	if got := PartitionQuerySQL(table, "dt = '2026-12-10'", opts); !strings.HasPrefix(got, "select *\n") ||
+		!strings.Contains(got, " where dt = '2026-12-10'") {
+		t.Errorf("lower-case keywords: %q", got)
 	}
 }
