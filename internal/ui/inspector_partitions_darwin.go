@@ -3,14 +3,19 @@ package ui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/paulourio/bqlang/bqconfig"
+	"github.com/paulourio/bqlang/lsp"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/colstyle"
+	"github.com/paulourio/bqui/internal/editor"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/results"
 )
 
 // The inspector's Partitions tab lists the partitions of a table, or of a
@@ -79,6 +84,7 @@ func (p *InspectorPane) newPartitions() objc.ID {
 	t.pane.NotifyError = p.host.notifyError
 	t.pane.Fail = p.host.fail
 	t.pane.Inspect = p.host.onPreviewInspect
+	t.pane.RowMenu = p.partitionsMenu
 	t.pane.SetEmptyText("")
 
 	t.picker = appkit.MenuPopUp(false)
@@ -401,4 +407,210 @@ func (a *App) partitionSnapshot() app.PartitionSnapshot {
 	a.catalogIndexInput().Settings.ApplyLSP(o)
 
 	return app.PartitionSnapshotOf(o)
+}
+
+// Titles of the listing's Query Partition(s) item, by the rows it reads.
+const (
+	queryPartitionTitle  = "Query Partition"
+	queryPartitionsTitle = "Query Partitions"
+)
+
+// partitionsMenu is the listing's own context menu item for a
+// right-click on line row: Query Partition for one row, Query Partitions
+// for a selection of several. It reads only the selection's size.
+func (p *InspectorPane) partitionsMenu(row int) []appkit.MenuItem {
+	if p.editorShell() == nil || p.parts.plans.peek(p.parts.forID) == nil {
+		return nil
+	}
+
+	n := 1
+
+	sel := p.parts.pane.Table.Selection()
+	if sel.Contains(row) {
+		n = sel.Count()
+	}
+
+	sel.Close()
+
+	title := queryPartitionTitle
+	if n > 1 {
+		title = queryPartitionsTitle
+	}
+
+	return []appkit.MenuItem{{Title: title, Symbol: "magnifyingglass", Run: func() { p.QueryPartitions(row) }}}
+}
+
+// QueryPartitions writes a query of the partitions selected in the
+// listing, or of line row's when it lies outside the selection: into the
+// editor's statement at the cursor when that statement only reads the
+// same table (SELECT * FROM it), else as a new statement at the end. A
+// selection it cannot filter is refused in the status bar.
+func (p *InspectorPane) QueryPartitions(row int) {
+	t := p.parts
+	sh := p.editorShell()
+	plan := t.plans.peek(t.forID)
+
+	if sh == nil || plan == nil || p.table == nil {
+		return
+	}
+
+	picks, listed, err := p.partitionPicks(row)
+
+	var (
+		table bq.TableRef
+		col   app.PartitionColumn
+		where string
+	)
+
+	if err == nil {
+		table, col, err = app.PartitionQuerySource(p.current.ObjectRef(), p.table, plan.targets[plan.chosen], listed)
+	}
+
+	if err == nil {
+		where, err = app.PartitionWhere(col, picks)
+	}
+
+	if err != nil {
+		msg := err.Error()
+		p.host.notifyError(strings.ToUpper(msg[:1]) + msg[1:] + ".")
+
+		return
+	}
+
+	sh.addPartitionQuery(table, where)
+}
+
+// partitionPicks reads the partitions of the selected listing lines (or
+// of line row alone, outside the selection), and the partition column a
+// copy's listing names for them (partition_column, partition_type).
+func (p *InspectorPane) partitionPicks(row int) ([]app.PartitionPick, app.PartitionColumn, error) {
+	pane := p.parts.pane
+	label := pane.ColumnIndex("partition")
+
+	if pane.grid == nil || label < 0 {
+		return nil, app.PartitionColumn{}, fmt.Errorf("%w: the listing has not loaded", app.ErrPartitionQuery)
+	}
+
+	lines := []int{row}
+
+	sel := pane.Table.Selection()
+	if sel.Contains(row) {
+		// A listing has at most app.MaxPartitionRows lines.
+		lines = sel.Rows(0, make([]int, 0, app.MaxPartitionRows))
+	}
+
+	sel.Close()
+
+	cell := func(line int64, col int) (string, int64, bool) {
+		if col < 0 {
+			return "", 0, false
+		}
+
+		c, pos, err := pane.grid.Cell(line, col)
+		if err != nil || c.Kind != results.Value {
+			return "", pos.Row, false
+		}
+
+		s, _ := c.V.(string)
+
+		return s, pos.Row, true
+	}
+
+	var (
+		picks  []app.PartitionPick
+		listed app.PartitionColumn
+	)
+
+	for _, l := range lines {
+		line := pane.gridLine(int64(l))
+
+		v, r, ok := cell(line, label)
+		if !ok || len(picks) > 0 && picks[len(picks)-1].Row == r {
+			continue // a row's later line
+		}
+
+		picks = append(picks, app.PartitionPick{Row: r, Label: v})
+
+		if len(picks) == 1 {
+			listed.Name, _, _ = cell(line, pane.ColumnIndex(app.PartitionColumnName))
+			listed.Type, _, _ = cell(line, pane.ColumnIndex(app.PartitionTypeName))
+		}
+	}
+
+	return picks, listed, nil
+}
+
+// addPartitionQuery writes the filter where on table into the editor:
+// into the statement at the cursor when it only reads table (SELECT *
+// FROM table, as the explorer's Query writes it), else as a new query at
+// the end. The statement is found off the main thread; an edit the
+// editor refuses (the text changed meanwhile) appends instead.
+func (s *Shell) addPartitionQuery(table bq.TableRef, where string) {
+	doc, tab, uri := s.Workspace.DocKey(), s.Workspace.Tab(), s.Editor.ActiveURI()
+	project := s.Editor.Configured().DefaultProject
+
+	focus := func() {
+		objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil) // from an inspector window too
+		s.Editor.Focus()
+	}
+
+	appendNew := func() {
+		s.Editor.AppendText(app.PartitionQuerySQL(table, where))
+		focus()
+	}
+
+	if strings.TrimSpace(tab.SQL) == "" || uri == "" {
+		appendNew()
+
+		return
+	}
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), statementTimeout)
+		defer cancel()
+
+		var (
+			cand  editor.Candidate
+			found bool
+		)
+
+		sts, err := s.Editor.Bridge.Statements(ctx, uri)
+		if st, ok := editor.StatementAt(sts, tab.CursorLine, tab.CursorCol); err == nil && ok {
+			if off, text, ok := app.AddPartitionWhere(st.Text, table, project, where); ok {
+				origin := app.RunOrigin{Line: st.Range.Start.Line, Character: st.Range.Start.Character}
+				line, char := app.ByteDocPos(st.Text, origin, off)
+				at := lsp.Position{Line: line, Character: char}
+				cand = editor.Candidate{
+					Range: st.Range, Text: st.Text,
+					Edits: []editor.TextEdit{{Range: lsp.Range{Start: at, End: at}, Text: text}},
+				}
+				found = true
+			}
+		}
+
+		s.main(func() {
+			if s.Workspace.DocKey() != doc {
+				s.status("Query not changed: another query opened meanwhile.")
+
+				return
+			}
+
+			if !found {
+				appendNew()
+
+				return
+			}
+
+			s.Editor.ApplyEdits(doc, []editor.Candidate{cand}, func(a editor.EditsApplied) {
+				if !a.OK {
+					appendNew()
+
+					return
+				}
+
+				focus()
+				s.status("Added the partition filter to the query.")
+			})
+		})
+	}()
 }

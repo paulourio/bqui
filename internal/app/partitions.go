@@ -74,11 +74,14 @@ const (
 
 // PartitionTarget is a table whose partitions the tab can list.
 type PartitionTarget struct {
-	Table    bq.TableRef
-	Unit     PartitionUnit // UnitUnknown when the table cannot be read
-	Column   string        // its partition column ("" when unknown)
-	Readable bool          // tables.get succeeded: INFORMATION_SCHEMA is likely readable too
-	Exposed  bool          // the view has Column as a column of its own
+	Table      bq.TableRef
+	Unit       PartitionUnit // UnitUnknown when the table cannot be read
+	Column     string        // its partition column ("" when unknown)
+	ColumnType string        // Column's type: DATE, TIMESTAMP, DATETIME or INT64 ("" when unknown)
+	Interval   int64         // an integer range's width (0 when unknown or not a range)
+	RangeEnd   int64         // an integer range's end, exclusive (with Interval)
+	Readable   bool          // tables.get succeeded: INFORMATION_SCHEMA is likely readable too
+	Exposed    bool          // the view has Column as a column of its own
 }
 
 // PartitionSnapshot is the copy of INFORMATION_SCHEMA.PARTITIONS that
@@ -98,7 +101,10 @@ func partitionTarget(ref bq.TableRef, t *bigquery.Table) (PartitionTarget, bool)
 	case t == nil:
 		return out, false
 	case t.RangePartitioning != nil:
-		out.Unit, out.Column = UnitRange, t.RangePartitioning.Field
+		out.Unit, out.Column, out.ColumnType = UnitRange, t.RangePartitioning.Field, "INT64"
+		if r := t.RangePartitioning.Range; r != nil {
+			out.Interval, out.RangeEnd = r.Interval, r.End
+		}
 	case t.TimePartitioning != nil:
 		out.Unit, out.Column = PartitionUnit(strings.ToUpper(t.TimePartitioning.Type)), t.TimePartitioning.Field
 		if out.Unit == UnitUnknown {
@@ -106,13 +112,30 @@ func partitionTarget(ref bq.TableRef, t *bigquery.Table) (PartitionTarget, bool)
 		}
 
 		if out.Column == "" {
-			out.Column = "_PARTITIONTIME" // ingestion-time partitioning
+			out.Column, out.ColumnType = ingestionTime, "TIMESTAMP"
+		} else if f := fieldNamed(t, out.Column); f != nil {
+			out.ColumnType = sqlTypeName(f.Type)
 		}
 	default:
 		return out, false
 	}
 
 	return out, true
+}
+
+// ingestionTime is the pseudo-column of an ingestion-time partitioned
+// table.
+const ingestionTime = "_PARTITIONTIME"
+
+// sqlTypeName is a REST schema type in GoogleSQL's name: INTEGER is
+// INT64.
+func sqlTypeName(typ string) string {
+	switch typ = strings.ToUpper(typ); typ {
+	case "INTEGER":
+		return "INT64"
+	default:
+		return typ
+	}
 }
 
 // isViewType reports whether a table type stores no rows of its own.

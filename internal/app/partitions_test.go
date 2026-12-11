@@ -71,18 +71,18 @@ func TestPartitionTargets(t *testing.T) {
 		err   error
 	}{
 		{table: "events", want: []PartitionTarget{
-			{Table: fakeRef("events"), Unit: UnitDay, Column: "created_at", Readable: true},
+			{Table: fakeRef("events"), Unit: UnitDay, Column: "created_at", ColumnType: "TIMESTAMP", Readable: true},
 		}},
 		{table: "users", err: ErrNotPartitioned},
 		// A view lists the base table the dry run names.
 		{table: "v_active_users", want: []PartitionTarget{
-			{Table: fakeRef("events"), Unit: UnitDay, Column: "created_at", Readable: true},
+			{Table: fakeRef("events"), Unit: UnitDay, Column: "created_at", ColumnType: "TIMESTAMP", Readable: true},
 		}},
 		// users is not partitioned; both others are, and the view has
 		// their column, so the dry run's order stands.
 		{table: "v_joined", want: []PartitionTarget{
-			{Table: fakeRef("sessions_hourly"), Unit: UnitHour, Column: "created_at", Readable: true, Exposed: true},
-			{Table: fakeRef("events"), Unit: UnitDay, Column: "created_at", Readable: true, Exposed: true},
+			{Table: fakeRef("sessions_hourly"), Unit: UnitHour, Column: "created_at", ColumnType: "TIMESTAMP", Readable: true, Exposed: true},
+			{Table: fakeRef("events"), Unit: UnitDay, Column: "created_at", ColumnType: "TIMESTAMP", Readable: true, Exposed: true},
 		}},
 		// An authorized view's base table cannot be read: kept, unit unknown.
 		{table: "v_authorized", want: []PartitionTarget{

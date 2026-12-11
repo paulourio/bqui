@@ -19,8 +19,9 @@ import (
 // partitioned by day and sessions_hourly by hour. v_joined reads both
 // and users; v_authorized reads secret.forbidden, which the caller cannot
 // read, so its partitions come from the copy of
-// INFORMATION_SCHEMA.PARTITIONS at FakePartitionsCopy. Every other v_
-// view reads events.
+// INFORMATION_SCHEMA.PARTITIONS at FakePartitionsCopy (by day, on its
+// TIMESTAMP column created_at, which v_authorized has too). Every other
+// v_ view reads events.
 
 // FakePartitionsCopy is the fake's copy of INFORMATION_SCHEMA.PARTITIONS.
 const FakePartitionsCopy = FakeProject + ".meta.partitions_copy"
@@ -105,7 +106,7 @@ func withFakePartitioning(t *bigquery.Table) *bigquery.Table {
 		t.TimePartitioning = &bigquery.TimePartitioning{Type: "DAY", Field: "created_at"}
 	case "sessions_hourly":
 		t.TimePartitioning = &bigquery.TimePartitioning{Type: "HOUR", Field: "created_at"}
-	case "v_joined":
+	case "v_joined", "v_authorized":
 		t.Schema.Fields = append(t.Schema.Fields, &bigquery.TableFieldSchema{Name: "created_at", Type: "TIMESTAMP"})
 	}
 
