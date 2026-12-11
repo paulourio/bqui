@@ -324,7 +324,8 @@ vm-profile-locked:
 # (BQUI_OBJC_SAFE=1; the objc tests rerun themselves that way). Pure-Go
 # packages are covered locally by `make test`; use `make vm-test-all` to run
 # every package's tests on the Mac.
-# Each binary times out after VMTEST_TIMEOUT: a hung test panics with
+# Each binary times out after VMTEST_TIMEOUT (the ui binary after
+# VMTEST_UI_TIMEOUT): a hung test panics with
 # every goroutine's stack instead of running on and skewing the Mac's
 # timings for every other run. Each binary is its own queued job and
 # holds one slot only.
@@ -337,6 +338,9 @@ vm-profile-locked:
 # remote shell.
 VMTEST := $(DIST)/vmtest
 VMTEST_TIMEOUT ?= 10m
+# The internal/ui binary gets longer: its suite alone took 569 s of the
+# 600 at v1.6.0 on a guest, so a loaded test Mac pushed it over.
+VMTEST_UI_TIMEOUT ?= 15m
 VMTEST_RUN ?=
 ifneq (,$(findstring ',$(VMTEST_RUN)))
 $(error VMTEST_RUN must not contain a single quote)
@@ -398,7 +402,8 @@ vm-test-bin:
 	$(if $(wildcard $(VMTEST)/$(VMTEST_BIN).d),rsync -a --delete -e 'ssh -p $(VM_PORT) -o BatchMode=yes' \
 		'$(VMTEST)/$(VMTEST_BIN).d/' $(VM_HOST):$(VM_DIR)/vmtest/$(VMTEST_BIN).d/)
 	$(SSH) 'cd $(VM_DIR)/vmtest && rc=0; zero=""; b=$(VMTEST_BIN); wd=.; if [ -d "$$b.d" ]; then wd=$$b.d; fi; \
-		run() { { (cd "$$wd" && "$$OLDPWD/$$b" -test.count=1 -test.timeout $(VMTEST_TIMEOUT) $(VMTEST_RUN_FLAG)); echo $$? > .status.$$b; } 2>&1 | tee .out.$$b; \
+		to=$(VMTEST_TIMEOUT); case $$b in *_internal_ui.test) to=$(VMTEST_UI_TIMEOUT);; esac; \
+		run() { { (cd "$$wd" && "$$OLDPWD/$$b" -test.count=1 -test.timeout $$to $(VMTEST_RUN_FLAG)); echo $$? > .status.$$b; } 2>&1 | tee .out.$$b; \
 			[ "$$(cat .status.$$b)" = 0 ] || rc=1; if grep -q "no tests to run" .out.$$b; then zero="$$zero $$1"; fi; }; \
 		echo "== $$b"; run "$$b"; \
 		case $$b in *_internal_appkit.test) echo "== $$b (BQUI_OBJC_SAFE=1)"; BQUI_OBJC_SAFE=1 run "$$b (BQUI_OBJC_SAFE=1)";; esac; \
