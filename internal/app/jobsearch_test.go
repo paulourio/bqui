@@ -267,6 +267,8 @@ type windowJobs struct {
 	FakeBackend
 	now time.Time
 	n   int
+	// extra are listed after the n jobs, under the same bounds.
+	extra []*bigquery.JobListJobs
 
 	mu   sync.Mutex
 	seen []bq.JobFilter
@@ -290,6 +292,15 @@ func (w *windowJobs) ListJobs(_ context.Context, f bq.JobFilter) (*bq.JobPage, e
 			State:        "DONE",
 			Statistics:   &bigquery.JobStatistics{CreationTime: created.UnixMilli()},
 		})
+	}
+
+	for _, j := range w.extra {
+		created := time.UnixMilli(j.Statistics.CreationTime)
+		if (!f.MinCreation.IsZero() && created.Before(f.MinCreation)) || (!f.MaxCreation.IsZero() && created.After(f.MaxCreation)) {
+			continue
+		}
+
+		jobs = append(jobs, j)
 	}
 
 	start, _ := strconv.Atoi(f.PageToken)
@@ -425,6 +436,67 @@ func TestHistoryWindowReachesJobsList(t *testing.T) {
 
 	if len(be.filters()) != before || len(rows) != 0 {
 		t.Errorf("empty window: %d new fetches, %d rows", len(be.filters())-before, len(rows))
+	}
+}
+
+// TestHistoryUnchangedWithEndTimes runs History end to end, through
+// jobs.list pages that honor the creation bounds, over jobs that have end
+// times. A job created before a window and ended inside it would pass the
+// end-time half of the window rule, but jobs.list never returns it to
+// History, so History keeps master's creation-time results.
+func TestHistoryUnchangedWithEndTimes(t *testing.T) {
+	day := 24 * time.Hour
+	job := func(id string, created, ended time.Duration) *bigquery.JobListJobs {
+		st := &bigquery.JobStatistics{CreationTime: searchNow.Add(-created).UnixMilli(), StartTime: searchNow.Add(-created).UnixMilli()}
+		if ended > 0 {
+			st.EndTime = searchNow.Add(-ended).UnixMilli()
+		}
+
+		return &bigquery.JobListJobs{JobReference: &bigquery.JobReference{ProjectId: "p", JobId: id}, State: "DONE", Statistics: st}
+	}
+	extra := []*bigquery.JobListJobs{
+		job("x", 40*day, 20*day), // created before between:30d-15d, ended inside it
+		job("y", 20*day, 20*day-time.Hour),
+		job("z", 5*day, 0), // still running
+	}
+
+	// Master filtered by creation time only; these are its results.
+	for query, want := range map[string][]string{
+		"":                          {"x", "y", "z"},
+		"between:30d-15d":           {"y"},
+		"past:30d":                  {"y", "z"},
+		"past:45d -between:30d-15d": {"x", "z"},
+		"-past:1d":                  {"x", "y", "z"},
+		"past:45d -between:45d-35d": {"y", "z"},
+	} {
+		be := &windowJobs{now: searchNow, extra: extra}
+		h, l, waitIdle := newWindowHistory(t, be)
+		q := ParseJobQuery(query)
+
+		l.do(func() {
+			h.SetWindow(q.Window())
+			h.Reload("p", true)
+		})
+		waitIdle()
+
+		var kept []JobRow
+
+		l.do(func() { kept = h.Filter(q) })
+
+		var got []string
+		for _, r := range kept {
+			got = append(got, r.Ref.JobID)
+		}
+
+		slices.Sort(got)
+
+		if !slices.Equal(got, want) {
+			t.Errorf("%q kept %v, want %v", query, got, want)
+		}
+
+		if len(kept) > 0 && query == "" && kept[0].Ended.IsZero() {
+			t.Errorf("listed rows carry no end time: %+v", kept[0])
+		}
 	}
 }
 
