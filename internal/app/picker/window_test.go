@@ -109,12 +109,17 @@ func reportedCase(t *testing.T) (*Session, chan Update, *recordingJobs) {
 	}}
 	dataset := app.ExplorerEntry{Info: app.ObjectInfo{
 		Kind: app.KindDataset, Project: "synthetic", Dataset: "keyed", Labels: map[string]string{"key": "val"},
+		Created: daysAgo(20),
+	}}
+	older := app.ExplorerEntry{Info: app.ObjectInfo{
+		Kind: app.KindDataset, Project: "synthetic", Dataset: "keyed_old", Labels: map[string]string{"key": "val"},
+		Created: daysAgo(40),
 	}}
 
 	updates := make(chan Update, 64)
 	s := New(Options{
 		Workspace: ws, Jobs: api, Filter: bq.JobFilter{Project: "synthetic"}, Loaded: loaded,
-		Explorer: app.ExplorerSnapshot{Objects: []app.ExplorerEntry{dataset}},
+		Explorer: app.ExplorerSnapshot{Objects: []app.ExplorerEntry{dataset, older}},
 		Now:      func() time.Time { return windowNow },
 	}, func(u Update) { updates <- u })
 	t.Cleanup(func() { s.Close(); <-s.Done() })
@@ -143,14 +148,16 @@ func TestTelescopeReportedWindowAndLabel(t *testing.T) {
 		t.Errorf("l:key=nomatch kept %v", hitNames(u, Jobs))
 	}
 
+	// The catalog applies the window to each labeled dataset's own time.
 	u = runSessionSearch(t, s, updates, Request{Prompt: prompt, Mode: All, Sources: Catalog})
-	if len(u.Hits) != 0 || !strings.Contains(u.Note, search.CatalogWindowNote) {
-		t.Errorf("catalog only: %d hits, note %q", len(u.Hits), u.Note)
+	if len(u.Hits) != 1 || u.Hits[0].Object.Dataset != "keyed" {
+		t.Errorf("catalog only: %+v, want keyed (%s)", u.Hits, u.Note)
 	}
 
-	// The control for that: the labeled dataset is found without the window.
+	// The control for that: both labeled datasets are found without the
+	// window.
 	u = runSessionSearch(t, s, updates, Request{Prompt: "l:key=val", Mode: All, Sources: Catalog})
-	if len(u.Hits) != 1 {
+	if len(u.Hits) != 2 {
 		t.Errorf("catalog without a window: %d hits (%s)", len(u.Hits), u.Note)
 	}
 

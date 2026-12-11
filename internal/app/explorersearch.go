@@ -175,11 +175,12 @@ func HasPositiveLabel(p catalog.SearchPredicate) bool {
 	return false
 }
 
-// keepHit reports whether a catalog hit passes the window the request sent
-// and q's -between: windows, on the times the hit carries. bqlang applies
-// the window itself; this is the one shared test, and it also covers hits
-// that come from elsewhere. A hit without times passes a hide window.
-func keepHit(h catalog.SearchHit, w catalog.TimeWindow, q search.Query) bool {
+// KeepCatalogHit reports whether a catalog hit passes the window w and q's
+// -between: windows, on the times the hit carries. bqlang applies w to its
+// own hits; this is the one shared test, for the Explorer and Telescope,
+// and it also covers hits that come from elsewhere (loaded Explorer
+// objects, Grep Metadata). A hit without times passes a hide window.
+func KeepCatalogHit(h catalog.SearchHit, w catalog.TimeWindow, q search.Query) bool {
 	return w.Matches(h.CreationTime, h.ModifiedTime) && !q.Hides(h.CreationTime, h.ModifiedTime)
 }
 
@@ -220,7 +221,7 @@ func (e *Explorer) searchCatalog() {
 		PriorityDatasets: e.starredDatasets(),
 		LocalOnly:        PredicateText(pred) == "" && !HasPositiveLabel(pred),
 	}
-	keep := func(h catalog.SearchHit) bool { return keepHit(h, pred.Window, q) }
+	keep := func(h catalog.SearchHit) bool { return KeepCatalogHit(h, pred.Window, q) }
 
 	ctx, cancel := context.WithTimeout(e.ctx, searchTimeout)
 	s.cancel, s.inFlight = cancel, true

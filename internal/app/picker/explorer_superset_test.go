@@ -189,6 +189,7 @@ func hitFullIDs(hits []Hit) map[string]bool {
 }
 
 func TestTelescopeSupersetOfExplorerLoadedTree(t *testing.T) {
+	ago := func(d time.Duration) int64 { return time.Now().Add(-d).UnixMilli() }
 	be := &explorerTestBackend{
 		datasets: map[string][]bq.Dataset{
 			"proj-alpha": {
@@ -201,15 +202,15 @@ func TestTelescopeSupersetOfExplorerLoadedTree(t *testing.T) {
 		},
 		tables: map[string][]bq.TableEntry{
 			"proj-alpha.sales": {
-				{Ref: bq.TableRef{Project: "proj-alpha", Dataset: "sales", Table: "daily_orders"}, Type: "TABLE", Partitioned: true},
+				{Ref: bq.TableRef{Project: "proj-alpha", Dataset: "sales", Table: "daily_orders"}, Type: "TABLE", Partitioned: true, CreationTime: ago(2 * time.Hour)},
 				{Ref: bq.TableRef{Project: "proj-alpha", Dataset: "sales", Table: "daily_orders_v"}, Type: "VIEW"},
-				{Ref: bq.TableRef{Project: "proj-alpha", Dataset: "sales", Table: "staging_orders"}, Type: "TABLE"},
+				{Ref: bq.TableRef{Project: "proj-alpha", Dataset: "sales", Table: "staging_orders"}, Type: "TABLE", CreationTime: ago(20 * 24 * time.Hour)},
 				{Ref: bq.TableRef{Project: "proj-alpha", Dataset: "sales", Table: "events_20250101"}, Type: "TABLE"},
 				{Ref: bq.TableRef{Project: "proj-alpha", Dataset: "sales", Table: "events_20250102"}, Type: "TABLE"},
 				{Ref: bq.TableRef{Project: "proj-alpha", Dataset: "sales", Table: "events_20250103"}, Type: "TABLE"},
 			},
 			"proj-alpha.marketing": {
-				{Ref: bq.TableRef{Project: "proj-alpha", Dataset: "marketing", Table: "campaigns"}, Type: "TABLE", Labels: map[string]string{"team": "mkt"}},
+				{Ref: bq.TableRef{Project: "proj-alpha", Dataset: "marketing", Table: "campaigns"}, Type: "TABLE", Labels: map[string]string{"team": "mkt"}, CreationTime: ago(40 * 24 * time.Hour)},
 			},
 			"proj-staging.core": {
 				{Ref: bq.TableRef{Project: "proj-staging", Dataset: "core", Table: "orders"}, Type: "TABLE"},
@@ -376,6 +377,26 @@ func TestTelescopeSupersetOfExplorerLoadedTree(t *testing.T) {
 		{
 			prompt:      "  daily_orders  ",
 			mustInclude: []string{"proj-alpha.sales.daily_orders"},
+		},
+		{
+			// The Explorer shows the table created in the last day; the
+			// others, and objects without times, drop out.
+			prompt:      "past:1d",
+			mustInclude: []string{"proj-alpha.sales.daily_orders"},
+			mustExclude: []string{
+				"proj-alpha.sales.staging_orders", "proj-alpha.marketing.campaigns",
+				"proj-alpha.sales", "proj-gamma.archive.daily_orders_archive",
+			},
+		},
+		{
+			prompt:      "between:30d-15d",
+			mustInclude: []string{"proj-alpha.sales.staging_orders"},
+			mustExclude: []string{"proj-alpha.sales.daily_orders", "proj-alpha.marketing.campaigns"},
+		},
+		{
+			prompt:      "orders past:1d",
+			mustInclude: []string{"proj-alpha.sales.daily_orders"},
+			mustExclude: []string{"proj-alpha.sales.staging_orders", "proj-staging.core.orders"},
 		},
 	}
 

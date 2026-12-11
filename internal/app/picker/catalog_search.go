@@ -51,16 +51,37 @@ type catalogSearchPlan struct {
 	g                grammar
 	scoreMatcher     *matcher
 	reqs             []catalog.SearchRequest
+	// window is the prompt's time window resolved at the search's instant,
+	// and hides holds the -between: windows: every hit shown must pass
+	// both on its own times (keep).
+	window catalog.TimeWindow
+	hides  search.Query
 }
 
+// keep reports whether a hit passes the plan's windows.
+func (p *catalogSearchPlan) keep(h catalog.SearchHit) bool {
+	return app.KeepCatalogHit(h, p.window, p.hides)
+}
+
+// searches reports whether the plan names anything to search: text, or a
+// time window alone.
+func (p *catalogSearchPlan) searches() bool {
+	return p.trimmed != "" && !p.query.Empty() || !p.window.Empty()
+}
+
+// buildCatalogPlan states m's prompt for the catalog. A time window alone
+// searches too (every object in it), and a window no time fits searches
+// nothing.
 func (s *Session) buildCatalogPlan(m *matcher) catalogSearchPlan {
 	trimmed := strings.TrimSpace(m.Prompt)
-	if trimmed == "" {
+	win := m.g.window()
+	if trimmed == "" && win.IsZero() || win.Empty() {
 		return catalogSearchPlan{}
 	}
+	window := app.CatalogWindow(win, m.g.now)
 	query := search.Parse(trimmed, app.ExplorerGrammar)
 	terms := query.Terms()
-	isGrammar := isExplorerGrammarQuery(trimmed, terms)
+	isGrammar := isExplorerGrammarQuery(trimmed, terms) || !window.Empty()
 	plan := catalogSearchPlan{
 		trimmed:          trimmed,
 		query:            query,
@@ -68,6 +89,8 @@ func (s *Session) buildCatalogPlan(m *matcher) catalogSearchPlan {
 		isGrammar:        isGrammar,
 		tableObjectsOnly: m.TableObjectsOnly,
 		g:                m.g,
+		window:           window,
+		hides:            m.g.files.At(m.g.now),
 	}
 	if !isGrammar {
 		plan.scoreMatcher = compileNameMatcher(trimmed)
@@ -85,8 +108,9 @@ func (s *Session) buildCatalogPlan(m *matcher) catalogSearchPlan {
 	}
 	plan.scoreMatcher = compileNameMatcher(bestScoringTerm(terms))
 	pred, queries := catalogGrammarPredicate(terms)
+	pred.Window = window
 	if len(queries) == 0 {
-		if app.PredicateText(pred) == "" && !app.HasPositiveLabel(pred) {
+		if app.PredicateText(pred) == "" && !app.HasPositiveLabel(pred) && window.Empty() {
 			// Exclusions alone name nothing to list.
 			return plan
 		}
@@ -308,7 +332,7 @@ func catalogGrammarKinds(terms []search.Term, tableObjectsOnly bool) []catalog.S
 
 func (s *Session) searchCatalogNames(ctx context.Context, m *matcher, out *sendHits) error {
 	plan := s.buildCatalogPlan(m)
-	if plan.trimmed == "" || plan.query.Empty() {
+	if !plan.searches() {
 		return nil
 	}
 	s.searchExplorerObjects(ctx, m, &plan, out)
@@ -417,7 +441,7 @@ func (s *Session) runLiveCatalogReq(
 
 func (s *Session) emitCatalogHits(hits []catalog.SearchHit, plan *catalogSearchPlan, out *sendHits) {
 	for i, obj := range hits {
-		if !allowsCatalogKind(obj.Kind, plan.tableObjectsOnly) || !plan.g.keepsKind(obj.Kind) {
+		if !allowsCatalogKind(obj.Kind, plan.tableObjectsOnly) || !plan.g.keepsKind(obj.Kind) || !plan.keep(obj) {
 			continue
 		}
 		if plan.isGrammar {
@@ -619,7 +643,9 @@ func (s *Session) searchExplorerObjects(ctx context.Context, m *matcher, plan *c
 			continue
 		}
 		ancestor := !direct && hasAncestorMatch(obj, matchedProjects, matchedDatasets) && !violatesNegatedTerms(plan.terms, &row)
-		if !direct && !ancestor {
+		// A container's text match passes down; a window does not: each
+		// object must be in it on its own times.
+		if !direct && !ancestor || !plan.keep(obj) {
 			continue
 		}
 		h := catalogHit(obj)
@@ -693,7 +719,16 @@ func shardParentMatched(obj catalog.SearchHit, shards map[catalog.TableRef]bool)
 	return prefix != "" && shards[tableRefKey(obj.Project, obj.Dataset, prefix)]
 }
 
+// explorerEntryHit is the catalog hit for a loaded Explorer object, with
+// the times the Explorer knows for it.
 func explorerEntryHit(entry app.ExplorerEntry) (catalog.SearchHit, bool) {
+	h, ok := explorerEntryObject(entry)
+	h.CreationTime, h.ModifiedTime = entry.Info.Created, entry.Info.Modified
+
+	return h, ok
+}
+
+func explorerEntryObject(entry app.ExplorerEntry) (catalog.SearchHit, bool) {
 	o := entry.Info
 	if o.Project == "" {
 		return catalog.SearchHit{}, false

@@ -7,9 +7,11 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/paulourio/bqlang/catalog"
 
+	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/search"
 )
 
@@ -85,6 +87,9 @@ func projectTable(m *catalog.TableMeta, remaining int) (tableText, bool) {
 		return tableText{}, false
 	}
 	obj := catalog.SearchHit{Kind: catalog.SearchKindTable, Project: m.Ref.Project, Dataset: m.Ref.Dataset, Name: m.Ref.Table, TableType: m.Type, FriendlyName: m.FriendlyName}
+	// Grep Metadata reads each table's own tables.get times; a view's base
+	// tables are not known here.
+	obj.CreationTime, obj.ModifiedTime = msTime(m.CreationTime.Int64()), msTime(m.LastModifiedTime.Int64())
 	text := projection{remaining: remaining}
 	if m.FriendlyName != "" || m.Description != "" {
 		var ok bool
@@ -336,7 +341,18 @@ func (s *Session) indexFields() {
 	s.fields.publish(idx.batch, true, partial || idx.skipped, err)
 }
 
+// msTime is a tables.get time in ms since the epoch; zero when unset.
+func msTime(ms int64) time.Time {
+	if ms <= 0 {
+		return time.Time{}
+	}
+
+	return time.UnixMilli(ms)
+}
+
 func (s *Session) searchFields(ctx context.Context, m *matcher, out *sendHits) error {
+	window := app.CatalogWindow(m.g.window(), m.g.now)
+	hides := m.g.files.At(m.g.now)
 	c := &s.fields
 	c.once.Do(func() { s.tasks.Go(s.indexFields) })
 	for i := 0; ; {
@@ -348,19 +364,10 @@ func (s *Session) searchFields(ctx context.Context, m *matcher, out *sendHits) e
 				return e
 			}
 			t := &tables[i]
-			var (
-				span lineSpan
-				ok   bool
-			)
-			switch {
-			case m.pattern != nil:
-				span, ok = m.locateLines(ctx, t.fields)
-			case t.folded == "":
-				span, ok = m.locateLinesPureASCII(ctx, t.fields)
-			default:
-				span, ok = m.locateLinesFolded(ctx, t.folded, t.fields)
+			if !app.KeepCatalogHit(t.hit, window, hides) {
+				continue
 			}
-			if ok {
+			if span, ok := m.locateTable(ctx, t); ok {
 				h := catalogHit(t.hit)
 				h.Field = MetadataField
 				out.add(fillMatchedLine(t.fields, h, span))
@@ -379,6 +386,18 @@ func (s *Session) searchFields(ctx context.Context, m *matcher, out *sendHits) e
 			return ctx.Err()
 		case <-next:
 		}
+	}
+}
+
+// locateTable finds m in a table's metadata text.
+func (m *matcher) locateTable(ctx context.Context, t *tableText) (lineSpan, bool) {
+	switch {
+	case m.pattern != nil:
+		return m.locateLines(ctx, t.fields)
+	case t.folded == "":
+		return m.locateLinesPureASCII(ctx, t.fields)
+	default:
+		return m.locateLinesFolded(ctx, t.folded, t.fields)
 	}
 }
 

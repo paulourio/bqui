@@ -26,6 +26,10 @@ type Options struct {
 	Loaded    []app.JobRow
 	// Now is the clock time windows resolve against; nil means time.Now.
 	Now func() time.Time
+	// RefreshTimes, when set, runs once per session, as it opens, to read
+	// newer catalog modification times (catalog.Store.RefreshObjectTimes).
+	// Its ctx ends when the session closes; no search calls it.
+	RefreshTimes func(ctx context.Context)
 }
 
 // Update is an immutable result snapshot for one search generation.
@@ -151,6 +155,9 @@ func New(opts Options, publish func(Update)) *Session {
 		s.opts.Now = time.Now
 	}
 	s.fields.changed = make(chan struct{})
+	if opts.RefreshTimes != nil {
+		s.tasks.Go(func() { opts.RefreshTimes(s.ctx) })
+	}
 	go s.loop()
 	return s
 }
@@ -355,17 +362,7 @@ func (s *Session) search(w work) {
 			out.flush(note)
 		})
 	}
-	// phase 2: the catalog plan sends the window (Predicate.Window). Until
-	// the catalog has times, a window finds no catalog object.
-	if m.Sources&Catalog != 0 && m.Mode != SQL && m.Prompt != "" && window.IsZero() {
-		if (m.Mode == All || m.Mode == Names) &&
-			(s.catalog != nil || s.opts.Explorer.CatalogSearch != nil || len(s.opts.Explorer.Objects) > 0) {
-			start(s.searchCatalogNames)
-		}
-		if (m.Mode == All || m.Mode == Metadata) && s.catalog != nil {
-			start(s.searchFields)
-		}
-	}
+	s.startCatalog(&m, window, start)
 	bm := bareMatcher(&m, q)
 	if m.Sources&(Queries|Snapshots) != 0 {
 		start(func(ctx context.Context, _ *matcher, out *sendHits) error { return s.searchFiles(ctx, bm, out) })
@@ -375,6 +372,21 @@ func (s *Session) search(w work) {
 	}
 	go func() { wg.Wait(); close(ch) }()
 	s.collect(w, m.g.note(), ch)
+}
+
+// startCatalog starts the catalog scans m asks for. A window alone lists
+// the catalog objects in it by name; a window no time fits finds none.
+func (s *Session) startCatalog(m *matcher, window search.Window, start func(func(context.Context, *matcher, *sendHits) error)) {
+	if m.Sources&Catalog == 0 || m.Mode == SQL || m.Prompt == "" && window.IsZero() || window.Empty() {
+		return
+	}
+	if (m.Mode == All || m.Mode == Names) &&
+		(s.catalog != nil || s.opts.Explorer.CatalogSearch != nil || len(s.opts.Explorer.Objects) > 0) {
+		start(s.searchCatalogNames)
+	}
+	if (m.Mode == All || m.Mode == Metadata) && s.catalog != nil && m.Prompt != "" {
+		start(s.searchFields)
+	}
 }
 
 // bareMatcher is the matcher the job and file searches read for request q:
