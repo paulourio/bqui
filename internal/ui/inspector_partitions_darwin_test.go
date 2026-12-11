@@ -13,7 +13,9 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/colstyle"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/results"
 )
 
 // showPartitions inspects the fake's object name and opens the
@@ -97,6 +99,23 @@ func TestInspectorPartitionsOfTable(t *testing.T) {
 		msg, tables, _, source := s.Inspector.PartitionsState()
 		if msg != "" || len(tables) != 1 || source != partitionsSchemaSource || appkit.IsVisible(s.Inspector.PartitionsPicker()) {
 			t.Errorf("state = %q %v %q, picker shown %v", msg, tables, source, appkit.IsVisible(s.Inspector.PartitionsPicker()))
+		}
+
+		// Row counts and sizes have default formats; other columns none.
+		pane := s.Inspector.PartitionsPane()
+		for col, want := range map[string]colstyle.FormatKind{
+			"total_rows": colstyle.FormatQuantity, "total_logical_bytes": colstyle.FormatBytes,
+			"total_billable_bytes": colstyle.FormatBytes, "storage_tier": colstyle.FormatDefault,
+		} {
+			if got := pane.styleOf(pane.ColumnIndex(col)).Format.Kind; got != want {
+				t.Errorf("%s format = %q, want %q", col, got, want)
+			}
+		}
+
+		// The first partition's 120,000 bytes read as a size.
+		bytes := pane.ColumnIndex("total_logical_bytes")
+		if row, err := snap.Grid.Row(0); err != nil || pane.cellText(bytes, row[bytes]) == row[bytes] {
+			t.Errorf("size cell %v shows %q", row, pane.cellText(bytes, row[bytes]))
 		}
 	})
 
@@ -186,7 +205,6 @@ func TestInspectorPartitionsAuthorizedView(t *testing.T) {
 
 	err := app.SetUserKeys(s.opts.Config.UserConfigPath(), "ui.catalog", []app.UserKey{
 		{Name: "information_schema_partitions_table", Value: app.FakePartitionsCopy},
-		{Name: "information_schema_partitions_partition", Value: "updated_at"},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -272,6 +290,145 @@ func TestInspectorPartitionsJobDropsPlan(t *testing.T) {
 	onMain(t, func() {
 		if snap, ran := s.Inspector.PartitionsPane().Snapshot(); ran {
 			t.Errorf("a listing ran after the job opened: %q", snap.Title)
+		}
+	})
+}
+
+// Query Partitions writes the selected partitions' filter into the
+// editor's SELECT * of the same table, or appends a new query when the
+// statement at the cursor is another; a base table behind an authorized
+// view is queried through the view, with the column its copy's listing
+// names.
+func TestInspectorQueryPartitions(t *testing.T) {
+	var fake *app.FakeBackend
+
+	// query is the explorer's Query template, filtered by where ("": none).
+	query := func(table, where string) string {
+		if where != "" {
+			where = "\nWHERE " + where
+		}
+
+		return "SELECT *\nFROM `" + app.FakeProject + ".analytics." + table + "`" + where + "\nLIMIT 1000;" //nolint:unqueryvet // the template
+	}
+
+	s, _, _ := newLibraryShellWith(t, func(o *Options) {
+		fake, _ = o.Backend.(*app.FakeBackend)
+		o.Config = userFileLoader(t)
+	}, query("events", ""))
+
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	if !s.Editor.WaitReady(20 * time.Second) {
+		t.Fatal("editor page not ready")
+	}
+
+	showPartitions(t, s, fake, app.KindTable, "events")
+	partitionsDone(t, s, "the listing of events")
+
+	onMain(t, func() {
+		pane := s.Inspector.PartitionsPane()
+		pane.Table.SelectRows(1, 2)
+
+		if got := menuTitles(pane.menu(1, "")); got[0] != queryPartitionsTitle {
+			t.Errorf("menu on the selection = %v", got)
+		}
+
+		if got := menuTitles(pane.menu(5, "")); got[0] != queryPartitionTitle {
+			t.Errorf("menu outside the selection = %v", got)
+		}
+
+		s.Inspector.QueryPartitions(1)
+	})
+
+	// Rows 1 and 2 follow each other: one range over their two days of
+	// the TIMESTAMP column, placed in the open statement.
+	filtered := query("events", "`created_at` >= TIMESTAMP '2026-12-08' AND `created_at` < TIMESTAMP '2026-12-10'")
+	waitSQL(t, s, "the filter in the statement", func(sql string) bool { return sql == filtered+"\n" }) // the file ends with a newline
+
+	// The statement has a WHERE now: the next query is a new one.
+	onMain(t, func() { s.Inspector.QueryPartitions(5) })
+
+	day := query("events", "`created_at` >= TIMESTAMP '2026-12-05' AND `created_at` < TIMESTAMP '2026-12-06'")
+	waitSQL(t, s, "the appended query", func(sql string) bool { return sql == filtered+"\n\n"+day })
+
+	// Behind an authorized view, from the copy.
+	if err := app.SetUserKeys(s.opts.Config.UserConfigPath(), "ui.catalog", []app.UserKey{
+		{Name: "information_schema_partitions_table", Value: app.FakePartitionsCopy},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	onMain(t, func() { s.applyUserSettings() })
+	showPartitions(t, s, fake, app.KindView, "v_authorized")
+
+	if snap := partitionsDone(t, s, "the listing from the copy"); snap.State != app.RunDone {
+		t.Fatalf("listing = %v %v", snap.State, snap.Err)
+	}
+
+	onMain(t, func() { s.Inspector.QueryPartitions(0) })
+
+	view := query("v_authorized", "`created_at` >= TIMESTAMP '2026-12-10' AND `created_at` < TIMESTAMP '2026-12-11'")
+	waitSQL(t, s, "the query of the view", func(sql string) bool { return strings.HasSuffix(sql, "\n\n"+view) })
+}
+
+// waitSQL waits for the open query's text to satisfy ok, and fails with
+// the text and the status bar when it does not.
+func waitSQL(t *testing.T, s *Shell, what string, ok func(sql string) bool) {
+	t.Helper()
+
+	var sql, status string
+
+	if waitFor(20*time.Second, func() bool {
+		var done bool
+
+		onMain(t, func() { sql, status = s.Workspace.Tab().SQL, s.Status(); done = ok(sql) })
+
+		return done
+	}) {
+		return
+	}
+
+	t.Fatalf("timed out waiting for %s: the query holds %q; status %q", what, sql, status)
+}
+
+// The inspector's Refresh button shows for an object and a job, not for
+// a result row, and reloads every tab: the preview and the partitions
+// run again.
+func TestInspectorRefreshButton(t *testing.T) {
+	fake := &app.FakeBackend{}
+	s := newPreviewShell(t, fake)
+
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	showPartitions(t, s, fake, app.KindTable, "events")
+	before := partitionsDone(t, s, "the listing of events")
+
+	onMain(t, func() {
+		if !appkit.IsVisible(s.Inspector.RefreshButton()) {
+			t.Error("Refresh is hidden for a table")
+		}
+
+		objc.Msg(s.Inspector.RefreshButton(), "performClick:", objc.Nil)
+	})
+
+	waitPreview(t, "the listing after Refresh", func() bool {
+		snap, ok := s.Inspector.PartitionsPane().Snapshot()
+
+		return ok && snap.ID != before.ID && snap.State == app.RunDone
+	})
+
+	onMain(t, func() {
+		s.Inspector.ShowRow([]results.Field{{Name: "a", Type: "STRING"}}, []any{"x"}, 0, "")
+
+		if appkit.IsVisible(s.Inspector.RefreshButton()) {
+			t.Error("Refresh shows for a result row")
+		}
+
+		s.Inspector.ShowJobDetails(bq.JobRef{Project: app.FakeProject, JobID: "job_1", Location: "US"},
+			&bigquery.Job{Status: &bigquery.JobStatus{State: "DONE"}}, nil)
+
+		if !appkit.IsVisible(s.Inspector.RefreshButton()) {
+			t.Error("Refresh is hidden for a job")
 		}
 	})
 }

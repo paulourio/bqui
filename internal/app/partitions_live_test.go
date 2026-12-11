@@ -158,7 +158,7 @@ func TestLivePartitions(t *testing.T) {
 	// A table the caller cannot read, from the copy: its unit unknown,
 	// the IDs read by their shape.
 	hidden := PartitionTarget{Table: ref("t_hour")}
-	snap := PartitionSnapshot{ID: full + ".partitions_copy", Partition: "updated_at"}
+	snap := PartitionSnapshot{ID: full + ".partitions_copy"}
 
 	if got := list(hidden, snap); !slices.Equal(got, []string{"2026-11-30 11:00", "2026-11-30 10:00"}) {
 		t.Errorf("from the copy: %v", got)

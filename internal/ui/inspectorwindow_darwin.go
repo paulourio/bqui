@@ -424,7 +424,7 @@ func (w *InspectorWindow) actionMenu() []appkit.MenuItem {
 	}
 
 	return append(items, appkit.MenuItem{},
-		appkit.MenuItem{Title: "Refresh", Symbol: "arrow.clockwise", Run: w.Refresh},
+		appkit.MenuItem{Title: refreshTitle, Symbol: "arrow.clockwise", Run: w.Refresh},
 	)
 }
 
@@ -448,11 +448,7 @@ func (w *InspectorWindow) Refresh() {
 		return
 	}
 
-	if w.jobRef == nil {
-		w.app.forgetMetadata(w.info.FullID())
-	}
-
-	w.pane.RefreshCurrent()
+	w.pane.Refresh()
 }
 
 // Close releases the window's preview run, in-flight fetches, drawer and

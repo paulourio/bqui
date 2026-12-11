@@ -134,8 +134,9 @@ func pagingFlow(s *ui.Shell) pagingResult {
 	return r
 }
 
-// maxActionsWidth bounds the action group: three icons and their spacing.
-const maxActionsWidth = 88
+// maxActionsWidth bounds the action group: four icons (Query, Insert
+// Reference, Refresh, Open in New Window), their spacing and 12 pt to spare.
+const maxActionsWidth = 114
 
 // actionsRowProblem describes how the inspector's actions miss their
 // place: centered on the copy button (the title's first line), just after
@@ -217,7 +218,7 @@ func pagingChecks(rep *Report, r pagingResult) {
 	rep.check("inspector-actions", r.ActionsShown && r.CopyText == r.WantCopy && r.Inserted && r.Queried && r.Focused,
 		"shown %v, copies %q (want %q), inserted %v, queried %v, editor focused %v",
 		r.ActionsShown, r.CopyText, r.WantCopy, r.Inserted, r.Queried, r.Focused)
-	rep.check("inspector-actions-row", r.ActionsRow == "" && strings.Join(r.Tips, "|") == "Query in Current Query (⌘-click: Query in New Query)|Insert Reference|Open in New Window",
+	rep.check("inspector-actions-row", r.ActionsRow == "" && strings.Join(r.Tips, "|") == "Query in Current Query (⌘-click: Query in New Query)|Insert Reference|Refresh|Open in New Window",
 		"tooltips %q %s", r.Tips, r.ActionsRow)
 	rep.check("inspector-icons-hover", r.Hover == "", "%s", r.Hover)
 }

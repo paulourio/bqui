@@ -37,6 +37,10 @@ type ResultsPane struct {
 	Inspect func(fields []results.Field, row []any, index int64, path string)
 	// ExportMenu builds the Export submenu for the context menu.
 	ExportMenu func() appkit.MenuItem
+	// RowMenu gives the context menu's first items for a right-click on
+	// table line row (nil: none), such as the Partitions tab's Query
+	// Partitions.
+	RowMenu func(row int) []appkit.MenuItem
 	// OpenInExcel opens the results in Excel, as an Excel Table when
 	// formatted (nil: no Open in Excel entries).
 	OpenInExcel func(formatted bool)
@@ -1395,7 +1399,12 @@ func (p *ResultsPane) menu(row int, column string) []appkit.MenuItem {
 		)
 	}
 
-	return menuSections(copies, view, export)
+	var own []appkit.MenuItem
+	if p.RowMenu != nil {
+		own = p.RowMenu(row)
+	}
+
+	return menuSections(own, copies, view, export)
 }
 
 // menuSections joins groups of menu items with a separator between

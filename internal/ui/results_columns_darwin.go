@@ -337,6 +337,15 @@ func (p *ResultsPane) SetStyleKey(key string) {
 	}()
 }
 
+// ShowStyles shows styles kept only while the results show, as
+// SetStyleKey("") does, but starting from s instead of none: a grid's
+// default formats, which the Format menu can still change.
+func (p *ResultsPane) ShowStyles(s colstyle.Styles) {
+	p.SetStyleKey("")
+	p.setStyles(s)
+	p.applyStyles()
+}
+
 // mergeLoaded shows the loaded styles with the changes made while they
 // loaded on top, and saves the merge if there were any.
 func (p *ResultsPane) mergeLoaded(s colstyle.Styles) {

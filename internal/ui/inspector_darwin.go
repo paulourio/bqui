@@ -95,8 +95,9 @@ type InspectorPane struct {
 
 	title, subtitle, notice, status objc.ID
 	empty                           objc.ID // "No Selection", centred, until something is shown
-	copyButton, actions             objc.ID // actions: Query, Insert Reference, Run Again, Open Job, Open in New Window (or More in detached window)
+	copyButton, actions             objc.ID // actions: Query, Insert Reference, Run Again, Open Job, Refresh, Open in New Window (or Refresh and More in detached window)
 	queryButton, insertBtn          objc.ID
+	refreshBtn                      objc.ID   // reloads the object or job and every tab (Refresh)
 	runAgainBtn, openJobBtn         objc.ID   // shown for jobs (see syncRunAgain)
 	openWinBtn, moreBtn             objc.ID   // pop-out (docked) or three-dots menu (detached)
 	job                             *jobAgain // the job shown, nil for other objects
@@ -243,13 +244,15 @@ func newInspectorPaneWithHost(host inspectorHost, be app.Backend) *InspectorPane
 	// The title takes the row's spare width.
 	appkit.SetHuggingPriority(p.title, 0, hugLowest)
 
+	p.refreshBtn = appkit.IconButton(appkit.Icon{Symbol: "arrow.clockwise"}, refreshTitle, p.Refresh)
+
 	if host.detached {
 		p.moreBtn = appkit.IconButton(appkit.Icon{Symbol: "ellipsis"}, "Actions", func() {
 			if p.host.onMoreMenu != nil {
 				appkit.PopUpMenu(p.moreBtn, p.host.onMoreMenu())
 			}
 		})
-		p.actions = objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:", objc.Array(p.moreBtn))
+		p.actions = objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:", objc.Array(p.refreshBtn, p.moreBtn))
 		p.notice = appkit.SecondaryLabel("")
 		objc.Msg(p.notice, "setLineBreakMode:", lineBreakTruncatingTail)
 		appkit.SetHuggingPriority(p.subtitle, 0, hugLowest)
@@ -273,7 +276,7 @@ func newInspectorPaneWithHost(host inspectorHost, be app.Backend) *InspectorPane
 		appkit.SetToolTip(p.stepMode.View, "Show plan steps with readable names or as the plan's $n variables")
 
 		p.actions = objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:",
-			objc.Array(p.stepMode.View, p.queryButton, p.insertBtn, p.runAgainBtn, p.openJobBtn, p.openWinBtn))
+			objc.Array(p.stepMode.View, p.queryButton, p.insertBtn, p.runAgainBtn, p.openJobBtn, p.refreshBtn, p.openWinBtn))
 	}
 
 	objc.Msg(p.actions, "setSpacing:", actionSpacing)
@@ -1092,14 +1095,18 @@ func (p *InspectorPane) setActions(info app.ObjectInfo, copyText string) {
 func (p *InspectorPane) layoutActions(query, insert bool) {
 	var shown bool
 
+	refresh := p.canRefresh()
+	appkit.SetHidden(p.refreshBtn, !refresh)
+
 	if p.host.detached {
-		shown = p.host.onMoreMenu != nil
-		appkit.SetHidden(p.moreBtn, !shown)
+		more := p.host.onMoreMenu != nil
+		shown = more || refresh
+		appkit.SetHidden(p.moreBtn, !more)
 		appkit.SetHidden(p.actions, !shown)
 	} else {
 		job := p.job != nil
 		popOut := p.host.onPopOut != nil && p.CanOpenWindow()
-		shown = (query || insert || job || popOut || p.stageShown) && p.s != nil
+		shown = (query || insert || job || refresh || popOut || p.stageShown) && p.s != nil
 		appkit.SetHidden(p.stepMode.View, !p.stageShown)
 		appkit.SetHidden(p.queryButton, !query)
 		appkit.SetHidden(p.insertBtn, !insert)
@@ -1809,6 +1816,33 @@ func (p *InspectorPane) SelectSegment(i int) {
 	if !p.host.detached {
 		p.s.recordInspectorTab(i)
 	}
+}
+
+// refreshTitle names the inspector's Refresh button and menu item.
+const refreshTitle = "Refresh"
+
+// canRefresh reports whether the inspector shows something Refresh
+// reloads: a catalog object or a job, not a result row or a plan stage.
+func (p *InspectorPane) canRefresh() bool {
+	return !p.stageShown && app.CanOpenInspectorWindow(p.current, p.job != nil)
+}
+
+// RefreshButton is the inspector's Refresh button (tests and smoke checks).
+func (p *InspectorPane) RefreshButton() objc.ID { return p.refreshBtn }
+
+// Refresh reloads what the inspector shows: an object's metadata, which
+// every window's inspector cache drops, and with it every tab (Schema,
+// Details, Preview, Partitions and the rest), or a job fetched again.
+func (p *InspectorPane) Refresh() {
+	if !p.canRefresh() {
+		return
+	}
+
+	if p.job == nil && p.host.app != nil {
+		p.host.app.forgetMetadata(p.current.FullID())
+	}
+
+	p.RefreshCurrent()
 }
 
 // RefreshCurrent drops cached metadata for the shown object or job and
