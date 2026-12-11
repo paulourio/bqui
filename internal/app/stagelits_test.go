@@ -218,3 +218,18 @@ func TestStepLiteralTipsBound(t *testing.T) {
 		}
 	}
 }
+
+// An operand up to maxTypedBytes is typed; a longer one is not.
+func TestStepLiteralTipsOperandBound(t *testing.T) {
+	for _, n := range []int{maxTypedBytes, maxTypedBytes + 1} {
+		const head, tail = "date(concat($1, '", "'))"
+
+		operand := head + strings.Repeat("x", n-len(head)-len(tail)) + tail
+		p := tipPlan([][]string{{"READ", "$1:n", "FROM shop.sales.events"}, {"FILTER", "equal(" + operand + ", 20123)"}})
+
+		got := len(stageTips(t, p, 0, stubTypes, false))
+		if want := map[bool]int{true: 1, false: 0}[n <= maxTypedBytes]; got != want {
+			t.Errorf("operand of %d bytes: %d tipped substeps; want %d", n, got, want)
+		}
+	}
+}

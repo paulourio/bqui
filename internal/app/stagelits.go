@@ -2,6 +2,7 @@ package app
 
 import (
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/paulourio/bqui/internal/plan"
@@ -106,40 +107,77 @@ func isNumberLit(s string) bool {
 // argType is the temporal type of text, an expression of stage: a lone
 // variable's, a CAST's target, a date or time call's result, or what a
 // call such as DATE_TRUNC or MAX passes on from its first argument.
+//
+// Only the call names it knows are parsed, and an operand longer than
+// maxTypedBytes is not typed, so typing costs little however long and
+// deeply nested the substep's other calls are.
 func (sr *StepRender) argType(stage int64, text string, depth int) Temporal {
 	text = strings.TrimSpace(text)
-	if depth > maxTypeDepth || text == "" {
+	if depth > maxTypeDepth || text == "" || len(text) > maxTypedBytes {
 		return NotTemporal
 	}
 
-	if ps := plan.Pieces(text); len(ps) == 1 && ps[0].Var != plan.NoVar {
-		return sr.varType(stage, ps[0].Var, depth)
+	if v, ok := loneVar(text); ok {
+		return sr.varType(stage, v, depth)
 	}
 
-	name, args, ok := plan.SplitCall(text)
-	if !ok {
+	lower := strings.ToLower(callName(text))
+	fixed, cast := fixedResult[lower], lower == "cast" || lower == "safe_cast"
+	passes := lower == "safe_expr" || sameAsFirst[lower]
+
+	if fixed == NotTemporal && !cast && !passes {
 		return NotTemporal
 	}
 
-	lower := strings.ToLower(name)
-	if t := fixedResult[lower]; t != NotTemporal {
-		return t
-	}
-
-	if len(args) == 0 {
-		return NotTemporal
-	}
-
+	_, args, ok := plan.SplitCall(text) // text is one call
 	switch {
-	case lower == "cast" || lower == "safe_cast":
+	case !ok:
+		return NotTemporal
+	case fixed != NotTemporal:
+		return fixed
+	case len(args) == 0:
+		return NotTemporal
+	case cast:
 		if _, typ, ok := strings.CutLast(strings.ToUpper(args[0]), " AS "); ok {
 			return TemporalOf(typ)
 		}
-	case lower == "safe_expr", sameAsFirst[lower]:
-		return sr.argType(stage, args[0], depth+1)
+
+		return NotTemporal
 	}
 
-	return NotTemporal
+	return sr.argType(stage, args[0], depth+1)
+}
+
+// maxTypedBytes is the longest operand argType types.
+const maxTypedBytes = 1 << 10
+
+// callName is the identifier text starts with when a "(" follows it, ""
+// otherwise.
+func callName(text string) string {
+	i := 0
+	for i < len(text) && (text[i] == '_' || text[i] >= 'a' && text[i] <= 'z' || text[i] >= 'A' && text[i] <= 'Z' ||
+		i > 0 && text[i] >= '0' && text[i] <= '9') {
+		i++
+	}
+
+	if i == 0 || i >= len(text) || text[i] != '(' {
+		return ""
+	}
+
+	return text[:i]
+}
+
+// loneVar reads text as one variable, "$" and 1 to plan.MaxVarDigits
+// digits.
+func loneVar(text string) (int, bool) {
+	digits := strings.TrimPrefix(text, "$")
+	if len(digits) == len(text) || len(digits) > plan.MaxVarDigits || !allDigits(digits) {
+		return 0, false
+	}
+
+	v, err := strconv.Atoi(digits)
+
+	return v, err == nil
 }
 
 // varType is the temporal type of variable v of stage, from the table

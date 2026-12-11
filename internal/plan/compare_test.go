@@ -25,6 +25,13 @@ func TestComparisons(t *testing.T) {
 		{"equal($1, -3654)", [][]string{{"equal", "$1", "-3654"}}},
 		{"GREATER_EQUAL($1, 2)", [][]string{{"GREATER_EQUAL", "$1", "2"}}},
 		{"equal(date($1), 20123)", [][]string{{"equal", "date($1)", "20123"}}},
+		{"in($1, {1, 2}, [3, 4])", [][]string{{"in", "$1", "{1, 2}", "[3, 4]"}}},
+		{
+			"equal(CAST($1 AS STRUCT<a INT64, b INT64>), equal($2, 3))",
+			[][]string{{"equal", "CAST($1 AS STRUCT<a INT64, b INT64>)", "equal($2, 3)"}, {"equal", "$2", "3"}},
+		},
+		{"equal(f(1, 2), 3) } equal($1, 4)", [][]string{{"equal", "f(1, 2)", "3"}, {"equal", "$1", "4"}}},
+		{"equal()", [][]string{{"equal"}}},
 	} {
 		got := Comparisons(tc.in)
 
