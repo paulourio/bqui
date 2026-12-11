@@ -15,15 +15,22 @@ import (
 
 // Job tree geometry.
 const (
-	jobListWidth        = 220.0
-	jobListMinWidth     = 140.0
-	jobListMaxWidth     = 480.0
-	jobListMinContentW  = 240.0
-	jobListFoldedWidth  = 28.0
-	jobListDurWidth     = 52.0
-	jobListColumnPad    = 8.0
-	jobListDividerWidth = 6.0
-	jobListEmpty        = "No job yet"
+	jobListWidth       = 220.0
+	jobListMinWidth    = 140.0
+	jobListMaxWidth    = 480.0
+	jobListMinContentW = 240.0
+	jobListFoldedWidth = 28.0
+	// jobListTrailMinWidth is the trailing column's floor; it widens to
+	// its widest value (measureTrail). jobListMinLabelWidth is what the
+	// label column keeps at least: the icon and a few characters.
+	jobListTrailMinWidth = 24.0
+	jobListMinLabelWidth = 48.0
+	// jobListTrailCacheMax bounds the measured trailing texts kept
+	// (running statements' durations change every second).
+	jobListTrailCacheMax = 512
+	jobListColumnPad     = 8.0
+	jobListDividerWidth  = 6.0
+	jobListEmpty         = "No job yet"
 
 	jobListNoAutoresizing uint64 = 0 // NSTableViewNoColumnAutoresizing
 )
@@ -115,6 +122,11 @@ type JobList struct {
 	measured     int // contentNeed calls (tests: a folded tree measures nothing)
 	observedHost objc.ID
 	isFolded     bool
+	// trailW is the trailing column's width: its widest value, at least
+	// jobListTrailMinWidth (measureTrail); trailCache holds the measured
+	// texts' widths in the current font.
+	trailW     float64
+	trailCache map[string]float64
 
 	rows   []app.JobListRow
 	picked int // -1: the root (or a group: pickedGroup)
@@ -142,10 +154,13 @@ type JobList struct {
 
 // newJobList builds a folded, empty job tree.
 func newJobList(onPick func(int)) *JobList {
-	l := &JobList{picked: -1, pickedGroup: -1, onPick: onPick, isFolded: true}
+	l := &JobList{picked: -1, pickedGroup: -1, onPick: onPick, isFolded: true, trailW: appkit.UISize(jobListTrailMinWidth)}
 
 	l.outline = appkit.NewOutline(jobListSource{l}, appkit.OutlineOptions{
-		Columns:            []appkit.Column{{ID: "job", Width: jobListWidth - jobListDurWidth - 8}, {ID: "dur", Width: jobListDurWidth}},
+		Columns: []appkit.Column{
+			{ID: "job", Width: jobListWidth - jobListTrailMinWidth - jobListColumnPad},
+			{ID: "dur", Width: jobListTrailMinWidth},
+		},
 		OnSelect:           l.selected,
 		OnSelectNow:        l.selecting,
 		OnReclick:          l.reclicked,
@@ -161,6 +176,14 @@ func newJobList(onPick func(int)) *JobList {
 	})
 	objc.Msg(l.outline.View, "setHeaderView:", objc.Nil)
 	objc.Msg(l.outline.View, "setColumnAutoresizingStyle:", jobListNoAutoresizing)
+	// A legacy scroller appearing as rows overflow narrows the clip view:
+	// the columns fit it again. Column widths do not move the clip view
+	// (no horizontal scrolling), so this cannot loop.
+	appkit.OnFrameChange(objc.Msg(l.outline.Scroll, "contentView"), func() {
+		if !l.isFolded {
+			l.fitColumns(l.Width())
+		}
+	})
 
 	title := appkit.SecondaryLabel("Jobs")
 	fold := appkit.IconButton(foldJobsIcon, foldJobsTip, func() { l.SetFolded(true) })
@@ -287,16 +310,22 @@ func (l *JobList) paneWidth() float64 {
 // toolbar), so the tree never takes room the pane does not have, which
 // AppKit would take from the window's sidebar or inspector instead
 // (user feedback 2026-12-07).
+//
+// The tree is never narrower than its trailing column, which shows
+// every value in full, plus a few characters of the labels: a pane too
+// narrow for that lets the minimum win, as jobListMinWidth does.
 func (l *JobList) clampWidth(w float64) float64 {
-	maxW := jobListMaxWidth
+	minW := max(jobListMinWidth, l.trailW+jobListColumnPad+appkit.UISize(jobListMinLabelWidth))
+
+	maxW := max(jobListMaxWidth, minW)
 	if pw := l.paneWidth(); pw > 0 {
 		maxW = min(jobListMaxWidth, pw-max(jobListMinContentW, l.contentNeed()))
-		if maxW < jobListMinWidth {
-			maxW = jobListMinWidth
+		if maxW < minW {
+			maxW = minW
 		}
 	}
 
-	return min(max(w, jobListMinWidth), maxW)
+	return min(max(w, minW), maxW)
 }
 
 // needProbePrio is the priority at which contentNeed squeezes the tab
@@ -323,15 +352,87 @@ func (l *JobList) contentNeed() float64 {
 	return objc.Send[appkit.Size](l.place.content, "fittingSize").Width
 }
 
+// fitColumns splits the tree's width w between its columns: the
+// trailing one gets its measured width (trailW), the labels the rest of
+// the clip view, which a legacy vertical scroller narrows.
 func (l *JobList) fitColumns(w float64) {
 	if l.outline == nil || l.outline.View == objc.Nil {
 		return
 	}
 
-	durW := jobListDurWidth
-	jobW := max(0.0, w-durW-jobListColumnPad)
-	l.outline.SetColumnWidth("job", jobW)
-	l.outline.SetColumnWidth("dur", durW)
+	avail := w - 1 // the scroll view's trailing inset
+	if cw := appkit.ViewBounds(objc.Msg(l.outline.Scroll, "contentView")).Size.Width; cw > 0 {
+		avail = cw
+	}
+
+	l.outline.SetColumnWidth("job", max(0.0, avail-l.trailW-jobListColumnPad))
+	l.outline.SetColumnWidth("dur", l.trailW)
+}
+
+// trailText is what a row's trailing cell shows: its note, else its
+// duration ("" none).
+func trailText(r app.JobListRow) string {
+	switch {
+	case r.Note != "":
+		return r.Note
+	case r.Duration > 0:
+		return shortDuration(r.Duration)
+	}
+
+	return ""
+}
+
+// measureTrail sets trailW to the widest trailing text of the listed
+// rows, collapsed ones included (unfolding a group never changes the
+// columns), in the cell font. Texts measured before come from
+// trailCache.
+func (l *JobList) measureTrail() {
+	if len(l.trailCache) > jobListTrailCacheMax {
+		l.trailCache = nil
+	}
+
+	if l.trailCache == nil {
+		l.trailCache = map[string]float64{}
+	}
+
+	widest := 0.0
+	cell := appkit.CellText{Secondary: true, Right: true}
+
+	for _, r := range l.rows {
+		t := trailText(r)
+		if t == "" {
+			continue
+		}
+
+		w, ok := l.trailCache[t]
+		if !ok {
+			w = l.outline.CellTextWidth([]string{t}, cell)
+			l.trailCache[t] = w
+		}
+
+		widest = max(widest, w)
+	}
+
+	l.trailW = max(appkit.UISize(jobListTrailMinWidth), widest)
+}
+
+// refitTrail measures the trailing column of the unfolded tree and, when
+// its width changed, applies the tree's width and columns again.
+func (l *JobList) refitTrail() {
+	if l.isFolded {
+		return
+	}
+
+	old := l.trailW
+	if l.measureTrail(); math.Abs(l.trailW-old) < 0.5 {
+		return
+	}
+
+	w := l.clampWidth(l.unfoldedWidth())
+	objc.Msg(l.width, "setConstant:", w)
+	objc.Msg(l.treeWidth, "setConstant:", w)
+	l.place.sync(false, w)
+	l.fitColumns(w)
 }
 
 func (l *JobList) setWidth(w float64) {
@@ -380,6 +481,8 @@ func (l *JobList) dividerMouseUp(objc.ID) {
 func (l *JobList) syncFold() {
 	if l.isFolded {
 		l.dragging = false
+	} else {
+		l.measureTrail()
 	}
 
 	unfolded := l.clampWidth(l.unfoldedWidth())
@@ -426,6 +529,7 @@ func (l *JobList) fitSuperview() {
 }
 
 func (l *JobList) rescaleUI() {
+	l.trailCache = nil // measured in the old font
 	l.syncFold()
 }
 
@@ -518,6 +622,7 @@ func (l *JobList) syncEmpty() {
 func (l *JobList) Show(rows []app.JobListRow, note string) {
 	l.rows = rows
 	shape := l.index()
+	l.refitTrail()
 
 	appkit.SetString(l.note, note)
 	appkit.SetHidden(l.note, note == "")
@@ -704,6 +809,10 @@ func (l *JobList) Folded() bool { return l.isFolded }
 // Width is the tree's width constraint (smoke checks).
 func (l *JobList) Width() float64 { return objc.Send[float64](l.width, "constant") }
 
+// TrailWidth is the trailing column's measured width (tests and smoke
+// checks).
+func (l *JobList) TrailWidth() float64 { return l.trailW }
+
 // MaxWidth is the widest the unfolded tree may be in its pane now: the
 // bound clampWidth applies to unfolding, a drag, a resize and a restore
 // alike (tests and smoke checks).
@@ -813,15 +922,12 @@ func (s jobListSource) CellText(item uint64, column string) appkit.CellText {
 		return appkit.CellText{}
 	}
 
-	if r.Note != "" {
-		return appkit.CellText{Text: r.Note, Secondary: true, Right: true}
-	}
-
-	if r.Duration <= 0 {
+	t := trailText(r)
+	if t == "" {
 		return appkit.CellText{}
 	}
 
-	return appkit.CellText{Text: shortDuration(r.Duration), Secondary: true, Right: true}
+	return appkit.CellText{Text: t, Secondary: true, Right: true}
 }
 
 // shortDuration is a duration in the tree: "850 ms", "4.2 s", "3m5s".

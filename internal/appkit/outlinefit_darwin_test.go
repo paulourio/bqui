@@ -127,3 +127,42 @@ func TestOutlineContentWidthsSkipColumn(t *testing.T) {
 		}
 	})
 }
+
+// textsSrc shows texts[i] in column "val" of row i.
+type textsSrc struct {
+	manyRowsSrc
+	texts []string
+	cell  CellText
+}
+
+func (s *textsSrc) CellText(item uint64, col string) CellText {
+	if col != "val" {
+		return CellText{}
+	}
+
+	c := s.cell
+	c.Text = s.texts[item-1]
+
+	return c
+}
+
+// CellTextWidth measures texts as ContentWidths measures the cells
+// showing them.
+func TestOutlineCellTextWidth(t *testing.T) {
+	onMain(t, func() {
+		texts := []string{"850 ms", "1,000 failed", "100h0m0s", ""}
+		cell := CellText{Secondary: true, Right: true}
+		src := &textsSrc{manyRowsSrc: manyRowsSrc{n: len(texts), wide: -1}, texts: texts, cell: cell}
+		o := NewOutline(src, OutlineOptions{Columns: []Column{{ID: "key", Title: "K"}, {ID: "val"}}})
+		o.Reload(0)
+
+		want := o.ContentWidths()["val"]
+		if got := o.CellTextWidth(texts, cell); got != want || got <= 0 {
+			t.Errorf("CellTextWidth = %v, ContentWidths = %v", got, want)
+		}
+
+		if got := o.CellTextWidth([]string{""}, cell); got != 0 {
+			t.Errorf("CellTextWidth of an empty text = %v, want 0", got)
+		}
+	})
+}

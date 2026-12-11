@@ -78,6 +78,23 @@ func (o *Outline) ContentWidths(skip ...string) map[string]float64 {
 	return out
 }
 
+// CellTextWidth is the widest one-line width of texts in a cell drawn
+// as c (its Text is not read), insets included: what ContentWidths
+// counts for a ColumnSource cell.
+func (o *Outline) CellTextWidth(texts []string, c CellText) float64 {
+	var w float64
+
+	objc.WithPool(func() {
+		m := newCellMeasure(o.dataFamily)
+
+		for _, t := range texts {
+			w = max(w, m.width(ClipFitText(t, DefaultFitLimits.TextBytes), c))
+		}
+	})
+
+	return w
+}
+
 type fitColumn struct {
 	id      string
 	index   int64
