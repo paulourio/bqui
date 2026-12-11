@@ -29,12 +29,13 @@ func TestDecodePlanLiteral(t *testing.T) {
 		{TemporalTimestamp, "1577836800.000000000", "2020-01-01 00:00:00 UTC", true},
 		{TemporalTimestamp, "1577836800.250000000", "2020-01-01 00:00:00.250000 UTC", true},
 		{TemporalTimestamp, "-1.500000000", "1969-12-31 23:59:58.500000 UTC", true},
-		{TemporalTimestamp, "1733788800000000", "2024-12-10 00:00:00 UTC", true},
-		{TemporalTimestamp, "0", "1970-01-01 00:00:00 UTC", true},
-		{TemporalTimestamp, "-62135596800000000", "0001-01-01 00:00:00 UTC", true},
-		{TemporalTimestamp, "253402300799999999", "9999-12-31 23:59:59.999999 UTC", true},
-		{TemporalTimestamp, "-62135596800000001", "", false},
-		{TemporalTimestamp, "253402300800000000", "", false},
+		{TemporalTimestamp, "1733788800000000", "", false}, // a whole number is no TIMESTAMP
+		{TemporalTimestamp, "0", "", false},
+		{TemporalTimestamp, "-62135596800.000000000", "0001-01-01 00:00:00 UTC", true},
+		{TemporalTimestamp, "1.000001", "1970-01-01 00:00:01.000001 UTC", true},
+		{TemporalTimestamp, "1.000001000", "1970-01-01 00:00:01.000001 UTC", true},
+		{TemporalTimestamp, "1.0000005", "", false}, // below a microsecond
+		{TemporalTimestamp, "1.000000500", "", false},
 		{TemporalTimestamp, "253402300799.999999000", "9999-12-31 23:59:59.999999 UTC", true},
 		{TemporalTimestamp, "253402300800.000000000", "", false},
 		{TemporalTimestamp, "-62135596801.000000000", "", false},
@@ -79,7 +80,7 @@ func TestLiteralTip(t *testing.T) {
 		lit, want string
 	}{
 		{TemporalDate, "20123", "DATE 2025-02-04"},
-		{TemporalTimestamp, "1733788800000000", "TIMESTAMP 2024-12-10 00:00:00 UTC"},
+		{TemporalTimestamp, "1733788800.000000000", "TIMESTAMP 2024-12-10 00:00:00 UTC"},
 	} {
 		if got, ok := LiteralTip(tc.typ, tc.lit); !ok || got != tc.want {
 			t.Errorf("LiteralTip(%s, %q) = %q, %v; want %q", tc.typ, tc.lit, got, ok, tc.want)

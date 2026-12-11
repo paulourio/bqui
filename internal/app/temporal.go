@@ -17,15 +17,17 @@ import (
 // '2025-02-04' as 20123 and DATE '1959-12-31' as -3654, whole days;
 // DATETIME '2024-12-10 08:30:00' as the text 2024-12-10 08:30:00, which
 // needs no decoding. TIME was not seen (the plan cut the filter); like
-// DATETIME, a TIME number gets no reading. Whole microseconds for
-// TIMESTAMP were not seen either and stay accepted.
+// DATETIME, a TIME number gets no reading. A whole number is no
+// TIMESTAMP either: no plan showed microseconds since the epoch, and an
+// integer compared with a TIMESTAMP operand (unix_micros, a cast) would
+// read as a wrong instant.
 type Temporal uint8
 
 // Temporal types.
 const (
 	NotTemporal       Temporal = iota
 	TemporalDate               // whole days since 1970-01-01
-	TemporalTimestamp          // seconds with a fraction ("1577836800.000000000"), or whole microseconds, since the epoch
+	TemporalTimestamp          // seconds since the epoch with a fraction of at most microseconds ("1577836800.250000000")
 	TemporalDatetime           // written as text; no number decodes
 	TemporalTime               // not seen as a number; none decodes
 )
@@ -72,8 +74,6 @@ const (
 	maxDays         = 2932896
 	minUnixSec      = -62135596800
 	maxUnixSec      = 253402300799
-	minUnixMicros   = minUnixSec * 1_000_000
-	maxUnixMicros   = maxUnixSec*1_000_000 + 999_999
 )
 
 // DecodePlanLiteral reads lit, a number as a plan step writes it, as a
@@ -143,12 +143,7 @@ func decodeDate(lit string) (string, bool) {
 func decodeTimestamp(lit string) (string, bool) {
 	whole, frac, dotted := strings.Cut(lit, ".")
 	if !dotted {
-		us, ok := parseInt(lit)
-		if !ok || us < minUnixMicros || us > maxUnixMicros {
-			return "", false
-		}
-
-		return results.FormatTimestamp(time.UnixMicro(us)), true
+		return "", false
 	}
 
 	neg := strings.HasPrefix(whole, "-")
@@ -156,7 +151,8 @@ func decodeTimestamp(lit string) (string, bool) {
 		whole = whole[1:]
 	}
 
-	if !allDigits(whole) || !allDigits(frac) || len(frac) > 9 {
+	// BigQuery keeps microseconds: a digit past the sixth is no TIMESTAMP.
+	if !allDigits(whole) || !allDigits(frac) || len(frac) > 9 || strings.Trim(frac[min(len(frac), 6):], "0") != "" {
 		return "", false
 	}
 

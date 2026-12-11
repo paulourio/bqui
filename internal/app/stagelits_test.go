@@ -67,7 +67,7 @@ func litTipsPlan() *plan.Plan {
 		[][]string{
 			{
 				"READ", "$1:event_date, $2:created_at, $3:n, $4:_PARTITIONTIME", "FROM shop.sales.events",
-				"WHERE and(equal($1, 20123), greater_equal($2, 1733788800000000), greater($3, 20123), greater($4, 1577836800.000000000))",
+				"WHERE and(equal($1, 20123), greater_equal($2, 1733788800.000000000), greater($3, 20123), greater($4, 1577836800.000000000))",
 			},
 			{"WRITE", "$1, $2, $3", "TO __stage00_output"},
 		},
@@ -114,7 +114,7 @@ func TestStepLiteralTips(t *testing.T) {
 	for _, names := range []bool{true, false} {
 		s0 := stageTips(t, p, 0, stubTypes, names)
 		want0 := map[string][]string{"0.2": {
-			"20123=DATE 2025-02-04", "1733788800000000=TIMESTAMP 2024-12-10 00:00:00 UTC",
+			"20123=DATE 2025-02-04", "1733788800.000000000=TIMESTAMP 2024-12-10 00:00:00 UTC",
 			"1577836800.000000000=TIMESTAMP 2020-01-01 00:00:00 UTC",
 		}}
 
