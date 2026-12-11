@@ -612,3 +612,94 @@ func TestTelescopeLiveSearchDebounceCancelsSupersededRequests(t *testing.T) {
 		t.Fatalf("unexpected note: %q", u.Note)
 	}
 }
+
+// TestTelescopeLiveSearchOfShortQualifiers checks that qualifiers too short
+// alone to search BigQuery for, but long enough together, still reach the
+// live search, with the predicate.
+func TestTelescopeLiveSearchOfShortQualifiers(t *testing.T) {
+	live := &fakeCatalogSearch{}
+	updates := make(chan Update, 64)
+	s := New(Options{Explorer: app.ExplorerSnapshot{CatalogSearch: live}}, func(u Update) { updates <- u })
+	s.liveDelay = 0
+	t.Cleanup(func() { s.Close(); <-s.Done() })
+
+	runSessionSearch(t, s, updates, Request{Prompt: "p:a ds:b", Mode: Names, Sources: Catalog})
+
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	if len(live.reqs) != 1 {
+		t.Fatalf("live requests = %+v, want one", live.reqs)
+	}
+	p := live.reqs[0].Predicate
+	if !slices.Equal(p.Project.Must, []string{"a"}) || !slices.Equal(p.Dataset.Must, []string{"b"}) || live.reqs[0].Query != "" {
+		t.Errorf("live request = %+v, want p:a ds:b as its predicate", live.reqs[0])
+	}
+}
+
+// TestTelescopeCatalogGrammarFiltersBeforeLimit checks that negated and
+// subtree terms reach the catalog with the request, so they narrow the
+// candidates before its limit instead of after: 250 names that the negated
+// term drops must not hide the one name it keeps.
+func TestTelescopeCatalogGrammarFiltersBeforeLimit(t *testing.T) {
+	opts := bqconfig.DefaultLSPOptions()
+	opts.CacheDir = t.TempDir()
+	opts.BigQueryAPIEnabled = false
+	cs, err := catalog.NewStore(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+
+	const dropped = 250 // above catalogGrammarLimit
+	cs.PutProjects([]catalog.ProjectSummary{{ID: "prod-proj"}})
+	cs.PutDatasetList("prod-proj", []catalog.DatasetSummary{
+		{Ref: catalog.DatasetRef{Project: "prod-proj", Dataset: "sales"}, Location: "US"},
+	})
+	tables := make([]catalog.TableSummary, 0, dropped+1)
+	for i := range dropped {
+		name := fmt.Sprintf("a_daily_orders_%03d", i)
+		tables = append(tables, catalog.TableSummary{Ref: catalog.TableRef{Project: "prod-proj", Dataset: "sales", Table: name}, Type: catalog.TableTypeTable})
+	}
+	tables = append(tables,
+		catalog.TableSummary{Ref: catalog.TableRef{Project: "prod-proj", Dataset: "sales", Table: "z_weekly_orders"}, Type: catalog.TableTypeTable},
+		catalog.TableSummary{Ref: catalog.TableRef{Project: "prod-proj", Dataset: "sales", Table: "m_orders"}, Type: catalog.TableTypeView},
+	)
+	cs.PutTableList("prod-proj", "sales", tables)
+
+	updates := make(chan Update, 64)
+	s := New(Options{Catalog: cs}, func(u Update) { updates <- u })
+	t.Cleanup(func() { s.Close(); <-s.Done() })
+
+	// A bare term matches the hit's detail text (its type), which the
+	// catalog does not hold, and a negated bare term drops by name only,
+	// as for the Explorer's loaded objects.
+	for prompt, want := range map[string]string{
+		"m_orders view": "prod-proj.sales.m_orders",
+		"weekly -sales": "prod-proj.sales.z_weekly_orders",
+		"weekly -prod":  "prod-proj.sales.z_weekly_orders",
+	} {
+		u := runSessionSearch(t, s, updates, Request{Prompt: prompt, Mode: Names, Sources: Catalog})
+		if !hitFullIDs(u.Hits)[want] {
+			t.Errorf("%q missed %s: %d hits, note %q", prompt, want, len(u.Hits), u.Note)
+		}
+	}
+
+	// An accented term also finds the name spelled without the accent.
+	u := runSessionSearch(t, s, updates, Request{Prompt: "ds:sales tb:wéekly", Mode: Names, Sources: Catalog})
+	if !hitFullIDs(u.Hits)["prod-proj.sales.z_weekly_orders"] {
+		t.Errorf("ds:sales tb:wéekly missed prod-proj.sales.z_weekly_orders: %d hits, note %q", len(u.Hits), u.Note)
+	}
+
+	for _, prompt := range []string{"orders -daily", "tb:orders -tb:daily", "ds:sales orders -daily"} {
+		u := runSessionSearch(t, s, updates, Request{Prompt: prompt, Mode: Names, Sources: Catalog})
+		got := hitFullIDs(u.Hits)
+		if !got["prod-proj.sales.z_weekly_orders"] {
+			t.Errorf("%q missed prod-proj.sales.z_weekly_orders: %d hits, note %q", prompt, len(u.Hits), u.Note)
+		}
+		for id := range got {
+			if strings.Contains(id, "daily") {
+				t.Errorf("%q kept %s", prompt, id)
+			}
+		}
+	}
+}
