@@ -216,6 +216,10 @@ type Run struct {
 	// queried, if set, runs when the query has returned (before its rows
 	// load); set before the run starts.
 	queried func()
+	// restRows reads the result over REST, never through a Storage read
+	// session: a partitions listing's few small rows, which a session
+	// (about 1.2 s to open) would only slow.
+	restRows bool
 
 	// Holds (hold.go), under mu: open readers, Close begun, the fetcher
 	// drained, and the results freed.
@@ -370,6 +374,10 @@ type Runner struct {
 	// exportGate, when set by tests, runs after the temporary partial file
 	// is created and before rows are written.
 	exportGate atomic.Pointer[func(ctx context.Context, tmp string) error]
+
+	// partitionsTimeout bounds a partitions listing and a lookup of its
+	// copy: PartitionsQueryTimeout, shorter in tests.
+	partitionsTimeout time.Duration
 }
 
 // SetMaxSpillBytes changes the per-run spill cap (<= 0 restores the default).
@@ -427,7 +435,8 @@ func NewRunner(opts RunnerOptions) *Runner {
 
 	rn := &Runner{
 		opts: opts, log: log, lastUI: make(map[int]time.Time), trailer: make(map[int]bool),
-		estimates: NewPreviewEstimates(opts.Backend, opts.Metadata, nil),
+		estimates:         NewPreviewEstimates(opts.Backend, opts.Metadata, nil),
+		partitionsTimeout: PartitionsQueryTimeout,
 	}
 	rn.estimates.finder = opts.Partitions
 	rn.maxSpill.Store(opts.MaxSpillBytes)
@@ -598,7 +607,7 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 	}
 	// A job's rows are read from its destination table: inline rows only
 	// stay when they are the whole result and arrive quickly.
-	req.SkipJobRows = rn.opts.Storage != nil
+	req.SkipJobRows = rn.opts.Storage != nil && !r.restRows
 
 	res, err := rn.opts.Backend.Query(ctx, req)
 	if err != nil {
@@ -660,7 +669,7 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 	switch {
 	case !res.RowsSkipped && uint64(inline) >= res.TotalRows: //nolint:gosec // a count is never negative
 		return rn.inlineResult(r, fields, res)
-	case rn.opts.Storage != nil && res.Destination != nil:
+	case rn.opts.Storage != nil && res.Destination != nil && !r.restRows:
 		return rn.storageResult(ctx, r, fields, *res.Destination, 0)
 	case res.Job != nil && res.RowsSkipped:
 		// No destination to read (scripts): page from the start.
@@ -1398,14 +1407,15 @@ func (rn *Runner) previewOnce(ctx context.Context, r *Run, ref bq.TableRef, req 
 
 	req.SQL = previewFilteredSQL(ref, r.maxRows, filters)
 
-	return rn.queryWithin(ctx, r, req, timeout, ErrPreviewTimeout)
+	return rn.queryWithin(ctx, r, req, timeout, ErrPreviewTimeout, false)
 }
 
 // queryWithin runs req as r's query, cancelling its job (and failing with
 // timedOutErr) if it has not returned after timeout. Its rows then load
-// like any run's.
+// like any run's, unless withRows: then the timeout also bounds the wait
+// for the first rows.
 func (rn *Runner) queryWithin(ctx context.Context, r *Run, req bq.QueryRequest, timeout time.Duration,
-	timedOutErr error,
+	timedOutErr error, withRows bool,
 ) error {
 	var timedOut atomic.Bool
 
@@ -1416,7 +1426,9 @@ func (rn *Runner) queryWithin(ctx context.Context, r *Run, req bq.QueryRequest, 
 
 	// The timeout bounds the query; its rows then load like any
 	// preview's (a slow window used to cancel rows already shown).
-	r.queried = func() { timer.Stop() }
+	if !withRows {
+		r.queried = func() { timer.Stop() }
+	}
 
 	err := rn.execute(ctx, r, req)
 

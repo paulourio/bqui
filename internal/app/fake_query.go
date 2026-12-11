@@ -195,7 +195,7 @@ func (f *FakeBackend) runJob(ctx context.Context, req bq.QueryRequest) (res *bq.
 		return f.deriveResult(res, srcTable, step, req.SkipJobRows)
 	}
 
-	if pr, ok, err := partitionsResult(res, sql); ok {
+	if pr, ok, err := partitionsResult(res, sql, req.SkipJobRows); ok {
 		return pr, err
 	}
 

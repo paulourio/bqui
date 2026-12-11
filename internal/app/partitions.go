@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -40,8 +41,9 @@ const (
 	// PartitionPlanTimeout bounds finding a view's base tables: a few dry
 	// runs and up to maxViewBaseTables lookups.
 	PartitionPlanTimeout = 20 * time.Second
-	// PartitionsQueryTimeout bounds a partitions query, a metadata query
-	// that may wait for slots like any other.
+	// PartitionsQueryTimeout bounds a partitions listing until its rows
+	// show (a metadata query that may wait for slots like any other), and
+	// each lookup of the copy it reads.
 	PartitionsQueryTimeout = 30 * time.Second
 )
 
@@ -419,6 +421,7 @@ func (rn *Runner) Partitions(t PartitionTarget, base bq.QueryRequest, snap Parti
 	// load a fetch window at a time like a query's.
 	r.maxRows = MaxPartitionRows
 	r.pager.want.Store(min(rn.opts.FetchWindow, r.maxRows))
+	r.restRows = true
 
 	go func() {
 		defer close(r.done)
@@ -451,8 +454,16 @@ func (rn *Runner) Partitions(t PartitionTarget, base bq.QueryRequest, snap Parti
 func (rn *Runner) listPartitions(ctx context.Context, r *Run, t PartitionTarget, base bq.QueryRequest,
 	snap PartitionSnapshot,
 ) error {
-	req, source, err := rn.partitionsRequest(ctx, t, base, snap)
-	if err != nil {
+	lookup, cancel := context.WithTimeout(ctx, rn.partitionsTimeout)
+	req, source, err := rn.partitionsRequest(lookup, t, base, snap)
+	timedOut := errors.Is(lookup.Err(), context.DeadlineExceeded) && ctx.Err() == nil
+
+	cancel()
+
+	switch {
+	case err != nil && timedOut:
+		return fmt.Errorf("%w (%s)", ErrPartitionsTimeout, rn.partitionsTimeout)
+	case err != nil:
 		return err
 	}
 
@@ -460,7 +471,9 @@ func (rn *Runner) listPartitions(ctx context.Context, r *Run, t PartitionTarget,
 		r.update(func(s *RunSnapshot) { s.Title = PartitionsTitle(t.Table, source) })
 	}
 
-	return rn.queryWithin(ctx, r, req, PartitionsQueryTimeout, ErrPartitionsTimeout)
+	// The timeout bounds the listing until its rows show: a read that
+	// stalls ends the run instead of leaving the tab running.
+	return rn.queryWithin(ctx, r, req, rn.partitionsTimeout, ErrPartitionsTimeout, true)
 }
 
 // PartitionsTitle is the title of a partitions run: the table, and the
@@ -493,32 +506,116 @@ func (rn *Runner) partitionsRequest(ctx context.Context, t PartitionTarget, base
 			ErrNoPartitionsSource, t.Table)
 	}
 
-	ref, err := bq.ParseTableRef(snap.ID, base.Project)
+	ref, cols, location, err := rn.partitionsCopy(ctx, base, snap)
 	if err != nil {
-		return req, "", fmt.Errorf("app: [ui.catalog] information_schema_partitions_table: %w", err)
-	}
-
-	if rn.opts.Metadata == nil {
-		return req, "", errors.New("app: table metadata is unavailable")
-	}
-
-	meta, err := rn.opts.Metadata.GetTable(ctx, ref)
-	if err != nil {
-		return req, "", fmt.Errorf("app: reading the copy of INFORMATION_SCHEMA.PARTITIONS %s: %w", ref, err)
-	}
-
-	cols, err := snapshotColumnsOf(meta)
-	if err != nil {
-		return req, "", fmt.Errorf("app: the copy of INFORMATION_SCHEMA.PARTITIONS %s: %w", ref, err)
+		return req, "", err
 	}
 
 	req.SQL = snapshotPartitionsSQL(ref, cols, t)
 
-	if meta.Location != "" {
-		req.Location = meta.Location // the copy may live in another region than the view
+	if location != "" {
+		req.Location = location // the copy may live in another region than the view
 	}
 
 	return req, ref.String(), nil
+}
+
+// partitionsCopy reads the copy of INFORMATION_SCHEMA.PARTITIONS at snap:
+// its table, its columns and its location.
+func (rn *Runner) partitionsCopy(ctx context.Context, base bq.QueryRequest, snap PartitionSnapshot,
+) (bq.TableRef, snapshotColumns, string, error) {
+	ref, err := bq.ParseTableRef(snap.ID, base.Project)
+	if err != nil {
+		return ref, snapshotColumns{}, "", fmt.Errorf("app: [ui.catalog] information_schema_partitions_table: %w", err)
+	}
+
+	if rn.opts.Metadata == nil {
+		return ref, snapshotColumns{}, "", errors.New("app: table metadata is unavailable")
+	}
+
+	meta, err := rn.opts.Metadata.GetTable(ctx, ref)
+	if err != nil {
+		return ref, snapshotColumns{}, "", fmt.Errorf("app: reading the copy of INFORMATION_SCHEMA.PARTITIONS %s: %w", ref, err)
+	}
+
+	cols, err := snapshotColumnsOf(meta)
+	if err != nil {
+		return ref, cols, "", fmt.Errorf("app: the copy of INFORMATION_SCHEMA.PARTITIONS %s: %w", ref, err)
+	}
+
+	return ref, cols, meta.Location, nil
+}
+
+// CopyPartitionColumn reads t's partition column, and its type, from the
+// copy of INFORMATION_SCHEMA.PARTITIONS at snap, which names them on
+// every row of t: one row is read. The column is zero when the copy has
+// no partition_column or no row of t names one. The lookup and the query
+// are cancelled after PartitionsQueryTimeout.
+func (rn *Runner) CopyPartitionColumn(ctx context.Context, t PartitionTarget, base bq.QueryRequest, snap PartitionSnapshot,
+) (PartitionColumn, error) {
+	ctx, cancel := context.WithTimeout(ctx, rn.partitionsTimeout)
+	defer cancel()
+
+	ref, cols, location, err := rn.partitionsCopy(ctx, base, snap)
+	if err != nil || cols.partitionColumn == "" {
+		return PartitionColumn{}, err
+	}
+
+	req := base
+	req.DryRun, req.DefaultDataset, req.SkipJobRows = false, nil, false
+	req.Labels = objectLabels(base.Labels, t.Table, "partitions")
+	req.SQL = copyPartitionColumnSQL(ref, cols, t.Table)
+
+	if location != "" {
+		req.Location = location
+	}
+
+	res, err := rn.opts.Backend.Query(ctx, req)
+	if err != nil {
+		return PartitionColumn{}, err
+	}
+
+	var page []*bigquery.TableRow
+	if len(res.RawRows) > 0 {
+		if jerr := json.Unmarshal(res.RawRows, &page); jerr != nil {
+			return PartitionColumn{}, fmt.Errorf("app: reading the partition column of %s: %w", t.Table, jerr)
+		}
+	}
+
+	if res.Schema == nil || len(page) == 0 {
+		return PartitionColumn{}, nil
+	}
+
+	rows, err := bq.DecodeRows(res.Schema.Fields, page[:1])
+	if err != nil {
+		return PartitionColumn{}, fmt.Errorf("app: reading the partition column of %s: %w", t.Table, err)
+	}
+
+	var col PartitionColumn
+
+	col.Name, _ = rows[0][0].(string)
+	if len(rows[0]) > 1 {
+		typ, _ := rows[0][1].(string)
+		col.Type = sqlTypeName(strings.TrimSpace(typ))
+	}
+
+	col.Name = strings.TrimSpace(col.Name)
+
+	return col, nil
+}
+
+// copyPartitionColumnSQL reads the partition column (and its type, when
+// the copy has it) of table from the copy at ref: one row.
+func copyPartitionColumnSQL(ref bq.TableRef, c snapshotColumns, table bq.TableRef) string {
+	cols := quoteIdent(c.partitionColumn)
+	if c.partitionType != "" {
+		cols += ", " + quoteIdent(c.partitionType)
+	}
+
+	return "SELECT " + cols +
+		"\nFROM " + ref.SQL() +
+		"\nWHERE " + copyTableFilter(c, table) + " AND " + quoteIdent(c.partitionColumn) + " IS NOT NULL" +
+		"\nLIMIT 1"
 }
 
 // Columns of a partitions listing, in BigQuery's names but for the
@@ -535,7 +632,7 @@ func partitionsSQL(t PartitionTarget) string {
 	return "SELECT " + partitionLabelSQL("partition_id", t.Unit) + " AS `partition`, " +
 		strings.Join(partitionStatColumns, ", ") +
 		"\nFROM " + from +
-		"\nWHERE table_name = " + sqlString(t.Table.Table) +
+		"\nWHERE table_name = " + sqlString(t.Table.Table) + " AND total_rows > 0" +
 		"\nORDER BY " + partitionOrderSQL("partition_id") +
 		fmt.Sprintf("\nLIMIT %d", MaxPartitionRows)
 }
@@ -545,9 +642,9 @@ func partitionsSQL(t PartitionTarget) string {
 type snapshotColumns struct {
 	project, dataset, table, id string
 	stats                       []copyColumn // the counts and sizes it has
+	rows                        string       // its row count column ("": none)
+	partitionColumn             string       // its partition_column column ("": none)
 	partitionType               string       // its partition_type column ("": none)
-	clusterArray                bool         // its cluster_column is an ARRAY<STRING>
-	extra                       []copyColumn // partition_column, partition_type, cluster_column, those it has
 }
 
 // copyColumn is a column of the copy, as named there, and the name the
@@ -578,7 +675,9 @@ var (
 // snapshotColumnsOf finds the columns of a copy of
 // INFORMATION_SCHEMA.PARTITIONS, in either naming (project_id or
 // table_catalog, …), and the columns that describe the partitioning
-// (partition_column, partition_type, cluster_column) when it has them.
+// (partition_column, partition_type) when it has them. These hold one
+// value per table, so the listing leaves them out: CopyPartitionColumn
+// reads them once.
 func snapshotColumnsOf(meta *bigquery.Table) (snapshotColumns, error) {
 	find := func(names ...string) *bigquery.TableFieldSchema { return fieldNamed(meta, names...) }
 
@@ -610,35 +709,23 @@ func snapshotColumnsOf(meta *bigquery.Table) (snapshotColumns, error) {
 	for _, s := range snapshotStatColumns {
 		if f := find(s); f != nil {
 			out.stats = append(out.stats, copyColumn{name: f.Name, as: s})
+
+			if out.rows == "" && slices.Contains(PartitionRowColumns, s) {
+				out.rows = f.Name
+			}
 		}
 	}
 
-	for _, s := range []string{PartitionColumnName, PartitionTypeName, clusterColumnName} {
-		f := find(s)
-		if f == nil {
-			continue
-		}
+	if f := find("partition_column"); f != nil {
+		out.partitionColumn = f.Name
+	}
 
-		out.extra = append(out.extra, copyColumn{name: f.Name, as: s})
-
-		switch s {
-		case PartitionTypeName:
-			out.partitionType = f.Name
-		case clusterColumnName:
-			out.clusterArray = f.Mode == "REPEATED"
-		}
+	if f := find("partition_type"); f != nil {
+		out.partitionType = f.Name
 	}
 
 	return out, nil
 }
-
-// Columns of a listing read from a copy that describe the partitioning;
-// Query Partitions reads the first two.
-const (
-	PartitionColumnName = "partition_column"
-	PartitionTypeName   = "partition_type"
-	clusterColumnName   = "cluster_column"
-)
 
 // fieldNamed is meta's first top-level field with one of names, case
 // ignored (nil for none).
@@ -658,10 +745,18 @@ func fieldNamed(meta *bigquery.Table, names ...string) *bigquery.TableFieldSchem
 	return nil
 }
 
+// copyTableFilter keeps the copy's rows of table.
+func copyTableFilter(c snapshotColumns, table bq.TableRef) string {
+	return quoteIdent(c.project) + " = " + sqlString(table.Project) +
+		" AND " + quoteIdent(c.dataset) + " = " + sqlString(table.Dataset) +
+		" AND " + quoteIdent(c.table) + " = " + sqlString(table.Table)
+}
+
 // snapshotPartitionsSQL lists t's partitions from the copy at ref, which
-// holds one current row per partition, so it is read whole. Partition
-// IDs read by their length: partition_type names the column's type, not
-// the unit, but an INT64 one stays as it is.
+// holds one current row per partition, so it is read whole, but for
+// partitions without rows. Partition IDs read by their length:
+// partition_type names the column's type, not the unit, but an INT64 one
+// stays as it is.
 func snapshotPartitionsSQL(ref bq.TableRef, c snapshotColumns, t PartitionTarget) string {
 	id := quoteIdent(c.id)
 
@@ -675,19 +770,10 @@ func snapshotPartitionsSQL(ref bq.TableRef, c snapshotColumns, t PartitionTarget
 		cols = append(cols, s.sql())
 	}
 
-	for _, s := range c.extra {
-		if s.as == clusterColumnName && c.clusterArray {
-			cols = append(cols, "ARRAY_TO_STRING("+quoteIdent(s.name)+", ', ') AS "+quoteIdent(s.as))
-
-			continue
-		}
-
-		cols = append(cols, s.sql())
+	where := copyTableFilter(c, t.Table)
+	if c.rows != "" {
+		where += " AND " + quoteIdent(c.rows) + " > 0"
 	}
-
-	where := quoteIdent(c.project) + " = " + sqlString(t.Table.Project) +
-		" AND " + quoteIdent(c.dataset) + " = " + sqlString(t.Table.Dataset) +
-		" AND " + quoteIdent(c.table) + " = " + sqlString(t.Table.Table)
 
 	return "SELECT " + strings.Join(cols, ", ") +
 		"\nFROM " + ref.SQL() +

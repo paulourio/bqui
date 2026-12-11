@@ -114,10 +114,20 @@ func withFakePartitioning(t *bigquery.Table) *bigquery.Table {
 }
 
 // fakePartitionRows are the rows of a partitions listing (partitionsSQL
-// or snapshotPartitionsSQL, whose copy has records, bytes and the
-// partitioning columns), newest first, as BigQuery formats them; ok is
-// false for any other query. An hourly listing's IDs are hours.
+// or snapshotPartitionsSQL, whose copy has records and bytes), newest
+// first, as BigQuery formats them, or the one row of
+// copyPartitionColumnSQL; ok is false for any other query. An hourly
+// listing's IDs are hours.
 func fakePartitionRows(sql string) (*fakeRows, bool) {
+	if strings.HasPrefix(sql, "SELECT `partition_column`, `partition_type`\n") {
+		return &fakeRows{
+			fields: []*bigquery.TableFieldSchema{
+				{Name: "partition_column", Type: "STRING"}, {Name: "partition_type", Type: "STRING"},
+			},
+			values: [][]any{{"created_at", "TIMESTAMP"}},
+		}, true
+	}
+
 	if !strings.Contains(sql, "partition_id") || !strings.Contains(sql, "AS `partition`") {
 		return nil, false
 	}
@@ -137,7 +147,6 @@ func fakePartitionRows(sql string) (*fakeRows, bool) {
 	if snapshot {
 		rows.fields = []*bigquery.TableFieldSchema{
 			field("partition", "STRING"), field("records", "INTEGER"), field("bytes", "INTEGER"),
-			field(PartitionColumnName, "STRING"), field(PartitionTypeName, "STRING"), field(clusterColumnName, "STRING"),
 		}
 	}
 
@@ -153,7 +162,7 @@ func fakePartitionRows(sql string) (*fakeRows, bool) {
 		row := []any{label, strconv.Itoa(n), strconv.Itoa(n * 120)}
 
 		if snapshot {
-			rows.values = append(rows.values, append(row, "created_at", "TIMESTAMP", "user_id, country"))
+			rows.values = append(rows.values, row)
 
 			continue
 		}
@@ -169,9 +178,10 @@ func fakePartitionRows(sql string) (*fakeRows, bool) {
 	return rows, true
 }
 
-// partitionsResult answers a partitions listing with its rows; ok is
-// false for any other query.
-func partitionsResult(res *bq.QueryResult, sql string) (*bq.QueryResult, bool, error) {
+// partitionsResult answers a partitions listing with its rows, or with
+// none and its result table when skipRows; ok is false for any other
+// query.
+func partitionsResult(res *bq.QueryResult, sql string, skipRows bool) (*bq.QueryResult, bool, error) {
 	rows, ok := fakePartitionRows(sql)
 	if !ok {
 		return nil, false, nil
@@ -183,6 +193,12 @@ func partitionsResult(res *bq.QueryResult, sql string) (*bq.QueryResult, bool, e
 	}
 
 	res.Statement, res.Schema, res.RawRows, res.TotalRows = "SELECT", rows.schema(), raw, uint64(len(rows.values))
+	res.Destination = &bq.TableRef{Project: FakeProject, Dataset: FakeStorageDataset, Table: "partitions_result"}
+
+	if skipRows {
+		// As BigQuery: the rows stay in the result table.
+		res.RawRows, res.RowsSkipped = nil, true
+	}
 
 	return res, true, nil
 }

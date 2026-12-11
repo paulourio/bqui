@@ -320,10 +320,12 @@ func partitionRuns(parts []listedPartition) [][]listedPartition {
 }
 
 // dayOfTime reports whether col is a TIMESTAMP or DATETIME column split
-// by day, filtered as DATE(column). The ingestion-time pseudo-column
-// holds only the starts and keeps its own literals.
+// by day, or one of unknown type (a copy with no partition_type), filtered
+// as DATE(column), which reads the same for a DATE column. The
+// ingestion-time pseudo-column holds only the starts and keeps its own
+// literals.
 func dayOfTime(col PartitionColumn, unit PartitionUnit) bool {
-	return unit == UnitDay && (col.Type == "TIMESTAMP" || col.Type == "DATETIME") &&
+	return unit == UnitDay && (col.Type == "TIMESTAMP" || col.Type == "DATETIME" || col.Type == "") &&
 		!strings.EqualFold(col.Name, ingestionTime)
 }
 

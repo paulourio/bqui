@@ -7,7 +7,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	bigquery "google.golang.org/api/bigquery/v2"
 
@@ -302,23 +304,90 @@ func TestPartitionsFromSnapshot(t *testing.T) {
 		t.Fatalf("err = %v", s.Err)
 	}
 
-	// The copy holds current rows: it is read whole, with its own names
-	// for the counts and its partitioning columns.
-	s = wait(t, rn.Partitions(hidden, base, PartitionSnapshot{ID: FakePartitionsCopy}))
+	// The copy holds current rows: it is read whole, but for partitions
+	// without rows, with its own names for the counts. Its partitioning
+	// columns, the same on every row, are left out.
+	snap := PartitionSnapshot{ID: FakePartitionsCopy}
+
+	s = wait(t, rn.Partitions(hidden, base, snap))
 	if s.State != RunDone || s.Err != nil || !strings.HasSuffix(s.Title, ", from "+FakePartitionsCopy) {
 		t.Fatalf("snapshot = %v %v %q", s.State, s.Err, s.Title)
 	}
 
 	req := be.last(t)
 	if req.Location != "EU" || !strings.Contains(req.SQL, "FROM `"+FakePartitionsCopy+"`") ||
-		!strings.Contains(req.SQL, "`table_id` = 'forbidden'") || strings.Contains(req.SQL, "updated_at") ||
-		!strings.Contains(req.SQL, "`records`, `bytes`, `partition_column`, `partition_type`, "+
-			"ARRAY_TO_STRING(`cluster_column`, ', ') AS `cluster_column`") {
+		!strings.Contains(req.SQL, "`table_id` = 'forbidden' AND `records` > 0\n") || strings.Contains(req.SQL, "updated_at") ||
+		!strings.Contains(req.SQL, "`records`, `bytes`\nFROM") || strings.Contains(req.SQL, "cluster_column") {
 		t.Errorf("request = %s in %s", req.SQL, req.Location)
 	}
 
-	if row, err := s.Grid.Row(0); err != nil || row[0] != "2026-12-10" || row[3] != "created_at" || row[4] != "TIMESTAMP" {
+	if row, err := s.Grid.Row(0); err != nil || row[0] != "2026-12-10" || len(row) != 3 {
 		t.Errorf("first row = %v, %v", row, err)
+	}
+
+	// Query Partitions reads the partition column from one row of the copy.
+	col, err := rn.CopyPartitionColumn(context.Background(), hidden, base, snap)
+	if err != nil || col != (PartitionColumn{Name: "created_at", Type: "TIMESTAMP"}) {
+		t.Errorf("partition column = %+v, %v", col, err)
+	}
+
+	if req := be.last(t); req.Location != "EU" || !strings.HasSuffix(req.SQL, "IS NOT NULL\nLIMIT 1") ||
+		req.Labels[LabelOp] != "partitions" {
+		t.Errorf("column request = %s in %s, labels %v", req.SQL, req.Location, req.Labels)
+	}
+}
+
+// A listing reads its rows over REST, never through a Storage session:
+// here a session never answers, as one did on a work Mac, where the tab
+// then showed Running for minutes after its 2.5 s job.
+func TestPartitionsReadRowsOverREST(t *testing.T) {
+	t.Parallel()
+
+	var opened atomic.Int32
+
+	fake := &FakeBackend{}
+	rn := NewRunner(RunnerOptions{
+		Backend: &capturingBackend{FakeBackend: fake}, Metadata: fake, Post: func(fn func()) { fn() }, SpillDir: t.TempDir(),
+		Storage: func(ctx context.Context, _ bq.TableRef) (StorageSession, error) {
+			opened.Add(1)
+			<-ctx.Done()
+
+			return nil, ctx.Err()
+		},
+	})
+	base := bq.QueryRequest{Project: FakeProject, Location: "US"}
+
+	for _, tc := range []struct {
+		target PartitionTarget
+		snap   PartitionSnapshot
+	}{
+		{PartitionTarget{Table: fakeRef("events"), Unit: UnitDay, Readable: true}, PartitionSnapshot{}},
+		{PartitionTarget{Table: bq.TableRef{Project: FakeProject, Dataset: "secret", Table: "forbidden"}}, PartitionSnapshot{ID: FakePartitionsCopy}},
+	} {
+		s := wait(t, rn.Partitions(tc.target, base, tc.snap))
+		if n, _, complete := s.Grid.Size(); s.State != RunDone || n != FakePartitions || !complete {
+			t.Errorf("%s: %v %v, %d rows", tc.target.Table, s.State, s.Err, n)
+		}
+	}
+
+	if n := opened.Load(); n != 0 {
+		t.Errorf("%d Storage sessions opened", n)
+	}
+}
+
+// A listing whose query does not finish fails with ErrPartitionsTimeout
+// instead of running on.
+func TestPartitionsTimeout(t *testing.T) {
+	t.Parallel()
+
+	rn, be := newPartitionsRunner(t)
+	rn.partitionsTimeout = 50 * time.Millisecond
+	be.QueryHold = make(chan struct{}) // never released
+
+	s := wait(t, rn.Partitions(PartitionTarget{Table: fakeRef("events"), Unit: UnitDay, Readable: true},
+		bq.QueryRequest{Project: FakeProject, Location: "US"}, PartitionSnapshot{}))
+	if s.State != RunFailed || !errors.Is(s.Err, ErrPartitionsTimeout) {
+		t.Errorf("state %v, err %v; want ErrPartitionsTimeout", s.State, s.Err)
 	}
 }
 
@@ -390,7 +459,7 @@ func TestPartitionsSQL(t *testing.T) {
 	got := partitionsSQL(PartitionTarget{Table: bq.TableRef{Project: "p-1", Dataset: "d", Table: "it's"}, Unit: UnitRange})
 	want := "SELECT partition_id AS `partition`, total_rows, total_logical_bytes, total_billable_bytes, last_modified_time, storage_tier\n" +
 		"FROM `p-1.d.INFORMATION_SCHEMA.PARTITIONS`\n" +
-		"WHERE table_name = 'it\\'s'\n" +
+		"WHERE table_name = 'it\\'s' AND total_rows > 0\n" +
 		"ORDER BY partition_id = '__NULL__', SAFE_CAST(partition_id AS INT64) DESC NULLS FIRST, partition_id DESC\n" +
 		"LIMIT 10000"
 
@@ -415,7 +484,8 @@ func TestSnapshotColumnsOf(t *testing.T) {
 	// INFORMATION_SCHEMA's own names; a column the copy adds is left out.
 	c, err := snapshotColumnsOf(schema("table_catalog:STRING", "table_schema:STRING", "TABLE_NAME:STRING",
 		"partition_id:STRING", "total_rows:INTEGER", "snapshot_ts:TIMESTAMP"))
-	if err != nil || c.project != "table_catalog" || c.table != "TABLE_NAME" || len(c.stats) != 1 || len(c.extra) != 0 {
+	if err != nil || c.project != "table_catalog" || c.table != "TABLE_NAME" || len(c.stats) != 1 || c.rows != "total_rows" ||
+		c.partitionColumn != "" {
 		t.Fatalf("columns = %+v, %v", c, err)
 	}
 
@@ -423,25 +493,35 @@ func TestSnapshotColumnsOf(t *testing.T) {
 	sql := snapshotPartitionsSQL(bq.TableRef{Project: "m", Dataset: "d", Table: "copy"}, c,
 		PartitionTarget{Table: bq.TableRef{Project: "p", Dataset: "d", Table: "t"}})
 
-	if !strings.HasPrefix(sql, want) || strings.Contains(sql, "snapshot_ts") || strings.Contains(sql, "QUALIFY") {
+	if !strings.HasPrefix(sql, want) || strings.Contains(sql, "snapshot_ts") || strings.Contains(sql, "QUALIFY") ||
+		!strings.Contains(sql, " AND `total_rows` > 0\n") {
 		t.Errorf("sql = %s", sql)
 	}
 
 	// The shorter names, and the partitioning columns: an INT64
-	// partition's ID stays as it is, a STRING cluster_column as it is.
-	// Columns in another case read under their lowercase names, which the
-	// tab's formats and Query Partitions look for.
+	// partition's ID stays as it is. Counts in another case read under
+	// their lowercase names, which the tab's formats look for. The
+	// partitioning columns, the same on every row of a table, are left
+	// out, and partitions without rows too.
 	c, err = snapshotColumnsOf(schema("project_id:STRING", "dataset_id:STRING", "table_id:STRING", "partition_id:STRING",
 		"RECORDS:INTEGER", "bytes:INTEGER", "Partition_Column:STRING", "partition_type:STRING", "cluster_column:STRING"))
-	if err != nil || len(c.stats) != 2 || len(c.extra) != 3 {
+	if err != nil || len(c.stats) != 2 || c.rows != "RECORDS" || c.partitionColumn != "Partition_Column" {
 		t.Fatalf("columns = %+v, %v", c, err)
 	}
 
 	sql = snapshotPartitionsSQL(bq.TableRef{}, c, PartitionTarget{})
 	if !strings.HasPrefix(sql, "SELECT IF(`partition_type` = 'INT64', `partition_id`, CASE LENGTH(") ||
-		!strings.Contains(sql, ", `RECORDS` AS `records`, `bytes`, `Partition_Column` AS `partition_column`, "+
-			"`partition_type`, `cluster_column`\nFROM") {
+		!strings.Contains(sql, ", `RECORDS` AS `records`, `bytes`\nFROM") || !strings.Contains(sql, " AND `RECORDS` > 0\n") ||
+		strings.Contains(sql, "cluster_column") || strings.Contains(sql, "Partition_Column") {
 		t.Errorf("sql = %s", sql)
+	}
+
+	// The partition column is read once, from one row.
+	table := bq.TableRef{Project: "p", Dataset: "d", Table: "t"}
+	if got, want := copyPartitionColumnSQL(bq.TableRef{Project: "m", Dataset: "d", Table: "copy"}, c, table),
+		"SELECT `Partition_Column`, `partition_type`\nFROM `m.d.copy`\n"+
+			"WHERE `project_id` = 'p' AND `dataset_id` = 'd' AND `table_id` = 't' AND `Partition_Column` IS NOT NULL\nLIMIT 1"; got != want {
+		t.Errorf("column sql =\n%s\nwant\n%s", got, want)
 	}
 
 	if _, err := snapshotColumnsOf(schema("project_id:STRING", "partition_id:STRING")); err == nil ||
