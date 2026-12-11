@@ -384,6 +384,10 @@ func NewGhost(svc *Service) *Ghost {
 // errGhostTooLong ends a reply over MaxGhostReplyBytes.
 var errGhostTooLong = errors.New("the suggestion is over 16 KiB")
 
+// errGhostNoTag is a reply with text but no <completion> tag: the agent
+// did not follow the brief, which differs from having nothing to suggest.
+var errGhostNoTag = errors.New("the agent replied without a suggestion tag")
+
 // Complete asks for the text to insert at the cursor. It waits for the
 // previous request to end or for ctx to expire; a cancelled ctx sends
 // session/cancel and returns at once. explicit requests skip the pause
@@ -626,7 +630,15 @@ func (g *Ghost) turn(ctx context.Context, s *ghostSession, text string, r GhostR
 
 	g.svc.log.DebugContext(ctx, "compose: ghost reply", "agent", s.launch.Profile.Key, "text", res.Text)
 
-	return ParseGhost(res.Text, r.Before, r.After, ghostCount(r.Alternatives)), nil
+	texts := ParseGhost(res.Text, r.Before, r.After, ghostCount(r.Alternatives))
+	if len(texts) == 0 && strings.TrimSpace(res.Text) != "" && !strings.Contains(res.Text, "<"+ghostTag+">") {
+		g.svc.log.InfoContext(ctx, "compose: ghost reply without a completion tag", "agent", s.launch.Profile.Key,
+			"reply", cutRunes(oneLine(res.Text), 200))
+
+		return nil, errGhostNoTag
+	}
+
+	return texts, nil
 }
 
 // fail turns a failure into the result. A cancel says nothing. A failure
@@ -662,7 +674,7 @@ func (g *Ghost) fail(ctx context.Context, p Profile, err error) GhostResult {
 		g.retireLocked()
 
 		return GhostResult{Problem: problem, Blocked: true}
-	case errors.Is(err, errGhostTooLong):
+	case errors.Is(err, errGhostTooLong), errors.Is(err, errGhostNoTag):
 	default:
 		g.backoff = min(ghostMaxBackoff, max(time.Second, 2*g.backoff))
 		g.retryAt = time.Now().Add(g.backoff)

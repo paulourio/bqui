@@ -12,6 +12,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/complete"
 	"github.com/paulourio/bqui/internal/compose"
 	"github.com/paulourio/bqui/internal/editor"
 	"github.com/paulourio/bqui/internal/kiroapi"
@@ -22,7 +23,7 @@ import (
 // off-thread.
 type ghostSession struct {
 	// complete asks Kiro's autocomplete API (source kiro_api).
-	complete func(context.Context, kiroapi.Request, bool) ([]kiroapi.Suggestion, string)
+	complete func(context.Context, kiroapi.Request, bool) complete.Result
 	// agent asks the Compose agent (source compose).
 	agent func(context.Context, compose.GhostRequest, bool) compose.GhostResult
 	// consent holds the sources the user allowed for this launch.
@@ -213,17 +214,17 @@ func (s *Shell) askGhostAPI(ctx context.Context, cancel context.CancelFunc, q gh
 	defer cancel()
 	g := &s.ghost
 	req := kiroapi.Request{Before: q.Before, After: q.After, Filename: filepath.Base(q.Filename), Language: "sql", Tables: s.Editor.ghostTables(ctx, q)}
-	answer, reason := g.complete(ctx, req, q.Explicit)
+	res := g.complete(ctx, req, q.Explicit)
 	s.main(func() {
-		if reason != "" {
-			g.unavailable = reason
+		if res.Blocked {
+			g.unavailable = res.Problem
 			s.refreshGhostMenus()
 		}
 		if q.Explicit && g.owner == s && g.id == q.ID {
-			s.explainGhost(len(answer) > 0, reason)
+			s.explainGhost(len(res.Suggestions) > 0, res.Problem)
 		}
-		items := make([]ghostItem, len(answer))
-		for i, a := range answer {
+		items := make([]ghostItem, len(res.Suggestions))
+		for i, a := range res.Suggestions {
 			items[i] = ghostItem{Text: a.Text, Licenses: a.Licenses}
 		}
 		finish(items)

@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/complete"
 	"github.com/paulourio/bqui/internal/compose"
 	"github.com/paulourio/bqui/internal/editor"
 	"github.com/paulourio/bqui/internal/kiroapi"
@@ -171,21 +172,21 @@ func TestGhostEditor(t *testing.T) {
 		s.applyGhostOptions(settings)
 		s.Editor.SetOptions(settings)
 		s.ghost.unavailable = ""
-		s.ghost.complete = func(ctx context.Context, q kiroapi.Request, _ bool) ([]kiroapi.Suggestion, string) {
+		s.ghost.complete = func(ctx context.Context, q kiroapi.Request, _ bool) complete.Result {
 			var out kiroapi.Suggestion
 			r, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, strings.NewReader(q.Before))
 			if err != nil {
-				return nil, err.Error()
+				return complete.Result{Problem: err.Error()}
 			}
 			resp, err := srv.Client().Do(r)
 			if err != nil {
-				return nil, err.Error()
+				return complete.Result{Problem: err.Error()}
 			}
 			defer resp.Body.Close()
 			if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-				return nil, err.Error()
+				return complete.Result{Problem: err.Error()}
 			}
-			return []kiroapi.Suggestion{out}, ""
+			return complete.Result{Suggestions: []kiroapi.Suggestion{out}}
 		}
 		objc.Msg(s.NSApp, "activateIgnoringOtherApps:", true)
 		objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)
