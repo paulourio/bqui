@@ -3,7 +3,6 @@
 package ui
 
 import (
-	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -119,10 +118,11 @@ type App struct {
 	// copyErrSeen the copy failure last warned about.
 	timesLine   string
 	copyErrSeen time.Time
-	// indexStatus replaces the store's index status and timesHook
-	// Telescope's refresh, in darwin tests only (nil: the real ones).
+	// indexStatus replaces the store's index status and timesStore the
+	// store Telescope's refresh asks, in darwin tests only (nil: the real
+	// ones).
 	indexStatus func() catalog.CatalogIndexStatus
-	timesHook   func(context.Context)
+	timesStore  app.TimesRefresher
 }
 
 // appOpened, when set, is told of each App that NewApp opens: the tests

@@ -228,23 +228,18 @@ func (s *Shell) openPicker() {
 // goes to the status bar, and when it read anything while w is still open
 // with a window in its prompt, w searches again so the new times show.
 func (s *Shell) telescopeTimesRefresh(w *pickerWindow) func(context.Context) {
-	if s.timesHook != nil {
-		return s.timesHook
+	var st app.TimesRefresher
+	if s.timesStore != nil {
+		st = s.timesStore
+	} else if cs := s.stores.Current(); cs != nil {
+		st = cs
 	}
 
-	st := s.stores.Current()
 	if !s.opts.Live || st == nil || s.objectTimes == nil {
 		return nil
 	}
 
-	in := app.TimesInput{CopyID: s.partitionSnapshot().ID, Billing: s.BillingProject()}
-	if req, err := s.previewRequest(""); err == nil {
-		in.MaxBytesBilled = req.MaxBytesBilled
-	} else {
-		in.CopyID = "" // the window reports the configuration error
-	}
-
-	return s.objectTimes.Telescope(st, in, func(rep catalog.ObjectTimesRefresh, err error) {
+	return s.objectTimes.Telescope(st, s.timesInput(), func(rep catalog.ObjectTimesRefresh, err error) {
 		s.main(func() {
 			if m := app.TimesDoneText(rep, err); m.Text != "" {
 				s.post(m)
@@ -256,6 +251,20 @@ func (s *Shell) telescopeTimesRefresh(w *pickerWindow) func(context.Context) {
 			}
 		})
 	})
+}
+
+// timesInput is what the refresh reads from the settings: the PARTITIONS
+// copy, the billing project and the preview's byte limit. A configuration
+// that does not load sends no copy; the window reports that error.
+func (s *Shell) timesInput() app.TimesInput {
+	in := app.TimesInput{CopyID: s.partitionSnapshot().ID, Billing: s.BillingProject()}
+	if req, err := s.previewRequest(""); err == nil {
+		in.MaxBytesBilled = req.MaxBytesBilled
+	} else {
+		in.CopyID = ""
+	}
+
+	return in
 }
 
 func (w *pickerWindow) layout(sources []objc.ID) {

@@ -179,6 +179,9 @@ func (b *StatusBar) Clear() {
 	b.render()
 }
 
+// Posted counts the messages ever posted (tests: Recent is capped).
+func (b *StatusBar) Posted() uint64 { return b.line.Posted() }
+
 // Retract removes the shown message if its text is text: a hint that no
 // longer applies.
 func (b *StatusBar) Retract(text string) {
