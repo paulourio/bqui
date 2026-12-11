@@ -33,6 +33,8 @@ type PickerRun struct {
 	ID                                                  int64
 	FileID, Project, Location, JobID, State, SQL, Error string
 	Taken                                               time.Time
+	// Elapsed is how long the run took; zero while it runs.
+	Elapsed time.Duration
 }
 
 // PickerSnapshot is one kept query version row scanned for the picker.
@@ -152,16 +154,21 @@ func (w *pickerTreeWalker) sortedQueryFiles(dirPath string, es []fs.DirEntry) []
 
 func (w *pickerTreeWalker) visitFile(dirPath, relDir string, f fs.DirEntry) {
 	path := filepath.Join(dirPath, f.Name())
-	if !pickerRegular(path, f) {
+	info, ok := pickerRegular(path, f)
+	if !ok {
 		return
 	}
 	stem, _, _ := cutQueryExt(f.Name(), w.lib.queryExts())
-	w.visit(Query{
+	q := Query{
 		Name:     stem,
 		Title:    w.lib.titleFromMeta(w.meta, path, stem),
 		Path:     path,
 		Workbook: relDir,
-	})
+	}
+	if info != nil {
+		q.Modified = info.ModTime()
+	}
+	w.visit(q)
 }
 
 func (w *pickerTreeWalker) visitSubdir(dirPath, relDir, subName string, depth int) (stop bool, err error) {
@@ -186,12 +193,25 @@ func (w *pickerTreeWalker) visitSubdir(dirPath, relDir, subName string, depth in
 	return false, w.walkDir(subPath, subRel, depth+1, subEntries)
 }
 
-func pickerRegular(path string, entry os.DirEntry) bool {
+// pickerRegular reports whether entry at path is a regular file, following
+// a file symlink, and returns its info (the target's for a symlink; nil
+// when a regular entry's info cannot be read).
+func pickerRegular(path string, entry os.DirEntry) (fs.FileInfo, bool) {
 	if entry.Type()&os.ModeSymlink == 0 {
-		return entry.Type().IsRegular()
+		if !entry.Type().IsRegular() {
+			return nil, false
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return nil, true
+		}
+		return info, true
 	}
 	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, false
+	}
+	return info, true
 }
 
 // ReadPickerQuery reads either a query's 64 KiB header or the full file up to
@@ -279,25 +299,25 @@ func (r *PickerReader) WalkRuns(ctx context.Context, withSQL, withError bool, vi
 func walkRunsQuery(withSQL, withError bool) string {
 	switch {
 	case withSQL && withError:
-		return `SELECT id, file_id, project, location, job_id, state, started,
+		return `SELECT id, file_id, project, location, job_id, state, started, elapsed_ms,
 			CASE WHEN octet_length(sql) <= ?3 THEN sql ELSE '' END,
 			CASE WHEN octet_length(error) <= ?3 THEN error ELSE '' END,
 			octet_length(sql) > ?3 OR octet_length(error) > ?3
 			FROM runs WHERE id < ?1 ORDER BY id DESC LIMIT ?2`
 	case withSQL:
-		return `SELECT id, file_id, project, location, job_id, state, started,
+		return `SELECT id, file_id, project, location, job_id, state, started, elapsed_ms,
 			CASE WHEN octet_length(sql) <= ?3 THEN sql ELSE '' END,
 			'',
 			octet_length(sql) > ?3
 			FROM runs WHERE id < ?1 ORDER BY id DESC LIMIT ?2`
 	case withError:
-		return `SELECT id, file_id, project, location, job_id, state, started,
+		return `SELECT id, file_id, project, location, job_id, state, started, elapsed_ms,
 			'',
 			CASE WHEN octet_length(error) <= ?3 THEN error ELSE '' END,
 			octet_length(error) > ?3
 			FROM runs WHERE id < ?1 ORDER BY id DESC LIMIT ?2`
 	default:
-		return `SELECT id, file_id, project, location, job_id, state, started, '', '', 0
+		return `SELECT id, file_id, project, location, job_id, state, started, elapsed_ms, '', '', 0
 			FROM runs WHERE id < ?1 ORDER BY id DESC LIMIT ?2`
 	}
 }
@@ -341,6 +361,7 @@ func scanRunPage(
 	stamp *int64,
 	rowOversized *bool,
 ) ([]PickerRun, bool, error) {
+	var elapsedMs int64
 	var (
 		rows *sql.Rows
 		err  error
@@ -359,11 +380,12 @@ func scanRunPage(
 	for rows.Next() {
 		if err = rows.Scan(
 			&item.ID, &item.FileID, &item.Project, &item.Location, &item.JobID,
-			&item.State, stamp, &item.SQL, &item.Error, rowOversized,
+			&item.State, stamp, &elapsedMs, &item.SQL, &item.Error, rowOversized,
 		); err != nil {
 			return nil, false, err
 		}
 		item.Taken = time.UnixMilli(*stamp)
+		item.Elapsed = time.Duration(elapsedMs) * time.Millisecond
 		if *rowOversized {
 			oversized = true
 		}
