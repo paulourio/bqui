@@ -115,7 +115,7 @@ func TestBoxFilterAndNote(t *testing.T) {
 	}
 }
 
-func TestHelpFor(t *testing.T) {
+func TestHelp(t *testing.T) {
 	for _, p := range prefixes {
 		names := append([]string{p.Name}, p.Aliases...)
 		qualifier, _, _ := strings.Cut(p.Example, ":")
@@ -124,7 +124,7 @@ func TestHelpFor(t *testing.T) {
 		}
 	}
 
-	help := HelpFor(jobBox)
+	help := Help(jobBox)
 	for _, want := range []string{
 		"\"Two words\"", "-word hides",
 		"j: or job:  job ID, as job:bquxjob_1a2b\n",
@@ -142,7 +142,7 @@ func TestHelpFor(t *testing.T) {
 		t.Errorf("job help names the catalog or a scope:\n%s", help)
 	}
 
-	help = HelpFor(sidebarBox)
+	help = Help(sidebarBox)
 	for _, want := range []string{
 		"tb:  table, view, model or routine name (tables), as tb:orders\n",
 		"l: or label:  label: key=value, key or =value (datasets, tables, queries), as l:team=data\n",
@@ -155,7 +155,7 @@ func TestHelpFor(t *testing.T) {
 		}
 	}
 
-	help = HelpFor(pickerBox)
+	help = Help(pickerBox)
 	if strings.Contains(help, "Not used here") || !strings.Contains(help, "p:  project ID (catalog, jobs), as p:prod") {
 		t.Errorf("Telescope help:\n%s", help)
 	}

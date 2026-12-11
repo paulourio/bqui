@@ -78,7 +78,7 @@ func Parse(input string, now time.Time) search.Query {
 func Note(input string) string { return Box.Note(search.Parse(input, Grammar)) }
 
 // Help is the sidebar Search field's syntax help.
-func Help() string { return search.HelpFor(Box) }
+func Help() string { return search.Help(Box) }
 
 // Build returns the rows to show for q, sections in the order given and each
 // item's children in their order.

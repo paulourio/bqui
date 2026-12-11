@@ -18,7 +18,7 @@ var Grammar = search.NewGrammar(app.ExplorerGrammar.Default...)
 // Help is Telescope's search-syntax help: every qualifier, and the kind
 // exclusions an empty negated qualifier gives (grammar.exclude).
 func Help() string {
-	return search.HelpFor(search.Box{Kinds: search.AllKinds}) +
+	return search.Help(search.Box{Kinds: search.AllKinds}) +
 		"\n\n-p:, -ds:, -tb:, -j: or -w: with no value drops projects, datasets, tables, jobs or queries; -q: skips SQL text."
 }
 

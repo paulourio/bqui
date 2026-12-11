@@ -17,7 +17,7 @@ var JobBox = search.Box{Kinds: search.Jobs, Noun: "jobs"}
 
 // JobSearchHelp is the job search field's help, generated from the prefix
 // table.
-func JobSearchHelp() string { return search.HelpFor(JobBox) }
+func JobSearchHelp() string { return search.Help(JobBox) }
 
 // Field implements search.Row for the job lists.
 func (r JobRow) Field(name string) (string, bool) {

@@ -161,7 +161,11 @@ func TestTelescopeReportedWindowAndLabel(t *testing.T) {
 
 	// Null control: the grammar Telescope had before this change read both
 	// terms as bare words, which no row holds.
-	old := search.NewSchema(app.ExplorerGrammar.Default, "p", "ds", "tb", "j", "u", "q", "w")
+	old := search.Schema{
+		Fields:  []string{"p", "ds", "tb", "j", "u", "q", "w"},
+		Aliases: map[string]string{"job": "j", "user": "u"},
+		Default: app.ExplorerGrammar.Default,
+	}
 	q := search.Parse(prompt, old)
 	rows := append(slices.Clone(s.opts.Loaded), app.JobRow{Ref: bq.JobRef{JobID: "A"}, Labels: map[string]string{"key": "val"}, Created: daysAgo(20)})
 	for _, r := range rows {
