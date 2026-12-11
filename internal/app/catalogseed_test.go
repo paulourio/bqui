@@ -1,9 +1,12 @@
 package app
 
 import (
+	"slices"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/paulourio/bqlang/bqconfig"
 	"github.com/paulourio/bqlang/catalog"
 	bigquery "google.golang.org/api/bigquery/v2"
 
@@ -153,6 +156,78 @@ func TestExplorerSeedSkipsCutListings(t *testing.T) {
 		if gotDS != tc.want || gotT != tc.want || hits != 1 {
 			t.Errorf("limit %d: datasets seeded %v, tables seeded %v, hits %d; want %v, %v, 1", tc.limit, gotDS, gotT, hits, tc.want, tc.want)
 		}
+	}
+}
+
+// Routines and models reach the seed with their list times; one without
+// times passes zero.
+func TestSeedRoutineAndModelTimes(t *testing.T) {
+	created, modified := time.UnixMilli(1_700_000_000_000), time.UnixMilli(1_700_000_500_000)
+	ds := bq.DatasetRef{Project: "p", Dataset: "d"}
+	seed := newRecordSeed()
+
+	seedRoutines(seed, ds, []*bigquery.Routine{
+		{RoutineReference: &bigquery.RoutineReference{RoutineId: "r"}, CreationTime: created.UnixMilli(), LastModifiedTime: modified.UnixMilli()},
+		{RoutineReference: &bigquery.RoutineReference{RoutineId: "r0"}},
+	})
+	seedModels(seed, ds, []*bigquery.Model{
+		{ModelReference: &bigquery.ModelReference{ModelId: "m"}, CreationTime: created.UnixMilli(), LastModifiedTime: modified.UnixMilli()},
+	})
+
+	rs, ms := seed.routines["p.d"], seed.models["p.d"]
+	if len(rs) != 2 || !rs[0].CreationTime.Equal(created) || !rs[0].ModifiedTime.Equal(modified) {
+		t.Errorf("routines seeded %+v", rs)
+	}
+
+	if len(rs) == 2 && (!rs[1].CreationTime.IsZero() || !rs[1].ModifiedTime.IsZero()) {
+		t.Errorf("a routine without times got %+v", rs[1])
+	}
+
+	if len(ms) != 1 || !ms[0].CreationTime.Equal(created) || !ms[0].ModifiedTime.Equal(modified) {
+		t.Errorf("models seeded %+v", ms)
+	}
+}
+
+// A seeded model's modification time is what a catalog window matches,
+// end to end through a real store.
+func TestSeededModelMatchesWindow(t *testing.T) {
+	opts := bqconfig.DefaultLSPOptions()
+	opts.BigQueryAPIEnabled = false
+	opts.CacheDir = t.TempDir()
+
+	st, err := catalog.NewStore(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = st.Close() })
+
+	now := time.Now()
+	ds := bq.DatasetRef{Project: "p", Dataset: "d"}
+	seedDatasets(st, "p", []bq.Dataset{{Ref: ds, Location: "US"}})
+	seedModels(st, ds, []*bigquery.Model{{
+		ModelReference:   &bigquery.ModelReference{ModelId: "churn"},
+		CreationTime:     now.Add(-400 * 24 * time.Hour).UnixMilli(),
+		LastModifiedTime: now.Add(-48 * time.Hour).UnixMilli(),
+	}})
+
+	found := func(since time.Time) bool {
+		res := st.SearchCached(catalog.SearchRequest{
+			Query:     "churn",
+			Kinds:     []catalog.SearchObjectKind{catalog.SearchKindModel},
+			Predicate: catalog.SearchPredicate{Window: catalog.TimeWindow{Since: since}},
+			Limit:     10,
+		})
+
+		return slices.ContainsFunc(res.Hits, func(h catalog.SearchHit) bool { return h.Name == "churn" })
+	}
+
+	if !found(now.Add(-72 * time.Hour)) {
+		t.Error("a model modified 2 days ago misses past:3d")
+	}
+
+	if found(now.Add(-24 * time.Hour)) {
+		t.Error("a model modified 2 days ago matches past:1d")
 	}
 }
 

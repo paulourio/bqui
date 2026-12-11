@@ -30,6 +30,7 @@ func seedDatasets(seed CatalogSeed, project string, sets []bq.Dataset) {
 
 	out := make([]catalog.DatasetSummary, len(sets))
 	for i, d := range sets {
+		// datasets.list has no times; datasets get theirs from SCHEMATA.
 		out[i] = catalog.DatasetSummary{
 			Ref:          catalog.DatasetRef{Project: project, Dataset: d.Ref.Dataset},
 			FriendlyName: d.FriendlyName,
@@ -90,8 +91,10 @@ func seedRoutines(seed CatalogSeed, ds bq.DatasetRef, routines []*bigquery.Routi
 			continue
 		}
 		out = append(out, catalog.ObjectSummary{
-			Name: r.RoutineReference.RoutineId,
-			Type: r.RoutineType,
+			Name:         r.RoutineReference.RoutineId,
+			Type:         r.RoutineType,
+			CreationTime: msTime(r.CreationTime),
+			ModifiedTime: msTime(r.LastModifiedTime),
 		})
 	}
 
@@ -109,8 +112,10 @@ func seedModels(seed CatalogSeed, ds bq.DatasetRef, models []*bigquery.Model) {
 			continue
 		}
 		out = append(out, catalog.ObjectSummary{
-			Name: m.ModelReference.ModelId,
-			Type: m.ModelType,
+			Name:         m.ModelReference.ModelId,
+			Type:         m.ModelType,
+			CreationTime: msTime(m.CreationTime),
+			ModifiedTime: msTime(m.LastModifiedTime),
 		})
 	}
 
