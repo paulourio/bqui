@@ -13,6 +13,8 @@ Because `bqlang/catalog` (`v1.23.0`) only accepts a single dot-separated `Search
 
 Status (2026-12-10): `bqlang/catalog` now takes a `SearchPredicate`. The Explorer sends its whole filter as one, and Telescope sends `p:`, `ds:`, `tb:` and its negated bare terms as one, keeping its positive bare terms as queries ([telescope.md](telescope.md)).
 
+Status (2026-12-11): catalog search takes `SearchPredicate.Window` (`bqlang` v1.30.0).
+
 Rejected alternative: moving the grammar parser into `bqlang`. The grammar covers `bqui`-only surfaces (BigQuery jobs, local runs, workbooks, Telescope modes) that `bqlang` does not own. Putting text syntax inside `bqlang` would leak UI vocabulary into the catalog library and force a `bqlang` release whenever a prefix or synonym changes.
 
 ---
@@ -75,9 +77,15 @@ The app resolves relative offsets against one instant per search: the time Histo
 - BigQuery `jobs.list` filters by creation time: `bqui` forwards the window as `minCreationTime` and `maxCreationTime`. History applies the same window to its loaded rows; when a window holds more jobs than its page cap, the History status bar names the cut. Telescope fetches up to four History pages (200 jobs) per distinct window, again when the window changes, and says when pages were left.
 - Malformed durations (`past:abc`, `between:30d-`) and spans no time fits in a single term (`past:0h`) add no term while the user finishes typing.
 
-Phase 1 (this release): catalog objects carry no times yet, so a window drops every catalog result. Boxes that list the catalog say `past: and between: don't search the catalog yet.` in their note while a window is on, and in their help.
+Catalog objects match on the times the catalog cache holds; a search never fetches times.
 
-Phase 2 (planned, with `bqlang` v1.30.0): catalog times come from the catalog cache only, never fetched while searching. Creation times come from `tables.list`, `routines.list` and `models.list`; modification times from cached `tables.get` payloads and, when the catalog indexes with `INFORMATION_SCHEMA`, from its time views. Tables never opened or indexed match on their creation time only.
+- Creation times come from `tables.list`, `routines.list` and `models.list`.
+- Modification times come from cached `tables.get` payloads, and from what Telescope reads when it opens, at most once a day per project and location: `SCHEMATA`, `TABLE_STORAGE` or each dataset's `__TABLES__`, and `VIEWS` (with `[ui.catalog] information_schema`), and the `INFORMATION_SCHEMA.PARTITIONS` copy (`[ui.catalog] information_schema_partitions_table`).
+- Tables never opened or indexed match on their creation time only.
+- Datasets have times only from `SCHEMATA`, so without `information_schema` a window drops them.
+- A view takes the latest of its own modification time and its base tables' times, through views of views up to depth 4.
+- A window applies to each object's own times. A container does not pass it to what it holds: `finance past:1d` lists the queries under `finance` changed in the last day, and a dataset in the window shows only its tables that are in it.
+- A `-between:` window hides a catalog object whose cached creation time (or, without one, modification time) falls in it. Objects the cache returned without times stay.
 
 ### 2.4 `internal/search` API
 
@@ -97,6 +105,7 @@ The function `Parse` resolves an alias to its canonical lower-case `Term.Field`.
 - `Box{Kinds, Skip, Noun}` describes a search box: the kinds it lists, the prefixes it skips although they describe one of them (the sidebar skips `q:`), and the noun its note uses. The method `Box.Filter(q)` drops the qualifiers the box cannot apply; `Box.Note(q)` names them; `Help(box)` renders the help a field's "?" button shows.
 - Rows implement `Row` (`Field(name)`), and optionally `Labeled` (`RowLabels()`, which `l:` reads) and `Timed` (`RowTimes()`, which the windows read). A row that is not `Labeled` has no labels, and one that is not `Timed` has no times.
 - `Query.Window()` returns the positive window, `Query.At(now)` resolves windows at an instant, and `Query.Keep(take)` keeps some terms and recomputes the windows from them.
+- `Query.Text()` is the query without its windows, `Query.InWindow(row)` applies only the windows to one row, and `Query.Hides(created, modified)` applies the `-between:` windows to an object that is not a row, such as a catalog hit. A tree passes `Text` matches down to a subtree and applies `InWindow` to each object.
 - `Extract(input, schema, take)` takes the terms `take` accepts out of the input and returns the rest as typed; Telescope reads its exclusion tokens that way.
 
 The per-box schemas (`NewSchema`, `Undocumented`, `Prefix.JobsOnly`) are gone: with one table, no box can accept a prefix the table does not describe.
@@ -145,10 +154,21 @@ type SearchPredicate struct {
 	Leaf    TextFilter    // matches any dataset leaf: table, view, MV, external, snapshot, shard group, routine, model
 	Any     TextFilter    // bare terms: each term matches project, dataset, name, or friendly name
 	Labels  []LabelFilter // matches resource labels
+	Window  TimeWindow    // creation or modification time; zero: any
 }
 
 // Empty reports whether all fields of p are unconstrained.
 func (p SearchPredicate) Empty() bool
+
+// TimeWindow is [Since, Until]; a zero bound is open and the zero value
+// is unconstrained.
+type TimeWindow struct {
+	Since, Until time.Time
+}
+
+// Matches reports whether created or modified falls in w; an object with
+// neither time fails a non-empty window.
+func (w TimeWindow) Matches(created, modified time.Time) bool
 
 // SearchKindsLeaf returns every leaf SearchObjectKind matched by SearchPredicate.Leaf.
 func SearchKindsLeaf() []SearchObjectKind {
@@ -161,7 +181,7 @@ func SearchKindsLeaf() []SearchObjectKind {
 }
 ```
 
-The type `SearchPredicate` has no time window yet. Phase 2 adds `SearchPredicate.Window` (`bqlang` v1.30.0) so the catalog applies `past:` and `between:` before its limit (section 2.3).
+The `bqui` app sends the window resolved at search time and filters every hit it shows with `TimeWindow.Matches` (section 2.3).
 
 ### 3.2 Entry Points
 
