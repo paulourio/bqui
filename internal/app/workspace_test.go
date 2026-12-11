@@ -424,7 +424,7 @@ func TestWorkspaceRecentRuns(t *testing.T) {
 		Job: &bq.JobRef{Project: "p", Location: "US", JobID: "j_query"},
 	}, "p", id)
 
-	if err := db.RecordRun(ctx, store.Run{Started: now, Project: "p", JobID: "j_other", State: "done", FileID: "other"}); err != nil {
+	if err = db.RecordRun(ctx, store.Run{Started: now, Project: "p", JobID: "j_other", State: "done", FileID: "other"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -444,11 +444,11 @@ func TestWorkspaceRecentRuns(t *testing.T) {
 		t.Errorf("recent runs = %+v", runs)
 	}
 
-	if err := w.OpenDraft(bq.JobRef{Project: "p", Location: "US", JobID: "j_draft"}, "", "SELECT 3", now); err != nil {
+	if err = w.OpenDraft(bq.JobRef{Project: "p", Location: "US", JobID: "j_draft"}, "", "SELECT 3", now); err != nil {
 		t.Fatal(err)
 	}
 
-	if runs, _, err := w.RecentRuns(ctx, time.Now()); err != nil || len(runs) != 0 {
+	if runs, _, err = w.RecentRuns(ctx, time.Now()); err != nil || len(runs) != 0 {
 		t.Errorf("draft runs = %+v %v", runs, err)
 	}
 
@@ -457,7 +457,7 @@ func TestWorkspaceRecentRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if runs, _, err := nodb.RecentRuns(ctx, time.Now()); err != nil || len(runs) != 0 {
+	if runs, _, err = nodb.RecentRuns(ctx, time.Now()); err != nil || len(runs) != 0 {
 		t.Errorf("no database runs = %+v %v", runs, err)
 	}
 }
