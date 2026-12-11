@@ -132,11 +132,8 @@ type jobPick struct {
 func newJobPick(host pickHost, store *app.ScriptStore) *jobPick {
 	p := &jobPick{host: host, store: store, picked: -1}
 	p.list = newJobList(p.userPick)
-	p.list.onPickGroup = p.userPickGroup
 	p.list.onReclick = p.userReclick
-	p.list.onReclickGroup = p.userReclickGroup
 	p.list.onDoubleClick = p.userDoubleClick
-	p.list.onDoubleClickGroup = p.userDoubleClickGroup
 	p.list.menu = p.menu
 
 	return p
@@ -363,7 +360,9 @@ func (p *jobPick) show() {
 
 	groups := app.GroupStatements(p.script)
 	view, g := p.view(groups)
-	p.list.pickedGroup = g
+	if p.list.picked.group = g; g >= 0 {
+		p.list.picked.stmt = -1
+	}
 	note := p.script.Note()
 	if p.listFailed != "" {
 		note = p.listFailed
@@ -410,7 +409,7 @@ func (p *jobPick) view(groups []app.StatementGroup) (listingView, int) {
 func (p *jobPick) userPickGroup(g int) {
 	groups := app.GroupStatements(p.script)
 	if p.run == nil || g < 0 || g >= len(groups) {
-		p.list.SelectGroup(p.list.pickedGroup)
+		p.list.SelectNode(p.list.picked)
 
 		return
 	}
@@ -427,9 +426,19 @@ func (p *jobPick) userPickGroup(g int) {
 	p.show()
 }
 
-// userReclick reveals an already-picked statement's beginning in the editor
-// again without reloading its run.
-func (p *jobPick) userReclick(stmt int) {
+// userReclick reveals an already-picked node's statement in the editor
+// again without reloading its run (the root: nothing).
+func (p *jobPick) userReclick(n treeNode) {
+	switch {
+	case n.group >= 0:
+		p.reclickGroup(n.group)
+	case n.stmt >= 0:
+		p.reclickStatement(n.stmt)
+	}
+}
+
+// reclickStatement reveals statement stmt's beginning in the editor.
+func (p *jobPick) reclickStatement(stmt int) {
 	if p.run == nil || stmt < 0 || stmt >= len(p.script.Statements) {
 		return
 	}
@@ -438,8 +447,8 @@ func (p *jobPick) userReclick(stmt int) {
 	p.host.revealStatement(&st, p.runSQL(), p.snap.ID)
 }
 
-// userReclickGroup reveals an already-picked group's statement in the editor.
-func (p *jobPick) userReclickGroup(g int) {
+// reclickGroup reveals group g's statement in the editor.
+func (p *jobPick) reclickGroup(g int) {
 	groups := app.GroupStatements(p.script)
 	if p.run == nil || g < 0 || g >= len(groups) || len(groups[g].Runs) == 0 {
 		return
@@ -449,8 +458,20 @@ func (p *jobPick) userReclickGroup(g int) {
 	p.host.revealStatement(&st, p.runSQL(), p.snap.ID)
 }
 
-// userDoubleClick moves the editor cursor and keyboard focus to statement stmt.
-func (p *jobPick) userDoubleClick(stmt int) {
+// userDoubleClick moves the editor cursor and keyboard focus to node
+// n's statement (the root: nothing).
+func (p *jobPick) userDoubleClick(n treeNode) {
+	switch {
+	case n.group >= 0:
+		p.doubleClickGroup(n.group)
+	case n.stmt >= 0:
+		p.doubleClickStatement(n.stmt)
+	}
+}
+
+// doubleClickStatement moves the editor cursor and keyboard focus to
+// statement stmt.
+func (p *jobPick) doubleClickStatement(stmt int) {
 	if p.run == nil || stmt < 0 || stmt >= len(p.script.Statements) {
 		return
 	}
@@ -460,9 +481,9 @@ func (p *jobPick) userDoubleClick(stmt int) {
 	}
 }
 
-// userDoubleClickGroup moves the editor cursor and keyboard focus to group g's
-// statement.
-func (p *jobPick) userDoubleClickGroup(g int) {
+// doubleClickGroup moves the editor cursor and keyboard focus to group
+// g's statement.
+func (p *jobPick) doubleClickGroup(g int) {
 	groups := app.GroupStatements(p.script)
 	if p.run == nil || g < 0 || g >= len(groups) || len(groups[g].Runs) == 0 {
 		return
@@ -618,9 +639,20 @@ func (p *jobPick) resolvePick() {
 	}
 }
 
-// userPick is a pick the user made in the tree, the listing or View
-// Results.
-func (p *jobPick) userPick(stmt int) {
+// userPick is a pick the user made in the tree.
+func (p *jobPick) userPick(n treeNode) {
+	if n.group >= 0 {
+		p.userPickGroup(n.group)
+
+		return
+	}
+
+	p.pickStatement(n.stmt)
+}
+
+// pickStatement is a pick of the script's statement stmt (-1: the
+// script) the user made in the tree, the listing or View Results.
+func (p *jobPick) pickStatement(stmt int) {
 	if p.run == nil {
 		p.list.Select(p.picked)
 
@@ -726,9 +758,19 @@ const (
 	stillRunningTip    = "The statement is still running"
 )
 
-// menu is node stmt's context menu (-1: the run's job): Open in New
-// Window, Copy as JSON.
-func (p *jobPick) menu(stmt int) []appkit.MenuItem {
+// menu is node n's context menu: a statement's or the root's (a
+// group's: none).
+func (p *jobPick) menu(n treeNode) []appkit.MenuItem {
+	if n.group >= 0 {
+		return nil
+	}
+
+	return p.statementMenu(n.stmt)
+}
+
+// statementMenu is statement stmt's context menu (-1: the run's job):
+// Open in New Window, Copy as JSON, and Go to Statement for a statement.
+func (p *jobPick) statementMenu(stmt int) []appkit.MenuItem {
 	if p.run == nil || p.snap.Job == nil || stmt >= len(p.script.Statements) {
 		return nil
 	}

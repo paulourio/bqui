@@ -367,9 +367,9 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.runPanes = newRunPanes(runPanesOptions{
 		Post: s.main, Notify: s.notify, NotifyError: s.notifyError, Fail: s.fail, Rows: s.Inspector, Jobs: opts.Jobs, OnStage: s.ShowStage, Statement: s.layout,
 		Listing: &listingHost{
-			pick:        func(i int) { s.pick.userPick(i) },
+			pick:        func(i int) { s.pick.pickStatement(i) },
 			viewResults: s.viewStatementResults,
-			menu:        func(i int) []appkit.MenuItem { return s.pick.menu(i) },
+			menu:        func(i int) []appkit.MenuItem { return s.pick.statementMenu(i) },
 			goTo:        func(st app.Statement) { s.pick.goTo(st) },
 		},
 		Chart: chartHost{
@@ -1332,7 +1332,7 @@ func (s *Shell) Stop() {
 // statement, selects Results and puts the focus in its grid (or on its
 // statement summary) once the statement's run shows them.
 func (s *Shell) viewStatementResults(stmt int) {
-	s.pick.userPick(stmt)
+	s.pick.pickStatement(stmt)
 	s.SelectTab(TabResults)
 	s.focusChild = s.pick.child
 	s.focusChildResults()
