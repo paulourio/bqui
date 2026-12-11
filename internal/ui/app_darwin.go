@@ -51,7 +51,8 @@ type App struct {
 	compose      *compose.Service // the Compose agents every window's boxes share
 	themeErrs    []error
 	prefs        *prefsWindow
-	help         *helpWindow // the Help window, while open
+	help         *helpWindow        // the Help window, while open
+	healthError  *healthErrorWindow // a service's whole error, while open
 	keys         keyState
 	// lineageOn is [ui.lineage] enabled: the Lineage tab exists.
 	lineageOn bool
@@ -134,7 +135,10 @@ func NewApp(opts Options) (*App, error) {
 
 	a := &App{
 		NSApp: appkit.SharedApplication(), opts: opts, settings: opts.Settings, State: opts.State,
-		stores: editor.NewSharedStores(nil), usage: opts.Usage, queryStatus: app.NewQueryStatus(),
+		// The catalog stores log to bqui.log: index failures and skipped
+		// scopes are the only record of what the Catalog health row sums up.
+		stores: editor.NewSharedStores(slog.Default().With("component", "catalog")),
+		usage:  opts.Usage, queryStatus: app.NewQueryStatus(),
 		libraries: map[string]*openLibrary{},
 	}
 	if a.usage == nil {

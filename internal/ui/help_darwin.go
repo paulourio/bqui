@@ -176,13 +176,17 @@ func (s *Shell) HelpWindow() (objc.ID, []string) {
 	return s.help.window, append([]string(nil), s.help.served...)
 }
 
-// closeAppWindows closes the Help and Settings windows when the last
-// editor window closes: the app quits once no window is left, and their
-// menus would otherwise act on a closed editor window. Unsaved Settings
-// TOML edits were resolved first (shouldClose).
+// closeAppWindows closes the Help, Settings and service error windows
+// when the last editor window closes: the app quits once no window is
+// left, and their menus would otherwise act on a closed editor window.
+// Unsaved Settings TOML edits were resolved first (shouldClose).
 func (a *App) closeAppWindows() {
 	if a.help != nil && a.help.window != objc.Nil {
 		objc.Msg(a.help.window, "close")
+	}
+
+	if a.healthError != nil && a.healthError.window != objc.Nil {
+		objc.Msg(a.healthError.window, "close")
 	}
 
 	if a.prefs != nil && a.prefs.window != objc.Nil {
