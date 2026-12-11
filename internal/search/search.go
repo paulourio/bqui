@@ -24,6 +24,12 @@
 // none of them (Box.Filter) and says so (Box.Note). A surface may take some
 // terms out of the input before parsing the rest (Extract), such as the
 // commands an empty negated qualifier gives.
+//
+// Match applies every term to one row. A surface whose containers pass text
+// matches down to what they hold, such as a tree, splits a query: Text for
+// the terms a container passes on, and InWindow for the windows, which each
+// object must pass on its own times. Hides applies the -between: windows to
+// objects that are not Rows.
 package search
 
 import (
@@ -168,6 +174,62 @@ func (q Query) Keep(keep func(Term) bool) Query {
 	return out
 }
 
+// Text returns q without its past: and between: terms: the text and label
+// terms only, with no windows. Its instant is kept.
+func (q Query) Text() Query {
+	return q.Keep(func(t Term) bool { return !isWindow(t.Field) })
+}
+
+// InWindow reports whether row passes q's windows alone: its created or
+// modified time is in the positive window (a row that is not Timed fails
+// one), and no -between: window holds its primary time. A query without
+// windows keeps every row. q.Text().Match(row) && q.InWindow(row) is
+// q.Match(row); a surface that applies text to a subtree and windows to
+// each object splits a query this way.
+func (q Query) InWindow(row Row) bool {
+	if q.window.IsZero() && len(q.hide) == 0 {
+		return true
+	}
+
+	now := q.resolveNow()
+
+	t, ok := row.(Timed)
+	if !ok {
+		return q.window.IsZero()
+	}
+
+	created, modified := t.RowTimes()
+
+	return q.window.containsEither(created, modified, now) && !q.hidesAt(created, modified, now)
+}
+
+// Hides reports whether a -between: window of q holds the primary time,
+// created or else modified, of an object with these times. An object with
+// neither time is never hidden. It serves objects that are not Rows, such
+// as catalog search hits.
+func (q Query) Hides(created, modified time.Time) bool {
+	if len(q.hide) == 0 {
+		return false
+	}
+
+	return q.hidesAt(created, modified, q.resolveNow())
+}
+
+func (q Query) hidesAt(created, modified, now time.Time) bool {
+	primary := created
+	if primary.IsZero() {
+		primary = modified
+	}
+
+	for _, w := range q.hide {
+		if w.hides(primary, now) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // Match reports whether row satisfies every term of q.
 func (q Query) Match(row Row) bool {
 	now := q.resolveNow()
@@ -220,15 +282,8 @@ func (q Query) excludes(row Row, now time.Time) bool {
 	if len(q.hide) > 0 {
 		if t, ok := row.(Timed); ok {
 			created, modified := t.RowTimes()
-			primary := created
-			if primary.IsZero() {
-				primary = modified
-			}
-
-			for _, w := range q.hide {
-				if w.hides(primary, now) {
-					return true
-				}
+			if q.hidesAt(created, modified, now) {
+				return true
 			}
 		}
 	}

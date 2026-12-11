@@ -158,3 +158,89 @@ func TestKeepRecomputesWindows(t *testing.T) {
 		t.Errorf("Keep all window = %+v, want %+v", w, q.Window())
 	}
 }
+
+func TestTextDropsWindowsOnly(t *testing.T) {
+	q := Parse("orders past:1d -tb:x -between:30d-15d l:env", grammar).At(testNow)
+	text := q.Text()
+	want := []Term{{Text: "orders"}, {Field: "tb", Text: "x", Negated: true}, {Field: "l", Text: "env"}}
+	if !slices.Equal(text.Terms(), want) {
+		t.Errorf("Text terms = %+v, want %+v", text.Terms(), want)
+	}
+
+	if !text.Window().IsZero() || len(text.hide) != 0 || !text.now.Equal(testNow) {
+		t.Errorf("Text keeps windows or loses its instant: %+v", text)
+	}
+}
+
+func TestInWindowAndHides(t *testing.T) {
+	ago := func(d time.Duration) time.Time { return testNow.Add(-d) }
+	recent := timedRow{name: "recent", created: ago(40 * day), modified: ago(2 * day)}
+	old := timedRow{name: "old", created: ago(20 * day)}
+	timeless := timedRow{name: "timeless"}
+	untimed := mapRow{"name": "untimed"}
+
+	tests := []struct {
+		query string
+		row   Row
+		want  bool
+	}{
+		{"orders", untimed, true}, // no window: every row
+		{"past:7d", recent, true},
+		{"past:7d", old, false},
+		{"past:7d", timeless, false},
+		{"past:7d", untimed, false},
+		{"-between:30d-15d", old, false},
+		{"-between:30d-15d", recent, true}, // the primary time is created, outside
+		{"-between:30d-15d", timeless, true},
+		{"-between:30d-15d", untimed, true},
+		{"zzz past:7d", recent, true}, // text is not InWindow's business
+	}
+	for _, tc := range tests {
+		q := Parse(tc.query, grammar).At(testNow)
+		if got := q.InWindow(tc.row); got != tc.want {
+			name, _ := tc.row.Field("name")
+			t.Errorf("%q InWindow(%s) = %v, want %v", tc.query, name, got, tc.want)
+		}
+	}
+
+	hide := Parse("-between:30d-15d", grammar).At(testNow)
+	if !hide.Hides(ago(20*day), time.Time{}) || !hide.Hides(time.Time{}, ago(20*day)) {
+		t.Error("Hides misses a primary time in the window")
+	}
+
+	if hide.Hides(ago(40*day), ago(20*day)) {
+		t.Error("Hides reads the modified time although created is set")
+	}
+
+	if hide.Hides(time.Time{}, time.Time{}) || Parse("past:1d", grammar).Hides(ago(20*day), time.Time{}) {
+		t.Error("Hides hides an object without times, or without a hide window")
+	}
+}
+
+// TestTextAndInWindowSplitMatch is the equivalence control: splitting a
+// query into its text and its windows changes no row's result.
+func TestTextAndInWindowSplitMatch(t *testing.T) {
+	ago := func(d time.Duration) time.Time { return testNow.Add(-d) }
+	rows := []Row{
+		timedRow{name: "new", created: ago(2 * day)},
+		timedRow{name: "changed", created: ago(40 * day), modified: ago(20 * day)},
+		timedRow{name: "old", created: ago(40 * day), modified: ago(35 * day)},
+		timedRow{name: "saved", modified: ago(20 * day)},
+		timedRow{name: "timeless"},
+		mapRow{"name": "untimed"},
+	}
+	queries := []string{
+		"", "past:7d", "past:30d", "between:30d-15d", "between:30d-15d changed",
+		"-past:7d", "-between:30d-15d", "-between:45d-38d", "past:1d between:30d-15d",
+		"-new past:30d", "ed -between:30d-15d",
+	}
+	for _, s := range queries {
+		q := Parse(s, grammar).At(testNow)
+		for _, r := range rows {
+			if got, want := q.Text().Match(r) && q.InWindow(r), q.Match(r); got != want {
+				name, _ := r.Field("name")
+				t.Errorf("%q on %s: split = %v, Match = %v", s, name, got, want)
+			}
+		}
+	}
+}
