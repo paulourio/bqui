@@ -222,8 +222,8 @@ func nounOf(sources Source) string {
 }
 
 // note is the status line's note for the sources the user checked: the
-// qualifiers none of them can use, and that windows don't search the
-// catalog yet.
+// qualifiers none of them can use, and qualifiers that never match the
+// same item.
 func (g *grammar) note() string {
 	if !g.parsed {
 		return ""

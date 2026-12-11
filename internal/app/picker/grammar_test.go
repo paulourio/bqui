@@ -84,7 +84,7 @@ func TestTelescopeSourceNarrowing(t *testing.T) {
 		{"ds:x", Catalog | Jobs, Catalog, ""},
 		{"w:fin orders", Jobs, Jobs, "w: doesn't apply to jobs"},
 		{"state:x orders", Catalog | Queries, Catalog | Queries, "state: doesn't apply to the catalog or queries"},
-		{"past:1d", Catalog | Jobs, Catalog | Jobs, search.CatalogWindowNote},
+		{"past:1d", Catalog | Jobs, Catalog | Jobs, ""},
 		{"past:1d", Jobs, Jobs, ""},
 		// Qualifiers that describe no common kind say so.
 		{"ds:sales state:error", Catalog | Jobs, 0, "ds: and state: never match the same item"},

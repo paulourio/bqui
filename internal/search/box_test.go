@@ -87,11 +87,11 @@ func TestBoxFilterAndNote(t *testing.T) {
 		{jobBox, "past:1d l:env", []string{"past", "l"}, ""},
 		{sidebarBox, "q:select orders", []string{""}, "q: doesn't apply to the sidebar"},
 		{sidebarBox, "j:x orders", []string{""}, "j: doesn't apply to the sidebar"},
-		{sidebarBox, "past:1d", []string{"past"}, CatalogWindowNote},
-		{sidebarBox, "j:x past:1d", []string{"past"}, "j: doesn't apply to the sidebar · " + CatalogWindowNote},
-		// A -between: hide window is not a positive window: no sentence.
+		// Windows search the catalog: no note for them.
+		{sidebarBox, "past:1d", []string{"past"}, ""},
+		{sidebarBox, "j:x past:1d", []string{"past"}, "j: doesn't apply to the sidebar"},
 		{sidebarBox, "-between:3d-1d", []string{"between"}, ""},
-		{pickerBox, "w:fin state:done past:1d", []string{"w", "state", "past"}, CatalogWindowNote},
+		{pickerBox, "w:fin state:done past:1d", []string{"w", "state", "past"}, ""},
 		{Box{Kinds: Jobs | Queries, Noun: "jobs or queries"}, "tb:x past:1d", []string{"past"}, "tb: doesn't apply to jobs or queries"},
 	}
 	for _, tc := range tests {
@@ -138,7 +138,8 @@ func TestHelp(t *testing.T) {
 		}
 	}
 
-	if strings.Contains(help, CatalogWindowNote) || strings.Contains(help, "(jobs") {
+	// Control: a box without the catalog has no catalog times sentence.
+	if strings.Contains(help, catalogTimesHelp) || strings.Contains(help, "(jobs") {
 		t.Errorf("job help names the catalog or a scope:\n%s", help)
 	}
 
@@ -148,7 +149,7 @@ func TestHelp(t *testing.T) {
 		"l: or label:  label: key=value, key or =value (datasets, tables, queries), as l:team=data\n",
 		"w:  workbook name or path (queries), as w:finance\n",
 		"Not used here: j:, u:, q:, state:, type:, error:\n",
-		CatalogWindowNote,
+		catalogTimesHelp,
 	} {
 		if !strings.Contains(help, want) {
 			t.Errorf("sidebar help lacks %q:\n%s", want, help)

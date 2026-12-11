@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/paulourio/bqui/internal/search"
 )
 
 // fixture is the sidebar as the Queries and Explorer sources would build it:
@@ -275,7 +273,7 @@ func TestSidebarGrammarQualifiers(t *testing.T) {
 			"explorer", "cat/proj", "cat/proj/staging", "cat/proj/staging/events",
 		}},
 		{"w:finance", []string{"folders", "q:finance", "q:finance/new.sql", "q:finance/old.sql"}},
-		// past: keeps recent queries; catalog items have no times yet, and
+		// past: keeps recent queries; these catalog items have no times, and
 		// a folder shows through its children only.
 		{"past:1d", []string{"folders", "q:finance", "q:finance/new.sql"}},
 		{"past:30d", []string{"folders", "q:finance", "q:finance/new.sql", "q:finance/old.sql", "q:labeled.sql"}},
@@ -367,7 +365,7 @@ func TestSidebarIgnoresOtherKinds(t *testing.T) {
 		"j:x orders":   "j: doesn't apply to the sidebar",
 		"q:select":     "q: doesn't apply to the sidebar",
 		"orders":       "",
-		"past:1d":      search.CatalogWindowNote,
+		"past:1d":      "",
 		"u:a type:x q": "u: and type: don't apply to the sidebar",
 	} {
 		if got := Note(in); got != note {

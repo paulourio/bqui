@@ -27,9 +27,8 @@ func (b Box) Filter(q Query) Query {
 }
 
 // Note is the line b shows under its search field for q, the query as
-// typed: the qualifiers it ignores ("w: doesn't apply to jobs"), and while
-// a window is on in a box that lists the catalog, that windows don't search
-// it yet. It is "" when there is nothing to say.
+// typed: the qualifiers it ignores ("w: doesn't apply to jobs"). It is ""
+// when there is nothing to say.
 func (b Box) Note(q Query) string {
 	var skipped []string
 
@@ -43,21 +42,12 @@ func (b Box) Note(q Query) string {
 		}
 	}
 
-	var parts []string
-
 	switch n := len(skipped); n {
 	case 0:
+		return ""
 	case 1:
-		parts = append(parts, skipped[0]+" doesn't apply to "+b.Noun)
+		return skipped[0] + " doesn't apply to " + b.Noun
 	default:
-		list := strings.Join(skipped[:n-1], ", ") + " and " + skipped[n-1]
-		parts = append(parts, list+" don't apply to "+b.Noun)
+		return strings.Join(skipped[:n-1], ", ") + " and " + skipped[n-1] + " don't apply to " + b.Noun
 	}
-
-	// phase 2: drop once catalog results carry times.
-	if b.Applies("past") && b.Kinds&Catalog != 0 && !q.window.IsZero() {
-		parts = append(parts, CatalogWindowNote)
-	}
-
-	return strings.Join(parts, " · ")
 }

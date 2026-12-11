@@ -143,11 +143,11 @@ func describe(name string) (Prefix, bool) {
 const sharedRules = "Every word must match, ignoring case and accents. \"Two words\" matches a phrase.\n" +
 	"-word hides what it matches; a search of only -words starts from everything.\n"
 
-// CatalogWindowNote says that time windows find no catalog object yet:
-// catalog results have no times until bqlang supplies them.
-//
-// phase 2: delete once SearchPredicate.Window (bqlang v1.30.0) is sent.
-const CatalogWindowNote = "past: and between: don't search the catalog yet."
+// catalogTimesHelp says which times windows match catalog objects on, in
+// the help of every box that lists the catalog.
+const catalogTimesHelp = "past: and between: match catalog objects on the times the cache holds: " +
+	"tables never opened or indexed on their creation time only, " +
+	"and views also on their base tables' times."
 
 // Help is the search-syntax help of box b: the rules every box shares,
 // then one line per qualifier b applies, in the prefix table's order, with
@@ -188,7 +188,7 @@ func Help(b Box) string {
 	}
 
 	if b.Applies("past") && b.Kinds&Catalog != 0 {
-		buf.WriteString(CatalogWindowNote + "\n")
+		buf.WriteString(catalogTimesHelp + "\n")
 	}
 
 	// The example shows a word, a prefix and, when there is a second one, a
