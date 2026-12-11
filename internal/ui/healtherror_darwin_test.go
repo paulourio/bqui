@@ -75,6 +75,20 @@ func TestHealthFullErrorWindow(t *testing.T) {
 			t.Errorf("window title = %q", title)
 		}
 
+		// The app icon and a bold heading lead the window, as in an alert.
+		w := s.healthError
+		if img := objc.Msg(w.icon, "image"); img == objc.Nil || img != objc.Msg(s.NSApp, "applicationIconImage") {
+			t.Error("the error window does not show the app icon")
+		}
+
+		if objc.Msg(w.icon, "window") != win || objc.Send[bool](w.icon, "isHidden") {
+			t.Error("the app icon is not in the error window")
+		}
+
+		if got := appkit.StringValue(w.heading); got != "Catalog Error" {
+			t.Errorf("heading = %q, want Catalog Error", got)
+		}
+
 		if !objc.Send[bool](win, "isVisible") {
 			t.Error("the error window is not on screen")
 		}

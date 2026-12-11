@@ -67,8 +67,8 @@ func TestCompleteRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got.Text != "store_id,\n  SUM(x)" || len(got.Licenses) != 1 || got.Licenses[0] != "MIT" {
-		t.Fatalf("suggestion = %+v", got)
+	if len(got) != 1 || got[0].Text != "store_id,\n  SUM(x)" || len(got[0].Licenses) != 1 || got[0].Licenses[0] != "MIT" {
+		t.Fatalf("suggestions = %+v", got)
 	}
 
 	r, b := (*reqs)[0], (*bodies)[0]
@@ -208,6 +208,14 @@ func TestCompleteResponses(t *testing.T) {
 		"suggestion over the limit": {
 			h: reply(200, `{"completions":[{"content":"`+atLimit+`x"}]}`), kind: KindTooLarge,
 		},
+		"one over the limit among others": {
+			h: reply(200, `{"completions":[{"content":"`+atLimit+`x"},{"content":"b"}]}`), wantText: "b",
+		},
+		// Empty and repeated texts are dropped; MaxSuggestions are kept.
+		"alternatives": {
+			h:        reply(200, `{"completions":[{"content":"a"},{"content":""},{"content":"a"},{"content":"b"},{"content":"c"},{"content":"d"},{"content":"e"}]}`),
+			wantText: "a|b|c|d",
+		},
 		"response over the limit":  {h: reply(200, big), kind: KindTooLarge},
 		"no completions field":     {h: reply(200, `{"predictions":[]}`), kind: KindProtocol},
 		"not JSON":                 {h: reply(200, `<html>`), kind: KindProtocol},
@@ -226,8 +234,13 @@ func TestCompleteResponses(t *testing.T) {
 
 			got, err := c.Complete(t.Context(), testToken, Request{Before: "SELECT "})
 			if tc.kind == 0 {
-				if err != nil || got.Text != tc.wantText {
-					t.Fatalf("got %q, %v", got.Text, err)
+				var texts []string
+				for _, g := range got {
+					texts = append(texts, g.Text)
+				}
+
+				if err != nil || strings.Join(texts, "|") != tc.wantText {
+					t.Fatalf("got %q, %v", texts, err)
 				}
 
 				return

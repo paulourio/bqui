@@ -204,10 +204,11 @@ var coreUISettings = []Setting{
 		"Line up new lines and clause keywords the way Format does, as you type: Enter, a line's first word, ) and ;. "+
 			"Backspace and Tab in a line's indentation move between its alignment columns. The project's format settings apply.",
 		bqconfig.KindBool, true, nil, asBool),
-	uiKey("ui.completion.bqpls", "Local Ghost Text", "Show suggestions from the local SQL language server while typing.",
+	uiKey("ui.completion.bqpls", "Local Ghost Text", "Show suggestions from the local SQL language server while typing, unless AI Ghost Text is off.",
 		bqconfig.KindEnum, "automatic", []string{"automatic", "off"}, oneOf("automatic", "off")),
-	uiKey("ui.completion.ai", "AI Ghost Text", "Ask the AI source with ⌃\\, also after a typing pause when local ghost text has nothing, or never.",
-		bqconfig.KindEnum, "off", []string{"off", "on_request", "automatic"}, oneOf("off", "on_request", "automatic")),
+	uiKey("ui.completion.ai", "AI Ghost Text", "Ask the AI source with ⌃\\ (on_request), also after a typing pause when local ghost text has nothing (automatic), "+
+		"or never; off also hides local ghost text.",
+		bqconfig.KindEnum, "on_request", []string{"off", "on_request", "automatic"}, oneOf("off", "on_request", "automatic")),
 	uiKey("ui.completion.ai_source", "AI Source",
 		"Who writes AI ghost text: the Compose agent, with the GoogleSQL guide and multi-line answers (compose), or Kiro's autocomplete API, "+
 			"faster but with 10,240 characters of context (kiro_api).",

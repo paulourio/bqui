@@ -15,7 +15,7 @@ import (
 type Service struct {
 	slot    chan struct{}
 	load    func(context.Context) (kiroapi.Token, error)
-	send    func(context.Context, kiroapi.Token, kiroapi.Request) (kiroapi.Suggestion, error)
+	send    func(context.Context, kiroapi.Token, kiroapi.Request) ([]kiroapi.Suggestion, error)
 	token   kiroapi.Token
 	cache   []entry
 	blocked string
@@ -25,7 +25,7 @@ type Service struct {
 
 type entry struct {
 	key    [4][sha256.Size]byte
-	answer kiroapi.Suggestion
+	answer []kiroapi.Suggestion
 }
 
 // New uses the login and completion endpoint configured by Kiro.
@@ -46,19 +46,19 @@ func New() *Service {
 // Complete waits for the previous request to release the client or for ctx
 // to expire. The second result describes a failure
 // that disables the provider for this launch and belongs in the status bar.
-func (s *Service) Complete(ctx context.Context, req kiroapi.Request, explicit bool) (kiroapi.Suggestion, string) {
+func (s *Service) Complete(ctx context.Context, req kiroapi.Request, explicit bool) ([]kiroapi.Suggestion, string) {
 	select {
 	case s.slot <- struct{}{}:
 		defer func() { <-s.slot }()
 	case <-ctx.Done():
-		return kiroapi.Suggestion{}, ""
+		return nil, ""
 	}
 	if ctx.Err() != nil {
-		return kiroapi.Suggestion{}, ""
+		return nil, ""
 	}
 
 	if s.blocked != "" {
-		return kiroapi.Suggestion{}, s.blocked
+		return nil, s.blocked
 	}
 	key := requestKey(req)
 	for _, e := range s.cache {
@@ -67,12 +67,12 @@ func (s *Service) Complete(ctx context.Context, req kiroapi.Request, explicit bo
 		}
 	}
 	if !explicit && time.Now().Before(s.retryAt) {
-		return kiroapi.Suggestion{}, ""
+		return nil, ""
 	}
 
 	answer, err := s.request(ctx, req)
 	if errors.Is(ctx.Err(), context.Canceled) {
-		return kiroapi.Suggestion{}, ""
+		return nil, ""
 	}
 	if err != nil {
 		switch {
@@ -90,7 +90,7 @@ func (s *Service) Complete(ctx context.Context, req kiroapi.Request, explicit bo
 		if e, ok := errors.AsType[*kiroapi.Error](err); ok {
 			slog.Debug("AI completion failed", "kind", int(e.Kind), "status", e.Status)
 		}
-		return kiroapi.Suggestion{}, s.blocked
+		return nil, s.blocked
 	}
 	s.backoff, s.retryAt = 0, time.Time{}
 	if len(s.cache) == 20 {
@@ -100,12 +100,12 @@ func (s *Service) Complete(ctx context.Context, req kiroapi.Request, explicit bo
 	return answer, ""
 }
 
-func (s *Service) request(ctx context.Context, req kiroapi.Request) (kiroapi.Suggestion, error) {
+func (s *Service) request(ctx context.Context, req kiroapi.Request) ([]kiroapi.Suggestion, error) {
 	for attempt := 0; ; attempt++ {
 		if !s.token.Usable(time.Now(), 5*time.Minute) {
 			tok, err := s.load(ctx)
 			if ctx.Err() != nil {
-				return kiroapi.Suggestion{}, ctx.Err()
+				return nil, ctx.Err()
 			}
 			switch {
 			case errors.Is(err, kiroapi.ErrNoLogin):
@@ -116,7 +116,7 @@ func (s *Service) request(ctx context.Context, req kiroapi.Request) (kiroapi.Sug
 				s.blocked = "Kiro login expired: run kiro-cli login"
 			}
 			if s.blocked != "" {
-				return kiroapi.Suggestion{}, errors.New(s.blocked)
+				return nil, errors.New(s.blocked)
 			}
 			s.token = tok
 		}

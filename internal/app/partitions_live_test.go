@@ -13,10 +13,12 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -162,5 +164,58 @@ func TestLivePartitions(t *testing.T) {
 
 	if got := list(hidden, snap); !slices.Equal(got, []string{"2026-11-30 11:00", "2026-11-30 10:00"}) {
 		t.Errorf("from the copy: %v", got)
+	}
+}
+
+// TestLivePartitionOrder checks partitionOrderSQL on BigQuery over
+// literal IDs, which bills nothing: newest first, __UNPARTITIONED__ first
+// and __NULL__ last, for time and integer-range IDs.
+func TestLivePartitionOrder(t *testing.T) {
+	project := os.Getenv("BQUI_LIVE_PROJECT")
+	if project == "" {
+		t.Skip("BQUI_LIVE_PROJECT not set")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	client, err := bq.New(ctx, bq.Options{Project: project})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, want := range [][]string{
+		{"__UNPARTITIONED__", "20261210", "20261209", "20261130", "__NULL__"},
+		{"__UNPARTITIONED__", "100", "20", "10", "0", "__NULL__"},
+	} {
+		ids := slices.Clone(want)
+		slices.Reverse(ids)
+
+		list := "'" + strings.Join(ids, "', '") + "'"
+		//nolint:unqueryvet // literal IDs
+		sql := "SELECT id FROM UNNEST([" + list + "]) AS id ORDER BY " + partitionOrderSQL("id")
+
+		res, err := client.Query(ctx, bq.QueryRequest{SQL: sql, Location: "US"})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var page []struct {
+			F []struct {
+				V string `json:"v"`
+			} `json:"f"`
+		}
+		if err := json.Unmarshal(res.RawRows, &page); err != nil {
+			t.Fatal(err)
+		}
+
+		got := make([]string, len(page))
+		for i, r := range page {
+			got[i] = r.F[0].V
+		}
+
+		if !slices.Equal(got, want) {
+			t.Errorf("order = %v, want %v", got, want)
+		}
 	}
 }

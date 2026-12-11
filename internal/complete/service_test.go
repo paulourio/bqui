@@ -14,16 +14,16 @@ func TestCompletionCacheAndFailures(t *testing.T) {
 	s := &Service{
 		slot: make(chan struct{}, 1),
 		load: func(context.Context) (kiroapi.Token, error) { loads++; return kiroapi.Token{Access: "synthetic"}, nil },
-		send: func(_ context.Context, _ kiroapi.Token, r kiroapi.Request) (kiroapi.Suggestion, error) {
+		send: func(_ context.Context, _ kiroapi.Token, r kiroapi.Request) ([]kiroapi.Suggestion, error) {
 			sends++
-			return kiroapi.Suggestion{Text: r.Before}, failure
+			return []kiroapi.Suggestion{{Text: r.Before}}, failure
 		},
 	}
 	ask := func(prefix string, explicit bool) string {
 		t.Helper()
 		answer, reason := s.Complete(t.Context(), kiroapi.Request{Before: prefix}, explicit)
-		if failure == nil && answer.Text != prefix {
-			t.Fatalf("answer %q for %q", answer.Text, prefix)
+		if failure == nil && (len(answer) != 1 || answer[0].Text != prefix) {
+			t.Fatalf("answer %+v for %q", answer, prefix)
 		}
 		return reason
 	}
@@ -64,13 +64,13 @@ func TestCompletionCacheAndFailures(t *testing.T) {
 func TestCompletionCancelLeavesNextRequestAvailable(t *testing.T) {
 	started := make(chan struct{})
 	s := &Service{slot: make(chan struct{}, 1), token: kiroapi.Token{Access: "synthetic"}}
-	s.send = func(ctx context.Context, _ kiroapi.Token, req kiroapi.Request) (kiroapi.Suggestion, error) {
+	s.send = func(ctx context.Context, _ kiroapi.Token, req kiroapi.Request) ([]kiroapi.Suggestion, error) {
 		if req.Before == "slow" {
 			close(started)
 			<-ctx.Done()
-			return kiroapi.Suggestion{}, ctx.Err()
+			return nil, ctx.Err()
 		}
-		return kiroapi.Suggestion{Text: "ok"}, nil
+		return []kiroapi.Suggestion{{Text: "ok"}}, nil
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
@@ -79,13 +79,13 @@ func TestCompletionCancelLeavesNextRequestAvailable(t *testing.T) {
 	waiting, stopWaiting := context.WithCancel(t.Context())
 	stopWaiting()
 	got, _ := s.Complete(waiting, kiroapi.Request{}, true)
-	if got.Text != "" {
+	if len(got) != 0 {
 		t.Fatal("overlap")
 	}
 	cancel()
 	<-done
 	got, reason := s.Complete(t.Context(), kiroapi.Request{}, false)
-	if reason != "" || got.Text != "ok" {
-		t.Fatalf("%q, %q", got.Text, reason)
+	if reason != "" || len(got) != 1 || got[0].Text != "ok" {
+		t.Fatalf("%+v, %q", got, reason)
 	}
 }

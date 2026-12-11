@@ -20,7 +20,7 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
-// Ghost Text lives in the Compose pull-down, Off by default. A mode chosen
+// Ghost Text lives in the Compose pull-down, On Request by default. A mode chosen
 // there is written to [ui.completion] ai, and Query ▸ Ghost Text, built
 // from the same list, checks it too.
 func TestGhostTextMenu(t *testing.T) {
@@ -55,7 +55,7 @@ func TestGhostTextMenu(t *testing.T) {
 
 	onMain(t, func() {
 		got, automatic := modes()
-		if got != "✓Off|On Request|Automatic" {
+		if got != "Off|✓On Request|Automatic" {
 			t.Fatalf("fresh config: %q", got)
 		}
 
@@ -171,21 +171,21 @@ func TestGhostEditor(t *testing.T) {
 		s.applyGhostOptions(settings)
 		s.Editor.SetOptions(settings)
 		s.ghost.unavailable = ""
-		s.ghost.complete = func(ctx context.Context, q kiroapi.Request, _ bool) (kiroapi.Suggestion, string) {
+		s.ghost.complete = func(ctx context.Context, q kiroapi.Request, _ bool) ([]kiroapi.Suggestion, string) {
 			var out kiroapi.Suggestion
 			r, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, strings.NewReader(q.Before))
 			if err != nil {
-				return out, err.Error()
+				return nil, err.Error()
 			}
 			resp, err := srv.Client().Do(r)
 			if err != nil {
-				return out, err.Error()
+				return nil, err.Error()
 			}
 			defer resp.Body.Close()
 			if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-				return out, err.Error()
+				return nil, err.Error()
 			}
-			return out, ""
+			return []kiroapi.Suggestion{out}, ""
 		}
 		objc.Msg(s.NSApp, "activateIgnoringOtherApps:", true)
 		objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)
@@ -433,10 +433,10 @@ func TestGhostAgentEditor(t *testing.T) {
 			case strings.HasSuffix(r.Before, "-- stale"):
 				<-release // answers although the request was cancelled
 
-				return compose.GhostResult{Text: " stale answer"}
+				return compose.GhostResult{Texts: []string{" stale answer"}}
 			}
 
-			return compose.GhostResult{Text: "order_qty,\n       s.order_qty * 2 AS double_qty"}
+			return compose.GhostResult{Texts: []string{"order_qty,\n       s.order_qty * 2 AS double_qty"}}
 		}
 		objc.Msg(s.NSApp, "activateIgnoringOtherApps:", true)
 		objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)

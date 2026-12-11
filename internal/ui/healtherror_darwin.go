@@ -10,17 +10,22 @@ import (
 
 const (
 	healthErrorWidth  = 560
-	healthErrorHeight = 320
+	healthErrorHeight = 400
 	healthErrorInset  = 12.0
+	// healthErrorIconSize is the app icon's side, as in an alert.
+	healthErrorIconSize = 64.0
 )
 
 // healthErrorWindow shows a service's whole error, which the health
-// popover and tooltip shorten: selectable text and a Copy button. One
+// popover and tooltip shorten: the app icon and a heading, as in an
+// alert, then selectable text and a Copy button. One
 // window serves every editor window and shows the error picked last;
 // closing it frees it. Main thread only.
 type healthErrorWindow struct {
 	a       *App
 	window  objc.ID
+	icon    objc.ID // NSImageView: the app icon
+	heading objc.ID // "<service> Error"
 	text    *appkit.TextView
 	copyBtn objc.ID
 	shown   string // the text the window holds (Copy, tests)
@@ -40,8 +45,12 @@ func (s *Shell) ShowHealthProblem(svc app.ServiceHealth) {
 		s.healthError = w
 	}
 
+	title := svc.Name + " Error"
 	w.shown = text
-	objc.Msg(w.window, "setTitle:", objc.String(svc.Name+" Error"))
+	objc.Msg(w.window, "setTitle:", objc.String(title))
+	objc.Msg(w.heading, "setStringValue:", objc.String(title))
+	// The Dock icon can change while the window is open ([ui.appearance] icon).
+	objc.Msg(w.icon, "setImage:", objc.Msg(s.NSApp, "applicationIconImage"))
 	w.text.SetSpans([]appkit.Span{{Text: text}})
 
 	if !objc.Send[bool](w.window, "isVisible") {
@@ -60,6 +69,18 @@ func (s *Shell) newHealthErrorWindow() *healthErrorWindow {
 	content := objc.Msg(w.window, "contentView")
 	appkit.SetIdentifier(content, "health-error")
 
+	w.icon = objc.Msg(objc.Cls("NSImageView"), "imageViewWithImage:", objc.Msg(s.NSApp, "applicationIconImage"))
+	appkit.SetIdentifier(w.icon, "health-error-icon")
+	appkit.UseAutoLayout(w.icon)
+	appkit.Activate(
+		appkit.EqualConst(appkit.Anchor(w.icon, "widthAnchor"), healthErrorIconSize),
+		appkit.EqualConst(appkit.Anchor(w.icon, "heightAnchor"), healthErrorIconSize),
+	)
+
+	w.heading = appkit.BoldLabel("", 13)
+	appkit.SetHuggingPriority(w.heading, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
+	header := appkit.HStack(12, w.icon, w.heading)
+
 	w.copyBtn = appkit.Button("Copy", func() { appkit.CopyToPasteboard(w.shown) })
 	appkit.SetIdentifier(w.copyBtn, "health-error-copy")
 
@@ -67,7 +88,7 @@ func (s *Shell) newHealthErrorWindow() *healthErrorWindow {
 	appkit.SetHuggingPriority(spacer, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
 
 	buttons := appkit.HStack(8, spacer, w.copyBtn)
-	body := appkit.VStack(8, 0, w.text.Scroll, buttons)
+	body := appkit.VStack(8, 0, header, w.text.Scroll, buttons)
 	appkit.SetHuggingPriority(w.text.Scroll, appkit.OrientVertical, appkit.PriorityDefaultLow)
 	appkit.AddFilling(content, body, healthErrorInset)
 	appkit.SetWindowCloseHandlers(w.window, appkit.WindowCloseHandlers{WillClose: w.closed})

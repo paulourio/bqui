@@ -138,6 +138,9 @@ type Options struct {
 // Shell is one bqui window and its panes. It embeds the App its windows
 // share.
 type Shell struct {
+	// ghostShown is the status line naming the AI suggestion the editor
+	// shows (ghostHint), "" when none.
+	ghostShown string
 	// composeDocs are the queries this window's Compose boxes opened on,
 	// for status bar messages; composeBar is its status bar segment. The
 	// agents run in App.compose.

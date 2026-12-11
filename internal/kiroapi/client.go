@@ -25,6 +25,9 @@ const (
 	MaxTablesChars = 4096
 	// MaxSuggestionBytes bounds one suggestion; a longer one is dropped.
 	MaxSuggestionBytes = 4 << 10
+	// MaxSuggestions bounds the suggestions read from one response, the
+	// alternatives ⌃\ rotates through.
+	MaxSuggestions = 4
 	// maxResponseBytes bounds the whole response body, references included.
 	maxResponseBytes = 256 << 10
 	// maxErrorBytes bounds the error body that is read and reported.
@@ -49,9 +52,9 @@ type Request struct {
 	Tables string
 }
 
-// Suggestion is the first completion the service returned.
+// Suggestion is one completion the service returned.
 type Suggestion struct {
-	Text     string   // empty when the service had nothing to suggest
+	Text     string   // never empty
 	Licenses []string // license names of public code the text may match
 }
 
@@ -174,17 +177,19 @@ type (
 	}
 )
 
-// Complete asks for one suggestion. The context bounds the request together
-// with DefaultTimeout; cancel it at the next keystroke.
-func (c *Client) Complete(ctx context.Context, tok Token, req Request) (Suggestion, error) {
+// Complete asks for suggestions: up to MaxSuggestions distinct ones, in
+// the service's order, none when it had nothing to suggest. The context
+// bounds the request together with DefaultTimeout; cancel it at the next
+// keystroke.
+func (c *Client) Complete(ctx context.Context, tok Token, req Request) ([]Suggestion, error) {
 	body, err := json.Marshal(wireRequestFor(tok, req))
 	if err != nil {
-		return Suggestion{}, fmt.Errorf("kiroapi: %w", err)
+		return nil, fmt.Errorf("kiroapi: %w", err)
 	}
 
 	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(tok.Region), bytes.NewReader(body))
 	if err != nil {
-		return Suggestion{}, fmt.Errorf("kiroapi: %w", err)
+		return nil, fmt.Errorf("kiroapi: %w", err)
 	}
 
 	hreq.Header.Set("Content-Type", "application/json")
@@ -199,30 +204,30 @@ func (c *Client) Complete(ctx context.Context, tok Token, req Request) (Suggesti
 	resp, err := c.http.Do(hreq)
 	if err != nil {
 		if ctx.Err() != nil {
-			return Suggestion{}, ctx.Err()
+			return nil, ctx.Err()
 		}
 
-		return Suggestion{}, &Error{Kind: KindServer, Err: err}
+		return nil, &Error{Kind: KindServer, Err: err}
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return Suggestion{}, errorFor(resp)
+		return nil, errorFor(resp)
 	}
 
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return Suggestion{}, &Error{Kind: KindServer, Status: resp.StatusCode, Err: err}
+		return nil, &Error{Kind: KindServer, Status: resp.StatusCode, Err: err}
 	}
 
 	if len(raw) > maxResponseBytes {
-		return Suggestion{}, &Error{
+		return nil, &Error{
 			Kind: KindTooLarge, Status: resp.StatusCode,
 			Message: fmt.Sprintf("response over %d bytes", maxResponseBytes),
 		}
 	}
 
-	return parseSuggestion(raw)
+	return parseSuggestions(raw)
 }
 
 // wireRequestFor applies the context limits.
@@ -279,38 +284,57 @@ func tablesHeader(tables string) string {
 	return b.String()
 }
 
-// parseSuggestion reads the first completion and cleans its text.
-func parseSuggestion(raw []byte) (Suggestion, error) {
+// parseSuggestions reads the first MaxSuggestions completions with text
+// and cleans them, dropping repeats. A completion over MaxSuggestionBytes
+// is dropped; when every one is, the response is an error.
+func parseSuggestions(raw []byte) ([]Suggestion, error) {
 	var w wireResponse
 	if err := json.Unmarshal(raw, &w); err != nil {
-		return Suggestion{}, &Error{Kind: KindProtocol, Status: http.StatusOK, Err: err}
+		return nil, &Error{Kind: KindProtocol, Status: http.StatusOK, Err: err}
 	}
 
 	if w.Completions == nil {
-		return Suggestion{}, &Error{Kind: KindProtocol, Status: http.StatusOK, Message: "response has no completions field"}
+		return nil, &Error{Kind: KindProtocol, Status: http.StatusOK, Message: "response has no completions field"}
 	}
 
-	if len(*w.Completions) == 0 {
-		return Suggestion{}, nil
+	var (
+		out     []Suggestion
+		tooLong int
+	)
+
+	for _, c := range *w.Completions {
+		if len(out) == MaxSuggestions {
+			break
+		}
+
+		if len(c.Content) > MaxSuggestionBytes {
+			tooLong = len(c.Content)
+
+			continue
+		}
+
+		s := Suggestion{Text: Clean(c.Content)}
+		if s.Text == "" || slices.ContainsFunc(out, func(o Suggestion) bool { return o.Text == s.Text }) {
+			continue
+		}
+
+		for _, r := range c.References {
+			if r.LicenseName != "" {
+				s.Licenses = append(s.Licenses, r.LicenseName)
+			}
+		}
+
+		out = append(out, s)
 	}
 
-	first := (*w.Completions)[0]
-	if len(first.Content) > MaxSuggestionBytes {
-		return Suggestion{}, &Error{
+	if len(out) == 0 && tooLong > 0 {
+		return nil, &Error{
 			Kind: KindTooLarge, Status: http.StatusOK,
-			Message: fmt.Sprintf("suggestion of %d bytes, over the %d-byte limit", len(first.Content), MaxSuggestionBytes),
+			Message: fmt.Sprintf("suggestion of %d bytes, over the %d-byte limit", tooLong, MaxSuggestionBytes),
 		}
 	}
 
-	s := Suggestion{Text: Clean(first.Content)}
-
-	for _, r := range first.References {
-		if r.LicenseName != "" {
-			s.Licenses = append(s.Licenses, r.LicenseName)
-		}
-	}
-
-	return s, nil
+	return out, nil
 }
 
 // errorFor classifies a non-200 response.

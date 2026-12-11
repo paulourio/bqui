@@ -6,6 +6,7 @@ import (
 	"errors"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -41,6 +42,9 @@ const (
 	GhostSessionBytes = 256 << 10
 	// GhostCacheEntries bounds the answers kept; the oldest goes first.
 	GhostCacheEntries = 20
+	// GhostAlternatives bounds the completions one request asks for: an
+	// explicit request (⌃\) asks for this many, which ⌃\ rotates through.
+	GhostAlternatives = 4
 	// GhostTimeout bounds one request: the wait for a session and the
 	// turn. A cold CLI keeps starting after it, for the next request.
 	GhostTimeout = 20 * time.Second
@@ -55,10 +59,11 @@ const (
 // ghostTurnTimeout is GhostTimeout for the turn alone; tests shorten it.
 var ghostTurnTimeout = GhostTimeout
 
-// Ghost text's reply tag and temp-table block.
+// Ghost text's reply tag, temp-table block and alternatives count.
 const (
-	ghostTag      = "completion"
-	ghostTempsTag = "temp_tables"
+	ghostTag          = "completion"
+	ghostTempsTag     = "temp_tables"
+	ghostAlternatives = "alternatives"
 )
 
 // GhostRequest is the editor's context for one completion at the cursor.
@@ -69,12 +74,17 @@ type GhostRequest struct {
 	// Tables is the table block (RenderTables) with the cursor's
 	// statement first, and Temps the temp-table statements (GhostTemps).
 	Tables, Temps string
+	// Alternatives is how many different completions to ask for, at most
+	// GhostAlternatives; 0 and 1 ask for one.
+	Alternatives int
 }
 
 // GhostResult is the outcome of one completion request.
 type GhostResult struct {
-	// Text is the text to insert at the cursor, "" for none.
-	Text string
+	// Texts are the different texts to insert at the cursor, best
+	// first, at most the request's Alternatives; none when the agent had
+	// nothing to suggest.
+	Texts []string
 	// Problem says why the request showed nothing, for the status bar:
 	// "" after an answer, an empty answer or a cancel.
 	Problem string
@@ -84,7 +94,8 @@ type GhostResult struct {
 }
 
 // BuildGhost renders a completion request: the table block, the temp
-// tables and the query around ⟦CURSOR⟧, each cut to its bound.
+// tables and the query around ⟦CURSOR⟧, each cut to its bound, then how
+// many alternatives to write when the request asks for more than one.
 func BuildGhost(r GhostRequest) string {
 	var b strings.Builder
 
@@ -98,7 +109,17 @@ func BuildGhost(r GhostRequest) string {
 	block(ghostTempsTag, headLines(r.Temps, GhostTempsBytes))
 	b.WriteString("<query>\n" + ghostBefore(r.Before) + markCursor + ghostAfter(r.After) + "\n</query>\n")
 
+	if n := ghostCount(r.Alternatives); n > 1 {
+		b.WriteString("\n<" + ghostAlternatives + ">" + strconv.Itoa(n) + "</" + ghostAlternatives + ">\n")
+	}
+
 	return b.String()
+}
+
+// ghostCount is the number of completions a request with alternatives
+// asks for: 1 to GhostAlternatives.
+func ghostCount(alternatives int) int {
+	return min(GhostAlternatives, max(1, alternatives))
 }
 
 // ghostBefore is the end of before, at most GhostBeforeBytes, starting at
@@ -261,23 +282,39 @@ func namesTable(sql, table string) bool {
 	return err == nil && re.MatchString(sql)
 }
 
-// ParseGhost reads the text to insert from a reply: the first
-// <completion> tag's content, with stray markers and a Markdown fence
-// removed. A newline the model put at either end for layout is dropped
-// when it would only add an empty line: after a cursor that starts its
-// line, or before text after the cursor that starts a line. A reply
-// without the tag, or with only whitespace in it, inserts nothing.
-func ParseGhost(reply, before, after string) string {
-	_, rest, ok := strings.Cut(reply, "<"+ghostTag+">")
-	if !ok {
-		return ""
+// ParseGhost reads the texts to insert from a reply: the contents of its
+// first n <completion> tags (at least one), in order, without empty ones
+// and repeats. Each loses stray markers and a Markdown fence. A newline
+// the model put at either end for layout is dropped when it would only
+// add an empty line: after a cursor that starts its line, or before text
+// after the cursor that starts a line. A reply without a closed tag, or
+// with only whitespace in its tags, inserts nothing.
+func ParseGhost(reply, before, after string, n int) []string {
+	var out []string
+
+	for rest := reply; len(out) < max(1, n); {
+		var body string
+
+		var ok bool
+
+		if _, rest, ok = strings.Cut(rest, "<"+ghostTag+">"); !ok {
+			break
+		}
+
+		if body, rest, ok = strings.Cut(rest, "</"+ghostTag+">"); !ok {
+			break
+		}
+
+		if text := ghostText(body, before, after); text != "" && !slices.Contains(out, text) {
+			out = append(out, text)
+		}
 	}
 
-	body, _, ok := strings.Cut(rest, "</"+ghostTag+">")
-	if !ok {
-		return ""
-	}
+	return out
+}
 
+// ghostText cleans one <completion> tag's content (ParseGhost).
+func ghostText(body, before, after string) string {
 	body = unfence(markers.Replace(body))
 	if strings.TrimSpace(body) == "" {
 		return ""
@@ -335,8 +372,8 @@ type ghostOpen struct {
 }
 
 type ghostEntry struct {
-	key  [sha256.Size]byte
-	text string
+	key   [sha256.Size]byte
+	texts []string
 }
 
 // NewGhost returns ghost text through svc's agents.
@@ -379,7 +416,7 @@ func (g *Ghost) Complete(ctx context.Context, r GhostRequest, explicit bool) Gho
 		if e.key == key {
 			g.mu.Unlock()
 
-			return GhostResult{Text: e.text}
+			return GhostResult{Texts: e.texts}
 		}
 	}
 
@@ -404,7 +441,7 @@ func (g *Ghost) Complete(ctx context.Context, r GhostRequest, explicit bool) Gho
 
 	s, p, err := g.session(ctx, len(text))
 	if err == nil {
-		var answer string
+		var answer []string
 
 		answer, err = g.turn(ctx, s, text, r)
 		if err == nil {
@@ -418,7 +455,7 @@ func (g *Ghost) Complete(ctx context.Context, r GhostRequest, explicit bool) Gho
 			g.cache = append(g.cache, ghostEntry{key, answer})
 			g.mu.Unlock()
 
-			return GhostResult{Text: answer}
+			return GhostResult{Texts: answer}
 		}
 
 		p = s.launch.Profile
@@ -530,7 +567,7 @@ func (g *Ghost) startOpenLocked() *ghostOpen {
 }
 
 // turn sends one request and parses the reply.
-func (g *Ghost) turn(ctx context.Context, s *ghostSession, text string, r GhostRequest) (string, error) {
+func (g *Ghost) turn(ctx context.Context, s *ghostSession, text string, r GhostRequest) ([]string, error) {
 	g.mu.Lock()
 
 	if s.launch.BriefInPrompt && !s.briefSent {
@@ -580,16 +617,16 @@ func (g *Ghost) turn(ctx context.Context, s *ghostSession, text string, r GhostR
 
 	switch {
 	case errors.Is(context.Cause(tctx), errGhostTooLong):
-		return "", errGhostTooLong
+		return nil, errGhostTooLong
 	case errors.As(err, &ae) && ae.Kind == acp.KindEmpty:
-		return "", nil
+		return nil, nil
 	case err != nil:
-		return "", err
+		return nil, err
 	}
 
 	g.svc.log.DebugContext(ctx, "compose: ghost reply", "agent", s.launch.Profile.Key, "text", res.Text)
 
-	return ParseGhost(res.Text, r.Before, r.After), nil
+	return ParseGhost(res.Text, r.Before, r.After, ghostCount(r.Alternatives)), nil
 }
 
 // fail turns a failure into the result. A cancel says nothing. A failure

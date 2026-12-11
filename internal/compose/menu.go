@@ -192,7 +192,9 @@ const (
 	GhostAutomatic = "automatic"
 )
 
-// ghostModes are the modes in menu order: Off, the default, first.
+// ghostModes are the modes in menu order. Off hides all ghost text, local
+// included; On Request, the default, shows local ghost text and asks the
+// AI on ⌃\; Automatic also asks it after a typing pause.
 var ghostModes = []Choice{{GhostOff, "Off"}, {GhostOnRequest, "On Request"}, {GhostAutomatic, "Automatic"}}
 
 // ghostSources are the values of [ui.completion] ai_source: the Compose

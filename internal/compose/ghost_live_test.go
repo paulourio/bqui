@@ -101,7 +101,7 @@ func TestLiveGhost(t *testing.T) {
 
 		cancel()
 
-		t.Logf("%s: %s, problem %q, suggestion:\n%s", c.name, time.Since(start).Round(time.Millisecond), got.Problem, got.Text)
+		t.Logf("%s: %s, problem %q, suggestion:\n%s", c.name, time.Since(start).Round(time.Millisecond), got.Problem, first(got))
 
 		if got.Problem != "" {
 			t.Errorf("%s: %s", c.name, got.Problem)
@@ -121,9 +121,9 @@ func TestLiveGhost(t *testing.T) {
 
 	start := time.Now()
 	got := g.Complete(t.Context(), GhostRequest{Before: "SELECT o.customer_id, ", After: "\n", Tables: tables}, true)
-	t.Logf("after a cancel: %s, problem %q, suggestion:\n%s", time.Since(start).Round(time.Millisecond), got.Problem, got.Text)
+	t.Logf("after a cancel: %s, problem %q, suggestion:\n%s", time.Since(start).Round(time.Millisecond), got.Problem, first(got))
 
-	if strings.TrimSpace(got.Text) == "" {
+	if strings.TrimSpace(first(got)) == "" {
 		t.Error("no suggestion after a cancel")
 	}
 }

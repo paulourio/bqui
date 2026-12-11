@@ -20,6 +20,18 @@ func ghostReply(text string) fakeacp.Turn {
 	return fakeacp.Turn{Chunks: []string{"Sure.\n<completion>", text, "</completion>"}}
 }
 
+// first is a result's first text, "" for none.
+func first(r GhostResult) string {
+	if len(r.Texts) == 0 {
+		return ""
+	}
+
+	return r.Texts[0]
+}
+
+// empty reports a result with no text and no problem.
+func empty(r GhostResult) bool { return len(r.Texts) == 0 && r.Problem == "" && !r.Blocked }
+
 // prompts returns the text of each session/prompt the fake received,
 // with its session ID.
 func prompts(t *testing.T, record string) (texts, sessions []string) {
@@ -68,7 +80,7 @@ func TestGhostKiroRequest(t *testing.T) {
 	}
 
 	got := g.Complete(t.Context(), r, true)
-	if got.Text != "o.customer_id,\n       o.net_amt\n  FROM `proj.shop.orders` AS o" || got.Problem != "" {
+	if first(got) != "o.customer_id,\n       o.net_amt\n  FROM `proj.shop.orders` AS o" || got.Problem != "" {
 		t.Fatalf("got %+v", got)
 	}
 
@@ -97,7 +109,7 @@ func TestGhostKiroRequest(t *testing.T) {
 		t.Errorf("agent file:\n%s", agent)
 	}
 
-	if g.Complete(t.Context(), r, false).Text != got.Text {
+	if first(g.Complete(t.Context(), r, false)) != first(got) {
 		t.Error("the same request missed the cache")
 	}
 
@@ -129,7 +141,7 @@ func TestGhostEmptyReplies(t *testing.T) {
 	g := NewGhost(svc)
 
 	for i := range 3 {
-		if got := g.Complete(t.Context(), GhostRequest{Before: strconv.Itoa(i)}, false); got != (GhostResult{}) {
+		if got := g.Complete(t.Context(), GhostRequest{Before: strconv.Itoa(i)}, false); !empty(got) {
 			t.Errorf("reply %d: %+v", i, got)
 		}
 	}
@@ -155,11 +167,11 @@ func TestGhostCancel(t *testing.T) {
 
 	cancel()
 
-	if got := <-done; got != (GhostResult{}) || time.Since(start) > time.Second {
+	if got := <-done; !empty(got) || time.Since(start) > time.Second {
 		t.Fatalf("cancelled request: %+v after %s", got, time.Since(start))
 	}
 
-	if got := g.Complete(t.Context(), GhostRequest{Before: "fast"}, false); got.Text != "x" {
+	if got := g.Complete(t.Context(), GhostRequest{Before: "fast"}, false); first(got) != "x" {
 		t.Fatalf("after cancel: %+v", got)
 	}
 
@@ -236,7 +248,7 @@ func TestGhostCrash(t *testing.T) {
 	svc, record := fakeService(t, "fake", fakeacp.Script{Turns: []fakeacp.Turn{ghostReply("a"), {Exit: 3}}}, "")
 	g := NewGhost(svc)
 
-	if got := g.Complete(t.Context(), GhostRequest{Before: "1"}, false); got.Text != "a" {
+	if got := g.Complete(t.Context(), GhostRequest{Before: "1"}, false); first(got) != "a" {
 		t.Fatalf("first: %+v", got)
 	}
 
@@ -244,11 +256,11 @@ func TestGhostCrash(t *testing.T) {
 		t.Fatalf("crash: %+v", got)
 	}
 
-	if got := g.Complete(t.Context(), GhostRequest{Before: "3"}, false); got != (GhostResult{}) {
+	if got := g.Complete(t.Context(), GhostRequest{Before: "3"}, false); !empty(got) {
 		t.Fatalf("during the pause: %+v", got)
 	}
 
-	if got := g.Complete(t.Context(), GhostRequest{Before: "4"}, true); got.Text != "a" {
+	if got := g.Complete(t.Context(), GhostRequest{Before: "4"}, true); first(got) != "a" {
 		t.Fatalf("explicit after the crash: %+v", got)
 	}
 
@@ -308,12 +320,12 @@ func TestGhostReplyBound(t *testing.T) {
 	}}, "")
 	g := NewGhost(svc)
 
-	if got := g.Complete(t.Context(), GhostRequest{Before: "1"}, false); got.Text != under {
-		t.Fatalf("under the bound: %d bytes, %q", len(got.Text), got.Problem)
+	if got := g.Complete(t.Context(), GhostRequest{Before: "1"}, false); first(got) != under {
+		t.Fatalf("under the bound: %d bytes, %q", len(first(got)), got.Problem)
 	}
 
-	if got := g.Complete(t.Context(), GhostRequest{Before: "2"}, false); got.Text != "" || got.Problem != errGhostTooLong.Error() {
-		t.Fatalf("over the bound: %d bytes, %q", len(got.Text), got.Problem)
+	if got := g.Complete(t.Context(), GhostRequest{Before: "2"}, false); first(got) != "" || got.Problem != errGhostTooLong.Error() {
+		t.Fatalf("over the bound: %d bytes, %q", len(first(got)), got.Problem)
 	}
 
 	if !waitUntil(2*time.Second, func() bool { return recorded(record, "session/cancel") }) {
@@ -335,7 +347,7 @@ func TestGhostTimeout(t *testing.T) {
 	}}, "")
 	g := NewGhost(svc)
 
-	if got := g.Complete(t.Context(), GhostRequest{Before: "1"}, false); got.Text != "a" {
+	if got := g.Complete(t.Context(), GhostRequest{Before: "1"}, false); first(got) != "a" {
 		t.Fatalf("under the limit: %+v", got)
 	}
 
@@ -427,6 +439,37 @@ func TestBuildGhostBounds(t *testing.T) {
 	}
 }
 
+// TestGhostAlternatives: a request for alternatives says how many in its
+// prompt and gets the different texts back, best first, within the bound;
+// one without asks for none.
+func TestGhostAlternatives(t *testing.T) {
+	svc, record := fakeService(t, "fake", fakeacp.Script{Turns: []fakeacp.Turn{
+		{Chunks: []string{
+			"<completion>a</completion>\n<completion>b</completion><completion>a</completion>",
+			"<completion>c</completion><completion>d</completion><completion>e</completion>",
+		}},
+		{Chunks: []string{"<completion>a</completion><completion>b</completion>"}},
+	}}, "")
+	g := NewGhost(svc)
+
+	if got := g.Complete(t.Context(), GhostRequest{Before: "SELECT ", Alternatives: GhostAlternatives}, true); strings.Join(got.Texts, "|") != "a|b|c|d" {
+		t.Fatalf("alternatives: %+v", got)
+	}
+
+	if got := g.Complete(t.Context(), GhostRequest{Before: "SELECT 1"}, false); strings.Join(got.Texts, "|") != "a" {
+		t.Fatalf("one: %+v", got)
+	}
+
+	texts, _ := prompts(t, record)
+	if len(texts) != 2 || !strings.HasSuffix(texts[0], "</query>\n\n<alternatives>4</alternatives>\n") || strings.Contains(texts[1], "<alternatives>") {
+		t.Fatalf("prompts: %q", texts)
+	}
+
+	if !strings.Contains(BuildGhost(GhostRequest{Alternatives: 99}), "<alternatives>4</alternatives>") {
+		t.Error("alternatives over the bound were not cut")
+	}
+}
+
 func TestParseGhost(t *testing.T) {
 	for _, c := range []struct{ reply, before, after, want string }{
 		{"<completion>a, b</completion>", "SELECT ", "", "a, b"},
@@ -438,7 +481,7 @@ func TestParseGhost(t *testing.T) {
 		{"<completion>unterminated", "", "", ""},
 		{"no tag", "", "", ""},
 	} {
-		if got := ParseGhost(c.reply, c.before, c.after); got != c.want {
+		if got := strings.Join(ParseGhost(c.reply, c.before, c.after, 1), "|"); got != c.want {
 			t.Errorf("ParseGhost(%q, %q, %q) = %q, want %q", c.reply, c.before, c.after, got, c.want)
 		}
 	}
@@ -532,7 +575,7 @@ func TestGhostLowEffortCodex(t *testing.T) {
 
 	title, _ := titleItems(svc.StatusMenu())
 
-	if got := NewGhost(svc).Complete(t.Context(), GhostRequest{Before: "SELECT "}, true); got.Text != "1" {
+	if got := NewGhost(svc).Complete(t.Context(), GhostRequest{Before: "SELECT "}, true); first(got) != "1" {
 		t.Fatalf("ghost %+v", got)
 	}
 
@@ -602,7 +645,7 @@ func TestGhostLowEffortKiro(t *testing.T) {
 	}
 	defer box.Close()
 
-	if got := NewGhost(svc).Complete(t.Context(), GhostRequest{Before: "SELECT "}, true); got.Text != "1" {
+	if got := NewGhost(svc).Complete(t.Context(), GhostRequest{Before: "SELECT "}, true); first(got) != "1" {
 		t.Fatalf("ghost %+v", got)
 	}
 
