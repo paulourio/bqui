@@ -209,10 +209,23 @@ func TestGhostEditor(t *testing.T) {
 	if calls.Load() != 0 {
 		t.Fatal("local result contacted AI")
 	}
-	const ask = `key('\\','Backslash',220,{altKey:true});`
-	if got := eval(`reset('SELECT ');` + ask + `return 'asked'`); got != "asked" {
+	// The first request goes through the bqui.askGhostText command (⌃\),
+	// which says so while AI ghost text is off; later ones call what its
+	// runAction message calls.
+	const ask = `window.bqui.action('bqui.askGhostText');`
+	if got := eval(`reset('SELECT '); return 'ready'`); got != "ready" {
 		t.Fatal(got)
 	}
+	onMain(t, func() {
+		s.ghost.mode = compose.GhostOff
+		if !s.RunCommand("bqui.askGhostText") || s.Bar.Message().Text != ghostOffText {
+			t.Errorf("ask while off: status %q, want %q", s.Bar.Message().Text, ghostOffText)
+		}
+		s.ghost.mode = compose.GhostOnRequest
+		if !s.RunCommand("bqui.askGhostText") {
+			t.Error("bqui.askGhostText did not run with the editor focused")
+		}
+	})
 	if !waitFor(4*time.Second, func() bool {
 		var shown bool
 		onMain(t, func() { shown = s.Bar.Message().Text == ghostNotice })
@@ -221,7 +234,7 @@ func TestGhostEditor(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 		stats, _ := s.Editor.Bridge.PageStats(ctx)
-		t.Fatalf("no notice: AI requests %d, active URI %q, editor %s", stats.PostsByKind["app:ghostAI"].N, s.Editor.ActiveURI(), eval(`return JSON.stringify([ed.hasTextFocus(),m.uri.toString(true),ed.getPosition(),ed.getAction('bqui.askInlineCompletion').isSupported()])`))
+		t.Fatalf("no notice: AI requests %d, active URI %q, editor %s", stats.PostsByKind["app:ghostAI"].N, s.Editor.ActiveURI(), eval(`return JSON.stringify([ed.hasTextFocus(),m.uri.toString(true),ed.getPosition(),ed.getAction('bqui.askGhostText').isSupported()])`))
 	}
 	if calls.Load() != 0 {
 		t.Fatal("sent before consent")
@@ -436,7 +449,8 @@ func TestGhostAgentEditor(t *testing.T) {
 
 	eval := ghostPage(t, s)
 
-	const ask = `key('\\','Backslash',220,{altKey:true});`
+	// What the bqui.askGhostText command's runAction message calls.
+	const ask = `window.bqui.action('bqui.askGhostText');`
 
 	if got := eval(`
 		ed.updateOptions({quickSuggestions: false});

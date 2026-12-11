@@ -85,7 +85,7 @@ func TestMenusFollowKeymap(t *testing.T) {
 			{"File", "New Query", "n", cmd},
 			{"File", "New Window", "n", cmd | shift},
 			{"File", "New Folder…", "", 0},
-			{"File", "Open Folder…", "o", cmd | appkit.ModOption},
+			{"File", "Open Folder…", "o", cmd | appkit.ModControl},
 			{"Edit", "Insert Reference", "i", cmd},
 			{"Edit", "Copy SQL Reference", "", 0},
 			{"Query", "Stop", ".", cmd},
@@ -106,9 +106,10 @@ func TestMenusFollowKeymap(t *testing.T) {
 			mods    uint64
 		}{
 			{"bqui.showChart", "3", cmd | appkit.ModControl},
-			{"bqui.showExplorer", "0", cmd | appkit.ModOption},
+			{"bqui.showExplorer", "0", cmd | shift},
 			{"bqui.showHistory", "y", cmd},
-			{"bqui.inspectorPreview", "3", cmd | appkit.ModControl | appkit.ModOption},
+			{"bqui.inspectorPreview", "3", appkit.ModControl | shift},
+			{"bqui.askGhostText", "\\", appkit.ModControl},
 		} {
 			st, ok := appkit.MenuItemByID(s.NSApp, c.id)
 			if !ok || st.Key != c.key || st.Mods != c.mods {

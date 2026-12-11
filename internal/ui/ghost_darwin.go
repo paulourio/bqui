@@ -144,7 +144,7 @@ func (s *Shell) onGhost(method string, q ghostRequest) {
 
 // askGhostAgent asks the Compose agent off the main thread and hands the
 // answer to finish on it. A blocking failure shows in the Ghost Text
-// submenu; any other shows in the status bar after ⌥\.
+// submenu; any other shows in the status bar after an explicit request.
 func (s *Shell) askGhostAgent(ctx context.Context, cancel context.CancelFunc, q ghostRequest, finish func(kiroapi.Suggestion)) {
 	defer cancel()
 	g := &s.ghost
@@ -285,7 +285,10 @@ func (s *Shell) setGhostKey(key, value string) {
 // ghostMenu is Query ▸ Ghost Text: the modes and sources of the Compose
 // pull-down's Ghost Text submenu, from the same list.
 func (s *Shell) ghostMenu() appkit.MenuItem {
-	var items []appkit.MenuItem
+	items := []appkit.MenuItem{
+		{Title: "Ask for AI Completion", Symbol: "text.cursor", ID: "bqui.askGhostText", Run: s.askGhostText, Enabled: s.EditorFocused},
+		{},
+	}
 
 	for _, it := range compose.GhostMenu("", "", "").Items {
 		switch {
@@ -305,6 +308,20 @@ func (s *Shell) ghostMenu() appkit.MenuItem {
 	}
 
 	return appkit.MenuItem{Title: "Ghost Text", Symbol: "sparkles", Submenu: &appkit.Menu{Title: "Ghost Text", Items: items}}
+}
+
+// ghostOffText answers Ask for AI Completion while AI ghost text is off.
+const ghostOffText = "AI ghost text is off: choose On Request or Automatic in Query ▸ Ghost Text."
+
+// askGhostText asks the AI source for ghost text at the editor's cursor,
+// or says why it cannot while AI ghost text is off.
+func (s *Shell) askGhostText() {
+	if s.ghost.mode == "" || s.ghost.mode == compose.GhostOff {
+		s.warn(ghostOffText)
+		return
+	}
+
+	s.Editor.AskGhostText()
 }
 
 // refreshGhostMenus rebuilds every window's Compose pull-down, whose

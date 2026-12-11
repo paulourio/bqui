@@ -336,7 +336,7 @@ func (s *Shell) switchLibraryInPlace(lib *store.Library) error {
 }
 
 // ChooseFolder runs an NSOpenPanel to choose a query folder (File ▸ Open Folder…,
-// ⌥⌘O) and opens or focuses its window.
+// ⌃⌘O) and opens or focuses its window.
 func (s *Shell) ChooseFolder() {
 	startDir := s.Workspace.QueriesDir()
 	if lib := s.Workspace.Library(); lib != nil && lib.Root != "" {

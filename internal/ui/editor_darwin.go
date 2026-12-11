@@ -1330,6 +1330,10 @@ func (p *EditorPane) ShowHover() {
 	_ = p.Bridge.SendApp("runAction", map[string]string{"id": "editor.action.showHover"})
 }
 
+// AskGhostText asks the AI source for ghost text at the cursor
+// (bqui-ghost.js), as in on-request mode.
+func (p *EditorPane) AskGhostText() { p.Action("bqui.askGhostText") }
+
 // ObjectRequests counts definition lookups and opens from the page (smoke).
 func (p *EditorPane) ObjectRequests() (lookups, opens int) {
 	p.mu.Lock()

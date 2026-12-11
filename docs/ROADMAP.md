@@ -94,7 +94,7 @@ Completed `M0`–`M16` milestone specifications and shipped `M17` steps are arch
 ### M18 — Ghost text: inline completions from bqpls and an AI service
 
 **Status: implemented, with both AI sources; the agent source is built on `feat/ghost-acp` and not merged.** The editor shows local bqpls suggestions and AI completions from the Compose agent over ACP (the default source) or from Kiro's autocomplete API. AI ghost text is off by default, set in the Compose pull-down's Ghost Text submenu or Query ▸ Ghost Text. The spec is [ghost-text.md](ghost-text.md).
-- **Keys:** Tab accepts, ⌘→ accepts a word, ⌘↓ a line, Esc rejects, ⌥\ asks now. Monaco's own rules keep Tab's indent, suggestion-list and snippet jobs.
+- **Keys:** Tab accepts, ⌘→ accepts a word, ⌘↓ a line, Esc rejects, ⌃\ asks now. Monaco's own rules keep Tab's indent, suggestion-list and snippet jobs.
 - **Layer 1, bqpls (automatic):** structural suggestions through LSP `textDocument/inlineCompletion`. bqlang serves them since v1.5.1; bqui shows them and lets them win over the AI.
 - **Layer 2, AI (off by default; on request or automatic):** each source shows its own one-time privacy notice per launch.
   - **Compose agent (`ai_source = "compose"`):** the Compose CLI in a session of its own, with the GoogleSQL guide shared with Compose's brief and a completion contract that allows several lines. Each request carries 32 KiB of the query, the tables and the temp tables. Live on 2026-12-09: 1.1–1.5 s warm, 4.6–6.0 s cold, with Kiro and Claude Haiku 4.5, the profile's fallback on an account without Haiku 5.5.

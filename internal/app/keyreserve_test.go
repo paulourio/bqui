@@ -97,6 +97,16 @@ var allowedReserved = map[string]string{
 	"ctrl+j":          "Show Hover; Join Lines stays in the F1 palette",
 }
 
+// TestDefaultKeysAvoidOption keeps ⌥ out of bqui's defaults: on layouts
+// such as Dvorak, ⌥ with a character key types an accent instead.
+func TestDefaultKeysAvoidOption(t *testing.T) {
+	for _, d := range defaultsFor(Tabs{Lineage: true}) {
+		if mustShortcut(t, d.key).Mods&ModAlt != 0 {
+			t.Errorf("default %s (%s) uses ⌥", d.key, d.cmd)
+		}
+	}
+}
+
 // TestDefaultKeysAvoidReserved keeps bqui's defaults off the keys of
 // macOS, the built-in menu items and Monaco, except the deliberate ones
 // in allowedReserved.

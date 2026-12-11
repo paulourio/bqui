@@ -134,6 +134,7 @@ var resultsWindowRoles = map[string]CommandRole{
 	"bqui.runStatement":          RoleNone,
 	"bqui.stop":                  RoleNone,
 	"bqui.compose":               RoleNone,
+	"bqui.askGhostText":          RoleNone,
 	"bqui.format":                RoleNone,
 	"bqui.fixAll":                RoleNone,
 	"bqui.goToDefinition":        RoleNone,

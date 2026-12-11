@@ -46,7 +46,7 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.newQuery` | File > New Query | ⌘N |
 | `bqui.newWorkbook` | File > New Folder… | none |
 | `bqui.open` | File > Open… | ⌘O |
-| `bqui.openFolder` | File > Open Folder… | ⌥⌘O |
+| `bqui.openFolder` | File > Open Folder… | ⌃⌘O |
 | `bqui.save` | File > Save | ⌘S |
 | `bqui.saveAs` | File > Save As… | ⇧⌘S |
 | `bqui.openQuery1` | Query > Open Query > Open Query 1 | ⌘1 |
@@ -61,8 +61,8 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.insertReference` | Edit > Insert Reference | ⌘I |
 | `bqui.copyReference` | Edit > Copy SQL Reference | none |
 | `bqui.toggleContent` | View > Show/Hide Editor and Results | ⌃⌘E |
-| `bqui.showExplorer` | View > Sidebar > Explorer (reveals the Explorer section) | ⌥⌘0 |
-| `bqui.showWorkbooks` | View > Sidebar > Folders (reveals the Folders section) | ⌥⌘1 |
+| `bqui.showExplorer` | View > Sidebar > Explorer (reveals the Explorer section) | ⇧⌘0 |
+| `bqui.showWorkbooks` | View > Sidebar > Folders (reveals the Folders section) | ⇧⌘1 |
 | `bqui.showResults` | View > Bottom Pane > Results | ⌃⌘1 |
 | `bqui.showJSON` | View > Bottom Pane > JSON | ⌃⌘2 |
 | `bqui.showChart` | View > Bottom Pane > Chart | ⌃⌘3 |
@@ -72,10 +72,10 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.showExecutionGraph` | View > Bottom Pane > Execution Graph | ⌃⌘7; ⌃⌘6 with Lineage off |
 | `bqui.showJobInfo` | View > Bottom Pane > Job Info | ⌃⌘8; ⌃⌘7 with Lineage off |
 | `bqui.showHistory` | View > Bottom Pane > History | ⌘Y, ⌃⌘9; ⌃⌘8 with Lineage off |
-| `bqui.inspectorSchema` | View > Inspector > Schema | ⌃⌥⌘1 |
-| `bqui.inspectorDetails` | View > Inspector > Details | ⌃⌥⌘2 |
-| `bqui.inspectorPreview` | View > Inspector > Preview | ⌃⌥⌘3 |
-| `bqui.inspectorPartitions` | View > Inspector > Partitions | ⌃⌥⌘4 |
+| `bqui.inspectorSchema` | View > Inspector > Schema | ⌃⇧1 |
+| `bqui.inspectorDetails` | View > Inspector > Details | ⌃⇧2 |
+| `bqui.inspectorPreview` | View > Inspector > Preview | ⌃⇧3 |
+| `bqui.inspectorPartitions` | View > Inspector > Partitions | ⌃⇧4 |
 | `bqui.inspectorOpenWindow` | View > Inspector > Open in New Window | none |
 | `bqui.zoomIn` | View > Zoom In | ⌘+, ⌘=, ⇧⌘+ |
 | `bqui.zoomOut` | View > Zoom Out | ⌘- |
@@ -87,6 +87,7 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.runStatement` | Query > Run Statement at Cursor | ⇧⌘↩ |
 | `bqui.stop` | Query > Stop | ⌘. |
 | `bqui.compose` | Query > Compose… | ⇧⌘I |
+| `bqui.askGhostText` | Query > Ghost Text > Ask for AI Completion | ⌃\ |
 | `bqui.format` | Query > Format | ⇧⌘F |
 | `bqui.fixAll` | Query > Fix All Lint Problems | none |
 | `bqui.goToDefinition` | Query > Go to Definition | F12 |
@@ -101,9 +102,9 @@ In Telescope, ⌘1 searches all sources, ⌘2 searches tables, datasets and mode
 
 In the main window, ⌘1 to ⌘9 open the first nine queries of the folder that holds the open query, in the order the Folders section lists them, and put the focus in the editor. Dragging sibling queries in the Folders section updates that same slot order. Those keys work whichever sidebar section is open, and a filter does not change them. A slot with no query disables its menu item and its key beeps. While the sidebar has focus on a query or folder, Return or F2 renames the selected query or folder, and ⌘⌫ moves it to the Trash.
 
-The bottom pane and inspector commands number their tabs by position, as Xcode does: ⌃⌘1 to ⌃⌘9 for the bottom pane and ⌃⌥⌘1 to ⌃⌥⌘4 for the inspector. The Lineage tab sits fourth, so `[ui.lineage] enabled = false` removes it and its key, and the five tabs after it take ⌃⌘4 to ⌃⌘8 again. A binding in keybindings.json names a command, not a position, so it keeps its command either way. In the sidebar, Workbooks keeps its earlier ⌥⌘1, and Explorer takes ⌥⌘0. A command for a collapsed pane shows the pane first, and the focus stays where it was. A tab that is disabled, such as Execution Details without a job or Preview for a view, disables its command, and its key beeps.
+The bottom pane and inspector commands number their tabs by position, as Xcode does: ⌃⌘1 to ⌃⌘9 for the bottom pane and ⌃⇧1 to ⌃⇧4 for the inspector, since ⌃⇧⌘3 and ⌃⇧⌘4 take screenshots. The Lineage tab sits fourth, so `[ui.lineage] enabled = false` removes it and its key, and the five tabs after it take ⌃⌘4 to ⌃⌘8 again. A binding in keybindings.json names a command, not a position, so it keeps its command either way. In the sidebar, ⇧⌘0 shows Explorer and ⇧⌘1 shows Folders. No default uses ⌥: on layouts such as Dvorak, ⌥ with a character key types an accent, so the key never arrives. A command for a collapsed pane shows the pane first, and the focus stays where it was. A tab that is disabled, such as Execution Details without a job or Preview for a view, disables its command, and its key beeps.
 
-⌘N creates a query in the selected folder (or at the folder root when none is selected). ⇧⌘N opens a new window with a new query in the current query’s folder. ⌥⌘O opens another folder in a window, or focuses its window when that folder is already open.
+⌘N creates a query in the selected folder (or at the folder root when none is selected). ⇧⌘N opens a new window with a new query in the current query’s folder. ⌃⌘O opens another folder in a window, or focuses its window when that folder is already open.
 
 Insert Reference acts on the explorer's selection while the explorer has focus. Otherwise it acts on the object the inspector shows, and failing that on the explorer's selection. Edit > Copy (⌘C) in the explorer copies the selected object's SQL reference, or a project's ID; text fields, the editor and the results grid keep their own Copy.
 
@@ -142,7 +143,7 @@ Other operators (`||`, `==`, parentheses) and unknown conditions skip the entry 
 
 ## Editor commands
 
-In the SQL editor, Tab accepts a visible inline suggestion, ⌘→ accepts one word, ⌘↓ accepts one line, and Esc dismisses it. Press ⌥\ to ask the AI for a suggestion once Query > Ghost Text, or Ghost Text in the status bar's Compose menu, is set to On Request or Automatic; it is Off by default. On the first request of each launch, click the permission notice in the status bar, then press ⌥\ again. The same submenus choose the source: the Compose agent or Kiro's autocomplete API.
+In the SQL editor, Tab accepts a visible inline suggestion, ⌘→ accepts one word, ⌘↓ accepts one line, and Esc dismisses it. Press ⌃\ (`bqui.askGhostText`, Query > Ghost Text > Ask for AI Completion) to ask the AI for a suggestion once Query > Ghost Text, or Ghost Text in the status bar's Compose menu, is set to On Request or Automatic; it is Off by default, and the key then says so in the status bar. On the first request of each launch, click the permission notice in the status bar, then press ⌃\ again. The same submenus choose the source: the Compose agent or Kiro's autocomplete API.
 
 A command outside `bqui.*`, such as `editor.action.transformToUppercase` or `actions.find`, goes to Monaco through `addKeybindingRules`. It applies only while the editor has focus. Its key must have a Monaco key code: letters, digits, the named keys and the unshifted punctuation keys `; = , - . / `` ` `` [ \ ] '`. A shifted character such as `>` is skipped with a warning; write `shift+.` instead.
 
