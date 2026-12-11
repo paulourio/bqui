@@ -9,6 +9,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/colstyle"
 	"github.com/paulourio/bqui/internal/objc"
 )
 
@@ -312,7 +313,7 @@ func (p *InspectorPane) showPartitionsOf(target app.PartitionTarget) {
 	if r, ok := t.runs.get(key); ok {
 		if st := r.Snapshot().State; st != app.RunFailed && st != app.RunCancelled {
 			t.pane.ShowShared(r, nil) // t.runs owns it
-			t.pane.SetStyleKey("")    // styles last while the listing shows
+			t.pane.ShowStyles(partitionStyles())
 
 			return
 		}
@@ -335,7 +336,25 @@ func (p *InspectorPane) showPartitionsOf(target app.PartitionTarget) {
 	r := rn.Partitions(target, base, snap)
 	t.runs.put(key, r)
 	t.pane.ShowShared(r, nil)
-	t.pane.SetStyleKey("")
+	t.pane.ShowStyles(partitionStyles())
+}
+
+// partitionStyles are the listing's default formats: its row counts as
+// whole numbers with grouped digits, its sizes in bytes units. They last
+// while the listing shows; the Format menu changes them as on any grid.
+func partitionStyles() colstyle.Styles {
+	var s colstyle.Styles
+
+	set := func(cols []string, kind colstyle.FormatKind) {
+		for _, c := range cols {
+			s, _, _ = s.With(c, colstyle.Style{Format: colstyle.Format{Kind: kind}}) // a few short names: within the limits
+		}
+	}
+
+	set(app.PartitionRowColumns, colstyle.FormatQuantity)
+	set(app.PartitionByteColumns, colstyle.FormatBytes)
+
+	return s
 }
 
 // partitionsSource says where target's listing comes from.

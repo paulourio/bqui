@@ -13,6 +13,7 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/colstyle"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/results"
 )
@@ -100,6 +101,22 @@ func TestInspectorPartitionsOfTable(t *testing.T) {
 			t.Errorf("state = %q %v %q, picker shown %v", msg, tables, source, appkit.IsVisible(s.Inspector.PartitionsPicker()))
 		}
 
+		// Row counts and sizes have default formats; other columns none.
+		pane := s.Inspector.PartitionsPane()
+		for col, want := range map[string]colstyle.FormatKind{
+			"total_rows": colstyle.FormatQuantity, "total_logical_bytes": colstyle.FormatBytes,
+			"total_billable_bytes": colstyle.FormatBytes, "storage_tier": colstyle.FormatDefault,
+		} {
+			if got := pane.styleOf(pane.ColumnIndex(col)).Format.Kind; got != want {
+				t.Errorf("%s format = %q, want %q", col, got, want)
+			}
+		}
+
+		// The first partition's 120,000 bytes read as a size.
+		bytes := pane.ColumnIndex("total_logical_bytes")
+		if row, err := snap.Grid.Row(0); err != nil || pane.cellText(bytes, row[bytes]) == row[bytes] {
+			t.Errorf("size cell %v shows %q", row, pane.cellText(bytes, row[bytes]))
+		}
 	})
 
 	users := bq.TableRef{Project: app.FakeProject, Dataset: "analytics", Table: "users"}

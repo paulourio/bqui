@@ -545,6 +545,13 @@ func (c copyColumn) sql() string {
 // INFORMATION_SCHEMA's names or a shorter naming (records, bytes).
 var snapshotStatColumns = append([]string{"records", "bytes"}, partitionStatColumns...)
 
+// The listing's row counts and sizes, from INFORMATION_SCHEMA or a copy:
+// the Partitions tab formats them by default.
+var (
+	PartitionRowColumns  = []string{"total_rows", "records"}
+	PartitionByteColumns = []string{"total_logical_bytes", "total_billable_bytes", "bytes"}
+)
+
 // snapshotColumnsOf finds the columns of a copy of
 // INFORMATION_SCHEMA.PARTITIONS, in either naming (project_id or
 // table_catalog, …), and the columns that describe the partitioning
