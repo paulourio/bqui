@@ -285,7 +285,9 @@ func (e *sendHits) add(h Hit) {
 	}
 }
 
-func prepareMatcher(q Request) (matcher, grammar, error) {
+// prepareMatcher compiles q, after Telescope's own grammar when q's mode
+// reads it, and returns the request the matcher was compiled from.
+func prepareMatcher(q Request) (matcher, Request, error) {
 	var g grammar
 	if (q.Mode == All || q.Mode == Names) && len(q.Prompt) <= maxPromptBytes {
 		var rest string
@@ -294,11 +296,11 @@ func prepareMatcher(q Request) (matcher, grammar, error) {
 	}
 	m, err := compile(q)
 	m.g = g
-	return m, g, err
+	return m, q, err
 }
 
 func (s *Session) search(w work) {
-	m, _, err := prepareMatcher(w.q)
+	m, q, err := prepareMatcher(w.q)
 	if err != nil {
 		s.publish(Update{Generation: w.generation, Done: true, Note: err.Error()})
 		return

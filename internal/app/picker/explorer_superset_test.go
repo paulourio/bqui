@@ -671,15 +671,25 @@ func TestTelescopeCatalogGrammarFiltersBeforeLimit(t *testing.T) {
 	t.Cleanup(func() { s.Close(); <-s.Done() })
 
 	// A bare term matches the hit's detail text (its type), which the
-	// catalog does not hold, and a negated bare term drops by name only,
-	// as for the Explorer's loaded objects.
+	// catalog does not hold. A negated bare term drops the names it holds
+	// before the limit, and drops a hit whose project or dataset holds it,
+	// as in the Explorer.
 	for prompt, want := range map[string]string{
-		"m_orders view": "prod-proj.sales.m_orders",
-		"weekly -sales": "prod-proj.sales.z_weekly_orders",
-		"weekly -prod":  "prod-proj.sales.z_weekly_orders",
+		"m_orders view":  "prod-proj.sales.m_orders",
+		"orders -daily":  "prod-proj.sales.z_weekly_orders",
+		"weekly -sales":  "",
+		"weekly -prod":   "",
+		"weekly -strawb": "prod-proj.sales.z_weekly_orders",
 	} {
 		u := runSessionSearch(t, s, updates, Request{Prompt: prompt, Mode: Names, Sources: Catalog})
-		if !hitFullIDs(u.Hits)[want] {
+		ids := hitFullIDs(u.Hits)
+		if want == "" {
+			if ids["prod-proj.sales.z_weekly_orders"] {
+				t.Errorf("%q kept prod-proj.sales.z_weekly_orders", prompt)
+			}
+			continue
+		}
+		if !ids[want] {
 			t.Errorf("%q missed %s: %d hits, note %q", prompt, want, len(u.Hits), u.Note)
 		}
 	}

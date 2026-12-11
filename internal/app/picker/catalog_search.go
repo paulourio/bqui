@@ -113,9 +113,9 @@ func (s *Session) buildCatalogPlan(m *matcher) catalogSearchPlan {
 // terms, the longest two of which become the requests' queries. The
 // predicate holds what the catalog matches on the same fields as
 // matchCatalogTerm does afterwards: p:, ds: and tb: on the project, dataset
-// and object name, and negated bare terms on the object name (Leaf, which
-// the catalog applies to dataset leaves only; the client filter drops the
-// rest). Positive bare terms stay out of it, because they may match a hit's
+// and object name, and negated bare terms on any of them (Any, as the
+// Explorer sends them; the client filter also drops a detail-text match).
+// Positive bare terms stay out of it, because they may match a hit's
 // detail text (its type or location), which the catalog does not hold.
 func catalogGrammarPredicate(terms []search.Term) (p catalog.SearchPredicate, queries []string) {
 	for _, t := range terms {
@@ -134,7 +134,7 @@ func catalogGrammarPredicate(terms []search.Term) (p catalog.SearchPredicate, qu
 				}
 				continue
 			}
-			f = &p.Leaf
+			f = &p.Any
 		default:
 			continue
 		}

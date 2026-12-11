@@ -39,6 +39,9 @@ type grammar struct {
 	projects    []search.Term
 	jobPrompt   string
 	catalogOnly bool
+	// parsed is set once parseGrammar has read a prompt. A grep mode skips
+	// parsing, and jobPrompt then means nothing.
+	parsed bool
 
 	dropProjects, dropDatasets, dropLeaves bool
 	dropJobs, dropQueries, noSQL           bool
@@ -59,6 +62,7 @@ func isCatalogQualifier(t search.Term) bool {
 // matcher and the catalog read, and the job filters its catalog qualifiers
 // give.
 func (g *grammar) splitJobTerms(rest string) {
+	g.parsed = true
 	jobPrompt, taken := search.Extract(rest, Grammar, isCatalogQualifier)
 	if len(taken) == 0 {
 		g.jobPrompt = rest
@@ -266,7 +270,7 @@ func (g *grammar) keepJob(row *app.JobRow) bool {
 // needs no change (no catalog qualifier, or an SQL grep, whose prompt is
 // already q:'s value).
 func (g *grammar) jobRequest(r Request) (Request, bool) {
-	if g.greps() || g.jobPrompt == r.Prompt {
+	if !g.parsed || g.greps() || g.jobPrompt == r.Prompt {
 		return r, false
 	}
 

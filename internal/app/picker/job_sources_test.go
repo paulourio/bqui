@@ -165,7 +165,8 @@ func TestMetadataContinuationKeepsOwner(t *testing.T) {
 
 // TestJobsFollowProjectQualifier checks that p: filters jobs by their
 // project, leaves the job matcher the bare words, and that ds: and tb:,
-// which name catalog objects, drop jobs.
+// which name catalog objects, drop jobs. The grep modes read the prompt
+// literally, so p: there filters nothing and matches no job.
 func TestJobsFollowProjectQualifier(t *testing.T) {
 	alpha := bq.JobRef{Project: "alpha-proj", Location: "US", JobID: "job_orders_a"}
 	beta := bq.JobRef{Project: "beta-proj", Location: "US", JobID: "job_orders_b"}
@@ -183,7 +184,7 @@ func TestJobsFollowProjectQualifier(t *testing.T) {
 		{"-p:alpha orders", All, []string{"job_orders_b"}},
 		{"p:ALPHA q:select", All, []string{"job_orders_a"}},
 		{"p:alpha nomatch", All, nil},
-		{"p:alpha", Metadata, []string{"job_orders_a"}},
+		{"p:alpha", Metadata, nil},
 		{"orders", Names, []string{"job_orders_a", "job_orders_b"}},
 		{"ds:sales orders", All, nil},
 		{"tb:orders", All, nil},
