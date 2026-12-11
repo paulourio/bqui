@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
@@ -150,7 +151,7 @@ func (u *UnifiedSidebar) Refresh() { u.show() }
 // SetFilter shows the rows text matches under the search grammar. An empty
 // text shows the tree as it was before filtering.
 func (u *UnifiedSidebar) SetFilter(text string) {
-	u.query = sidebar.Parse(text)
+	u.query = sidebar.Parse(text, time.Now())
 	// The Explorer's own filter drives catalog search, so it sees the same text.
 	if u.s.Explorer != nil {
 		u.s.Explorer.SetFilter(text)

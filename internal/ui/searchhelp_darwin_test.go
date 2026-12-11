@@ -26,7 +26,7 @@ func TestSearchHelpButtons(t *testing.T) {
 			t.Errorf("History help:\n%s", htext)
 		}
 
-		if stext != sidebar.Help() || strings.Contains(stext, "past:") {
+		if stext != sidebar.Help() || !strings.Contains(stext, "Not used here: j:") {
 			t.Errorf("sidebar help:\n%s", stext)
 		}
 

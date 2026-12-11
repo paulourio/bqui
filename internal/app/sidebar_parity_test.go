@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/paulourio/bqui/internal/search"
 	"github.com/paulourio/bqui/internal/sidebar"
@@ -59,7 +60,7 @@ func TestSidebarFilterMatchesExplorerFilter(t *testing.T) {
 		}
 
 		var got []string
-		for _, r := range sidebar.Build(items, sidebar.Parse(in)) {
+		for _, r := range sidebar.Build(items, sidebar.Parse(in, time.Time{})) {
 			got = append(got, strings.TrimPrefix(r.Key, "node:"))
 		}
 

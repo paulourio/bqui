@@ -5,7 +5,11 @@
 // once.
 package sidebar
 
-import "github.com/paulourio/bqui/internal/search"
+import (
+	"time"
+
+	"github.com/paulourio/bqui/internal/search"
+)
 
 // Item is one entry of the sidebar tree. Items are plain data: a caller builds
 // them from its source, and Build never changes them.
@@ -27,6 +31,15 @@ type Item[K comparable] struct {
 	// explorer does.
 	Project string
 	Dataset string
+	// Workbook is the folder path of a saved query or folder, which w:
+	// matches.
+	Workbook string
+	// Labels are what l: matches: a dataset's or table's labels, or a saved
+	// query's header labels. The map is shared, never changed.
+	Labels map[string]string
+	// Created and Modified are what past: and between: match; zero when
+	// unknown. Catalog items have none yet.
+	Created, Modified time.Time
 	// Unmatched items never match a term. Section headers, placeholders and
 	// notes are shown with their parents, and a term that names a section
 	// does not show every row under it.
@@ -43,20 +56,29 @@ type Row[K comparable] struct {
 	Detail string
 }
 
-// Grammar is the sidebar's search grammar. tb: matches table-like items, ds:
-// the dataset an item sits in, and p: the project. A bare term matches a
-// name or a detail. Qualifiers name fields only some items have, so a folder
-// or saved query is hidden by ds: or p: and a catalog-only qualifier.
-var Grammar = search.Schema{
-	Fields:  []string{"tb", "ds", "p"},
-	Default: []string{"name", "detail"},
+// Grammar is the one search grammar as the sidebar reads it: a bare term
+// matches a name or a detail. tb: matches table-like items, ds: the dataset
+// an item sits in, p: the project, w: a saved query's folder, l: labels,
+// and past: and between: an item's times. An item without a field fails a
+// positive term on it, so a folder or saved query is hidden by ds: or p:.
+var Grammar = search.NewGrammar("name", "detail")
+
+// Box is the sidebar's search box: it lists the catalog and saved queries,
+// and never reads a query's SQL, so it skips q:.
+var Box = search.Box{Kinds: search.Catalog | search.Queries, Skip: []string{"q"}, Noun: "the sidebar"}
+
+// Parse reads a search box entry under Grammar, without the qualifiers the
+// sidebar ignores, with time windows resolved at now.
+func Parse(input string, now time.Time) search.Query {
+	return Box.Filter(search.Parse(input, Grammar)).At(now)
 }
 
-// Parse reads a search box entry under Grammar.
-func Parse(input string) search.Query { return search.Parse(input, Grammar) }
+// Note is the line under the search field for input: the qualifiers the
+// sidebar ignores, or "".
+func Note(input string) string { return Box.Note(search.Parse(input, Grammar)) }
 
-// Help is the sidebar Search field's syntax help, generated from Grammar.
-func Help() string { return search.Help(Grammar) }
+// Help is the sidebar Search field's syntax help.
+func Help() string { return search.HelpFor(Box) }
 
 // Build returns the rows to show for q, sections in the order given and each
 // item's children in their order.
@@ -133,15 +155,25 @@ func (b builder[K]) fill(it Item[K], sc scope) *itemRow {
 	r := b.row
 	r.title, r.detail, r.table = it.Title, it.Detail, it.Table
 	r.project, r.dataset = sc.project, sc.dataset
+	r.workbook, r.labels = it.Workbook, it.Labels
+	r.created, r.modified = it.Created, it.Modified
 
 	return r
 }
 
 // itemRow is one item's searchable fields for the grammar.
 type itemRow struct {
-	title, detail, project, dataset string
-	table                           bool
+	title, detail, project, dataset, workbook string
+	table                                     bool
+	labels                                    map[string]string
+	created, modified                         time.Time
 }
+
+// RowLabels implements search.Labeled.
+func (r *itemRow) RowLabels() map[string]string { return r.labels }
+
+// RowTimes implements search.Timed.
+func (r *itemRow) RowTimes() (created, modified time.Time) { return r.created, r.modified }
 
 // Field implements search.Row.
 func (r *itemRow) Field(name string) (string, bool) {
@@ -156,6 +188,8 @@ func (r *itemRow) Field(name string) (string, bool) {
 		return r.dataset, r.dataset != ""
 	case "p":
 		return r.project, r.project != ""
+	case "w":
+		return r.workbook, r.workbook != ""
 	}
 
 	return "", false

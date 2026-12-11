@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/paulourio/bqui/internal/search"
 )
@@ -79,7 +80,7 @@ func check(t *testing.T, input string, got []Row[string], want []string) {
 }
 
 func TestEmptySearchShowsEverythingInOrder(t *testing.T) {
-	got := Build(fixture(), Parse(""))
+	got := Build(fixture(), Parse("", time.Time{}))
 
 	want := []string{
 		"folders@0", "q:reports@1", "q:reports/daily.sql@2", "q:adhoc.sql@1",
@@ -97,14 +98,14 @@ func TestEmptySearchShowsEverythingInOrder(t *testing.T) {
 func TestBareTermKeepsPathAndSubtree(t *testing.T) {
 	// reports matches a folder name; its saved query shows as part of the
 	// subtree, and nothing else does.
-	check(t, "reports", Build(fixture(), Parse("reports")),
+	check(t, "reports", Build(fixture(), Parse("reports", time.Time{})),
 		[]string{"folders", "q:reports", "q:reports/daily.sql"})
 }
 
 func TestBareTermMatchesNameAndDetailInEverySection(t *testing.T) {
 	// The query matches by its name, the catalog table by its name, and the
 	// Destination and Referenced tables keep their groups and projects.
-	check(t, "daily", Build(fixture(), Parse("daily")), []string{
+	check(t, "daily", Build(fixture(), Parse("daily", time.Time{})), []string{
 		"folders", "q:reports", "q:reports/daily.sql",
 		"current", "ref", "ref/proj", "ref/proj/sales", "ref/proj/sales/daily_orders",
 		"explorer", "cat/proj", "cat/proj/sales", "cat/proj/sales/daily_orders",
@@ -114,7 +115,7 @@ func TestBareTermMatchesNameAndDetailInEverySection(t *testing.T) {
 func TestDetailIsSearched(t *testing.T) {
 	// "sales" appears only in the saved query's text, yet the query shows
 	// with its folder. The catalog's sales dataset shows with its subtree.
-	check(t, "sales", Build(fixture(), Parse("sales")), []string{
+	check(t, "sales", Build(fixture(), Parse("sales", time.Time{})), []string{
 		"folders", "q:reports", "q:reports/daily.sql",
 		"current", "dst", "dst/proj", "dst/proj/sales", "dst/proj/sales/out_totals",
 		"ref", "ref/proj", "ref/proj/sales", "ref/proj/sales/daily_orders",
@@ -126,14 +127,14 @@ func TestDetailIsSearched(t *testing.T) {
 func TestSectionHeaderDoesNotMatch(t *testing.T) {
 	// "folders" names a section, but its header is unmatched, so no row under
 	// it is shown. The same holds for the Current Query header.
-	check(t, "folders", Build(fixture(), Parse("folders")), nil)
-	check(t, "current", Build(fixture(), Parse("current")), nil)
+	check(t, "folders", Build(fixture(), Parse("folders", time.Time{})), nil)
+	check(t, "current", Build(fixture(), Parse("current", time.Time{})), nil)
 }
 
 func TestQualifierHidesItemsWithoutThatField(t *testing.T) {
 	// Folders and saved queries have no dataset, so ds: hides them. The
 	// datasets' own rows and their tables show, with their project path.
-	check(t, "ds:sales", Build(fixture(), Parse("ds:sales")), []string{
+	check(t, "ds:sales", Build(fixture(), Parse("ds:sales", time.Time{})), []string{
 		"current", "dst", "dst/proj", "dst/proj/sales", "dst/proj/sales/out_totals",
 		"ref", "ref/proj", "ref/proj/sales", "ref/proj/sales/daily_orders",
 		"explorer", "cat/proj", "cat/proj/sales", "cat/proj/sales/daily_orders",
@@ -143,7 +144,7 @@ func TestQualifierHidesItemsWithoutThatField(t *testing.T) {
 
 func TestTableQualifierMatchesOnlyTables(t *testing.T) {
 	// tb:daily does not match the query named daily.sql, which is not a table.
-	check(t, "tb:daily", Build(fixture(), Parse("tb:daily")), []string{
+	check(t, "tb:daily", Build(fixture(), Parse("tb:daily", time.Time{})), []string{
 		"current", "ref", "ref/proj", "ref/proj/sales", "ref/proj/sales/daily_orders",
 		"explorer", "cat/proj", "cat/proj/sales", "cat/proj/sales/daily_orders",
 	})
@@ -152,19 +153,19 @@ func TestTableQualifierMatchesOnlyTables(t *testing.T) {
 func TestProjectQualifierAndTermsAll(t *testing.T) {
 	// Every term must match. orders matches the catalog's staging table and
 	// the daily_orders tables; p:proj holds for all of them.
-	check(t, "p:proj tb:orders", Build(fixture(), Parse("p:proj tb:orders")), []string{
+	check(t, "p:proj tb:orders", Build(fixture(), Parse("p:proj tb:orders", time.Time{})), []string{
 		"current", "ref", "ref/proj", "ref/proj/sales", "ref/proj/sales/daily_orders",
 		"explorer", "cat/proj", "cat/proj/sales", "cat/proj/sales/daily_orders",
 		"cat/proj/staging", "cat/proj/staging/orders",
 	})
 
-	check(t, "p:other", Build(fixture(), Parse("p:other")), nil)
+	check(t, "p:other", Build(fixture(), Parse("p:other", time.Time{})), nil)
 }
 
 func TestNegationDropsMatchingRows(t *testing.T) {
 	// orders matches daily_orders and orders, but -daily drops the first.
 	// The dataset staging shows only as the path to orders.
-	check(t, "orders -daily", Build(fixture(), Parse("orders -daily")), []string{
+	check(t, "orders -daily", Build(fixture(), Parse("orders -daily", time.Time{})), []string{
 		"explorer", "cat/proj", "cat/proj/staging", "cat/proj/staging/orders",
 	})
 }
@@ -172,7 +173,7 @@ func TestNegationDropsMatchingRows(t *testing.T) {
 func TestNegationHidesSubtree(t *testing.T) {
 	// -staging hides the staging dataset and the orders table under it, even
 	// though the table matches orders. daily_orders in sales still shows.
-	check(t, "orders -staging", Build(fixture(), Parse("orders -staging")), []string{
+	check(t, "orders -staging", Build(fixture(), Parse("orders -staging", time.Time{})), []string{
 		"folders", "q:reports", "q:reports/daily.sql",
 		"current", "ref", "ref/proj", "ref/proj/sales", "ref/proj/sales/daily_orders",
 		"explorer", "cat/proj", "cat/proj/sales", "cat/proj/sales/daily_orders",
@@ -182,7 +183,7 @@ func TestNegationHidesSubtree(t *testing.T) {
 func TestTableQualifierWithDatasetNegation(t *testing.T) {
 	// tb:orders -ds:staging: tables with orders in their name, except those in
 	// a dataset with staging in its name.
-	check(t, "tb:orders -ds:staging", Build(fixture(), Parse("tb:orders -ds:staging")), []string{
+	check(t, "tb:orders -ds:staging", Build(fixture(), Parse("tb:orders -ds:staging", time.Time{})), []string{
 		"current", "ref", "ref/proj", "ref/proj/sales", "ref/proj/sales/daily_orders",
 		"explorer", "cat/proj", "cat/proj/sales", "cat/proj/sales/daily_orders",
 	})
@@ -192,7 +193,7 @@ func TestNegationOnlyStartsFromEverything(t *testing.T) {
 	// -orders keeps every row that does not contain orders, and drops the
 	// query whose text does, the table daily_orders, and orders itself. A
 	// dataset whose name lacks orders stays, even when its tables are gone.
-	check(t, "-orders", Build(fixture(), Parse("-orders")), []string{
+	check(t, "-orders", Build(fixture(), Parse("-orders", time.Time{})), []string{
 		"folders", "q:reports", "q:adhoc.sql",
 		"current", "dst", "dst/proj", "dst/proj/sales", "dst/proj/sales/out_totals",
 		"ref", "ref/proj", "ref/proj/sales",
@@ -203,12 +204,12 @@ func TestNegationOnlyStartsFromEverything(t *testing.T) {
 func TestPlaceholderNeverMatchesItsOwnText(t *testing.T) {
 	// The loading row is shown under a matching dataset, and never by its
 	// own text.
-	check(t, "loading", Build(fixture(), Parse("loading")), nil)
+	check(t, "loading", Build(fixture(), Parse("loading", time.Time{})), nil)
 }
 
 func TestEmptyQueryKeepsUnmatchedRows(t *testing.T) {
 	// An empty search shows the placeholder even though it never matches.
-	got := Build(fixture(), Parse("  "))
+	got := Build(fixture(), Parse("  ", time.Time{}))
 	if !slices.Contains(keys(got), "cat/proj/sales/loading") {
 		t.Fatal("empty search dropped the placeholder")
 	}
@@ -216,7 +217,7 @@ func TestEmptyQueryKeepsUnmatchedRows(t *testing.T) {
 
 func TestBuildKeepsOrderOfSectionsWhileFiltering(t *testing.T) {
 	// Sections keep the order they were given, whatever matches.
-	got := keys(Build(fixture(), Parse("sales")))
+	got := keys(Build(fixture(), Parse("sales", time.Time{})))
 	folders, current, explorer := slices.Index(got, "folders"), slices.Index(got, "current"), slices.Index(got, "explorer")
 
 	if folders < 0 || folders >= current || current >= explorer {
@@ -225,20 +226,88 @@ func TestBuildKeepsOrderOfSectionsWhileFiltering(t *testing.T) {
 }
 
 func TestHelpDescribesGrammar(t *testing.T) {
-	if missing := search.Undocumented(Grammar); len(missing) > 0 {
-		t.Errorf("undocumented sidebar prefixes: %v", missing)
-	}
-
 	help := Help()
-	for _, want := range []string{"p:", "ds:", "tb:", "-word hides"} {
+	for _, want := range []string{"p:", "ds:", "tb:", "l: or label:", "w:", "past:", "-word hides", "Not used here: j:, u:, q:"} {
 		if !strings.Contains(help, want) {
 			t.Errorf("sidebar help lacks %q:\n%s", want, help)
 		}
 	}
+}
 
-	for _, absent := range []string{"past:", "job:", "w:"} {
-		if strings.Contains(help, absent) {
-			t.Errorf("sidebar help names %q, which the sidebar does not accept:\n%s", absent, help)
+var gNow = time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+// grammarFixture has labeled datasets, a labeled saved query, and queries
+// of different ages under a finance folder.
+func grammarFixture() []Item[string] {
+	prod := map[string]string{"env": "prod"}
+	return []Item[string]{
+		{Key: "folders", Title: "Folders", Unmatched: true, Children: []Item[string]{
+			{Key: "q:finance", Title: "finance", Workbook: "finance", Children: []Item[string]{
+				{Key: "q:finance/new.sql", Title: "new.sql", Workbook: "finance", Modified: gNow.Add(-time.Hour)},
+				{Key: "q:finance/old.sql", Title: "old.sql", Workbook: "finance", Modified: gNow.Add(-2 * 24 * time.Hour)},
+			}},
+			{Key: "q:labeled.sql", Title: "labeled.sql", Labels: prod, Modified: gNow.Add(-10 * 24 * time.Hour)},
+			{Key: "q:orders.sql", Title: "orders.sql"},
+		}},
+		{Key: "explorer", Title: "Explorer", Unmatched: true, Children: []Item[string]{
+			{Key: "cat/proj", Title: "proj", Project: "proj", Children: []Item[string]{
+				{Key: "cat/proj/sales", Title: "sales", Dataset: "sales", Labels: prod, Children: []Item[string]{
+					{Key: "cat/proj/sales/orders", Title: "orders", Table: true},
+				}},
+				{Key: "cat/proj/staging", Title: "staging", Dataset: "staging", Children: []Item[string]{
+					{Key: "cat/proj/staging/events", Title: "events", Table: true},
+				}},
+			}},
+		}},
+	}
+}
+
+func TestSidebarGrammarQualifiers(t *testing.T) {
+	tests := []struct {
+		query string
+		want  []string
+	}{
+		// l: keeps labeled datasets (with their subtree) and labeled saved
+		// queries, and drops unlabeled items.
+		{"l:env=prod", []string{"folders", "q:labeled.sql", "explorer", "cat/proj", "cat/proj/sales", "cat/proj/sales/orders"}},
+		{"-l:env=prod", []string{
+			"folders", "q:finance", "q:finance/new.sql", "q:finance/old.sql", "q:orders.sql",
+			"explorer", "cat/proj", "cat/proj/staging", "cat/proj/staging/events",
+		}},
+		{"w:finance", []string{"folders", "q:finance", "q:finance/new.sql", "q:finance/old.sql"}},
+		// past: keeps recent queries; catalog items have no times yet, and
+		// a folder shows through its children only.
+		{"past:1d", []string{"folders", "q:finance", "q:finance/new.sql"}},
+		{"past:30d", []string{"folders", "q:finance", "q:finance/new.sql", "q:finance/old.sql", "q:labeled.sql"}},
+		{"-between:3d-1d", []string{
+			"folders", "q:finance", "q:finance/new.sql", "q:labeled.sql", "q:orders.sql",
+			"explorer", "cat/proj", "cat/proj/sales", "cat/proj/sales/orders", "cat/proj/staging", "cat/proj/staging/events",
+		}},
+	}
+	for _, tc := range tests {
+		check(t, tc.query, Build(grammarFixture(), Parse(tc.query, gNow)), tc.want)
+	}
+}
+
+func TestSidebarIgnoresOtherKinds(t *testing.T) {
+	want := keys(Build(grammarFixture(), Parse("orders", gNow)))
+	if len(want) == 0 {
+		t.Fatal("orders lists nothing")
+	}
+
+	for _, in := range []string{"j:x orders", "q:select orders", "state:done orders"} {
+		check(t, in, Build(grammarFixture(), Parse(in, gNow)), want)
+	}
+
+	for in, note := range map[string]string{
+		"j:x orders":   "j: doesn't apply to the sidebar",
+		"q:select":     "q: doesn't apply to the sidebar",
+		"orders":       "",
+		"past:1d":      search.CatalogWindowNote,
+		"u:a type:x q": "u: and type: don't apply to the sidebar",
+	} {
+		if got := Note(in); got != note {
+			t.Errorf("Note(%q) = %q, want %q", in, got, note)
 		}
 	}
 }

@@ -2,6 +2,7 @@ package app
 
 import (
 	"testing"
+	"time"
 
 	"github.com/paulourio/bqui/internal/sidebar"
 	"github.com/paulourio/bqui/internal/store"
@@ -44,7 +45,7 @@ func TestQueryItemsFoldersThenQueries(t *testing.T) {
 // A bare term keeps a query's folder path, and a folder's name matches as its
 // own name, so the same filter serves Queries as it serves the explorer.
 func TestQueryItemsFilterKeepsPath(t *testing.T) {
-	rows := sidebar.Build(QueryItems(queryTree()), sidebar.Parse("monthly"))
+	rows := sidebar.Build(QueryItems(queryTree()), sidebar.Parse("monthly", time.Time{}))
 
 	var titles []string
 	for _, r := range rows {
@@ -86,7 +87,7 @@ func TestCurrentQueryItems(t *testing.T) {
 		t.Errorf("table = %+v, want a current-query table named orders", table)
 	}
 
-	rows := sidebar.Build(items, sidebar.Parse("orders"))
+	rows := sidebar.Build(items, sidebar.Parse("orders", time.Time{}))
 	if len(rows) != 4 || rows[0].Title != "Destination (1)" || rows[3].Title != "orders" {
 		t.Errorf("filter rows = %+v, want Destination > p > d > orders", rows)
 	}

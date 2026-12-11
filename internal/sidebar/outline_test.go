@@ -3,6 +3,7 @@ package sidebar
 import (
 	"slices"
 	"testing"
+	"time"
 )
 
 // Each row's parent is the nearest earlier row one level up.
@@ -50,7 +51,7 @@ func TestOutlineOfBuild(t *testing.T) {
 		{Key: "u", Kind: 1, Title: "other"},
 	}}}
 
-	rows := Build(tree, Parse("orders"))
+	rows := Build(tree, Parse("orders", time.Time{}))
 	roots, children := Outline(rows)
 
 	if len(roots) != 1 || len(rows) != 3 || len(children[0]) != 1 || len(children[1]) != 1 {
