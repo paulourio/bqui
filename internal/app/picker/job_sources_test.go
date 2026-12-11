@@ -3,6 +3,7 @@ package picker
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -159,5 +160,45 @@ func TestMetadataContinuationKeepsOwner(t *testing.T) {
 	h, ok := m.contentMatch(t.Context(), projection.fields, Hit{Field: MetadataField, Key: Key{Source: Catalog}})
 	if !ok || h.MetadataPath != "nested.leaf" {
 		t.Fatalf("continuation owner %q, matched %t", h.MetadataPath, ok)
+	}
+}
+
+// TestJobsFollowProjectQualifier checks that p: filters jobs by their
+// project, leaves the job matcher the bare words, and that ds: and tb:,
+// which name catalog objects, drop jobs.
+func TestJobsFollowProjectQualifier(t *testing.T) {
+	alpha := bq.JobRef{Project: "alpha-proj", Location: "US", JobID: "job_orders_a"}
+	beta := bq.JobRef{Project: "beta-proj", Location: "US", JobID: "job_orders_b"}
+	updates := make(chan Update, 32)
+	s := New(Options{Loaded: []app.JobRow{{Ref: alpha, SQL: "SELECT 1"}, {Ref: beta, SQL: "SELECT 2"}}}, func(u Update) { updates <- u })
+	t.Cleanup(func() { s.Close(); <-s.Done() })
+
+	for _, tc := range []struct {
+		prompt string
+		mode   Mode
+		want   []string
+	}{
+		{"p:alpha", All, []string{"job_orders_a"}},
+		{"p:alpha orders", Names, []string{"job_orders_a"}},
+		{"-p:alpha orders", All, []string{"job_orders_b"}},
+		{"p:ALPHA q:select", All, []string{"job_orders_a"}},
+		{"p:alpha nomatch", All, nil},
+		{"p:alpha", Metadata, []string{"job_orders_a"}},
+		{"orders", Names, []string{"job_orders_a", "job_orders_b"}},
+		{"ds:sales orders", All, nil},
+		{"tb:orders", All, nil},
+		{"-tb:x orders", Names, []string{"job_orders_a", "job_orders_b"}},
+	} {
+		u := runSessionSearch(t, s, updates, Request{Prompt: tc.prompt, Mode: tc.mode, Sources: Jobs | Catalog})
+		var got []string
+		for _, h := range u.Hits {
+			if h.Key.Source == Jobs && !slices.Contains(got, h.Key.Name) {
+				got = append(got, h.Key.Name)
+			}
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%q (mode %d): jobs %v, want %v", tc.prompt, tc.mode, got, tc.want)
+		}
 	}
 }

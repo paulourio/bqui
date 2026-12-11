@@ -32,8 +32,50 @@ type grammar struct {
 	// or SQL.
 	words []string
 
+	// projects are the p: terms, which a job's project must pass. jobPrompt
+	// is the prompt without the catalog's qualifiers (p:, ds:, tb:), which
+	// the job matcher reads. catalogOnly is set by a positive ds: or tb:,
+	// which name catalog objects and so no job.
+	projects    []search.Term
+	jobPrompt   string
+	catalogOnly bool
+
 	dropProjects, dropDatasets, dropLeaves bool
 	dropJobs, dropQueries, noSQL           bool
+}
+
+// isCatalogQualifier reports whether t is one of the catalog's qualifiers,
+// which the job matcher does not read.
+func isCatalogQualifier(t search.Term) bool {
+	switch t.Field {
+	case "p", "ds", "tb":
+		return true
+	}
+
+	return false
+}
+
+// splitJobTerms sets the job matcher's prompt from rest, the prompt the
+// matcher and the catalog read, and the job filters its catalog qualifiers
+// give.
+func (g *grammar) splitJobTerms(rest string) {
+	jobPrompt, taken := search.Extract(rest, Grammar, isCatalogQualifier)
+	if len(taken) == 0 {
+		g.jobPrompt = rest
+
+		return
+	}
+
+	g.jobPrompt = strings.TrimSpace(jobPrompt)
+
+	for _, t := range taken {
+		switch {
+		case t.Field == "p":
+			g.projects = append(g.projects, t)
+		case !t.Negated:
+			g.catalogOnly = true
+		}
+	}
 }
 
 // telescopeOwned reports whether Telescope applies t itself rather than the
@@ -56,10 +98,13 @@ func telescopeOwned(t search.Term) bool {
 func parseGrammar(prompt string) (rest string, g grammar) {
 	rest, taken := search.Extract(prompt, Grammar, telescopeOwned)
 	if len(taken) == 0 {
+		g.splitJobTerms(prompt)
+
 		return prompt, g
 	}
 
 	rest = strings.TrimSpace(rest)
+	g.splitJobTerms(rest)
 
 	for _, t := range taken {
 		if t.Text == "" {
@@ -131,7 +176,7 @@ func (g *grammar) apply(r Request, rest string) Request {
 		r.Sources &= Queries | Snapshots
 	}
 
-	if g.dropJobs {
+	if g.dropJobs || g.catalogOnly {
 		r.Sources &^= Jobs
 	}
 
@@ -210,9 +255,27 @@ func (g *grammar) keepSQL(name, sql string) bool {
 	return true
 }
 
-// keepJob reports whether a job row passes j:, u: and q:.
+// keepJob reports whether a job row passes j:, u:, p: and q:.
 func (g *grammar) keepJob(row *app.JobRow) bool {
-	return holds(g.jobs, row.Ref.JobID) && holds(g.users, row.User) && g.keepSQL(row.Ref.JobID, row.SQL)
+	return holds(g.jobs, row.Ref.JobID) && holds(g.users, row.User) && holds(g.projects, row.Ref.Project) &&
+		g.keepSQL(row.Ref.JobID, row.SQL)
+}
+
+// jobRequest is r as the job matcher reads it: without the catalog's
+// qualifiers, and by name when they were all it had. ok is false when r
+// needs no change (no catalog qualifier, or an SQL grep, whose prompt is
+// already q:'s value).
+func (g *grammar) jobRequest(r Request) (Request, bool) {
+	if g.greps() || g.jobPrompt == r.Prompt {
+		return r, false
+	}
+
+	r.Prompt = g.jobPrompt
+	if r.Prompt == "" && (r.Mode == SQL || r.Mode == Metadata) {
+		r.Mode = Names
+	}
+
+	return r, true
 }
 
 // keepQuery reports whether a saved query, an open tab or a snapshot of one
