@@ -5,7 +5,6 @@ package ui
 import (
 	"log/slog"
 	"reflect"
-	"sync/atomic"
 
 	"github.com/paulourio/bqlang/bqconfig"
 	"github.com/paulourio/bqlang/catalog"
@@ -73,28 +72,80 @@ func (a *App) applyCatalogIndex() {
 	}
 }
 
-// watchCatalogIndex follows the index's status: while it grows, every
-// window's explorer searches its filter again. Status changes arrive on
-// bqlang's goroutines and can come in bursts, so at most one refresh
-// waits for the main thread at a time.
-func (a *App) watchCatalogIndex() {
-	var pending atomic.Bool
+// watchCatalogIndex follows the index's status (onCatalogStatus).
+func (a *App) watchCatalogIndex() { a.stores.SubscribeIndex(a.notifyCatalogStatus) }
 
-	a.stores.SubscribeIndex(func() {
-		if !pending.CompareAndSwap(false, true) {
-			return
-		}
+// notifyCatalogStatus runs onCatalogStatus on the main thread. Status
+// changes arrive on bqlang's goroutines (and from ObjectTimes) and can
+// come in bursts, so at most one update waits for the main thread at a
+// time. Any goroutine.
+func (a *App) notifyCatalogStatus() {
+	if !a.catalogPending.CompareAndSwap(false, true) {
+		return
+	}
 
-		objc.Main(func() { // app-wide: every window's explorer and health row
-			pending.Store(false)
+	objc.Main(func() { // app-wide: every window's explorer, health row and status bar
+		a.catalogPending.Store(false)
+		a.onCatalogStatus()
+	})
+}
 
-			for _, s := range a.windows {
-				s.Explorer.Model.RefreshSearch()
+// catalogStatus is the index status with bqui's own PARTITIONS copy
+// problem merged in, as health, the status bar and Settings show it.
+func (a *App) catalogStatus() catalog.CatalogIndexStatus {
+	var st catalog.CatalogIndexStatus
+	if a.indexStatus != nil {
+		st = a.indexStatus()
+	} else {
+		st = a.stores.Current().CatalogIndexStatus() // nil-safe
+	}
+
+	if a.objectTimes == nil {
+		return st
+	}
+
+	msg, at := a.objectTimes.CopyProblem()
+
+	return app.CatalogStatusWith(st, msg, at)
+}
+
+// onCatalogStatus shows the index's status: while it grows, every
+// window's explorer searches its filter again; the Catalog health row,
+// the catalog times progress line, a new copy failure's warning and the
+// copy setting's problem in Settings follow it. Main thread.
+func (a *App) onCatalogStatus() {
+	for _, s := range a.windows {
+		s.Explorer.Model.RefreshSearch()
+	}
+
+	a.refreshAllHealth() // the Catalog row
+
+	st := a.catalogStatus()
+
+	if line := app.TimesProgressText(st); line != a.timesLine {
+		for _, s := range a.windows {
+			if a.timesLine != "" && s.Bar != nil {
+				s.Bar.Retract(a.timesLine)
 			}
 
-			a.refreshAllHealth() // the Catalog row
-		})
-	})
+			if line != "" {
+				s.post(app.NewStatus(app.StatusProgress, line))
+			}
+		}
+
+		a.timesLine = line
+	}
+
+	if t := st.ObjectTimes; t.CopyError != "" && t.CopyErrorAt.After(a.copyErrSeen) {
+		a.copyErrSeen = t.CopyErrorAt
+		for _, s := range a.windows {
+			s.post(app.CopyErrorLine(st))
+		}
+	}
+
+	if a.prefs != nil {
+		a.prefs.syncCopyProblem(app.CopyErrorText(st))
+	}
 }
 
 // ReindexCatalog forgets the index's backoffs and blocked projects and

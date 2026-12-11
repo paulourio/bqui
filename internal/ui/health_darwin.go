@@ -398,7 +398,7 @@ func (a *App) HealthSnapshot() app.HealthSnapshot {
 	}
 	autoSvc := app.AutocompleteHealth(bqplsSvc.State == app.HealthOK, kiroState, detail)
 
-	catalogSvc := app.CatalogHealth(a.opts.Live, a.stores.Current().CatalogIndexStatus()) // nil-safe
+	catalogSvc := app.CatalogHealth(a.opts.Live, a.catalogStatus())
 
 	return app.HealthSnapshot{Services: []app.ServiceHealth{bqSvc, bqplsSvc, composeSvc, autoSvc, catalogSvc}}
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/paulourio/bqlang/bqconfig"
 
+	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/editor"
 	"github.com/paulourio/bqui/internal/fsbound"
@@ -164,6 +165,9 @@ type settingRow struct {
 	error objc.ID
 	// errShown is set while error is up; its row's height follows it.
 	errShown bool
+	// problem shows the last failure to read the setting's table, for the
+	// PARTITIONS copy setting only (copyProblemPath); nil for other rows.
+	problem objc.ID
 	// cell wraps view for the list (retained for the window's life).
 	cell objc.ID
 	// labels holds one line per effective label and the Add line; its
@@ -895,6 +899,15 @@ func (p *prefsWindow) newRow(r settings.Row) *settingRow {
 	}
 
 	parts = append(parts, row.error)
+
+	if r.Path == copyProblemPath {
+		row.problem = appkit.WrappingLabel("", 0)
+		objc.Msg(row.problem, "setTextColor:", appkit.SystemColor("systemRedColor"))
+		appkit.SetIdentifier(row.problem, "settings-problem-"+r.Path)
+		setProblem(row.problem, app.CopyErrorText(p.s.catalogStatus()))
+		parts = append(parts, row.problem)
+	}
+
 	row.view = appkit.LeadingStack(4, parts...)
 	appkit.SetIdentifier(row.view, "settings-row-"+r.Path)
 
@@ -1349,6 +1362,38 @@ func (p *prefsWindow) tabName() string {
 	}
 
 	return p.view.Tab.Name()
+}
+
+// copyProblemPath is the setting whose row shows the catalog's last
+// failure to read it.
+const copyProblemPath = "ui.catalog.information_schema_partitions_table"
+
+// setProblem shows text in a row's problem label, hidden when empty.
+func setProblem(label objc.ID, text string) {
+	appkit.SetString(label, text)
+	appkit.SetHidden(label, text == "")
+}
+
+// syncCopyProblem shows text, the PARTITIONS copy's last failure ("" for
+// none), under the copy setting in every pane that built its row.
+func (p *prefsWindow) syncCopyProblem(text string) {
+	for _, pn := range p.panes {
+		if pn == nil {
+			continue
+		}
+
+		row, ok := pn.rows[copyProblemPath]
+		if !ok || row.problem == objc.Nil {
+			continue
+		}
+
+		if objc.GoString(objc.Msg(row.problem, "stringValue")) == text {
+			continue
+		}
+
+		setProblem(row.problem, text)
+		pn.refreshItem(func(it paneItem) bool { return it.path == copyProblemPath })
+	}
 }
 
 func (p *prefsWindow) showRowError(path string, err error) {

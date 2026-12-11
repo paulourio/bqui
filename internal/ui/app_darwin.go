@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/paulourio/bqlang/bqconfig"
+	"github.com/paulourio/bqlang/catalog"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appicon"
@@ -106,6 +108,21 @@ type App struct {
 	// rebuilt, so it never stays bound to a closed window.
 	last      *Shell
 	menuShell *Shell
+
+	// objectTimes resolves the PARTITIONS copy for Telescope's open-time
+	// refresh of catalog times and keeps bqui's own copy problem.
+	objectTimes *app.ObjectTimes
+	// catalogPending is set while a catalog status update waits for the
+	// main thread (notifyCatalogStatus).
+	catalogPending atomic.Bool
+	// timesLine is the catalog times progress line posted last, and
+	// copyErrSeen the copy failure last warned about.
+	timesLine   string
+	copyErrSeen time.Time
+	// indexStatus replaces the store's index status and timesHook
+	// Telescope's refresh, in darwin tests only (nil: the real ones).
+	indexStatus func() catalog.CatalogIndexStatus
+	timesHook   func(context.Context)
 }
 
 // appOpened, when set, is told of each App that NewApp opens: the tests
@@ -174,6 +191,7 @@ func NewApp(opts Options) (*App, error) {
 		a.ghost.unavailable = "AI completion is offline in demo mode"
 		a.ghost.agentUnavailable = a.ghost.unavailable
 	}
+	a.objectTimes = &app.ObjectTimes{Tables: opts.Backend, OnChange: a.notifyCatalogStatus}
 	a.applyCatalogIndex() // before the first window: its editor shares the coordinator
 	a.watchCatalogIndex()
 

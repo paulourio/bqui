@@ -12,11 +12,14 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/paulourio/bqlang/catalog"
+
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/app/picker"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/search"
 )
 
 type pickerWindow struct {
@@ -212,10 +215,47 @@ func (s *Shell) openPicker() {
 		Jobs:      s.opts.Jobs,
 		Filter:    bq.JobFilter{Project: cmp.Or(s.History.Model.Project(), s.BillingProject()), AllUsers: s.History.Model.AllUsers()},
 		Loaded:    s.History.Model.Rows(),
+		// An open reads newer catalog times; a re-focus (above) does not.
+		RefreshTimes: s.telescopeTimesRefresh(w),
 	}
 	w.session = picker.New(opts, w.post)
 	go w.previewLoop(w.session)
 	w.search()
+}
+
+// telescopeTimesRefresh is the catalog times refresh Telescope window w
+// runs once as it opens: nil in demo mode or without a store. Its outcome
+// goes to the status bar, and when it read anything while w is still open
+// with a window in its prompt, w searches again so the new times show.
+func (s *Shell) telescopeTimesRefresh(w *pickerWindow) func(context.Context) {
+	if s.timesHook != nil {
+		return s.timesHook
+	}
+
+	st := s.stores.Current()
+	if !s.opts.Live || st == nil || s.objectTimes == nil {
+		return nil
+	}
+
+	in := app.TimesInput{CopyID: s.partitionSnapshot().ID, Billing: s.BillingProject()}
+	if req, err := s.previewRequest(""); err == nil {
+		in.MaxBytesBilled = req.MaxBytesBilled
+	} else {
+		in.CopyID = "" // the window reports the configuration error
+	}
+
+	return s.objectTimes.Telescope(st, in, func(rep catalog.ObjectTimesRefresh, err error) {
+		objc.Main(func() {
+			if m := app.TimesDoneText(rep, err); m.Text != "" {
+				s.post(m)
+			}
+
+			if app.TimesQueried(rep) && s.searchWin == w &&
+				!search.Parse(w.request.Prompt, picker.Grammar).Window().IsZero() {
+				w.search()
+			}
+		})
+	})
 }
 
 func (w *pickerWindow) layout(sources []objc.ID) {
