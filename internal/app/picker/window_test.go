@@ -138,7 +138,8 @@ func TestTelescopeReportedWindowAndLabel(t *testing.T) {
 	}
 
 	// Negative controls.
-	if u := runSessionSearch(t, s, updates, Request{Prompt: "between:30d-15d l:key=nomatch", Mode: All, Sources: Jobs}); len(hitNames(u, Jobs)) != 0 {
+	u = runSessionSearch(t, s, updates, Request{Prompt: "between:30d-15d l:key=nomatch", Mode: All, Sources: Jobs})
+	if len(hitNames(u, Jobs)) != 0 {
 		t.Errorf("l:key=nomatch kept %v", hitNames(u, Jobs))
 	}
 
@@ -148,7 +149,8 @@ func TestTelescopeReportedWindowAndLabel(t *testing.T) {
 	}
 
 	// The control for that: the labeled dataset is found without the window.
-	if u := runSessionSearch(t, s, updates, Request{Prompt: "l:key=val", Mode: All, Sources: Catalog}); len(u.Hits) != 1 {
+	u = runSessionSearch(t, s, updates, Request{Prompt: "l:key=val", Mode: All, Sources: Catalog})
+	if len(u.Hits) != 1 {
 		t.Errorf("catalog without a window: %d hits (%s)", len(u.Hits), u.Note)
 	}
 

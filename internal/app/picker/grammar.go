@@ -238,21 +238,7 @@ func (g *grammar) apply(r Request, rest string) Request {
 	r.Prompt = rest
 
 	if g.parsed {
-		g.box = search.Box{Kinds: kindsOf(r.Sources, r.TableObjectsOnly), Noun: nounOf(r.Sources)}
-		applied := g.box.Filter(g.full)
-
-		for _, t := range applied.Terms() {
-			if t.Field != "" && !t.Negated {
-				r.Sources &= sourcesOf(search.Applies(t.Field))
-			}
-		}
-
-		g.files = applied.Keep(func(t search.Term) bool { return t.Field != "" && t.Field != "q" })
-		g.jobs = g.jobs.Without("q")
-
-		if !g.box.Applies("q") {
-			g.sql = nil
-		}
+		r.Sources = g.narrow(r.Sources, r.TableObjectsOnly)
 	}
 
 	if g.dropJobs {
@@ -281,6 +267,29 @@ func (g *grammar) apply(r Request, rest string) Request {
 	}
 
 	return r
+}
+
+// narrow fixes the box for the checked sources, leaves out the qualifiers
+// none of them can use, and returns the sources the rest keep: each
+// positive qualifier keeps those that list what it describes.
+func (g *grammar) narrow(sources Source, tableObjectsOnly bool) Source {
+	g.box = search.Box{Kinds: kindsOf(sources, tableObjectsOnly), Noun: nounOf(sources)}
+	applied := g.box.Filter(g.full)
+
+	for _, t := range applied.Terms() {
+		if t.Field != "" && !t.Negated {
+			sources &= sourcesOf(search.Applies(t.Field))
+		}
+	}
+
+	g.files = applied.Keep(func(t search.Term) bool { return t.Field != "" && t.Field != "q" })
+	g.jobs = g.jobs.Without("q")
+
+	if !g.box.Applies("q") {
+		g.sql = nil
+	}
+
+	return sources
 }
 
 // window is the time window the prompt's past: and between: give.
