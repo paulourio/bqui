@@ -173,6 +173,7 @@ func TestUserUsageColdLoadIncrementalRefreshAndDedup(t *testing.T) {
 		Interval: time.Hour,
 	})
 	u.now = clock
+	u.zone = time.UTC
 	u.Start()
 
 	waitUntil(t, "initial cold load", func() bool {
@@ -256,6 +257,7 @@ func TestUserUsageColdLoadIncrementalRefreshAndDedup(t *testing.T) {
 		Interval: time.Hour,
 	})
 	u2.now = clock
+	u2.zone = time.UTC
 
 	// Before Start(), cached data from SQLite is already available.
 	if cached := u2.Summary(); cached.Total30Jobs != 4 || cached.Total30SlotMs != 13_600_000 {
@@ -310,6 +312,7 @@ func TestUserUsageColdLoadCapAndControl(t *testing.T) {
 
 	uUnder := NewUserUsage(UserUsageOptions{Jobs: jobsUnder, Project: "p", Interval: time.Hour})
 	uUnder.now = func() time.Time { return now }
+	uUnder.zone = time.UTC
 	uUnder.Start()
 	waitUntil(t, "control sync", func() bool { return !uUnder.Summary().Loading && !uUnder.Summary().SyncedAt.IsZero() })
 
@@ -325,6 +328,7 @@ func TestUserUsageColdLoadCapAndControl(t *testing.T) {
 
 	uOver := NewUserUsage(UserUsageOptions{Jobs: jobsOver, Project: "p", Interval: time.Hour})
 	uOver.now = func() time.Time { return now }
+	uOver.zone = time.UTC
 	uOver.Start()
 	waitUntil(t, "over-cap sync", func() bool { return !uOver.Summary().Loading && !uOver.Summary().SyncedAt.IsZero() })
 
@@ -354,6 +358,7 @@ func TestUserUsagePeriodicRefreshProjectSwitchAndErrors(t *testing.T) {
 		OnChange: func() { changes.Add(1) },
 	})
 	u.now = func() time.Time { return now }
+	u.zone = time.UTC
 	u.Start()
 	defer u.Close()
 
@@ -380,4 +385,60 @@ func TestUserUsagePeriodicRefreshProjectSwitchAndErrors(t *testing.T) {
 	// Switch project -> immediately targets proj-b.
 	u.SetProject("proj-b")
 	waitUntil(t, "proj-b loaded", func() bool { return u.Summary().Project == "proj-b" && u.Summary().TodaySlotMs == 5_000_000 })
+}
+
+// TestUserUsageRekeysUTCDaysToLocal covers the upgrade from UTC day keys: jobs
+// cached under UTC days move to local days before the first sync, so Today
+// starts at local midnight even while jobs.list is unreachable.
+func TestUserUsageRekeysUTCDaysToLocal(t *testing.T) {
+	brt := time.FixedZone("BRT", -3*3600)
+	now := time.Date(2026, 12, 2, 1, 30, 0, 0, time.UTC) // 22:30 on Dec 1 in BRT
+	ctx := context.Background()
+
+	db, err := store.Open(filepath.Join(t.TempDir(), "bqui.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	// Saved by an older build, keyed by UTC day.
+	if err := db.SaveUserUsage(ctx, "p", now, time.UTC, []store.UserUsageJob{
+		{JobID: "morning", Created: time.Date(2026, 12, 1, 13, 0, 0, 0, time.UTC), SlotMs: 1_000, Done: true},
+		{JobID: "evening", Created: time.Date(2026, 12, 2, 1, 0, 0, 0, time.UTC), SlotMs: 2_000, Done: true},
+	}, store.UserUsageSyncUpdate{}); err != nil {
+		t.Fatal(err)
+	}
+
+	u := NewUserUsage(UserUsageOptions{DB: db, Project: "p"})
+	u.now = func() time.Time { return now }
+	u.zone = brt
+
+	// Control: before the rekey the evening job still sits on the UTC day.
+	if s := u.Summary(); s.TodayDay != "2026-12-01" || s.TodaySlotMs != 1_000 {
+		t.Fatalf("before rekey: today %s %d ms, want 2026-12-01 1000 ms", s.TodayDay, s.TodaySlotMs)
+	}
+
+	u.rekeyDays(ctx)
+
+	if s := u.Summary(); s.TodayDay != "2026-12-01" || s.TodaySlotMs != 3_000 || s.TodayJobs != 2 {
+		t.Fatalf("after rekey: today %s %d ms %d jobs, want 2026-12-01 3000 ms 2 jobs", s.TodayDay, s.TodaySlotMs, s.TodayJobs)
+	}
+}
+
+func TestPlanUserUsageSyncWindowStartsAtLocalMidnight(t *testing.T) {
+	brt := time.FixedZone("BRT", -3*3600)
+	now := time.Date(2026, 12, 8, 1, 0, 0, 0, time.UTC) // 22:00 on Dec 7 in BRT
+
+	for _, tc := range []struct {
+		zone *time.Location
+		want time.Time
+	}{
+		{brt, time.Date(2026, 11, 8, 0, 0, 0, 0, brt)},
+		{time.UTC, time.Date(2026, 11, 9, 0, 0, 0, 0, time.UTC)},
+	} {
+		cold, minCreation, _ := planUserUsageSync(now, tc.zone, store.UserUsageSyncState{})
+		if !cold || !minCreation.Equal(tc.want) {
+			t.Errorf("%s: cold %v, window start %v; want cold from %v", tc.zone, cold, minCreation, tc.want)
+		}
+	}
 }

@@ -65,6 +65,7 @@ type UserUsage struct {
 	jobs     JobsBackend
 	log      *slog.Logger
 	now      func() time.Time
+	zone     *time.Location // whose calendar days bucket usage (time.Local)
 	interval time.Duration
 	onChange func()
 
@@ -133,6 +134,7 @@ func NewUserUsage(opts UserUsageOptions) *UserUsage {
 		jobs:      opts.Jobs,
 		log:       log,
 		now:       time.Now,
+		zone:      time.Local,
 		interval:  interval,
 		onChange:  opts.OnChange,
 		project:   opts.Project,
@@ -334,7 +336,7 @@ func (u *UserUsage) RecordLocal(snap RunSnapshot) bool {
 	}
 
 	if snap.Job.Project == u.project {
-		day := store.UsageDay(at)
+		day := store.UsageDay(at, u.zone)
 		cur := u.byDay[day]
 		cur.Day = day
 		cur.SlotMs += job.SlotMs
@@ -395,7 +397,7 @@ func (u *UserUsage) drainLocal(done chan struct{}) {
 		u.mu.Unlock()
 
 		ctx, cancel := context.WithTimeout(context.Background(), usageDBTimeout)
-		err := u.db.SaveUserUsage(ctx, w.project, w.now, []store.UserUsageJob{w.job}, store.UserUsageSyncUpdate{})
+		err := u.db.SaveUserUsage(ctx, w.project, w.now, u.zone, []store.UserUsageJob{w.job}, store.UserUsageSyncUpdate{})
 		cancel()
 
 		if err != nil && !errors.Is(err, context.Canceled) {
@@ -436,9 +438,8 @@ func (u *UserUsage) Summary() UsageSummary {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 
-	now := u.now().UTC()
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	todayKey := store.UsageDay(today)
+	today := usageToday(u.now(), u.zone)
+	todayKey := store.UsageDay(today, u.zone)
 	price := u.pricing
 
 	days := make([]UsageDayPoint, UsageChartDays)
@@ -447,7 +448,7 @@ func (u *UserUsage) Summary() UsageSummary {
 
 	for i := range UsageChartDays {
 		dt := today.AddDate(0, 0, -(UsageChartDays - 1 - i))
-		key := store.UsageDay(dt)
+		key := store.UsageDay(dt, u.zone)
 		du := u.byDay[key]
 		days[i] = UsageDayPoint{
 			Day:         key,
@@ -495,6 +496,7 @@ func (u *UserUsage) run(ctx context.Context) {
 	ticker := time.NewTicker(u.interval)
 	defer ticker.Stop()
 
+	u.rekeyDays(ctx)
 	u.syncOnce(ctx)
 
 	for {
@@ -506,6 +508,41 @@ func (u *UserUsage) run(ctx context.Context) {
 		case <-ticker.C:
 			u.syncOnce(ctx)
 		}
+	}
+}
+
+// rekeyDays moves cached jobs keyed by another zone's calendar (UTC in older
+// builds, or the zone of an earlier launch) to u.zone's days, then reloads
+// the cached totals so Today starts at local midnight before the first sync.
+func (u *UserUsage) rekeyDays(ctx context.Context) {
+	if u.db == nil {
+		return
+	}
+
+	dbCtx, cancel := context.WithTimeout(ctx, usageDBTimeout)
+	moved, err := u.db.RekeyUserUsageDays(dbCtx, u.zone)
+	cancel()
+
+	if err != nil {
+		if ctx.Err() == nil {
+			u.log.Warn("user usage: rekey days to the local zone", "err", err)
+		}
+
+		return
+	}
+
+	if moved == 0 {
+		return
+	}
+
+	u.log.Info("user usage: moved jobs to local calendar days", "jobs", moved)
+
+	u.mu.Lock()
+	project, gen := u.project, u.gen
+	u.mu.Unlock()
+
+	if project != "" && u.loadCacheSync(project, gen) {
+		u.notify()
 	}
 }
 
@@ -554,7 +591,7 @@ func (u *UserUsage) syncOnce(loopCtx context.Context) {
 	u.notify()
 
 	syncStart := u.now().UTC()
-	cold, minCreation, maxPages := planUserUsageSync(syncStart, state)
+	cold, minCreation, maxPages := planUserUsageSync(syncStart, u.zone, state)
 
 	hitCap, ok := u.fetchSyncPages(passCtx, project, gen, syncStart, cold, minCreation, maxPages)
 	if !ok || passCtx.Err() != nil {
@@ -678,10 +715,9 @@ func (u *UserUsage) finishSync(passCtx context.Context, project string, gen int,
 
 // planUserUsageSync chooses cold load vs incremental refresh and computes
 // MinCreation and the page bound.
-func planUserUsageSync(now time.Time, st store.UserUsageSyncState) (cold bool, minCreation time.Time, maxPages int) {
+func planUserUsageSync(now time.Time, zone *time.Location, st store.UserUsageSyncState) (cold bool, minCreation time.Time, maxPages int) {
 	now = now.UTC()
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	windowStart := today.AddDate(0, 0, -(UsageChartDays - 1))
+	windowStart := usageToday(now, zone).AddDate(0, 0, -(UsageChartDays - 1)).UTC()
 
 	if st.ColdLoadedAt.IsZero() || st.Watermark.IsZero() || now.Sub(st.Watermark) > time.Duration(UsageChartDays)*24*time.Hour {
 		return true, windowStart, maxUserUsageColdPages
@@ -772,9 +808,7 @@ func (u *UserUsage) loadCacheSync(project string, gen int) bool {
 		return false
 	}
 
-	now := u.now().UTC()
-	from := store.UsageDay(now.AddDate(0, 0, -(UsageChartDays - 1)))
-	to := store.UsageDay(now)
+	from, to := usageWindow(u.now(), u.zone)
 
 	ctx, cancel := context.WithTimeout(context.Background(), usageDBTimeout)
 	defer cancel()
@@ -824,7 +858,7 @@ func (u *UserUsage) saveBatch(ctx context.Context, project string, gen int, now 
 	}
 
 	dbCtx, cancel := context.WithTimeout(ctx, usageDBTimeout)
-	err := u.db.SaveUserUsage(dbCtx, project, now, jobs, upd)
+	err := u.db.SaveUserUsage(dbCtx, project, now, u.zone, jobs, upd)
 	cancel()
 
 	if err != nil {
@@ -844,11 +878,11 @@ func (u *UserUsage) saveMemLocked(project string, now time.Time, jobs []store.Us
 		return
 	}
 
-	cutoff := store.UsageDay(now.UTC().AddDate(0, 0, -store.UserUsageJobRetentionDays))
+	cutoff := store.UsageDay(now.In(u.zone).AddDate(0, 0, -store.UserUsageJobRetentionDays), u.zone)
 	pm := u.ensureMemProjectLocked(project)
 
 	for _, j := range jobs {
-		if j.JobID == "" || j.Created.IsZero() || store.UsageDay(j.Created) < cutoff {
+		if j.JobID == "" || j.Created.IsZero() || store.UsageDay(j.Created, u.zone) < cutoff {
 			continue
 		}
 
@@ -856,7 +890,7 @@ func (u *UserUsage) saveMemLocked(project string, now time.Time, jobs []store.Us
 	}
 
 	for id, j := range pm {
-		if store.UsageDay(j.Created) < cutoff {
+		if store.UsageDay(j.Created, u.zone) < cutoff {
 			delete(pm, id)
 		}
 	}
@@ -916,7 +950,7 @@ func (u *UserUsage) updateMemSyncLocked(project string, pm map[string]store.User
 func (u *UserUsage) loadMemCacheLocked(project string) {
 	byDay := make(map[string]store.DailyUsage)
 	for _, j := range u.memJobs[project] {
-		day := store.UsageDay(j.Created)
+		day := store.UsageDay(j.Created, u.zone)
 		cur := byDay[day]
 		cur.Day = day
 		cur.SlotMs += j.SlotMs
