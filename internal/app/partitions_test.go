@@ -539,6 +539,24 @@ func TestPartitionsCopyOf(t *testing.T) {
 		}
 	}
 
+	// Control: the time columns change nothing in the Partitions tab's SQL.
+	target := PartitionTarget{Table: bq.TableRef{Project: "p", Dataset: "d", Table: "t"}}
+	fields := []string{"records:INTEGER", "last_modified_time:TIMESTAMP", "updated_at:TIMESTAMP"}
+	plain, err := snapshotColumnsOf(copyOf("", fields...))
+	timed, err2 := snapshotColumnsOf(copyOf("updated_at", fields...))
+	if err != nil || err2 != nil || timed.partField != "updated_at" {
+		t.Fatalf("columns: %v, %v, %+v", err, err2, timed)
+	}
+
+	want := "SELECT CASE LENGTH(`partition_id`) WHEN 10 THEN COALESCE(FORMAT_DATETIME"
+	if a, b := snapshotPartitionsSQL(ref, plain, target), snapshotPartitionsSQL(ref, timed, target); a != b || !strings.HasPrefix(a, want) {
+		t.Errorf("the time columns changed the tab's SQL:\n%s\n---\n%s", a, b)
+	}
+
+	if got := snapshotPartitionsSQL(ref, timed, target); got != wantTimedCopySQL {
+		t.Errorf("the tab's SQL for a copy with time columns:\n%s\nwant\n%s", got, wantTimedCopySQL)
+	}
+
 	// INFORMATION_SCHEMA's own naming.
 	meta := copyOf("updated_at", "updated_at:TIMESTAMP")
 	for i, n := range []string{"table_catalog", "table_schema", "table_name"} {
@@ -550,3 +568,14 @@ func TestPartitionsCopyOf(t *testing.T) {
 		t.Errorf("INFORMATION_SCHEMA naming: %+v, %v", got, err)
 	}
 }
+
+// wantTimedCopySQL is the Partitions tab's SQL for a copy with time columns, as
+// it was before catalog times read them.
+const wantTimedCopySQL = "SELECT CASE LENGTH(`partition_id`) WHEN 10 THEN COALESCE(FORMAT_DATETIME('%F %H:00', SAFE.PARSE_DATETIME('%Y%m%d%H', `partition_id`)), `partition_id`) " +
+	"WHEN 8 THEN COALESCE(FORMAT_DATE('%F', SAFE.PARSE_DATE('%Y%m%d', `partition_id`)), `partition_id`) " +
+	"WHEN 6 THEN COALESCE(FORMAT_DATE('%Y-%m', SAFE.PARSE_DATE('%Y%m', `partition_id`)), `partition_id`) " +
+	"ELSE `partition_id` END AS `partition`, `records`, `last_modified_time`\n" +
+	"FROM `m.meta.partitions`\n" +
+	"WHERE `project_id` = 'p' AND `dataset_id` = 'd' AND `table_id` = 't'\n" +
+	"ORDER BY `partition_id` = '__NULL__', SAFE_CAST(`partition_id` AS INT64) DESC NULLS FIRST, `partition_id` DESC\n" +
+	"LIMIT 10000"
