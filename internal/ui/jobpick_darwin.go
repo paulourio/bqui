@@ -94,8 +94,11 @@ type jobPick struct {
 	// current run). picked, pickedJob and pickedKey then name a node
 	// of that run, which only pickPast and show read.
 	pickedPast int64
-	// past are the open query's past runs in the tree.
-	past app.PastList
+	// past are the open query's past runs in the tree; expiry is when the
+	// oldest leaves the 24-hour window (expirePast).
+	past        app.PastList
+	expiry      time.Time
+	expireTimer *time.Timer
 	// formatter words a group's summary (pricing, time zone).
 	formatter app.Formatter
 
@@ -360,6 +363,7 @@ func (p *jobPick) schedule() {
 func (p *jobPick) show() {
 	tree := app.JobTree{}
 	tree.Past, tree.Cut = p.past.Nodes()
+	p.expirePast()
 	note, state := "", ""
 
 	if p.run != nil && p.snap.Job != nil {
@@ -1011,6 +1015,28 @@ func (p *jobPick) setPast(runs []store.Run, cut bool) {
 
 // pastEntry is past run id's entry (ok false: not listed).
 func (p *jobPick) pastEntry(id int64) (app.PastEntry, bool) { return p.past.Entry(id) }
+
+// expirePast shows the tree again when its oldest past run leaves the
+// 24-hour window (app.JobTree.Rows then leaves it out), so a window open
+// for long never lists a run older than that. One timer at a time.
+func (p *jobPick) expirePast() {
+	at := p.past.NextExpiry(time.Now())
+	if at.IsZero() || !p.expiry.IsZero() && !at.Before(p.expiry) {
+		return
+	}
+
+	if p.expireTimer != nil {
+		p.expireTimer.Stop()
+	}
+
+	p.expiry = at
+	p.expireTimer = time.AfterFunc(time.Until(at)+time.Second, func() {
+		p.host.main(func() {
+			p.expiry, p.expireTimer = time.Time{}, nil
+			p.show()
+		})
+	})
+}
 
 // expandPast lists past script id's statements once the user unfolds
 // it.

@@ -54,7 +54,8 @@ const (
 )
 
 // Rows are the tree's nodes in tree order: run nodes newest first by
-// start, each followed by its statements.
+// start, each followed by its statements. Past runs that started
+// PastRunWindow or more before now are left out.
 func (t JobTree) Rows(now time.Time) []JobListRow {
 	cur := t.Current
 	if len(cur) > 0 && !t.CurrentStart.IsZero() {
@@ -67,14 +68,20 @@ func (t JobTree) Rows(now time.Time) []JobListRow {
 	placed := len(cur) == 0
 
 	last := -1 // the last listed past node, which carries the cut note
+	listed := func(n PastNode) bool {
+		// The window applies at each build, not only when the runs were
+		// read: a tree open for long drops the runs that age out.
+		return (n.Run.JobID != t.CurrentJob || t.CurrentJob == "") && n.Run.Started.After(now.Add(-PastRunWindow))
+	}
+
 	for i, n := range t.Past {
-		if n.Run.JobID != t.CurrentJob || t.CurrentJob == "" {
+		if listed(n) {
 			last = i
 		}
 	}
 
 	for i, n := range t.Past {
-		if n.Run.JobID == t.CurrentJob && t.CurrentJob != "" {
+		if !listed(n) {
 			continue
 		}
 

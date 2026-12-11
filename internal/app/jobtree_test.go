@@ -1,6 +1,7 @@
 package app
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -206,5 +207,39 @@ func TestJobTreeRowsPastGroups(t *testing.T) {
 		if r.Past != 7 {
 			t.Errorf("row %d has Past %d", i, r.Past)
 		}
+	}
+}
+
+// A tree open for long leaves out the past runs that aged past the
+// window since they were read; the cut note moves to the last one left.
+func TestJobTreeRowsWindow(t *testing.T) {
+	tree, now := pastFixture()
+	tree.Cut = true
+
+	// Yesterday 16:02 is 22 h 31 min old at now; 2 h later it is out.
+	later := now.Add(2 * time.Hour)
+
+	var roots []int64
+
+	rows := tree.Rows(later)
+	for _, r := range rows {
+		if r.Stmt < 0 && r.Group < 0 {
+			roots = append(roots, r.Past)
+		}
+	}
+
+	if want := []int64{0, 5, 4, 3}; !slices.Equal(roots, want) {
+		t.Errorf("roots %v two hours later, want %v", roots, want)
+	}
+
+	for _, r := range rows {
+		if r.Past == 3 && r.Stmt < 0 && !strings.HasSuffix(r.ToolTip, pastCutNote) {
+			t.Errorf("the last root left lacks the cut note: %q", r.ToolTip)
+		}
+	}
+
+	// Control: at now, all four are listed.
+	if n := len(tree.Rows(now)); n != 8 {
+		t.Errorf("%d rows at now, want 8", n)
 	}
 }

@@ -2,6 +2,7 @@ package app
 
 import (
 	"slices"
+	"time"
 
 	bigquery "google.golang.org/api/bigquery/v2"
 
@@ -215,3 +216,18 @@ func (l *PastList) evict(picked int64) []int64 {
 
 // InFlight is the listings running and waiting (tests).
 func (l *PastList) InFlight() (active, queued int) { return l.active, len(l.queue) }
+
+// NextExpiry is when the oldest listed run leaves PastRunWindow after now
+// (zero: none listed, or none ever will).
+func (l *PastList) NextExpiry(now time.Time) time.Time {
+	var next time.Time
+
+	for _, e := range l.entries {
+		at := e.Run.Started.Add(PastRunWindow)
+		if at.After(now) && (next.IsZero() || at.Before(next)) {
+			next = at
+		}
+	}
+
+	return next
+}

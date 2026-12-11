@@ -152,3 +152,24 @@ func TestPastListUnsettled(t *testing.T) {
 		t.Errorf("entry %+v", e.Script)
 	}
 }
+
+func TestPastListNextExpiry(t *testing.T) {
+	var l PastList
+
+	now := time.Now()
+
+	if !l.NextExpiry(now).IsZero() {
+		t.Error("an empty list expires")
+	}
+
+	runs := pastScripts(3, now)
+	l.Set(runs, false)
+
+	if got, want := l.NextExpiry(now), runs[2].Started.Add(PastRunWindow); !got.Equal(want) {
+		t.Errorf("next expiry %v, want the oldest run's %v", got, want)
+	}
+
+	if got := l.NextExpiry(now.Add(PastRunWindow)); !got.IsZero() {
+		t.Errorf("past every expiry: %v", got)
+	}
+}
