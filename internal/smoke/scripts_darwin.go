@@ -1100,7 +1100,7 @@ func scriptJobsChecks(rep *Report, r scriptJobsResult) {
 	r.checkPreconditions(rep, "script-jobs")
 
 	rep.check("script-folded-start", r.Err == "" && r.StartFolded && r.StartWidth == 28 && r.PlainFolded &&
-		len(r.PlainRows) == 1 && strings.HasPrefix(r.PlainRows[0], "Query"),
+		len(r.PlainRows) == 1 && runNodeLabel(r.PlainRows[0]),
 		"folded %v (%v pt), after SELECT 1 folded %v, unfolded rows %q %s", r.StartFolded, r.StartWidth, r.PlainFolded, r.PlainRows, r.Err)
 	// The root is labelled by its start ("Yesterday" for a run across
 	// midnight).
