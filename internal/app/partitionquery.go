@@ -15,6 +15,7 @@ import (
 	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/sqlorder"
 )
 
 // The Partitions tab's Query Partition(s) action writes a query of the
@@ -388,15 +389,16 @@ func partitionLiteral(col PartitionColumn, unit PartitionUnit, p listedPartition
 	}
 }
 
-// filterIdent is a column name for a filter: quoted, so a reserved word
-// such as range reads as a name, except the pseudo-columns
-// (_PARTITIONTIME, _PARTITIONDATE), which must stay bare.
+// filterIdent is a column name for a filter: quoted only when it must be,
+// for a reserved word such as range or a name that is not a plain
+// identifier, as bqfmt then keeps it. The pseudo-columns (_PARTITIONTIME,
+// _PARTITIONDATE) stay bare.
 func filterIdent(name string) string {
 	if pseudoColumn.MatchString(name) {
 		return name
 	}
 
-	return quoteIdent(name)
+	return sqlorder.QuoteName(name)
 }
 
 var pseudoColumn = regexp.MustCompile(`(?i)^_PARTITION(TIME|DATE)$`)

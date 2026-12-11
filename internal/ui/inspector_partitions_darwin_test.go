@@ -347,13 +347,13 @@ func TestInspectorQueryPartitions(t *testing.T) {
 
 	// Rows 1 and 2 follow each other: one BETWEEN over the DATE of the
 	// TIMESTAMP column, placed in the open statement.
-	filtered := formatted("events", "DATE(`created_at`) BETWEEN '2026-12-08' AND '2026-12-09'")
+	filtered := formatted("events", "DATE(created_at) BETWEEN '2026-12-08' AND '2026-12-09'")
 	waitSQL(t, s, "the filter in the statement", func(sql string) bool { return sql == filtered+"\n" }) // the file ends with a newline
 
 	// The statement has a WHERE now: the next query is a new one.
 	onMain(t, func() { s.Inspector.QueryPartitions(5) })
 
-	day := formatted("events", "DATE(`created_at`) = '2026-12-05'")
+	day := formatted("events", "DATE(created_at) = '2026-12-05'")
 	waitSQL(t, s, "the appended query", func(sql string) bool { return sql == filtered+"\n\n"+day })
 
 	// Behind an authorized view, from the copy.
@@ -372,7 +372,7 @@ func TestInspectorQueryPartitions(t *testing.T) {
 
 	onMain(t, func() { s.Inspector.QueryPartitions(0) })
 
-	view := formatted("v_authorized", "DATE(`created_at`) = '2026-12-10'")
+	view := formatted("v_authorized", "DATE(created_at) = '2026-12-10'")
 	waitSQL(t, s, "the query of the view", func(sql string) bool { return strings.HasSuffix(sql, "\n\n"+view) })
 }
 
