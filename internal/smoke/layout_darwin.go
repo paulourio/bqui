@@ -1236,28 +1236,44 @@ func verifyNarrowLayout(s *ui.Shell) []string {
 	return errs
 }
 
+// sidebarNoteID is the view ID of the note under the sidebar's Search
+// field.
+const sidebarNoteID = "sidebar-search-note"
+
 // checkSidebarHead verifies the unified sidebar's filter field heads the
 // sidebar, with no billing project picker (the status bar has it): the
-// sidebar holds only the Search field, the star button and the outline.
+// sidebar holds exactly five views, the Search field, its "?" button, the
+// star button, the note under the field (hidden while it has nothing to
+// say) and the outline, and no pop-up.
 func checkSidebarHead(s *ui.Shell) (ok bool, detail string) {
 	tabs := s.SidebarHead()
 	t := appkit.ViewFrameIn(tabs, objc.Nil)
 	subviews := objc.ArrayItems(objc.Msg(objc.Msg(tabs, "superview"), "subviews"))
+	help, _ := s.SidebarHelp()
+	star := s.SidebarStar()
 
-	popups := 0
+	popups, known, notes := 0, 0, 0
 
 	for _, v := range subviews {
 		if objc.Send[bool](v, "isKindOfClass:", objc.Cls("NSPopUpButton")) {
 			popups++
 		}
+
+		switch {
+		case v == tabs || v == help || v == star:
+			known++
+		case objc.GoString(objc.Msg(v, "identifier")) == sidebarNoteID:
+			notes++
+		}
 	}
 
-	// The Search field, its "?" button, the star and the outline.
-	help, _ := s.SidebarHelp()
-	ok = appkit.IsVisible(tabs) && t.Size.Height > 0 && appkit.IsVisible(s.SidebarStar()) && appkit.IsVisible(help) && len(subviews) == 4 && popups == 0
+	// The three head views and the note are named; the fifth is the
+	// outline. Anything else, such as a project picker, fails the count.
+	ok = appkit.IsVisible(tabs) && t.Size.Height > 0 && appkit.IsVisible(star) && appkit.IsVisible(help) &&
+		len(subviews) == 5 && known == 3 && notes == 1 && popups == 0
 
-	return ok, fmt.Sprintf("filter visible %v frame %+v; help visible %v; sidebar subviews %d, pop-ups %d",
-		appkit.IsVisible(tabs), t, appkit.IsVisible(help), len(subviews), popups)
+	return ok, fmt.Sprintf("filter visible %v frame %+v; help visible %v; sidebar subviews %d (head %d, note %d), pop-ups %d",
+		appkit.IsVisible(tabs), t, appkit.IsVisible(help), len(subviews), known, notes, popups)
 }
 
 func checkDiagsHeader(s *ui.Shell) (bool, string) {
