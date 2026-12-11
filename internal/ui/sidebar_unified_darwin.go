@@ -159,8 +159,10 @@ func newUnifiedSidebar(s *Shell) *UnifiedSidebar {
 		appkit.Equal(appkit.Anchor(u.Outline.Scroll, "bottomAnchor"), appkit.Anchor(u.View, "bottomAnchor"), 0),
 	)
 
-	u.filterGap = appkit.Equal(appkit.Anchor(u.Outline.Scroll, "topAnchor"), appkit.Anchor(u.Filter, "bottomAnchor"), sidebarInset/2)
-	u.noteGap = appkit.Equal(appkit.Anchor(u.Outline.Scroll, "topAnchor"), appkit.Anchor(u.note, "bottomAnchor"), sidebarInset/2)
+	// Retained: setNote toggles them, and an inactive constraint has no
+	// other owner.
+	u.filterGap = objc.Retain(appkit.Equal(appkit.Anchor(u.Outline.Scroll, "topAnchor"), appkit.Anchor(u.Filter, "bottomAnchor"), sidebarInset/2))
+	u.noteGap = objc.Retain(appkit.Equal(appkit.Anchor(u.Outline.Scroll, "topAnchor"), appkit.Anchor(u.note, "bottomAnchor"), sidebarInset/2))
 	appkit.Activate(u.filterGap)
 
 	return u
