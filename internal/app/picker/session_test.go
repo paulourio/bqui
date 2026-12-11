@@ -208,12 +208,18 @@ type waitingJobs struct {
 	app.JobsBackend
 	seen    chan bq.JobFilter
 	stopped chan struct{}
+	// once closes stopped at the first cancelled call; a later call (a
+	// fetch the session's Close cancels) must not close it again.
+	once sync.Once
 }
 
 func (f *waitingJobs) ListJobs(ctx context.Context, filter bq.JobFilter) (*bq.JobPage, error) {
-	f.seen <- filter
+	select {
+	case f.seen <- filter:
+	default:
+	}
 	<-ctx.Done()
-	close(f.stopped)
+	f.once.Do(func() { close(f.stopped) })
 	return nil, ctx.Err()
 }
 

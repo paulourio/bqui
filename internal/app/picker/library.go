@@ -31,6 +31,22 @@ func (s *Session) queryRow(m *matcher, q *fileName) fileRow {
 	return fileRow{q: *q, labels: q.labels, modified: q.Modified}
 }
 
+// editorFile is the open tab's file, kept for the session so its labels are
+// read once, as a listed file's are.
+func (s *Session) editorFile(q store.Query) *fileName {
+	lib := &s.library
+	if lib.editor == nil || lib.editor.Path != q.Path {
+		f := makeFileName(q)
+		lib.editor = &f
+		return lib.editor
+	}
+	// A rename keeps the path; the title and names follow the file.
+	labels, read := lib.editor.labels, lib.editor.labelsRead
+	*lib.editor = makeFileName(q)
+	lib.editor.labels, lib.editor.labelsRead = labels, read
+	return lib.editor
+}
+
 // readLabels reads q's header labels once, within the library scan's byte
 // budget; past it the file has none and the search says coverage is
 // partial.
@@ -118,7 +134,7 @@ func (s *Session) searchFiles(ctx context.Context, m *matcher, out *sendHits) er
 	if s.library.filesCut {
 		out.flush("Library listing is partial")
 	}
-	s.flushLabelsNote(out)
+	s.flushLabelsNote(m, out)
 	if !snapshots {
 		return nil
 	}
@@ -141,18 +157,21 @@ func (s *Session) searchEditor(m *matcher, out *sendHits) {
 	if !ok || strings.HasPrefix(q.Workbook, ".") || strings.HasPrefix(q.Name, ".") {
 		return
 	}
-	f := makeFileName(q)
-	row := fileRow{q: f}
+	f := s.editorFile(q)
+	row := fileRow{q: *f}
 	if m.g.needsLabels() {
-		s.readLabels(&f)
+		s.readLabels(f)
 		row.labels = f.labels
 	}
-	if info, err := os.Stat(tab.File); err == nil {
+	// Unsaved edits are a change made now; else the file's time counts.
+	if w.Unsaved() {
+		row.modified = m.g.now
+	} else if info, err := os.Stat(tab.File); err == nil {
 		row.modified = info.ModTime()
 	}
 	if m.names() && m.g.keepQuery(&row, "") {
-		if score := queryNameScore(m, f); score > 0 {
-			h := queryHit(f)
+		if score := queryNameScore(m, row.q); score > 0 {
+			h := queryHit(row.q)
 			h.FileID = id
 			h.Score = score
 			out.add(h)
@@ -160,7 +179,7 @@ func (s *Session) searchEditor(m *matcher, out *sendHits) {
 	}
 	if m.sql() && m.g.keepQuery(&row, tab.SQL) {
 		if span, ok := m.locateLines(out.ctx, tab.SQL); ok {
-			h := queryHit(f)
+			h := queryHit(row.q)
 			h.FileID = id
 			h.Field = SQLField
 			out.add(fillMatchedLine(tab.SQL, h, span))
@@ -275,9 +294,10 @@ func (s *Session) searchQueries(ctx context.Context, m *matcher, out *sendHits) 
 	return nil
 }
 
-// flushLabelsNote says when saved queries' labels were left unread.
-func (s *Session) flushLabelsNote(out *sendHits) {
-	if s.library.labelsCut {
+// flushLabelsNote says, while l: is searched, when saved queries' labels
+// were left unread.
+func (s *Session) flushLabelsNote(m *matcher, out *sendHits) {
+	if m.g.needsLabels() && s.library.labelsCut {
 		out.flush("Query label coverage is partial")
 	}
 }

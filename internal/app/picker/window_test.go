@@ -180,6 +180,41 @@ func TestTelescopeReportedWindowAndLabel(t *testing.T) {
 // TestTelescopeJobsRefetchPerWindow checks the jobs.list calls: one per
 // distinct window, cut to windowPages pages, none for an empty window, and
 // a slow fetch cancelled when the window changes.
+// TestTelescopeTypingAWindow types a window one key at a time, as a user
+// edits it: only the window left standing reaches jobs.list, the cleared
+// window reuses the first fetch, and an earlier window comes back from the
+// previous fetch.
+func TestTelescopeTypingAWindow(t *testing.T) {
+	api := &recordingJobs{jobs: []listedJob{{"A", daysAgo(2), nil}}}
+	updates := make(chan Update, 256)
+	s := New(Options{Jobs: api, Filter: bq.JobFilter{Project: "synthetic"}, Now: func() time.Time { return windowNow }},
+		func(u Update) { updates <- u })
+	t.Cleanup(func() { s.Close(); <-s.Done() })
+
+	runSessionSearch(t, s, updates, Request{Prompt: "", Mode: All, Sources: Jobs})
+	runSessionSearch(t, s, updates, Request{Prompt: "past:30d", Mode: All, Sources: Jobs})
+	if n := len(api.filters()); n != 2 {
+		t.Fatalf("the first window made %d calls in all, want 2", n)
+	}
+
+	for _, p := range []string{"past:30", "past:3", "past:", "past:7"} {
+		s.Search(Request{Prompt: p, Mode: All, Sources: Jobs})
+	}
+	runSessionSearch(t, s, updates, Request{Prompt: "past:7d", Mode: All, Sources: Jobs})
+
+	seen := api.filters()
+	if len(seen) != 3 || !seen[2].MinCreation.Equal(daysAgo(7)) {
+		t.Fatalf("typing made calls %+v, want one more, for past:7d", seen)
+	}
+
+	// The cleared window and the previous window reuse their fetches.
+	runSessionSearch(t, s, updates, Request{Prompt: "", Mode: All, Sources: Jobs})
+	runSessionSearch(t, s, updates, Request{Prompt: "past:7d", Mode: All, Sources: Jobs})
+	if n := len(api.filters()); n != 3 {
+		t.Errorf("returning to known windows made %d calls in all, want 3", n)
+	}
+}
+
 func TestTelescopeJobsRefetchPerWindow(t *testing.T) {
 	api := &recordingJobs{jobs: []listedJob{{"A", daysAgo(2), nil}}, endless: true}
 	updates := make(chan Update, 64)
@@ -289,6 +324,47 @@ func TestTelescopeFilesWindowsAndLabels(t *testing.T) {
 		if got := names(u); !slices.Equal(got, tc.want) {
 			t.Errorf("%q queries = %v, want %v (%s)", tc.prompt, got, tc.want, u.Note)
 		}
+	}
+
+	// w: reads the path inside the library, not the folders above it.
+	root := strings.ToLower(filepath.Base(filepath.Dir(lib.Root)))
+	if u := f.search(t, Request{Prompt: "w:" + root, Mode: All, Sources: Queries}); len(names(u)) != 0 {
+		t.Errorf("w:%s matched the library's parent folder: %v", root, names(u))
+	}
+
+	// The open tab has unsaved edits: it changed now, whatever its file's
+	// time. Its file was saved 3 days ago.
+	open, _ := f.workspace.CurrentQuery()
+	openName := strings.TrimSuffix(filepath.Base(open.Path), ".sql")
+	old := time.Now().Add(-72 * time.Hour)
+	if err := os.Chtimes(open.Path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	f.workspace.Edited("SELECT 'unsaved edit'", 1, 1)
+	if !f.workspace.Unsaved() {
+		t.Fatal("the open tab has no unsaved edits")
+	}
+	if got := names(f.search(t, Request{Prompt: "past:1h", Mode: All, Sources: Queries})); !slices.Contains(got, openName) {
+		t.Errorf("past:1h with unsaved edits = %v, want the open tab %s", got, openName)
+	}
+	if got := names(f.search(t, Request{Prompt: "between:30d-2d", Mode: All, Sources: Queries})); slices.Contains(got, openName) {
+		t.Errorf("between:30d-2d kept the edited open tab: %v", got)
+	}
+
+	// The partial-label note shows only while l: is searched, and the open
+	// tab's header is read once, not on every search.
+	f.search(t, Request{Prompt: "l:team", Mode: All, Sources: Queries})
+	read := f.session.library.labelBytes
+	f.search(t, Request{Prompt: "l:team", Mode: All, Sources: Queries})
+	if again := f.session.library.labelBytes; again != read {
+		t.Errorf("a second l: search read %d more header bytes", again-read)
+	}
+	f.session.library.labelsCut = true
+	if u := f.search(t, Request{Prompt: "l:team", Mode: All, Sources: Queries}); !strings.Contains(u.Note, "Query label coverage is partial") {
+		t.Errorf("l: with a cut budget: note %q", u.Note)
+	}
+	if u := f.search(t, Request{Prompt: "fresh", Mode: All, Sources: Queries}); strings.Contains(u.Note, "label") {
+		t.Errorf("a search without l: notes %q", u.Note)
 	}
 
 	// A snapshot's times are when it was taken.

@@ -60,16 +60,20 @@ type libraryState struct {
 	// store.DefaultFindLimits.MaxBytes; labelsCut records reaching it.
 	labelBytes int64
 	labelsCut  bool
+	// editor is the open tab's file as last searched (editorFile).
+	editor *fileName
 }
 
 // jobState holds loaded and remote History data. loadedSQL is immutable after
-// New. cur is the jobs.list fetch for the current time window and prev the
-// one before it, whose SQL texts stay available for previews; mu guards
-// both pointers.
+// New. cur is the jobs.list fetch for the current time window, prev the one
+// before it and zero the zero window's, whose SQL texts stay available for
+// previews; made records that the session fetched once. mu guards them and
+// each fetch's started and cancelled.
 type jobState struct {
-	mu        sync.Mutex
-	cur, prev *remoteFetch
-	loadedSQL map[bq.JobRef]string
+	mu              sync.Mutex
+	cur, prev, zero *remoteFetch
+	made            bool
+	loadedSQL       map[bq.JobRef]string
 }
 
 // remoteFetch is one jobs.list fetch for a time window resolved at at. Its
@@ -79,6 +83,10 @@ type remoteFetch struct {
 	at     time.Time
 	done   chan struct{}
 	cancel context.CancelFunc
+	// delayed fetches wait remoteDelay before calling jobs.list. started
+	// and cancelled are guarded by jobState.mu.
+	delayed            bool
+	started, cancelled bool
 
 	rows    []app.JobRow
 	sql     map[bq.JobRef]string

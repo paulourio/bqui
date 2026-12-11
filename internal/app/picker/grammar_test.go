@@ -86,6 +86,10 @@ func TestTelescopeSourceNarrowing(t *testing.T) {
 		{"state:x orders", Catalog | Queries, Catalog | Queries, "state: doesn't apply to the catalog or queries"},
 		{"past:1d", Catalog | Jobs, Catalog | Jobs, search.CatalogWindowNote},
 		{"past:1d", Jobs, Jobs, ""},
+		// Qualifiers that describe no common kind say so.
+		{"ds:sales state:error", Catalog | Jobs, 0, "ds: and state: never match the same item"},
+		{"ds:sales state:error -j:x w:a", AllSources, 0, "ds:, state: and w: never match the same item"},
+		{"ds:sales -state:error", Catalog | Jobs, Catalog, ""},
 	}
 	for _, tc := range tests {
 		rest, g := parseGrammar(tc.prompt)

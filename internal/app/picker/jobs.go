@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -31,40 +32,95 @@ func jobTexts(rows []app.JobRow) map[bq.JobRef]string {
 
 // Remote job bounds: the zero window lists one History page, as History's
 // first load does; a time window lists up to windowPages pages of it. The
-// whole fetch has remoteTimeout, and a window waits remoteDelay first, so
-// typing "past:30d" one key at a time fetches once.
+// whole fetch has remoteTimeout. Every fetch but the session's first waits
+// remoteDelay before it calls jobs.list, so typing "past:30d" one key at a
+// time fetches once.
 const (
 	windowPages   = 4
 	remoteTimeout = 10 * time.Second
 	remoteDelay   = catalogLiveDelay
 )
 
-// remoteFor returns the jobs.list fetch for window: the current one when
-// its window matches, else a new one, started now, which cancels the
-// current fetch and keeps it as the previous one.
+// remoteFor returns the jobs.list fetch for window and makes it current:
+// the current fetch when its window matches; the zero window's fetch, or
+// the previous one, when they match; else a new fetch. The fetch it
+// replaces is cancelled at once when it has not called jobs.list yet, and
+// otherwise keeps running until a newer fetch calls jobs.list (fetchJobs).
 func (s *Session) remoteFor(window search.Window) *remoteFetch {
-	s.jobs.mu.Lock()
-	defer s.jobs.mu.Unlock()
-	if f := s.jobs.cur; f != nil && f.window == window {
-		return f
+	j := &s.jobs
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.cur != nil && j.cur.window == window {
+		return j.cur
 	}
-	if f := s.jobs.cur; f != nil {
-		f.cancel()
+	var f *remoteFetch
+	switch {
+	case window.IsZero() && j.zero != nil:
+		f = j.zero
+	case j.prev != nil && j.prev.window == window && !j.prev.cancelled:
+		f = j.prev
+	default:
+		ctx, cancel := context.WithCancel(s.ctx)
+		f = &remoteFetch{
+			window: window, at: s.opts.Now(), done: make(chan struct{}), cancel: cancel,
+			delayed: j.made || !window.IsZero(),
+		}
+		j.made = true
+		if window.IsZero() {
+			j.zero = f
+		}
+		s.tasks.Go(func() { s.fetchJobs(ctx, f) })
 	}
-	ctx, cancel := context.WithCancel(s.ctx)
-	f := &remoteFetch{window: window, at: s.opts.Now(), done: make(chan struct{}), cancel: cancel}
-	s.jobs.prev, s.jobs.cur = s.jobs.cur, f
-	s.tasks.Go(func() { s.fetchJobs(ctx, f) })
+	if old := j.cur; old != nil && old != f {
+		if old.started {
+			j.prev = old
+		} else {
+			j.drop(old)
+		}
+	}
+	j.cur = f
 	return f
 }
 
-// fetches returns the current and previous fetches, newest first.
+// drop cancels f, a fetch that has not called jobs.list. j.mu is held.
+func (j *jobState) drop(f *remoteFetch) {
+	f.cancel()
+	f.cancelled = true
+	if j.zero == f {
+		j.zero = nil
+	}
+	if j.prev == f {
+		j.prev = nil
+	}
+}
+
+// start marks f as calling jobs.list, unless it was replaced while it
+// waited, and cancels the earlier window's fetch it replaces. The zero
+// window's fetch is kept: it is one page, reused whenever the window is
+// cleared.
+func (s *Session) start(f *remoteFetch) bool {
+	j := &s.jobs
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if f.cancelled {
+		return false
+	}
+	f.started = true
+	if p := j.prev; p != nil && p != f && p != j.zero {
+		p.cancel()
+		p.cancelled = true
+	}
+	return true
+}
+
+// fetches returns the fetches whose SQL previews may read: the current,
+// the previous and the zero window's, newest first.
 func (s *Session) fetches() []*remoteFetch {
 	s.jobs.mu.Lock()
 	defer s.jobs.mu.Unlock()
 	var out []*remoteFetch
-	for _, f := range []*remoteFetch{s.jobs.cur, s.jobs.prev} {
-		if f != nil {
+	for _, f := range []*remoteFetch{s.jobs.cur, s.jobs.prev, s.jobs.zero} {
+		if f != nil && !slices.Contains(out, f) {
 			out = append(out, f)
 		}
 	}
@@ -81,6 +137,8 @@ func (s *Session) fetchJobs(ctx context.Context, f *remoteFetch) {
 	pages := 1
 	if !f.window.IsZero() {
 		pages = windowPages
+	}
+	if f.delayed {
 		timer := time.NewTimer(remoteDelay)
 		select {
 		case <-ctx.Done():
@@ -88,6 +146,9 @@ func (s *Session) fetchJobs(ctx context.Context, f *remoteFetch) {
 			return
 		case <-timer.C:
 		}
+	}
+	if !s.start(f) {
+		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, remoteTimeout)
 	defer cancel()

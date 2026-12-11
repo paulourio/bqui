@@ -1,6 +1,7 @@
 package picker
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -49,6 +50,9 @@ type grammar struct {
 	// parsed is set once parseGrammar has read a prompt. A grep mode skips
 	// parsing, and barePrompt then means nothing.
 	parsed bool
+	// disjoint names the positive qualifiers that, together, describe no
+	// kind of object any checked source lists.
+	disjoint []string
 
 	dropProjects, dropDatasets, dropLeaves bool
 	dropJobs, dropQueries, noSQL           bool
@@ -225,7 +229,22 @@ func (g *grammar) note() string {
 		return ""
 	}
 
-	return g.box.Note(g.full)
+	note := g.box.Note(g.full)
+	if n := len(g.disjoint); n > 1 {
+		names := strings.Join(g.disjoint[:n-1], ", ") + " and " + g.disjoint[n-1]
+		note = joinNote(note, names+" never match the same item")
+	}
+
+	return note
+}
+
+// joinNote appends b to note a, as the status line joins notes.
+func joinNote(a, b string) string {
+	if a == "" {
+		return b
+	}
+
+	return a + " · " + b
 }
 
 // apply narrows r for g: a qualifier none of the checked sources can use is
@@ -271,15 +290,27 @@ func (g *grammar) apply(r Request, rest string) Request {
 
 // narrow fixes the box for the checked sources, leaves out the qualifiers
 // none of them can use, and returns the sources the rest keep: each
-// positive qualifier keeps those that list what it describes.
+// positive qualifier keeps those that list what it describes. When they
+// keep none, disjoint names them for the note.
+//
+// g.jobs filters with app.JobBox rather than g.box. The two agree: jobs are
+// searched only when Jobs is checked, and then g.box applies every
+// qualifier JobBox does.
 func (g *grammar) narrow(sources Source, tableObjectsOnly bool) Source {
 	g.box = search.Box{Kinds: kindsOf(sources, tableObjectsOnly), Noun: nounOf(sources)}
 	applied := g.box.Filter(g.full)
 
+	var named []string
 	for _, t := range applied.Terms() {
 		if t.Field != "" && !t.Negated {
 			sources &= sourcesOf(search.Applies(t.Field))
+			if name := t.Field + ":"; !slices.Contains(named, name) {
+				named = append(named, name)
+			}
 		}
+	}
+	if sources == 0 && g.box.Kinds != 0 {
+		g.disjoint = named
 	}
 
 	g.files = applied.Keep(func(t search.Term) bool { return t.Field != "" && t.Field != "q" })
@@ -370,8 +401,9 @@ func (g *grammar) bareRequest(r Request) (Request, bool) {
 }
 
 // fileRow is a saved query, an open tab or a snapshot as the file
-// qualifiers read it: w: matches its path (which holds its workbook), l:
-// its header labels, and the windows its times.
+// qualifiers read it: w: matches its path in the library (workbook and
+// name, as the sidebar reads it), l: its header labels, and the windows
+// its times.
 type fileRow struct {
 	q                 fileName
 	labels            map[string]string
@@ -381,7 +413,7 @@ type fileRow struct {
 // Field implements search.Row.
 func (r *fileRow) Field(name string) (string, bool) {
 	if name == "w" {
-		return r.q.Path, true
+		return r.q.qualified, true
 	}
 
 	return "", false
