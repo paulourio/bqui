@@ -14,6 +14,7 @@ import (
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/results"
 )
 
 // showPartitions inspects the fake's object name and opens the
@@ -98,6 +99,7 @@ func TestInspectorPartitionsOfTable(t *testing.T) {
 		if msg != "" || len(tables) != 1 || source != partitionsSchemaSource || appkit.IsVisible(s.Inspector.PartitionsPicker()) {
 			t.Errorf("state = %q %v %q, picker shown %v", msg, tables, source, appkit.IsVisible(s.Inspector.PartitionsPicker()))
 		}
+
 	})
 
 	users := bq.TableRef{Project: app.FakeProject, Dataset: "analytics", Table: "users"}
@@ -272,6 +274,48 @@ func TestInspectorPartitionsJobDropsPlan(t *testing.T) {
 	onMain(t, func() {
 		if snap, ran := s.Inspector.PartitionsPane().Snapshot(); ran {
 			t.Errorf("a listing ran after the job opened: %q", snap.Title)
+		}
+	})
+}
+
+// The inspector's Refresh button shows for an object and a job, not for
+// a result row, and reloads every tab: the preview and the partitions
+// run again.
+func TestInspectorRefreshButton(t *testing.T) {
+	fake := &app.FakeBackend{}
+	s := newPreviewShell(t, fake)
+
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	showPartitions(t, s, fake, app.KindTable, "events")
+	before := partitionsDone(t, s, "the listing of events")
+
+	onMain(t, func() {
+		if !appkit.IsVisible(s.Inspector.RefreshButton()) {
+			t.Error("Refresh is hidden for a table")
+		}
+
+		objc.Msg(s.Inspector.RefreshButton(), "performClick:", objc.Nil)
+	})
+
+	waitPreview(t, "the listing after Refresh", func() bool {
+		snap, ok := s.Inspector.PartitionsPane().Snapshot()
+
+		return ok && snap.ID != before.ID && snap.State == app.RunDone
+	})
+
+	onMain(t, func() {
+		s.Inspector.ShowRow([]results.Field{{Name: "a", Type: "STRING"}}, []any{"x"}, 0, "")
+
+		if appkit.IsVisible(s.Inspector.RefreshButton()) {
+			t.Error("Refresh shows for a result row")
+		}
+
+		s.Inspector.ShowJobDetails(bq.JobRef{Project: app.FakeProject, JobID: "job_1", Location: "US"},
+			&bigquery.Job{Status: &bigquery.JobStatus{State: "DONE"}}, nil)
+
+		if !appkit.IsVisible(s.Inspector.RefreshButton()) {
+			t.Error("Refresh is hidden for a job")
 		}
 	})
 }
