@@ -13,7 +13,9 @@ const (
 	// land (in header view points) to auto-fit that column.
 	dividerHitSlop = 5.0
 	// columnResizeUserMask is NSTableColumnUserResizingMask.
-	columnResizeUserMask uint64 = 1
+	columnResizeUserMask uint64 = 1 << 1
+	// columnResizeAutoMask is NSTableColumnAutoresizingMask.
+	columnResizeAutoMask uint64 = 1
 )
 
 type headerHooks struct {
