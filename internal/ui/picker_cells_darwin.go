@@ -18,15 +18,18 @@ const (
 	pickerColMatch = "match"
 )
 
-// pickerColumns are the result table's columns at their default widths. The
-// table scrolls sideways when they are wider than it, and the columns can be
+// pickerColumns are the result table's columns at their default widths.
+// Kind is as wide as its longest label in table's pill cells, and Where, the
+// project and dataset, takes the table's spare width (Fill). The table
+// scrolls sideways when the columns are wider than it, and they can be
 // resized and reordered.
-func pickerColumns() []appkit.TableColumn {
+func pickerColumns(table *appkit.Table) []appkit.TableColumn {
+	kind := table.PillColumnWidth("Kind", picker.KindLabels())
 	return []appkit.TableColumn{
 		{ID: pickerColName, Title: "Name", Width: 220, MinWidth: 120},
-		{ID: pickerColKind, Title: "Kind", Width: 130, MinWidth: 80, MaxWidth: 180},
-		{ID: pickerColPlace, Title: "Where", Width: 200, MinWidth: 100},
-		{ID: pickerColMatch, Title: "Match", Width: 240, MinWidth: 100},
+		{ID: pickerColKind, Title: "Kind", Width: kind, MinWidth: kind, MaxWidth: kind},
+		{ID: pickerColPlace, Title: "Where", Width: 260, MinWidth: 160, Fill: true},
+		{ID: pickerColMatch, Title: "Match", Width: 200, MinWidth: 100},
 	}
 }
 

@@ -83,3 +83,39 @@ func TestSQLBody(t *testing.T) {
 		}
 	}
 }
+
+// TestKindLabelsListEveryKind keeps KindLabels in step with the labels the
+// kind column shows, which size that column.
+func TestKindLabelsListEveryKind(t *testing.T) {
+	hits := []Hit{{Key: Key{Source: Queries}}, {Key: Key{Source: Jobs}}, {Key: Key{Source: Snapshots}}}
+	for _, k := range []catalog.SearchObjectKind{
+		catalog.SearchKindProject, catalog.SearchKindDataset, catalog.SearchKindModel,
+		catalog.SearchKindRoutine, catalog.SearchKindShardGroup, catalog.SearchKindTable,
+	} {
+		hits = append(hits, Hit{Key: Key{Source: Catalog}, Object: catalog.SearchHit{Kind: k}})
+	}
+	for _, tt := range []catalog.TableType{
+		catalog.TableTypeTable, catalog.TableTypeView, catalog.TableTypeMaterializedView,
+		catalog.TableTypeExternal, catalog.TableTypeSnapshot, catalog.TableTypeClone, "",
+	} {
+		hits = append(hits, Hit{Key: Key{Source: Catalog}, Object: catalog.SearchHit{Kind: catalog.SearchKindTable, TableType: tt}})
+	}
+	shown := map[string]bool{}
+	for _, h := range hits {
+		shown[h.Cells().Kind] = true
+	}
+	listed := map[string]bool{}
+	for _, l := range KindLabels() {
+		listed[l] = true
+	}
+	for l := range shown {
+		if !listed[l] {
+			t.Errorf("kind %q is shown but not in KindLabels", l)
+		}
+	}
+	for l := range listed {
+		if !shown[l] {
+			t.Errorf("KindLabels lists %q, which no hit shows", l)
+		}
+	}
+}

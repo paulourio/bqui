@@ -59,6 +59,15 @@ func (h Hit) SQLBody() bool {
 	return sqlSource && h.Field != MetadataField
 }
 
+// KindLabels lists every label the kind column can show, so the column can
+// be as narrow as its longest one.
+func KindLabels() []string {
+	return []string{
+		"query", "job", "snapshot", "project", "dataset", "model", "routine", "shard group",
+		"view", "materialized view", "external", "table snapshot", "clone", "table",
+	}
+}
+
 func (h Hit) kind() (string, Cue) {
 	switch h.Key.Source {
 	case Queries:

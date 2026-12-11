@@ -188,7 +188,7 @@ func (s *Shell) openPicker() {
 			w.selectRow(rows[0])
 		}
 	}, OnDoubleClick: func(i int) { w.selectRow(i); w.activate() }})
-	w.table.SetColumns(pickerColumns())
+	w.table.SetColumns(pickerColumns(w.table))
 	if s.Theme != nil {
 		w.sql = sqlColors(s.Theme.Palette(s.Dark()), s.color)
 	}
