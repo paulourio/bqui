@@ -355,7 +355,7 @@ func (u *UnifiedSidebar) sections() []sidebar.Item[app.ItemKind] {
 	if u.s.Explorer != nil {
 		// The model's Children hide what starred-only hides.
 		m := u.s.Explorer.Model
-		explorer = app.ExplorerItems(m.Tree(), m.Children, m.Labels, app.RootID)
+		explorer = app.ExplorerItems(m.Tree(), m.Children, m.Info, app.RootID)
 	}
 
 	return []sidebar.Item[app.ItemKind]{

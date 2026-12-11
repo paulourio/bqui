@@ -3,6 +3,7 @@ package app
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/search"
@@ -21,7 +22,7 @@ func TestTreeTextVisibleFollowsGrammar(t *testing.T) {
 	}
 
 	shown := func(q string) []string {
-		vis := tr.textVisible(search.Parse(q, explorerGrammar), noLabels)
+		vis := tr.textVisible(search.Parse(q, explorerGrammar), noInfo)
 
 		var out []string
 		for id, name := range names {
@@ -56,6 +57,68 @@ func TestTreeTextVisibleFollowsGrammar(t *testing.T) {
 		{`"daily_orders"`, []string{"daily_orders", "daily_orders_v", "sales"}},
 		{`"daily orders"`, nil},
 		{"kind:table", nil},
+	}
+
+	for _, tc := range tests {
+		if got := shown(tc.query); !slices.Equal(got, tc.want) {
+			t.Errorf("filter %q shows %v, want %v", tc.query, got, tc.want)
+		}
+	}
+}
+
+// TestTreeWindowsApplyPerNode checks that the tree applies a window to
+// each node's own times: a matching or recent dataset does not show its
+// older tables, and placeholders stay under a matching container.
+func TestTreeWindowsApplyPerNode(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	ago := func(d time.Duration) time.Time { return now.Add(-d) }
+	tr := NewTree()
+	info := make(map[uint64]ObjectInfo)
+	names := make(map[uint64]string)
+	add := func(parent uint64, kind NodeKind, title string, created, modified time.Time) uint64 {
+		id := tr.Add(parent, kind, title, "")
+		info[id], names[id] = ObjectInfo{Created: created, Modified: modified}, title
+
+		return id
+	}
+
+	var none time.Time
+
+	proj := add(RootID, KindProject, "proj", none, none)
+	recent := add(proj, KindDataset, "recent", ago(400*24*time.Hour), ago(2*time.Hour))
+	add(recent, KindTable, "t_new", ago(3*time.Hour), none)
+	add(recent, KindTable, "t_old", ago(40*24*time.Hour), none)
+	add(recent, KindPlaceholder, "Loading…", none, none)
+	quiet := add(proj, KindDataset, "quiet", none, none)
+	add(quiet, KindTable, "q_new", ago(time.Hour), none)
+	add(quiet, KindTable, "q_old", ago(40*24*time.Hour), none)
+
+	shown := func(q string) []string {
+		vis := tr.textVisible(search.Parse(q, explorerGrammar).At(now), func(id uint64) ObjectInfo { return info[id] })
+
+		var out []string
+		for id, name := range names {
+			if vis[id] {
+				out = append(out, name)
+			}
+		}
+
+		slices.Sort(out)
+
+		return out
+	}
+
+	tests := []struct {
+		query string
+		want  []string
+	}{
+		{"past:1d", []string{"Loading…", "proj", "q_new", "quiet", "recent", "t_new"}},
+		{"recent past:1d", []string{"Loading…", "proj", "recent", "t_new"}},
+		{"quiet past:1d", []string{"proj", "q_new", "quiet"}},
+		{"tb:q_ past:1d", []string{"proj", "q_new", "quiet"}},
+		// Controls without a window: a matching dataset shows its subtree.
+		{"recent", []string{"Loading…", "proj", "recent", "t_new", "t_old"}},
+		{"quiet", []string{"proj", "q_new", "q_old", "quiet"}},
 	}
 
 	for _, tc := range tests {

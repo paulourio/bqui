@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/paulourio/bqui/internal/search"
 )
@@ -250,19 +251,21 @@ var explorerGrammar = ExplorerGrammar
 
 // treeRow is the explorer's view of one node for the filter grammar. ds and
 // pj are the names of the dataset and project the node sits in, or its own
-// when it is one, and labels the node's labels. The walk reuses a single
-// treeRow, so matching allocates once per filter pass, not once per node.
-// Nodes have no times yet, so a time window hides every node.
-//
-// phase 2: give dataset and table nodes their times (search.Timed).
+// when it is one, and labels and the times the node's own (ObjectInfo). The
+// walk reuses a single treeRow, so matching allocates once per filter pass,
+// not once per node.
 type treeRow struct {
-	node   *Node
-	ds, pj string
-	labels map[string]string
+	node              *Node
+	ds, pj            string
+	labels            map[string]string
+	created, modified time.Time
 }
 
 // RowLabels implements search.Labeled.
 func (r *treeRow) RowLabels() map[string]string { return r.labels }
+
+// RowTimes implements search.Timed.
+func (r *treeRow) RowTimes() (created, modified time.Time) { return r.created, r.modified }
 
 // Field implements search.Row.
 func (r *treeRow) Field(name string) (string, bool) {
@@ -297,14 +300,17 @@ func isTable(k NodeKind) bool {
 
 // textVisible returns the nodes the filter query q shows: those it matches,
 // their ancestors, and the descendants of matching containers. Placeholders
-// never match. labels returns a node's labels (nil for none). It walks the
-// tree once under one read lock.
-func (t *Tree) textVisible(q search.Query, labels func(uint64) map[string]string) map[uint64]bool {
+// never match. Time windows are not passed down: a node a text match would
+// show must also be in q's windows on its own times (placeholders are
+// exempt). info returns a node's labels and times (the zero ObjectInfo for
+// none). It walks the tree once under one read lock.
+func (t *Tree) textVisible(q search.Query, info func(uint64) ObjectInfo) map[uint64]bool {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 
 	vis := make(map[uint64]bool)
 	row := &treeRow{}
+	text := q.Text()
 
 	var walk func(n *Node, ancestorMatch bool, ds, pj string) bool
 
@@ -318,8 +324,17 @@ func (t *Tree) textVisible(q search.Query, labels func(uint64) map[string]string
 		}
 
 		// Match before descending: the children reuse row.
-		row.node, row.ds, row.pj, row.labels = n, ds, pj, labels(n.ID)
-		match := n.Kind != KindPlaceholder && q.Match(row)
+		o := info(n.ID)
+		row.node, row.ds, row.pj = n, ds, pj
+		row.labels, row.created, row.modified = o.Labels, o.Created, o.Modified
+		match := n.Kind != KindPlaceholder && text.Match(row)
+		if n.ID == RootID {
+			// The root is no object: it passes nothing down that its
+			// own times (none) would fail.
+			match = q.Match(row)
+		}
+
+		inWin := n.Kind == KindPlaceholder || q.InWindow(row)
 		childVisible := false
 
 		for _, k := range n.Children {
@@ -328,7 +343,7 @@ func (t *Tree) textVisible(q search.Query, labels func(uint64) map[string]string
 			}
 		}
 
-		visible := match || ancestorMatch || childVisible
+		visible := (match || ancestorMatch) && inWin || childVisible
 		if visible {
 			vis[n.ID] = true
 		}

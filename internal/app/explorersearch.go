@@ -141,9 +141,53 @@ func catalogPredicate(q search.Query) catalog.SearchPredicate {
 	return p
 }
 
+// CatalogWindow resolves the search window w at now for the catalog: the
+// zero TimeWindow when w is zero. A window no time fits (w.Empty) has no
+// catalog form; callers skip the catalog search for it.
+func CatalogWindow(w search.Window, now time.Time) catalog.TimeWindow {
+	since, until := w.Bounds(now)
+
+	return catalog.TimeWindow{Since: since, Until: until}
+}
+
+// PredicateText joins p's positive text terms: "" when it has none.
+func PredicateText(p catalog.SearchPredicate) string {
+	var b strings.Builder
+
+	for _, f := range []catalog.TextFilter{p.Project, p.Dataset, p.Leaf, p.Any} {
+		for _, t := range f.Must {
+			b.WriteString(t)
+		}
+	}
+
+	return b.String()
+}
+
+// HasPositiveLabel reports whether p requires a label, which names objects
+// to list even without text.
+func HasPositiveLabel(p catalog.SearchPredicate) bool {
+	for _, l := range p.Labels {
+		if !l.Negated {
+			return true
+		}
+	}
+
+	return false
+}
+
+// keepHit reports whether a catalog hit passes the window the request sent
+// and q's -between: windows, on the times the hit carries. bqlang applies
+// the window itself; this is the one shared test, and it also covers hits
+// that come from elsewhere. A hit without times passes a hide window.
+func keepHit(h catalog.SearchHit, w catalog.TimeWindow, q search.Query) bool {
+	return w.Matches(h.CreationTime, h.ModifiedTime) && !q.Hides(h.CreationTime, h.ModifiedTime)
+}
+
 // searchCatalog starts a catalog search for the filter, replacing any
-// running one. A filter too short to search, or one with no term, removes the
-// search's nodes.
+// running one. A filter too short to search, one with no term, or one with
+// a window no time fits removes the search's nodes. The window resolves at
+// one instant per search. A window with no positive text or label searches
+// the cache only: catalog times are never fetched while searching.
 func (e *Explorer) searchCatalog() {
 	s := &e.search
 	s.gen++
@@ -155,10 +199,12 @@ func (e *Explorer) searchCatalog() {
 
 	s.inFlight = false
 
-	pred := catalogPredicate(e.query)
-	// phase 2: pred.Window = the query's window resolved at now. Until the
-	// catalog has times, a window finds no catalog object.
-	if s.cs == nil || utf8.RuneCountInString(e.filter) < searchMinChars || pred.Empty() || !e.query.Window().IsZero() {
+	now := e.clock()
+	q := e.query.At(now)
+	pred := catalogPredicate(q)
+	pred.Window = CatalogWindow(q.Window(), now)
+
+	if s.cs == nil || utf8.RuneCountInString(e.filter) < searchMinChars || pred.Empty() || q.Window().Empty() {
 		s.lastHits = nil
 		e.applyHits(nil)
 		e.searchStatus(SearchStatus{})
@@ -172,7 +218,9 @@ func (e *Explorer) searchCatalog() {
 		Limit:            searchLimit,
 		PriorityProjects: e.pinnedProjects(),
 		PriorityDatasets: e.starredDatasets(),
+		LocalOnly:        PredicateText(pred) == "" && !HasPositiveLabel(pred),
 	}
+	keep := func(h catalog.SearchHit) bool { return keepHit(h, pred.Window, q) }
 
 	ctx, cancel := context.WithTimeout(e.ctx, searchTimeout)
 	s.cancel, s.inFlight = cancel, true
@@ -190,7 +238,7 @@ func (e *Explorer) searchCatalog() {
 		case <-t.C:
 		}
 
-		post := func(u catalog.SearchUpdate) { e.post(func() { e.applySearch(gen, u) }) }
+		post := func(u catalog.SearchUpdate) { e.post(func() { e.applySearch(gen, u, keep) }) }
 		final := cs.Search(ctx, req, func(u catalog.SearchUpdate) {
 			if u.Phase != catalog.SearchPhaseDone {
 				post(u)
@@ -206,8 +254,9 @@ func (e *Explorer) searchCatalog() {
 	})
 }
 
-// applySearch shows a search update unless a later search replaced it.
-func (e *Explorer) applySearch(gen int, u catalog.SearchUpdate) {
+// applySearch shows the hits of a search update that keep accepts, unless a
+// later search replaced it.
+func (e *Explorer) applySearch(gen int, u catalog.SearchUpdate, keep func(catalog.SearchHit) bool) {
 	if gen != e.search.gen {
 		return
 	}
@@ -216,8 +265,8 @@ func (e *Explorer) applySearch(gen int, u catalog.SearchUpdate) {
 		e.search.inFlight = false
 	}
 
-	e.search.lastHits = slices.Clone(u.Hits)
-	e.applyHits(u.Hits)
+	e.search.lastHits = slices.DeleteFunc(slices.Clone(u.Hits), func(h catalog.SearchHit) bool { return !keep(h) })
+	e.applyHits(e.search.lastHits)
 	e.refilter()
 	e.changed(RootID)
 	e.searchStatus(SearchStatus{Active: true, Phase: u.Phase, Matches: len(e.search.hits), Coverage: u.Coverage, Err: u.Err})
@@ -295,10 +344,12 @@ func (e *Explorer) placeHit(h catalog.SearchHit) []uint64 {
 	if ds == 0 {
 		info := ObjectInfo{Kind: KindDataset, Project: h.Project, Dataset: h.Dataset}
 		if h.Kind == catalog.SearchKindDataset {
-			info.Labels = h.Labels
+			info.Labels, info.Created, info.Modified = h.Labels, h.CreationTime, h.ModifiedTime
 		}
 
 		ds = e.addSearchNode(proj, h.Dataset, h.Location, info)
+	} else if h.Kind == catalog.SearchKindDataset {
+		e.mergeHitTimes(ds, h)
 	}
 
 	if h.Kind == catalog.SearchKindDataset {
@@ -313,15 +364,41 @@ func (e *Explorer) placeHit(h catalog.SearchHit) []uint64 {
 	obj := e.child(ds, func(o ObjectInfo) bool { return o.Kind == info.Kind && o.Name == info.Name })
 	if obj == 0 && info.Kind == KindTable {
 		if grp, shard, found := e.findShardChild(ds, info); found {
+			e.mergeHitTimes(shard, h)
+
 			return []uint64{proj, ds, grp, shard}
 		}
 	}
 
 	if obj == 0 {
 		obj = e.addSearchNode(ds, title, detail, info)
+	} else {
+		e.mergeHitTimes(obj, h)
 	}
 
 	return []uint64{proj, ds, obj}
+}
+
+// mergeHitTimes adds a hit's times to the node it landed on (mergeTimes).
+func (e *Explorer) mergeHitTimes(id uint64, h catalog.SearchHit) {
+	if o, ok := e.info[id]; ok {
+		e.info[id] = mergeTimes(o, h.CreationTime, h.ModifiedTime)
+	}
+}
+
+// mergeTimes returns o with times a catalog hit reported for it: created
+// when o has none, and the later of the two modification times. A listing
+// and the cache may each know a time the other lacks.
+func mergeTimes(o ObjectInfo, created, modified time.Time) ObjectInfo {
+	if o.Created.IsZero() {
+		o.Created = created
+	}
+
+	if modified.After(o.Modified) {
+		o.Modified = modified
+	}
+
+	return o
 }
 
 func (e *Explorer) findShardChild(ds uint64, info ObjectInfo) (groupID, shardID uint64, ok bool) {
@@ -338,7 +415,7 @@ func (e *Explorer) findShardChild(ds uint64, info ObjectInfo) (groupID, shardID 
 
 // hitObject is the explorer node for a table-like, routine or model hit.
 func hitObject(h catalog.SearchHit) (info ObjectInfo, title, detail string, ok bool) {
-	info = ObjectInfo{Project: h.Project, Dataset: h.Dataset, Name: h.Name}
+	info = ObjectInfo{Project: h.Project, Dataset: h.Dataset, Name: h.Name, Created: h.CreationTime, Modified: h.ModifiedTime}
 	title = h.Name
 
 	switch h.Kind {

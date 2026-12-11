@@ -22,6 +22,7 @@ type fakeSearch struct {
 	hits      map[string][]catalog.SearchHit
 	queries   []string
 	preds     []catalog.SearchPredicate
+	reqs      []catalog.SearchRequest
 	prefetch  []catalog.IndexScope
 	remoteErr error
 }
@@ -35,6 +36,7 @@ func (f *fakeSearch) Search(_ context.Context, req catalog.SearchRequest, on fun
 	f.mu.Lock()
 	f.queries = append(f.queries, key)
 	f.preds = append(f.preds, req.Predicate)
+	f.reqs = append(f.reqs, req)
 	hits := f.hits[key]
 	err := f.remoteErr
 	f.mu.Unlock()

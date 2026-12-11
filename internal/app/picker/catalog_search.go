@@ -86,7 +86,7 @@ func (s *Session) buildCatalogPlan(m *matcher) catalogSearchPlan {
 	plan.scoreMatcher = compileNameMatcher(bestScoringTerm(terms))
 	pred, queries := catalogGrammarPredicate(terms)
 	if len(queries) == 0 {
-		if predicateText(pred) == "" && !hasPositiveLabel(pred) {
+		if app.PredicateText(pred) == "" && !app.HasPositiveLabel(pred) {
 			// Exclusions alone name nothing to list.
 			return plan
 		}
@@ -152,31 +152,9 @@ func catalogGrammarPredicate(terms []search.Term) (p catalog.SearchPredicate, qu
 	return p, queries[:min(len(queries), 2)]
 }
 
-// hasPositiveLabel reports whether p requires a label, which names objects
-// to list even without text.
-func hasPositiveLabel(p catalog.SearchPredicate) bool {
-	for _, l := range p.Labels {
-		if !l.Negated {
-			return true
-		}
-	}
-	return false
-}
-
 // predicateFilters lists p's text filters.
 func predicateFilters(p *catalog.SearchPredicate) []*catalog.TextFilter {
 	return []*catalog.TextFilter{&p.Project, &p.Dataset, &p.Leaf, &p.Any}
-}
-
-// predicateText joins p's positive terms: "" when it has none.
-func predicateText(p catalog.SearchPredicate) string {
-	var b strings.Builder
-	for _, f := range predicateFilters(&p) {
-		for _, t := range f.Must {
-			b.WriteString(t)
-		}
-	}
-	return b.String()
 }
 
 // foldPredicate returns p with its positive terms accent-folded and
@@ -393,7 +371,7 @@ func (s *Session) searchCatalogLive(ctx context.Context, plan *catalogSearchPlan
 func filterLiveRequests(reqs []catalog.SearchRequest) []catalog.SearchRequest {
 	out := make([]catalog.SearchRequest, 0, len(reqs))
 	for _, req := range reqs {
-		if utf8.RuneCountInString(req.Query+predicateText(req.Predicate)) >= catalogLiveMinChars {
+		if utf8.RuneCountInString(req.Query+app.PredicateText(req.Predicate)) >= catalogLiveMinChars {
 			out = append(out, req)
 		}
 	}

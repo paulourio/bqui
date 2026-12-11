@@ -41,6 +41,13 @@ type ObjectInfo struct {
 	// Labels are a dataset's or table's labels from its listing, shared
 	// with it and never changed; nil for other kinds.
 	Labels map[string]string
+	// Created and Modified are what past: and between: match; zero when
+	// unknown. A table (a shard included) takes its creation time from
+	// tables.list, a shard group its newest member's, and a routine or
+	// model both times from its list call. Datasets and projects get none
+	// from their listings. A catalog search hit placed on a node adds its
+	// times: Created when the node has none, Modified the later one.
+	Created, Modified time.Time
 }
 
 // DatasetRef returns the dataset the object lives in.
@@ -169,9 +176,21 @@ type Explorer struct {
 	loadedMu   sync.RWMutex
 	loadedByDS map[string][]ObjectInfo
 
+	// now is the filter's clock (nil: time.Now); tests set it.
+	now func() time.Time
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
+}
+
+// clock returns the instant a filter pass resolves its windows at.
+func (e *Explorer) clock() time.Time {
+	if e.now != nil {
+		return e.now()
+	}
+
+	return time.Now()
 }
 
 // NewExplorer creates an explorer. post must run fn on the UI thread later;
@@ -468,9 +487,6 @@ func (e *Explorer) clearChildren(id uint64) {
 	e.cache.refs = nil
 }
 
-// Labels returns the labels of the node id from its listing, or nil.
-func (e *Explorer) Labels(id uint64) map[string]string { return e.info[id].Labels }
-
 // SetFilter shows only nodes that match q under the explorer grammar (see
 // search), their ancestors, and the descendants of matching containers. ""
 // clears it. With a catalog search (SetCatalogSearch) and two or more
@@ -588,7 +604,7 @@ func (e *Explorer) refilter() {
 }
 
 func (e *Explorer) textFilter() {
-	e.vis = e.tree.textVisible(e.query, e.Labels)
+	e.vis = e.tree.textVisible(e.query.At(e.clock()), func(id uint64) ObjectInfo { return e.info[id] })
 }
 
 func (e *Explorer) fail(id uint64, err error) func() {
@@ -747,16 +763,10 @@ func (e *Explorer) applyDatasetListing(id uint64, o ObjectInfo, l datasetListing
 // addShardChildren adds a shard group's tables, each with its labels from
 // the dataset's tables (nil when the group was restored without them).
 func (e *Explorer) addShardChildren(groupID uint64, o ObjectInfo, shards []string, tables []bq.TableEntry) {
-	var labels map[string]map[string]string
+	byName := make(map[string]bq.TableEntry, len(shards))
 
 	for _, t := range tables {
-		if t.Labels != nil {
-			if labels == nil {
-				labels = make(map[string]map[string]string)
-			}
-
-			labels[t.Ref.Table] = t.Labels
-		}
+		byName[t.Ref.Table] = t
 	}
 
 	for _, shard := range shards {
@@ -765,9 +775,10 @@ func (e *Explorer) addShardChildren(groupID uint64, o ObjectInfo, shards []strin
 			continue
 		}
 
+		t := byName[shard]
 		e.info[sk] = ObjectInfo{
 			ID: sk, Kind: KindTable, Project: o.Project, Dataset: o.Dataset, Name: shard, TableType: "TABLE",
-			Labels: labels[shard],
+			Labels: t.Labels, Created: msTime(t.CreationTime),
 		}
 	}
 
@@ -788,12 +799,15 @@ var shardSuffix = regexp.MustCompile(`^(.*?)(\d{8})$`)
 func buildDatasetEntries(o ObjectInfo, l datasetListing) []entry {
 	base := ObjectInfo{Project: o.Project, Dataset: o.Dataset}
 	shards := make(map[string][]string)
+	// A shard group's creation time is its newest member's.
+	groupCreated := make(map[string]int64)
 
 	var out []entry
 
 	for _, t := range l.tables {
 		if m := shardSuffix.FindStringSubmatch(t.Ref.Table); m != nil && t.Type == "TABLE" {
 			shards[m[1]] = append(shards[m[1]], t.Ref.Table)
+			groupCreated[m[1]] = max(groupCreated[m[1]], t.CreationTime)
 		}
 	}
 
@@ -815,6 +829,7 @@ func buildDatasetEntries(o ObjectInfo, l datasetListing) []entry {
 
 				info := base
 				info.Kind, info.Name, info.Shards = KindShardGroup, m[1], names
+				info.Created = msTime(groupCreated[m[1]])
 				out = append(out, entry{title: fmt.Sprintf("%s(%d)", m[1], len(names)), detail: "date-sharded table", info: info})
 			}
 
@@ -823,6 +838,7 @@ func buildDatasetEntries(o ObjectInfo, l datasetListing) []entry {
 
 		info := base
 		info.Kind, info.Name, info.TableType, info.Labels = tableKind(t.Type), t.Ref.Table, t.Type, t.Labels
+		info.Created = msTime(t.CreationTime)
 		out = append(out, entry{title: t.Ref.Table, detail: tableDetail(t), info: info})
 	}
 
@@ -833,6 +849,7 @@ func buildDatasetEntries(o ObjectInfo, l datasetListing) []entry {
 
 		info := base
 		info.Kind, info.Name = KindRoutine, r.RoutineReference.RoutineId
+		info.Created, info.Modified = msTime(r.CreationTime), msTime(r.LastModifiedTime)
 		out = append(out, entry{title: info.Name, detail: strings.ToLower(strings.ReplaceAll(r.RoutineType, "_", " ")), info: info})
 	}
 
@@ -843,6 +860,7 @@ func buildDatasetEntries(o ObjectInfo, l datasetListing) []entry {
 
 		info := base
 		info.Kind, info.Name = KindModel, m.ModelReference.ModelId
+		info.Created, info.Modified = msTime(m.CreationTime), msTime(m.LastModifiedTime)
 		out = append(out, entry{title: info.Name, detail: "model · " + strings.ToLower(m.ModelType), info: info})
 	}
 

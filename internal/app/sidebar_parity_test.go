@@ -15,25 +15,42 @@ import (
 // without negated terms, the sidebar's Build shows exactly the nodes the
 // explorer's textVisible shows. Negated terms are left out on purpose. The
 // sidebar hides a negated match with its subtree, and the explorer does not
-// yet; phase 2 moves the explorer onto the sidebar's rule.
+// yet; phase 2 moves the explorer onto the sidebar's rule. Some nodes carry
+// times, so windows are compared too.
 func TestSidebarFilterMatchesExplorerFilter(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	const day = 24 * time.Hour
+	ago := func(d time.Duration) time.Time { return now.Add(-d) }
 	tr := NewTree()
-	p := tr.Add(RootID, KindProject, "proj", "")
-	ds := tr.Add(p, KindDataset, "sales", "")
-	tr.Add(ds, KindTable, "daily_orders", "partitioned by day")
-	tr.Add(ds, KindView, "v_orders", "")
-	tr.Add(ds, KindPlaceholder, "Loading…", "")
-	stg := tr.Add(p, KindDataset, "staging", "")
-	tr.Add(stg, KindTable, "orders", "")
-	tr.Add(stg, KindRoutine, "clean_orders", "")
-	tr.Add(stg, KindModel, "churn", "")
-	o := tr.Add(RootID, KindProject, "other", "")
-	od := tr.Add(o, KindDataset, "sales", "")
-	tr.Add(od, KindTable, "events", "")
-	tr.Add(od, KindSnapshot, "orders_snap", "")
-	tr.Add(RootID, KindPlaceholder, "Unavailable", "")
+	info := make(map[uint64]ObjectInfo)
+	add := func(parent uint64, kind NodeKind, title, detail string, created, modified time.Time) uint64 {
+		id := tr.Add(parent, kind, title, detail)
+		info[id] = ObjectInfo{ID: id, Kind: kind, Created: created, Modified: modified}
 
-	items := ExplorerItems(tr, tr.Children, nil, RootID)
+		return id
+	}
+	var none time.Time
+	p := add(RootID, KindProject, "proj", "", none, none)
+	ds := add(p, KindDataset, "sales", "", ago(400*day), ago(2*time.Hour))
+	add(ds, KindTable, "daily_orders", "partitioned by day", ago(3*time.Hour), none)
+	add(ds, KindView, "v_orders", "", ago(20*day), none)
+	add(ds, KindPlaceholder, "Loading…", "", none, none)
+	stg := add(p, KindDataset, "staging", "", none, none)
+	add(stg, KindTable, "orders", "", ago(40*day), ago(20*day))
+	add(stg, KindRoutine, "clean_orders", "", ago(5*day), ago(time.Hour))
+	add(stg, KindModel, "churn", "", none, none)
+	o := add(RootID, KindProject, "other", "", none, none)
+	od := add(o, KindDataset, "sales", "", none, none)
+	add(od, KindTable, "events", "", ago(16*day), none)
+	add(od, KindSnapshot, "orders_snap", "", none, none)
+	add(RootID, KindPlaceholder, "Unavailable", "", none, none)
+
+	lookup := func(id uint64) (ObjectInfo, bool) {
+		o, ok := info[id]
+
+		return o, ok
+	}
+	items := ExplorerItems(tr, tr.Children, lookup, RootID)
 
 	queries := []string{
 		"orders", "sales", "daily", "partitioned", "loading", "unavailable",
@@ -42,15 +59,17 @@ func TestSidebarFilterMatchesExplorerFilter(t *testing.T) {
 		"p:other", "p:proj tb:orders", "p:other ds:sales",
 		"\"daily orders\"", "clean_orders",
 		"churn", "other events", "zz",
+		"past:1d", "between:30d-15d", "past:7d ds:sales", "orders past:1d",
+		"staging past:1d", "sales past:1d",
 	}
 
 	for _, in := range queries {
-		q := search.Parse(in, explorerGrammar)
+		q := search.Parse(in, explorerGrammar).At(now)
 		if q.Empty() {
 			continue
 		}
 
-		vis := tr.textVisible(q, noLabels)
+		vis := tr.textVisible(q, func(id uint64) ObjectInfo { return info[id] })
 
 		want := []string{}
 		for id := range vis {
@@ -60,7 +79,7 @@ func TestSidebarFilterMatchesExplorerFilter(t *testing.T) {
 		}
 
 		var got []string
-		for _, r := range sidebar.Build(items, sidebar.Parse(in, time.Time{})) {
+		for _, r := range sidebar.Build(items, sidebar.Parse(in, now)) {
 			got = append(got, strings.TrimPrefix(r.Key, "node:"))
 		}
 

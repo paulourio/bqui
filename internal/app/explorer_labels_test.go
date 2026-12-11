@@ -4,7 +4,6 @@ import (
 	"reflect"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/paulourio/bqlang/catalog"
 
@@ -12,8 +11,8 @@ import (
 	"github.com/paulourio/bqui/internal/search"
 )
 
-// noLabels is a label lookup for trees whose nodes have none.
-func noLabels(uint64) map[string]string { return nil }
+// noInfo is an info lookup for trees whose nodes have no labels or times.
+func noInfo(uint64) ObjectInfo { return ObjectInfo{} }
 
 // labeledExplorer is an explorer over seedBackend with labels: dataset d1
 // has env=prod, d2 none; table t1 (in every dataset) has tier=gold. p1, d1
@@ -96,39 +95,6 @@ func TestExplorerFiltersByLabel(t *testing.T) {
 
 	if got := titles(e, l, p1); !slices.Contains(got, "d2") {
 		t.Errorf("-l:env=prod datasets = %v", got)
-	}
-}
-
-// TestExplorerWindowHidesCatalog checks the phase-1 rule: catalog objects
-// have no times yet, so a window shows no node and starts no search.
-func TestExplorerWindowHidesCatalog(t *testing.T) {
-	e, l, fs, _ := labeledExplorer(t)
-
-	l.do(func() { e.SetFilter("past:1d") })
-	time.Sleep(2 * searchDelay)
-
-	if got := titles(e, l, RootID); len(got) != 0 {
-		t.Errorf("past:1d shows %v", got)
-	}
-
-	fs.mu.Lock()
-	n := len(fs.preds)
-	fs.mu.Unlock()
-
-	if n != 0 {
-		t.Errorf("a window started %d catalog searches", n)
-	}
-
-	// The window's control: the same filter without it searches.
-	l.do(func() { e.SetFilter("l:env") })
-	time.Sleep(2 * searchDelay)
-
-	fs.mu.Lock()
-	n = len(fs.preds)
-	fs.mu.Unlock()
-
-	if n != 1 {
-		t.Errorf("l:env started %d catalog searches, want 1", n)
 	}
 }
 

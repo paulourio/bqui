@@ -50,9 +50,9 @@ type ItemKind struct {
 // ExplorerItems converts the explorer tree under id into sidebar items, with
 // the children children lists: the model's Children for what it shows
 // (starred-only hides the rest), or the tree's own for every loaded node,
-// and each node's labels (Explorer.Labels; nil gives none). Placeholders
-// stay unmatched.
-func ExplorerItems(tr *Tree, children func(uint64) []uint64, labels func(uint64) map[string]string, id uint64) []sidebar.Item[ItemKind] {
+// and each node's labels and times (Explorer.Info; nil gives none).
+// Placeholders stay unmatched.
+func ExplorerItems(tr *Tree, children func(uint64) []uint64, info func(uint64) (ObjectInfo, bool), id uint64) []sidebar.Item[ItemKind] {
 	var out []sidebar.Item[ItemKind]
 
 	for _, c := range children(id) {
@@ -65,10 +65,12 @@ func ExplorerItems(tr *Tree, children func(uint64) []uint64, labels func(uint64)
 			Detail:    n.Detail,
 			Table:     isTable(n.Kind),
 			Unmatched: n.Kind == KindPlaceholder,
-			Children:  ExplorerItems(tr, children, labels, c),
+			Children:  ExplorerItems(tr, children, info, c),
 		}
-		if labels != nil {
-			it.Labels = labels(c)
+		if info != nil {
+			if o, ok := info(c); ok {
+				it.Labels, it.Created, it.Modified = o.Labels, o.Created, o.Modified
+			}
 		}
 
 		switch n.Kind {
