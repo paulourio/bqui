@@ -36,8 +36,8 @@ func TestHelp(t *testing.T) {
 	for _, want := range []string{
 		"\"Two words\"", "-word hides",
 		"j: or job:  job ID, as job:bquxjob_1a2b",
-		"past:  created in the last span (units m, h, d, w) (jobs only), as past:10h",
-		"between:  created between two ages ago (jobs only), as between:30d-15d",
+		"past:  created or changed in the last span (units m, h, d, w) (jobs only), as past:10h",
+		"between:  created or changed between two ages ago (jobs only), as between:30d-15d",
 		"past: and between: apply to BigQuery jobs only.",
 		"Example: daily job:bquxjob_1a2b -past:10h",
 	} {

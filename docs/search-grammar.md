@@ -23,23 +23,25 @@ Every search box parses input with `internal/search.Parse`. Parsing never fails:
 
 ### 2.1 Prefix Table
 
-| Prefix | Aliases | Scope | Matches |
+| Prefix | Aliases | Applies to | Matches |
 | :--- | :--- | :--- | :--- |
-| `p:` | (drops `pj:`) | Catalog, Jobs | Project ID (and project friendly name on project hits). |
-| `ds:` | — | Catalog | Dataset name (and dataset friendly name on dataset hits). |
-| `tb:` | (replaces planned `vw:`, `model:`) | Catalog | Any dataset leaf: tables, views, materialized views, external tables, snapshots, shard groups, models, and routines. |
-| `l:` | `label:` | Catalog, Jobs | Resource or job labels. Accepts `key=value`, `key` (any value), or `=value` (any key), matched by case-insensitive substring. |
-| `j:` | `job:` (drops `id:`) | Jobs, Telescope | Job ID. |
-| `u:` | `user:` | Jobs, Telescope | User email or local user. |
-| `q:` | (drops `sql:`) | Jobs, Workbooks, Telescope | Any SQL code: job SQL, saved library queries, and open query tabs. |
-| `w:` | — | Workbooks, Telescope | Workbook name or path. |
-| `past:` | — | **Jobs only** | Relative age window ending now (for example `past:10h`, `past:30d`). Must be documented in UI help and docs as applying to jobs only; catalog objects and workbooks ignore it. |
-| `between:` | — | **Jobs only** | Relative age window between two offsets from now (for example `between:30d-15d` selects jobs created between 30 days ago and 15 days ago). Applies to jobs only, matching `past:`. |
+| `p:` | — | Catalog, Jobs | Project ID (and project friendly name on project hits). |
+| `ds:` | — | Datasets, Tables | Dataset name (and dataset friendly name on dataset hits). |
+| `tb:` | — | Tables | Any dataset leaf: tables, views, materialized views, external tables, snapshots, shard groups, models, and routines. |
+| `l:` | `label:` | Datasets, Tables, Jobs, Queries | Resource, job or saved-query header labels. Accepts `key=value`, `key` (any value), or `=value` (any key), matched by case-insensitive substring. |
+| `j:` | `job:` | Jobs | Job ID. |
+| `u:` | `user:` | Jobs | User email or local user. |
+| `q:` | — | Jobs, Queries, Snapshots | Any SQL code: job SQL, saved library queries, and open query tabs. |
+| `w:` | — | Queries, Snapshots | Workbook name or path. |
 | `state:` | — | Jobs | Job state (`done`, `running`, `error`). |
 | `type:` | — | Jobs | Job type (`QUERY`, `LOAD`, `COPY`, `EXTRACT`). |
 | `error:` | — | Jobs | Job error message text. |
+| `past:` | — | Datasets, Tables, Jobs, Queries, Snapshots | Created or changed within a span ending now (for example `past:10h`, `past:30d`); see section 2.3. |
+| `between:` | — | Datasets, Tables, Jobs, Queries, Snapshots | Created or changed between two offsets from now (for example `between:30d-15d`); see section 2.3. |
 
-Removed prefixes: `pj:` (replaced by `p:`), `id:` (replaced by `j:` and `job:`), and `sql:` (replaced by `q:`).
+In the Applies-to column, Catalog stands for projects, datasets and tables, Tables means every dataset leaf (tables, views, models, routines, shard groups), and Jobs includes local runs. Projects have no times, so a time window drops them.
+
+Removed prefixes: `pj:` (replaced by `p:`), `id:` (replaced by `j:` and `job:`), `sql:` (replaced by `q:`), and the planned `vw:` and `model:` (both covered by `tb:`).
 
 ### 2.2 Empty-Value Qualifiers and Kind Exclusion
 

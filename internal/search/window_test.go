@@ -1,0 +1,160 @@
+package search
+
+import (
+	"slices"
+	"testing"
+	"time"
+)
+
+var (
+	testNow = time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	day     = 24 * time.Hour
+	grammar = NewGrammar("name")
+)
+
+func TestParseAgeAndWindows(t *testing.T) {
+	ages := []struct {
+		in   string
+		want time.Duration
+		ok   bool
+	}{
+		{"10m", 10 * time.Minute, true},
+		{"10h", 10 * time.Hour, true},
+		{"30d", 30 * day, true},
+		{"2w", 14 * day, true},
+		{"0h", 0, true},
+		{"", 0, false},
+		{"h", 0, false},
+		{"10", 0, false},
+		{"10y", 0, false},
+		{"abc", 0, false},
+		{"1.5h", 0, false},
+		{"-3d", 0, false},
+		{"+3d", 0, false},
+		// The bound: just under it stays, past it is cut to MaxAge, and
+		// digits that overflow are malformed.
+		{"399d", 399 * day, true},
+		{"400d", MaxAge, true},
+		{"401d", MaxAge, true},
+		{"99999999m", MaxAge, true},
+		{"99999999999999999999d", 0, false},
+	}
+	for _, tc := range ages {
+		got, ok := parseAge(tc.in)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("parseAge(%q) = %v %v, want %v %v", tc.in, got, ok, tc.want, tc.ok)
+		}
+	}
+
+	windows := []struct {
+		query string
+		want  Window
+		terms int
+	}{
+		{"past:10h", Window{Since: 10 * time.Hour}, 1},
+		{"past:30d", Window{Since: 30 * day}, 1},
+		{"between:30d-15d", Window{Since: 30 * day, Until: 15 * day}, 1},
+		{"between:15d-30d", Window{Since: 30 * day, Until: 15 * day}, 1}, // reversed
+		{"between:2w-0d", Window{Since: 14 * day}, 1},
+		{"-past:1d", Window{Until: day}, 1},
+		{"past:30d past:2d", Window{Since: 2 * day}, 2},
+		{"past:30d between:60d-10d", Window{Since: 30 * day, Until: 10 * day}, 2},
+		// Malformed or empty windows add no term while they are typed.
+		{"past:abc", Window{}, 0},
+		{"past:0h", Window{}, 0},
+		{"past:", Window{}, 0},
+		{"between:30d-", Window{}, 0},
+		{"between:30d", Window{}, 0},
+		{"between:0d-0d", Window{}, 0},
+		{"-between:30d-15d", Window{}, 1}, // a hide window, not the positive one
+	}
+	for _, tc := range windows {
+		q := Parse(tc.query, grammar)
+		if got := q.Window(); got != tc.want || len(q.Terms()) != tc.terms {
+			t.Errorf("%q window = %+v with %d terms, want %+v with %d", tc.query, got, len(q.Terms()), tc.want, tc.terms)
+		}
+	}
+
+	if !(Window{Since: day, Until: 15 * day}).Empty() || (Window{Since: 30 * day, Until: 15 * day}).Empty() {
+		t.Error("Empty misreads a window")
+	}
+
+	lo, hi := Window{Since: 30 * day, Until: 15 * day}.Bounds(testNow)
+	if !lo.Equal(testNow.Add(-30*day)) || !hi.Equal(testNow.Add(-15*day)) {
+		t.Errorf("Bounds = %v %v", lo, hi)
+	}
+
+	if lo, hi := (Window{}).Bounds(testNow); !lo.IsZero() || !hi.IsZero() {
+		t.Errorf("zero window Bounds = %v %v", lo, hi)
+	}
+}
+
+// timedRow is a row with a name and times.
+type timedRow struct {
+	name              string
+	created, modified time.Time
+}
+
+func (r timedRow) Field(name string) (string, bool) { return r.name, name == "name" }
+
+func (r timedRow) RowTimes() (created, modified time.Time) { return r.created, r.modified }
+
+func TestWindowMatchesCreatedOrModified(t *testing.T) {
+	ago := func(d time.Duration) time.Time { return testNow.Add(-d) }
+	rows := []Row{
+		timedRow{name: "new", created: ago(2 * day)},
+		timedRow{name: "changed", created: ago(40 * day), modified: ago(20 * day)},
+		timedRow{name: "old", created: ago(40 * day), modified: ago(35 * day)},
+		timedRow{name: "saved", modified: ago(20 * day)}, // no created time
+		timedRow{name: "timeless"},
+		mapRow{"name": "untimed"}, // not Timed
+	}
+	tests := []struct {
+		query string
+		want  []string
+	}{
+		{"", []string{"new", "changed", "old", "saved", "timeless", "untimed"}},
+		{"past:7d", []string{"new"}},
+		{"past:30d", []string{"new", "changed", "saved"}},
+		{"between:30d-15d", []string{"changed", "saved"}},
+		{"between:30d-15d changed", []string{"changed"}},
+		// -past: is an upper bound on the positive window, so rows without
+		// times drop out as for any window.
+		{"-past:7d", []string{"changed", "old", "saved"}},
+		// -between: hides a row whose primary time (created, else
+		// modified) is in it; rows without times stay.
+		{"-between:30d-15d", []string{"new", "changed", "old", "timeless", "untimed"}},
+		{"-between:45d-38d", []string{"new", "saved", "timeless", "untimed"}},
+		{"past:1d between:30d-15d", nil},
+	}
+	for _, tc := range tests {
+		q := Parse(tc.query, grammar).At(testNow)
+		var got []string
+		for _, r := range rows {
+			if q.Match(r) {
+				name, _ := r.Field("name")
+				got = append(got, name)
+			}
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%q kept %v, want %v", tc.query, got, tc.want)
+		}
+	}
+
+	// Without At, windows resolve at the current time.
+	if !Parse("past:1h", grammar).Match(timedRow{name: "x", created: time.Now()}) {
+		t.Error("an unresolved window misses a row created now")
+	}
+}
+
+func TestKeepRecomputesWindows(t *testing.T) {
+	q := Parse("orders past:1d -between:30d-15d l:env", grammar)
+	kept := q.Keep(func(t Term) bool { return !isWindow(t.Field) })
+	if !kept.Window().IsZero() || len(kept.hide) != 0 || len(kept.Terms()) != 2 {
+		t.Errorf("Keep without windows = %+v", kept)
+	}
+
+	if w := q.Keep(func(Term) bool { return true }).Window(); w != q.Window() {
+		t.Errorf("Keep all window = %+v, want %+v", w, q.Window())
+	}
+}

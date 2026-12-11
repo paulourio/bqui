@@ -10,28 +10,38 @@
 //	ds:sales tb:daily    several qualifiers must all match
 //	job:bhv -error       a qualified term can be negated too
 //
+//	l:team=data          label: key=value, key or =value (Labeled rows)
+//	past:10h             created or changed in a window (Timed rows)
+//
 // Matching ignores case and Unicode accents (diacritics). A qualifier the
-// surface does not declare is bare text, so "a:b" still finds "a:b". A
+// grammar does not declare is bare text, so "a:b" still finds "a:b". A
 // qualifier with no value ("tb:") adds no term, so a list keeps every row
-// while the query is being typed. A surface may declare synonyms of its
-// qualifiers (Schema.Aliases), and may take some terms out of the input
-// before parsing the rest (Extract), such as time windows it applies itself.
+// while the query is being typed.
+//
+// Every box parses with the one grammar (NewGrammar), whose qualifiers come
+// from the prefix table, each with the kinds of object it describes. A box
+// says which kinds it lists (Box): it ignores the qualifiers that describe
+// none of them (Box.Filter) and says so (Box.Note). A surface may take some
+// terms out of the input before parsing the rest (Extract), such as the
+// commands an empty negated qualifier gives.
 package search
 
 import (
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
 
 // Schema names the qualifiers a surface accepts and the fields a bare term
-// searches. Names are lower case. Default need not be a subset of Fields: a
-// surface may search a field a bare term can reach but no qualifier names.
-// Aliases maps a synonym to the field it stands for ("job" to "j"): Parse
-// writes the field's name in Term.Field, so callers match one name only. An
-// alias whose field is not in Fields stays bare text, as any undeclared
-// qualifier does.
+// searches. Names are lower case. NewGrammar builds the one grammar every
+// box uses. Default need not be a subset of Fields: a surface may search a
+// field a bare term can reach but no qualifier names. Aliases maps a
+// synonym to the field it stands for ("job" to "j"): Parse writes the
+// field's name in Term.Field, so callers match one name only. An alias
+// whose field is not in Fields stays bare text, as any undeclared qualifier
+// does.
 type Schema struct {
 	Fields  []string
 	Aliases map[string]string
@@ -44,12 +54,32 @@ type Row interface {
 	Field(name string) (text string, ok bool)
 }
 
+// Labeled is a Row with labels, which l: matches. A row that is not Labeled
+// has none: a positive l: drops it and a negated one keeps it.
+type Labeled interface {
+	RowLabels() map[string]string
+}
+
+// Timed is a Row with times, which past: and between: match. created or
+// modified may be zero. A row that is not Timed, or has neither time, fails
+// a positive window.
+type Timed interface {
+	RowTimes() (created, modified time.Time)
+}
+
 // Query is an immutable parsed search.
 type Query struct {
 	defaults []string
 	terms    []Term
 	folded   []string // Fold(t.Text) parallel to terms; "" when t.Text is diacritic-only
 	ascii    []bool   // IndexNonASCII(t.Text) < 0 parallel to terms
+
+	// window is the intersection of the positive past: and between: terms
+	// and of -past: as an upper bound; hide holds the -between: windows.
+	window Window
+	hide   []Window
+	// now resolves the windows; zero means time.Now() at each match.
+	now time.Time
 }
 
 // Term is one parsed clause of a Query.
@@ -75,45 +105,151 @@ func Parse(input string, s Schema) Query {
 		}
 		var t Term
 		t, rest = readTerm(rest, s)
-		if t.Text != "" {
-			q.terms = append(q.terms, t)
-			q.folded = append(q.folded, Fold(t.Text))
-			q.ascii = append(q.ascii, IndexNonASCII(t.Text) < 0)
+		q = q.with(t)
+	}
+}
+
+// with returns q with t appended, or q itself when t adds nothing: an
+// empty value, a malformed or empty-span window (past:abc, between:30d-,
+// past:0h), or an l: value with neither key nor value (l:=).
+func (q Query) with(t Term) Query {
+	if t.Text == "" || t.Field == "l" && emptyLabel(t.Text) {
+		return q
+	}
+
+	if isWindow(t.Field) {
+		w, ok := parseWindow(t.Field, t.Text)
+
+		switch {
+		case !ok:
+			return q
+		case !t.Negated:
+			q.window = q.window.intersect(w)
+		case w.Until == 0:
+			// -past:1d hides the last day: an upper bound, which jobs.list
+			// takes.
+			q.window = q.window.intersect(Window{Until: w.Since})
+		default:
+			q.hide = append(q.hide, w)
 		}
 	}
+
+	q.terms = append(q.terms, t)
+	q.folded = append(q.folded, Fold(t.Text))
+	q.ascii = append(q.ascii, IndexNonASCII(t.Text) < 0)
+
+	return q
 }
 
 // Empty reports whether the query has no terms and so matches every row.
 func (q Query) Empty() bool { return len(q.terms) == 0 }
 
-// Match reports whether row satisfies every term of q.
-func (q Query) Match(row Row) bool {
-	return q.Includes(row) && !q.Excludes(row)
+// Window returns the positive time window: the intersection of past:,
+// between: and -past: (as an upper bound). -between: windows are not in it.
+func (q Query) Window() Window { return q.window }
+
+// At returns q with its windows resolved at now.
+func (q Query) At(now time.Time) Query {
+	q.now = now
+
+	return q
 }
 
-// Includes reports whether row hits every positive term of q. A query with no
-// positive term includes every row.
-func (q Query) Includes(row Row) bool {
-	for i, t := range q.terms {
-		if !t.Negated && !q.termHit(row, i, t) {
+// Keep returns q with only the terms keep accepts, its windows recomputed
+// from them.
+func (q Query) Keep(keep func(Term) bool) Query {
+	out := Query{defaults: q.defaults, now: q.now}
+	for _, t := range q.terms {
+		if keep(t) {
+			out = out.with(t)
+		}
+	}
+
+	return out
+}
+
+// Match reports whether row satisfies every term of q.
+func (q Query) Match(row Row) bool {
+	now := q.resolveNow()
+
+	return q.includes(row, now) && !q.excludes(row, now)
+}
+
+// Includes reports whether row hits every positive term of q and, when q
+// has a positive window, whether row's created or modified time is in it.
+// A query with no positive term includes every row.
+func (q Query) Includes(row Row) bool { return q.includes(row, q.resolveNow()) }
+
+// Excludes reports whether row hits a negated term of q, or whether its
+// primary time (created, else modified) is in a -between: window.
+func (q Query) Excludes(row Row) bool { return q.excludes(row, q.resolveNow()) }
+
+// resolveNow returns the instant the windows resolve at: q's own, or the
+// current time when q has windows and no instant.
+func (q Query) resolveNow() time.Time {
+	if q.now.IsZero() && (!q.window.IsZero() || len(q.hide) > 0) {
+		return time.Now()
+	}
+
+	return q.now
+}
+
+func (q Query) includes(row Row, now time.Time) bool {
+	if !q.window.IsZero() {
+		t, ok := row.(Timed)
+		if !ok {
+			return false
+		}
+
+		created, modified := t.RowTimes()
+		if !q.window.containsEither(created, modified, now) {
 			return false
 		}
 	}
+
+	for i, t := range q.terms {
+		if !t.Negated && !isWindow(t.Field) && !q.termHit(row, i, t) {
+			return false
+		}
+	}
+
 	return true
 }
 
-// Excludes reports whether row hits a negated term of q.
-func (q Query) Excludes(row Row) bool {
+func (q Query) excludes(row Row, now time.Time) bool {
+	if len(q.hide) > 0 {
+		if t, ok := row.(Timed); ok {
+			created, modified := t.RowTimes()
+			primary := created
+			if primary.IsZero() {
+				primary = modified
+			}
+
+			for _, w := range q.hide {
+				if w.hides(primary, now) {
+					return true
+				}
+			}
+		}
+	}
+
 	for i, t := range q.terms {
-		if t.Negated && q.termHit(row, i, t) {
+		if t.Negated && !isWindow(t.Field) && q.termHit(row, i, t) {
 			return true
 		}
 	}
+
 	return false
 }
 
 func (q Query) termHit(row Row, i int, t Term) bool {
 	folded, isASCII := q.folded[i], q.ascii[i]
+	if t.Field == "l" {
+		l, ok := row.(Labeled)
+
+		return ok && LabelHit(l.RowLabels(), t.Text)
+	}
+
 	if t.Field != "" {
 		return containsTerm(row, t.Field, t.Text, folded, isASCII)
 	}
