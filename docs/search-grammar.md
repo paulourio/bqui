@@ -63,14 +63,14 @@ Removed prefixes: `pj:` (replaced by `p:`), `id:` (replaced by `j:` and `job:`),
 
 Negated empty non-kind prefixes (`-u:`, `-l:`, `-state:`, `-type:`, `-error:`, `-past:`, `-between:`) stay no-ops until a value is typed. In the Explorer tree, a negated `-p:` or `-ds:` hides the matching project or dataset together with everything under it, so `tb:orders -ds:staging` lists the orders tables outside datasets whose name contains `staging`.
 
-In Telescope, a positive qualifier with a value also narrows the sources to those that list what it describes: `state:error` searches jobs only, `w:finance` queries and snapshots only, and `p:prod` the catalog and jobs. A negated qualifier narrows nothing. A qualifier that none of the checked sources can use is ignored with a note, as above, instead of emptying the list.
+In Telescope, a positive qualifier with a value also narrows the sources to those that list what it describes: `state:error` searches jobs only, `w:finance` queries and snapshots only, and `p:prod` the catalog and jobs. A negated qualifier narrows nothing. A qualifier that none of the checked sources can use is ignored with a note, as above, instead of emptying the list. When the positive qualifiers together describe no kind any checked source lists, such as `ds:sales state:error` with the catalog and jobs checked, the list is empty and the status line says `ds: and state: never match the same item`.
 ### 2.3 Time Windows (`past:` and `between:`)
 
 The app resolves relative offsets against one instant per search: the time History last fetched, or the time Telescope first saw the window.
 
 - Supported units: `m` (minutes), `h` (hours), `d` (days, 24 h), `w` (weeks, 7 d).
 - `past:30d` is the window from `now - 30d` to now. The window `between:30d-15d` is `[now - 30d, now - 15d]`; reversed bounds (`between:15d-30d`) normalize. Several windows intersect, and a negated `-past:1d` is an upper bound (`now - 1d`).
-- An object passes a window when its creation time or its modification time falls in it. An object with neither time fails it. A job's modification time is its end time; a local run's is its start plus its elapsed time; a saved query has its file's modification time only; a snapshot has the time it was taken.
+- An object passes a window when its creation time or its modification time falls in it. An object with neither time fails it. A job's modification time is its end time; a local run's is its start plus its elapsed time; a saved query has its file's modification time only, and the open tab counts as changed now while it has unsaved edits; a snapshot has the time it was taken.
 - A negated `-between:` window hides an object whose creation time (or, without one, its modification time) falls in it. Objects without times stay. This keeps History's meaning of `-between:`.
 - BigQuery `jobs.list` filters by creation time: `bqui` forwards the window as `minCreationTime` and `maxCreationTime`. History applies the same window to its loaded rows; when a window holds more jobs than its page cap, the History status bar names the cut. Telescope fetches up to four History pages (200 jobs) per distinct window, again when the window changes, and says when pages were left.
 - Malformed durations (`past:abc`, `between:30d-`) and spans no time fits in a single term (`past:0h`) add no term while the user finishes typing.
