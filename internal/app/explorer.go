@@ -158,9 +158,13 @@ type Explorer struct {
 	info   map[uint64]ObjectInfo
 	state  map[uint64]loadState
 	filter string
-	query  search.Query    // the parsed filter; no terms when none is set
-	vis    map[uint64]bool // nil when no filter
-	cache  explorerCache
+	query  search.Query // the parsed filter, resolved at queryAt; no terms when none is set
+	// queryAt is the instant the filter's windows resolve at, set once per
+	// SetFilter, so the tree, the sidebar and the catalog hits all test
+	// one window.
+	queryAt time.Time
+	vis     map[uint64]bool // nil when no filter
+	cache   explorerCache
 
 	starred     map[string]bool // "project.dataset"
 	starredOnly bool
@@ -494,7 +498,8 @@ func (e *Explorer) clearChildren(id uint64) {
 // its results, placing those the loaded tree lacks (searchCatalog).
 func (e *Explorer) SetFilter(q string) {
 	e.filter = strings.ToLower(strings.TrimSpace(q))
-	e.query = ExplorerBox.Filter(search.Parse(e.filter, explorerGrammar))
+	e.queryAt = e.clock()
+	e.query = ExplorerBox.Filter(search.Parse(e.filter, explorerGrammar)).At(e.queryAt)
 	e.searchCatalog()
 	e.refilter()
 	e.changed(RootID)
@@ -604,7 +609,7 @@ func (e *Explorer) refilter() {
 }
 
 func (e *Explorer) textFilter() {
-	e.vis = e.tree.textVisible(e.query.At(e.clock()), func(id uint64) ObjectInfo { return e.info[id] })
+	e.vis = e.tree.textVisible(e.query, func(id uint64) ObjectInfo { return e.info[id] })
 }
 
 func (e *Explorer) fail(id uint64, err error) func() {
@@ -778,7 +783,7 @@ func (e *Explorer) addShardChildren(groupID uint64, o ObjectInfo, shards []strin
 		t := byName[shard]
 		e.info[sk] = ObjectInfo{
 			ID: sk, Kind: KindTable, Project: o.Project, Dataset: o.Dataset, Name: shard, TableType: "TABLE",
-			Labels: t.Labels, Created: msTime(t.CreationTime),
+			Labels: t.Labels, Created: MillisTime(t.CreationTime),
 		}
 	}
 
@@ -829,7 +834,7 @@ func buildDatasetEntries(o ObjectInfo, l datasetListing) []entry {
 
 				info := base
 				info.Kind, info.Name, info.Shards = KindShardGroup, m[1], names
-				info.Created = msTime(groupCreated[m[1]])
+				info.Created = MillisTime(groupCreated[m[1]])
 				out = append(out, entry{title: fmt.Sprintf("%s(%d)", m[1], len(names)), detail: "date-sharded table", info: info})
 			}
 
@@ -838,7 +843,7 @@ func buildDatasetEntries(o ObjectInfo, l datasetListing) []entry {
 
 		info := base
 		info.Kind, info.Name, info.TableType, info.Labels = tableKind(t.Type), t.Ref.Table, t.Type, t.Labels
-		info.Created = msTime(t.CreationTime)
+		info.Created = MillisTime(t.CreationTime)
 		out = append(out, entry{title: t.Ref.Table, detail: tableDetail(t), info: info})
 	}
 
@@ -849,7 +854,7 @@ func buildDatasetEntries(o ObjectInfo, l datasetListing) []entry {
 
 		info := base
 		info.Kind, info.Name = KindRoutine, r.RoutineReference.RoutineId
-		info.Created, info.Modified = msTime(r.CreationTime), msTime(r.LastModifiedTime)
+		info.Created, info.Modified = MillisTime(r.CreationTime), MillisTime(r.LastModifiedTime)
 		out = append(out, entry{title: info.Name, detail: strings.ToLower(strings.ReplaceAll(r.RoutineType, "_", " ")), info: info})
 	}
 
@@ -860,7 +865,7 @@ func buildDatasetEntries(o ObjectInfo, l datasetListing) []entry {
 
 		info := base
 		info.Kind, info.Name = KindModel, m.ModelReference.ModelId
-		info.Created, info.Modified = msTime(m.CreationTime), msTime(m.LastModifiedTime)
+		info.Created, info.Modified = MillisTime(m.CreationTime), MillisTime(m.LastModifiedTime)
 		out = append(out, entry{title: info.Name, detail: "model · " + strings.ToLower(m.ModelType), info: info})
 	}
 

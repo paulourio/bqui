@@ -441,6 +441,7 @@ func (s *Session) runLiveCatalogReq(
 
 func (s *Session) emitCatalogHits(hits []catalog.SearchHit, plan *catalogSearchPlan, out *sendHits) {
 	for i, obj := range hits {
+		obj = s.withExplorerTimes(obj)
 		if !allowsCatalogKind(obj.Kind, plan.tableObjectsOnly) || !plan.g.keepsKind(obj.Kind) || !plan.keep(obj) {
 			continue
 		}
@@ -454,6 +455,57 @@ func (s *Session) emitCatalogHits(hits []catalog.SearchHit, plan *catalogSearchP
 		h.Score = max(catalogNameScore(plan.scoreMatcher, obj), 3000-i) + s.catalogPriorityBonus(obj)
 		out.add(h)
 	}
+}
+
+// objectKey names a catalog object of one kind, in lower case.
+type objectKey struct {
+	kind catalog.SearchObjectKind
+	ref  catalog.TableRef
+}
+
+// objectTimes are the times the Explorer knows for one object.
+type objectTimes struct{ created, modified time.Time }
+
+// explorerTimes maps each loaded Explorer object with a known time to its
+// times, built once per session: the snapshot does not change.
+func (s *Session) explorerTimes() map[objectKey]objectTimes {
+	s.explorerTimesOnce.Do(func() {
+		for _, entry := range s.opts.Explorer.Objects {
+			h, ok := explorerEntryHit(entry)
+			if !ok || h.CreationTime.IsZero() && h.ModifiedTime.IsZero() {
+				continue
+			}
+
+			if s.explorerTimesByKey == nil {
+				s.explorerTimesByKey = make(map[objectKey]objectTimes)
+			}
+
+			s.explorerTimesByKey[objectKey{h.Kind, tableRefKey(h.Project, h.Dataset, h.Name)}] = objectTimes{h.CreationTime, h.ModifiedTime}
+		}
+	})
+
+	return s.explorerTimesByKey
+}
+
+// withExplorerTimes returns h with the times the loaded Explorer knows
+// for the same object: its creation time when h has none, and the later
+// modification time. bqlang's unwindowed hits carry no times, so a
+// -between: window would otherwise keep a table the Explorer hides.
+func (s *Session) withExplorerTimes(h catalog.SearchHit) catalog.SearchHit {
+	t, ok := s.explorerTimes()[objectKey{h.Kind, tableRefKey(h.Project, h.Dataset, h.Name)}]
+	if !ok {
+		return h
+	}
+
+	if h.CreationTime.IsZero() {
+		h.CreationTime = t.created
+	}
+
+	if t.modified.After(h.ModifiedTime) {
+		h.ModifiedTime = t.modified
+	}
+
+	return h
 }
 
 func (s *Session) catalogPriorityBonus(obj catalog.SearchHit) int {

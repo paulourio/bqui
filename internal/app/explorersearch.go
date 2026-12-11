@@ -200,8 +200,7 @@ func (e *Explorer) searchCatalog() {
 
 	s.inFlight = false
 
-	now := e.clock()
-	q := e.query.At(now)
+	now, q := e.queryAt, e.query
 	pred := catalogPredicate(q)
 	pred.Window = CatalogWindow(q.Window(), now)
 
@@ -288,19 +287,25 @@ func (e *Explorer) applyHits(hits []catalog.SearchHit) {
 	keep := make(map[uint64]bool)
 	s.hits = make(map[uint64]bool)
 
-	for i, h := range hits {
-		if i == searchLimit {
+	placed := 0
+
+	for _, h := range hits {
+		if placed == searchLimit {
 			break
 		}
 
 		path := e.placeHit(h)
+		if len(path) == 0 || !e.hitShows(path[len(path)-1]) {
+			continue
+		}
+
+		placed++
+
 		for _, id := range path {
 			keep[id] = true
 		}
 
-		if len(path) > 0 {
-			s.hits[path[len(path)-1]] = true
-		}
+		s.hits[path[len(path)-1]] = true
 	}
 
 	for id := range s.added {
@@ -319,6 +324,17 @@ func (e *Explorer) applyHits(hits []catalog.SearchHit) {
 			delete(s.holders, id)
 		}
 	}
+}
+
+// hitShows reports whether the node a hit landed on passes the filter's
+// windows on its merged times: a hit without times (bqlang returns none on
+// an unwindowed request) may land on a node whose listing time a
+// -between: window hides. The tree and the sidebar test the same times.
+func (e *Explorer) hitShows(id uint64) bool {
+	o := e.info[id]
+
+	return KeepCatalogHit(catalog.SearchHit{CreationTime: o.Created, ModifiedTime: o.Modified},
+		CatalogWindow(e.query.Window(), e.queryAt), e.query)
 }
 
 // placeHit finds or adds the nodes from h's project down to h and

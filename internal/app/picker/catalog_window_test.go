@@ -220,3 +220,31 @@ func TestSessionRefreshTimesOncePerSession(t *testing.T) {
 	s2.Close()
 	<-s2.Done()
 }
+
+// TestTelescopeHideWindowOnExplorerTimes checks that a catalog hit without
+// times takes the loaded Explorer object's times before a -between: window
+// decides, so Telescope hides what the Explorer hides.
+func TestTelescopeHideWindowOnExplorerTimes(t *testing.T) {
+	hit := catalog.SearchHit{Kind: catalog.SearchKindTable, Project: "p", Dataset: "sales", Name: "t_recent", TableType: catalog.TableTypeTable}
+	loaded := app.ExplorerEntry{Info: app.ObjectInfo{
+		Kind: app.KindTable, Project: "p", Dataset: "sales", Name: "t_recent", TableType: "TABLE", Created: catAgo(20 * catDay),
+	}}
+
+	for _, tc := range []struct {
+		name    string
+		objects []app.ExplorerEntry
+		prompt  string
+		want    bool
+	}{
+		{"hidden on the Explorer's time", []app.ExplorerEntry{loaded}, "t_recent -between:25d-15d", false},
+		{"control: outside the hide window", []app.ExplorerEntry{loaded}, "t_recent -between:15d-10d", true},
+		{"control: no loaded object, no time", nil, "t_recent -between:25d-15d", true},
+	} {
+		live := &fakeCatalogSearch{local: map[string][]catalog.SearchHit{"t_recent": {hit}}}
+		search := windowSession(t, nil, app.ExplorerSnapshot{CatalogSearch: live, Objects: tc.objects})
+
+		if got := slices.Contains(catalogNames(search(tc.prompt, All)), "t_recent"); got != tc.want {
+			t.Errorf("%s: t_recent shown = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

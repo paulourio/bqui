@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/paulourio/bqlang/catalog"
 
@@ -89,7 +88,7 @@ func projectTable(m *catalog.TableMeta, remaining int) (tableText, bool) {
 	obj := catalog.SearchHit{Kind: catalog.SearchKindTable, Project: m.Ref.Project, Dataset: m.Ref.Dataset, Name: m.Ref.Table, TableType: m.Type, FriendlyName: m.FriendlyName}
 	// Grep Metadata reads each table's own tables.get times; a view's base
 	// tables are not known here.
-	obj.CreationTime, obj.ModifiedTime = msTime(m.CreationTime.Int64()), msTime(m.LastModifiedTime.Int64())
+	obj.CreationTime, obj.ModifiedTime = app.MillisTime(m.CreationTime.Int64()), app.MillisTime(m.LastModifiedTime.Int64())
 	text := projection{remaining: remaining}
 	if m.FriendlyName != "" || m.Description != "" {
 		var ok bool
@@ -339,15 +338,6 @@ func (s *Session) indexFields() {
 	partial, err := s.catalog.WalkMetadata(s.ctx, idx.visit)
 	idx.appendShards()
 	s.fields.publish(idx.batch, true, partial || idx.skipped, err)
-}
-
-// msTime is a tables.get time in ms since the epoch; zero when unset.
-func msTime(ms int64) time.Time {
-	if ms <= 0 {
-		return time.Time{}
-	}
-
-	return time.UnixMilli(ms)
 }
 
 func (s *Session) searchFields(ctx context.Context, m *matcher, out *sendHits) error {

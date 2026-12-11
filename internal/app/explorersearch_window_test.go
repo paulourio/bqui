@@ -213,3 +213,32 @@ func TestMergeTimes(t *testing.T) {
 		t.Errorf("merge keeps the later modification: %v %v", got.Created, got.Modified)
 	}
 }
+
+// TestExplorerHideWindowOnMergedTimes checks a hit without times that
+// lands on a loaded node whose listing time a -between: window hides: the
+// node stays hidden, as the tree and the sidebar hide it.
+func TestExplorerHideWindowOnMergedTimes(t *testing.T) {
+	for _, hit := range []bool{true, false} {
+		fs := &fakeSearch{}
+		if hit {
+			fs.hits = map[string][]catalog.SearchHit{"t_recent": {tableHit("d1", "t_recent", time.Time{}, time.Time{})}}
+		}
+
+		e, l, done, d1 := windowExplorer(t, fs)
+
+		l.do(func() { e.SetFilter("-between:25d-15d t_recent") })
+		waitSearch(t, done)
+
+		if got := titles(e, l, d1); len(got) != 0 {
+			t.Errorf("with the hit %v: d1 shows %v, want nothing", hit, got)
+		}
+
+		// Control: outside the hide window the table shows.
+		l.do(func() { e.SetFilter("-between:15d-10d t_recent") })
+		waitSearch(t, done)
+
+		if got := titles(e, l, d1); !slices.Equal(got, []string{"t_recent"}) {
+			t.Errorf("with the hit %v: d1 shows %v, want t_recent", hit, got)
+		}
+	}
+}

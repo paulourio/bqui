@@ -244,3 +244,37 @@ func TestTextAndInWindowSplitMatch(t *testing.T) {
 		}
 	}
 }
+
+func TestKeepsUnmatched(t *testing.T) {
+	for q, want := range map[string]bool{
+		"":                     true,
+		"orders":               true,
+		"-between:3d-1d":       true,
+		"past:1d":              false,
+		"ds:sales past:1d":     false,
+		"-orders past:1d":      false,
+		"orders past:1d":       true,
+		"between:1d-1d":        false,
+		"orders between:1d-1d": false,
+	} {
+		if got := Parse(q, grammar).KeepsUnmatched(); got != want {
+			t.Errorf("%q KeepsUnmatched = %v, want %v", q, got, want)
+		}
+	}
+}
+
+// TestWindowMillisecondBounds checks that windows compare at millisecond
+// precision, as the catalog does: a time a few microseconds past a bound,
+// within its millisecond, is in the window.
+func TestWindowMillisecondBounds(t *testing.T) {
+	now := testNow.Add(700 * time.Microsecond)
+	q := Parse("past:1d", grammar).At(now)
+	bound := now.Add(-day)
+
+	in := timedRow{name: "in", created: bound.Truncate(time.Millisecond)}
+	out := timedRow{name: "out", created: bound.Truncate(time.Millisecond).Add(-time.Millisecond)}
+
+	if !q.Match(in) || q.Match(out) {
+		t.Errorf("at the bound: in %v, out %v", q.Match(in), q.Match(out))
+	}
+}

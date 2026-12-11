@@ -40,7 +40,9 @@ func (w Window) Bounds(now time.Time) (minTime, maxTime time.Time) {
 }
 
 // contains reports whether t falls in w resolved at now. A zero time is in
-// no window but the zero one.
+// no window but the zero one. Times and bounds compare at millisecond
+// precision, as BigQuery keeps times and as the catalog compares them
+// (catalog.TimeWindow.Matches), so a tree and the catalog agree at a bound.
 func (w Window) contains(t, now time.Time) bool {
 	if w.IsZero() {
 		return true
@@ -51,8 +53,9 @@ func (w Window) contains(t, now time.Time) bool {
 	}
 
 	lo, hi := w.Bounds(now)
+	t = t.Truncate(time.Millisecond)
 
-	return (lo.IsZero() || !t.Before(lo)) && (hi.IsZero() || !t.After(hi))
+	return (lo.IsZero() || !t.Before(lo.Truncate(time.Millisecond))) && (hi.IsZero() || !t.After(hi.Truncate(time.Millisecond)))
 }
 
 // containsEither reports whether created or modified falls in w at now.

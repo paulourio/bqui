@@ -94,10 +94,11 @@ func Help() string { return search.Help(Box) }
 // Time windows (past:, between:) apply to each item's own times and are not
 // passed down: an item that a text match, its own or an ancestor's, would
 // show also needs its own times in the window. Unmatched items (headers,
-// placeholders, notes) are exempt, and items on the path to a shown item
+// placeholders, notes) pass a window only beside a positive bare term
+// (search.Query.KeepsUnmatched), and items on the path to a shown item
 // still show.
 func Build[K comparable](sections []Item[K], q search.Query) []Row[K] {
-	b := builder[K]{q: q, text: q.Text(), row: &itemRow{}}
+	b := builder[K]{q: q, text: q.Text(), keepsUnmatched: q.KeepsUnmatched(), row: &itemRow{}}
 
 	var out []Row[K]
 	for _, s := range sections {
@@ -116,6 +117,9 @@ type builder[K comparable] struct {
 	q search.Query
 	// text is q without its windows: the terms a match passes down.
 	text search.Query
+	// keepsUnmatched is q.KeepsUnmatched: whether unmatched items pass
+	// q's windows.
+	keepsUnmatched bool
 	// row is reused for every item, so a Build allocates it once.
 	row *itemRow
 }
@@ -140,7 +144,7 @@ func (b builder[K]) add(it Item[K], depth int, ancestorMatch bool, in scope, out
 	}
 
 	match := b.q.Empty() || !it.Unmatched && b.text.Includes(r)
-	inWin := it.Unmatched || b.q.InWindow(r)
+	inWin := it.Unmatched && b.keepsUnmatched || !it.Unmatched && b.q.InWindow(r)
 
 	mark := len(*out)
 	*out = append(*out, Row[K]{Key: it.Key, Depth: depth, Kind: it.Kind, Title: it.Title, Detail: it.Detail})

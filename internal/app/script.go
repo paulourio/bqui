@@ -137,7 +137,7 @@ func StatementFromList(c *bigquery.JobListJobs) Statement {
 	}
 
 	st.SlotMs = s.TotalSlotMs
-	st.Started, st.Ended = msTime(s.StartTime), msTime(s.EndTime)
+	st.Started, st.Ended = MillisTime(s.StartTime), MillisTime(s.EndTime)
 
 	if q := s.Query; q != nil {
 		st.Kind, st.Processed, st.CacheHit = q.StatementType, q.TotalBytesProcessed, q.CacheHit
@@ -199,7 +199,8 @@ func clipText(s string, n int) (string, bool) {
 	return s[:runeCut(s, n)], true
 }
 
-func msTime(ms int64) time.Time {
+// MillisTime is a BigQuery time in ms since the epoch; zero when unset.
+func MillisTime(ms int64) time.Time {
 	if ms <= 0 {
 		return time.Time{}
 	}
@@ -387,7 +388,7 @@ func JobListRows(parent *bigquery.Job, s Script, now time.Time) []JobListRow {
 
 	root := JobListRow{Stmt: -1, Group: -1, InGroup: -1, Label: JobListTitle(parent), State: JobState(parent)}
 	if parent != nil && parent.Statistics != nil {
-		root.Duration = span(msTime(parent.Statistics.StartTime), msTime(parent.Statistics.EndTime), now)
+		root.Duration = span(MillisTime(parent.Statistics.StartTime), MillisTime(parent.Statistics.EndTime), now)
 	}
 
 	if parent != nil && parent.JobReference != nil {
@@ -517,7 +518,7 @@ func ScriptSummaryOf(parent *bigquery.Job, s Script, now time.Time) ScriptSummar
 	}
 
 	if st := parent.Statistics; st != nil {
-		sum.Elapsed = span(msTime(st.StartTime), msTime(st.EndTime), now)
+		sum.Elapsed = span(MillisTime(st.StartTime), MillisTime(st.EndTime), now)
 
 		if st.TotalSlotMs > 0 {
 			sum.SlotMs = st.TotalSlotMs

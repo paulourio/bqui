@@ -301,9 +301,10 @@ func isTable(k NodeKind) bool {
 // textVisible returns the nodes the filter query q shows: those it matches,
 // their ancestors, and the descendants of matching containers. Placeholders
 // never match. Time windows are not passed down: a node a text match would
-// show must also be in q's windows on its own times (placeholders are
-// exempt). info returns a node's labels and times (the zero ObjectInfo for
-// none). It walks the tree once under one read lock.
+// show must also be in q's windows on its own times. Placeholders pass
+// them only beside a positive bare term (search.Query.KeepsUnmatched).
+// info returns a node's labels and times (the zero ObjectInfo for none).
+// It walks the tree once under one read lock.
 func (t *Tree) textVisible(q search.Query, info func(uint64) ObjectInfo) map[uint64]bool {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
@@ -311,6 +312,7 @@ func (t *Tree) textVisible(q search.Query, info func(uint64) ObjectInfo) map[uin
 	vis := make(map[uint64]bool)
 	row := &treeRow{}
 	text := q.Text()
+	keepsPlaceholders := q.KeepsUnmatched()
 
 	var walk func(n *Node, ancestorMatch bool, ds, pj string) bool
 
@@ -334,7 +336,7 @@ func (t *Tree) textVisible(q search.Query, info func(uint64) ObjectInfo) map[uin
 			match = q.Match(row)
 		}
 
-		inWin := n.Kind == KindPlaceholder || q.InWindow(row)
+		inWin := n.Kind == KindPlaceholder && keepsPlaceholders || n.Kind != KindPlaceholder && q.InWindow(row)
 		childVisible := false
 
 		for _, k := range n.Children {

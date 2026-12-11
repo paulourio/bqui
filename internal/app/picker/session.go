@@ -126,6 +126,10 @@ type Session struct {
 	jobs    jobState
 	fields  fieldCache
 
+	// explorerTimesByKey is explorerTimes' map, built once.
+	explorerTimesOnce  sync.Once
+	explorerTimesByKey map[objectKey]objectTimes
+
 	priorityProjects map[string]struct{}
 	priorityDatasets map[catalog.DatasetRef]struct{}
 	liveDelay        time.Duration

@@ -93,8 +93,8 @@ func seedRoutines(seed CatalogSeed, ds bq.DatasetRef, routines []*bigquery.Routi
 		out = append(out, catalog.ObjectSummary{
 			Name:         r.RoutineReference.RoutineId,
 			Type:         r.RoutineType,
-			CreationTime: msTime(r.CreationTime),
-			ModifiedTime: msTime(r.LastModifiedTime),
+			CreationTime: MillisTime(r.CreationTime),
+			ModifiedTime: MillisTime(r.LastModifiedTime),
 		})
 	}
 
@@ -114,8 +114,8 @@ func seedModels(seed CatalogSeed, ds bq.DatasetRef, models []*bigquery.Model) {
 		out = append(out, catalog.ObjectSummary{
 			Name:         m.ModelReference.ModelId,
 			Type:         m.ModelType,
-			CreationTime: msTime(m.CreationTime),
-			ModifiedTime: msTime(m.LastModifiedTime),
+			CreationTime: MillisTime(m.CreationTime),
+			ModifiedTime: MillisTime(m.LastModifiedTime),
 		})
 	}
 

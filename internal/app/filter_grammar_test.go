@@ -89,6 +89,8 @@ func TestTreeWindowsApplyPerNode(t *testing.T) {
 	add(recent, KindTable, "t_new", ago(3*time.Hour), none)
 	add(recent, KindTable, "t_old", ago(40*24*time.Hour), none)
 	add(recent, KindPlaceholder, "Loading…", none, none)
+	empty := add(proj, KindDataset, "empty_ds", none, none)
+	add(empty, KindPlaceholder, "No tables", none, none)
 	quiet := add(proj, KindDataset, "quiet", none, none)
 	add(quiet, KindTable, "q_new", ago(time.Hour), none)
 	add(quiet, KindTable, "q_old", ago(40*24*time.Hour), none)
@@ -112,13 +114,18 @@ func TestTreeWindowsApplyPerNode(t *testing.T) {
 		query string
 		want  []string
 	}{
-		{"past:1d", []string{"Loading…", "proj", "q_new", "quiet", "recent", "t_new"}},
+		// Without a bare term a placeholder passes no window, so an empty
+		// or loading container doesn't show for it.
+		{"past:1d", []string{"proj", "q_new", "quiet", "recent", "t_new"}},
+		{"between:1d-1d", nil},
+		{"recent between:1d-1d", nil},
 		{"recent past:1d", []string{"Loading…", "proj", "recent", "t_new"}},
 		{"quiet past:1d", []string{"proj", "q_new", "quiet"}},
 		{"tb:q_ past:1d", []string{"proj", "q_new", "quiet"}},
 		// Controls without a window: a matching dataset shows its subtree.
 		{"recent", []string{"Loading…", "proj", "recent", "t_new", "t_old"}},
 		{"quiet", []string{"proj", "q_new", "q_old", "quiet"}},
+		{"empty", []string{"No tables", "empty_ds", "proj"}},
 	}
 
 	for _, tc := range tests {

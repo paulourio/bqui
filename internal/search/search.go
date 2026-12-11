@@ -203,6 +203,30 @@ func (q Query) InWindow(row Row) bool {
 	return q.window.containsEither(created, modified, now) && !q.hidesAt(created, modified, now)
 }
 
+// KeepsUnmatched reports whether rows that never match a term themselves
+// (placeholders such as "Loading…" or "No tables", notes) pass q's windows
+// under a container that shows: always without a positive window, and with
+// one only when q also has a positive bare term, which is what makes a
+// container show its subtree. A window no time fits keeps none. Without
+// this, a window alone would show every empty or failed container.
+func (q Query) KeepsUnmatched() bool {
+	if q.window.Empty() {
+		return false
+	}
+
+	if q.window.IsZero() {
+		return true
+	}
+
+	for _, t := range q.terms {
+		if t.Field == "" && !t.Negated {
+			return true
+		}
+	}
+
+	return false
+}
+
 // Hides reports whether a -between: window of q holds the primary time,
 // created or else modified, of an object with these times. An object with
 // neither time is never hidden. It serves objects that are not Rows, such
