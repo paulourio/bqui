@@ -16,7 +16,7 @@ type Banner struct {
 	rows  []bannerLink // reused across calls, grown on demand
 	runs  []func()     // the shown links' actions, by row
 
-	box *TintBox // View, drawn in the banner's color
+	box *TintBox // drawn in the banner's color
 }
 
 // setColors draws the banner's box in the system color tint (see
@@ -116,11 +116,39 @@ func NewBanner() *Banner {
 	return b
 }
 
+// NewScrollableBanner wraps the text to the viewport width. Short messages
+// use their natural height and longer ones scroll within the available space.
+func NewScrollableBanner() *Banner {
+	b := NewBanner()
+	box := b.View
+	scroll := objc.Msg(objc.New("NSScrollView"), "autorelease")
+	UseAutoLayout(scroll)
+	objc.Msg(scroll, "setDrawsBackground:", false)
+	objc.Msg(scroll, "setHasVerticalScroller:", true)
+	objc.Msg(scroll, "setAutohidesScrollers:", true)
+	objc.Msg(scroll, "setDocumentView:", box)
+	clip := objc.Msg(scroll, "contentView")
+
+	fit := Equal(Anchor(scroll, "heightAnchor"), Anchor(box, "heightAnchor"), 0)
+	// Give the document its full height without imposing it on the window.
+	objc.Msg(fit, "setPriority:", float32(49))
+	Activate(
+		Equal(Anchor(box, "leadingAnchor"), Anchor(clip, "leadingAnchor"), 0),
+		Equal(Anchor(box, "topAnchor"), Anchor(clip, "topAnchor"), 0),
+		Equal(Anchor(box, "widthAnchor"), Anchor(clip, "widthAnchor"), 0),
+		fit,
+	)
+	SetHidden(box, false)
+	SetHidden(scroll, true)
+	b.View = scroll
+
+	return b
+}
+
 func wrappingLabel(color string) objc.ID {
-	l := objc.Msg(objc.Cls("NSTextField"), "wrappingLabelWithString:", objc.String(""))
+	l := WrappingLabel("", bannerTextSize)
 	objc.Msg(l, "setSelectable:", true)
 	objc.Msg(l, "setTextColor:", SystemColor(color))
-	objc.Msg(l, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", UISize(bannerTextSize)))
 	UseAutoLayout(l)
 
 	return l
@@ -328,7 +356,7 @@ func (b *Banner) Hide() {
 func (b *Banner) Visible() bool { return !objc.Send[bool](b.View, "isHidden") }
 
 // Quiet reports whether the banner is in the note style (no border).
-func (b *Banner) Quiet() bool { return objc.Send[float64](b.View, "borderWidth") == 0 }
+func (b *Banner) Quiet() bool { return objc.Send[float64](b.box.View, "borderWidth") == 0 }
 
 // Text returns title, detail and hint (smoke checks).
 func (b *Banner) Text() (title, detail, hint string) {

@@ -7,12 +7,106 @@ import (
 	"testing"
 	"time"
 
+	bigquery "google.golang.org/api/bigquery/v2"
+
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
 )
 
 var openJobRef = bq.JobRef{Project: app.FakeProject, Location: "US", JobID: "job_42"}
+
+func TestOpenJobLongErrorKeepsWindowSize(t *testing.T) {
+	const sql = "SELECT 42"
+	msg := "Unrecognized name: " + strings.Repeat("identifier", 600)
+	jobs := &app.FakeBackend{}
+	jobs.AddJob(&bigquery.Job{
+		JobReference:  &bigquery.JobReference{ProjectId: openJobRef.Project, Location: openJobRef.Location, JobId: openJobRef.JobID},
+		Configuration: &bigquery.JobConfiguration{Query: &bigquery.JobConfigurationQuery{Query: sql}},
+		Statistics:    &bigquery.JobStatistics{CreationTime: time.Now().UnixMilli()},
+		Status:        &bigquery.JobStatus{State: "DONE", ErrorResult: &bigquery.ErrorProto{Reason: "invalidQuery", Message: msg}},
+	})
+	s, _, _ := newLibraryShellWith(t, func(o *Options) { o.Jobs = jobs }, sql)
+
+	var before appkit.Size
+	var run *app.Run
+
+	onMain(t, func() {
+		s.SelectTab(TabHistory)
+		s.History.SetScope(HistoryScopeProject)
+		appkit.WindowResize(s.Window, 1000, 700)
+		before = objc.Send[appkit.Rect](s.Window, "frame").Size
+	})
+	if !waitFor(5*time.Second, func() bool {
+		onMain(t, func() {
+			for i, job := range s.History.Rows() {
+				if job.Ref == openJobRef {
+					s.History.OpenRowInEditor(i)
+					run = s.Results.Current()
+
+					break
+				}
+			}
+		})
+
+		return run != nil
+	}) {
+		t.Fatal("could not open the failed job from History")
+	}
+
+	waitDone(t, run)
+
+	onMain(t, func() {
+		cv := objc.Msg(s.Window, "contentView")
+		objc.Msg(objc.Msg(cv, "superview"), "layoutSubtreeIfNeeded")
+		banner := s.Results.Banner
+		if _, detail, _ := banner.Text(); s.SelectedTab() != TabResults || !banner.Visible() || detail != msg {
+			t.Error("Results did not show the failed job's full error")
+
+			return
+		}
+
+		if got := objc.Send[appkit.Rect](s.Window, "frame").Size; got != before {
+			t.Errorf("showing the job error resized the window from %+v to %+v", before, got)
+		}
+
+		scroll := banner.View
+		if !objc.Send[bool](scroll, "isKindOfClass:", objc.Cls("NSScrollView")) {
+			t.Error("the full error must be readable inside the Results pane")
+
+			return
+		}
+
+		visible := objc.Send[appkit.Rect](scroll, "documentVisibleRect")
+		doc := objc.Msg(scroll, "documentView")
+		size := appkit.ViewBounds(doc).Size
+		if visible.Size.Width+1 < size.Width || visible.Size.Height < 30 || visible.Size.Height >= size.Height {
+			t.Errorf("long error document %+v in viewport %+v, want vertical scrolling only", size, visible)
+		}
+
+		title := appkit.MakeRect(0, size.Height-1, 1, 1)
+		end := appkit.MakeRect(0, 0, 1, 1)
+		if objc.Send[bool](doc, "isFlipped") {
+			title, end = end, title
+		}
+
+		if title.Origin.Y < visible.Origin.Y-1 || title.Origin.Y > visible.Origin.Y+visible.Size.Height {
+			t.Errorf("banner opens scrolled past its title: document %+v, visible %+v", size, visible)
+		}
+		objc.Msg(doc, "scrollRectToVisible:", end)
+		if after := objc.Send[appkit.Rect](scroll, "documentVisibleRect"); after.Origin.Y == visible.Origin.Y {
+			t.Error("could not scroll to the end of the error")
+		}
+
+		s.Results.ShowProblem(app.Problem{Title: "Short error"})
+		objc.Msg(cv, "layoutSubtreeIfNeeded")
+		if view, box := appkit.ViewBounds(scroll), appkit.ViewBounds(doc); view.Size.Height < box.Size.Height-1 || view.Size.Height > box.Size.Height+1 {
+			t.Errorf("short error uses %.0f pt for a %.0f pt banner", view.Size.Height, box.Size.Height)
+		}
+	})
+}
 
 // Open Job shows the job as an italic draft row in the selected workbook
 // and writes nothing; Save (⌘S) keeps it as "Copy of <job>", and the row

@@ -208,7 +208,7 @@ func newResultsPane(post func(func())) *ResultsPane {
 	appkit.SetHidden(p.exportButton, true)
 	p.empty = appkit.SecondaryLabel(runPlaceholder("⌘↩"))
 
-	p.Banner = appkit.NewBanner()
+	p.Banner = appkit.NewScrollableBanner()
 	p.sample = newSampleNote(0)
 
 	preview := func(t app.StatementTarget) {
