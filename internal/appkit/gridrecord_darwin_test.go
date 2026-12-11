@@ -190,3 +190,88 @@ func ruleInk(t *testing.T, tbl *Table, row int, col string) bool {
 	// colorAtX:y: counts rows from the top; the rule is the bottom point.
 	return objc.Send[float64](objc.Msg(rep, "colorAtX:y:", x, ph-1), "alphaComponent") > 0
 }
+
+// longRecordSrc has many records of 12 lines each, more than a window
+// shows, so scrolling recycles row views across records of both bands.
+type longRecordSrc struct{}
+
+const longRecordLines = 12
+
+func (longRecordSrc) NumberOfRows() int                      { return 200 * longRecordLines }
+func (longRecordSrc) CellText(_ int, column string) CellText { return CellText{Text: column} }
+func (longRecordSrc) RowSeparator(row int) bool              { return row%longRecordLines == longRecordLines-1 }
+func (longRecordSrc) MultiLine() bool                        { return true }
+func (longRecordSrc) RecordBand(row int) int                 { return row / longRecordLines & 1 }
+func (longRecordSrc) CellRule(int, string) bool              { return false }
+
+// TestRecordBandsWhileScrolling checks that every row view a record table
+// prepares shows its own record's band after scrolls of mixed lengths,
+// which recycle row views between rows of either parity and record.
+func TestRecordBandsWhileScrolling(t *testing.T) {
+	onMain(t, func() {
+		objc.Msg(objc.Cls("NSApplication"), "sharedApplication")
+
+		defer SetZebraRows(true)
+
+		SetZebraRows(true)
+
+		win := NewWindow("record-scroll", MakeRect(0, 0, 400, 300))
+		defer objc.Msg(win, "close")
+
+		for _, opts := range []TableOptions{{}, {CellSelection: true}} {
+			checkRecordBandsWhileScrolling(t, win, opts)
+		}
+	})
+}
+
+func checkRecordBandsWhileScrolling(t *testing.T, win objc.ID, opts TableOptions) {
+	t.Helper()
+
+	src := longRecordSrc{}
+	tbl := NewTable(src, opts)
+	AddFilling(objc.Msg(win, "contentView"), tbl.Scroll, 0)
+	tbl.SetColumns([]TableColumn{{ID: "a", Width: 100}, {ID: "b", Width: 100}})
+	tbl.Reload()
+	objc.Msg(win, "orderFront:", objc.Nil)
+
+	defer objc.Msg(tbl.Scroll, "removeFromSuperview")
+
+	stripes := objc.Msg(objc.Cls("NSColor"), "alternatingContentBackgroundColors")
+	clip := objc.Msg(tbl.Scroll, "contentView")
+	rowH := objc.Send[float64](tbl.View, "rowHeight") + objc.Send[Size](tbl.View, "intercellSpacing").Height
+	y := 0.0
+	bad := 0
+
+	// Steps in rows: slow (1), odd (3, 5, 7), a record and more (13, 25).
+	steps := []float64{1, 1, 1, 3, 5, 1, 7, 13, 1, 1, 25, 3, 1, -1, -3, -1, -7, -13, 1, 5}
+
+	for round := range 6 {
+		for i, step := range steps {
+			y = max(0, y+step*rowH)
+			objc.Msg(clip, "scrollToPoint:", Point{X: 0, Y: y})
+			objc.Msg(tbl.Scroll, "reflectScrolledClipView:", clip)
+			objc.Msg(objc.Msg(win, "contentView"), "layoutSubtreeIfNeeded")
+			objc.Msg(win, "displayIfNeeded")
+
+			rows := objc.Send[nsRange](tbl.View, "rowsInRect:", objc.Send[Rect](tbl.View, "visibleRect"))
+			for r := int(rows.Location); r < int(rows.Location+rows.Length); r++ {
+				rv := objc.Msg(tbl.View, "rowViewAtRow:makeIfNecessary:", int64(r), false)
+				if rv == objc.Nil {
+					continue
+				}
+
+				want := objc.Msg(stripes, "objectAtIndex:", uint64(src.RecordBand(r)))
+				if !objc.Send[bool](objc.Msg(rv, "backgroundColor"), "isEqual:", want) {
+					if bad++; bad <= 10 {
+						t.Errorf("cells %v: round %d step %d: row %d (record %d) does not show band %d",
+							opts.CellSelection, round, i, r, r/longRecordLines, src.RecordBand(r))
+					}
+				}
+			}
+		}
+	}
+
+	if bad > 10 {
+		t.Errorf("cells %v: %d row checks in all showed the wrong band", opts.CellSelection, bad)
+	}
+}
