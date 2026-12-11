@@ -74,3 +74,50 @@ func TestBannerColorsFollowAppearance(t *testing.T) {
 		}
 	})
 }
+
+// TestBannerHideClearsTextAndLinks checks that Hide clears stale text
+// fields and link callbacks so hidden banners do not report old copy.
+func TestBannerHideClearsTextAndLinks(t *testing.T) {
+	var win objc.ID
+
+	b := (*Banner)(nil)
+
+	onMain(t, func() {
+		win = NewWindow("banner-hide", MakeRect(0, 0, 500, 200))
+		b = NewBanner()
+		objc.Msg(objc.Msg(win, "contentView"), "addSubview:", b.View)
+	})
+	defer onMain(t, func() { objc.Msg(win, "close") })
+
+	onMain(t, func() {
+		b.Show("Syntax error", "bad token", "line 1")
+		b.Hide()
+
+		if b.Visible() {
+			t.Error("banner remained visible after Hide")
+		}
+
+		if title, detail, hint := b.Text(); title != "" || detail != "" || hint != "" {
+			t.Errorf("Text() after Hide = (%q, %q, %q), want all empty", title, detail, hint)
+		}
+
+		b.ShowNoteLinks("Notes", []BannerLink{{Label: "L1", Text: "msg", Run: func() {}}}, "hint")
+		if got := len(b.LinkRows()); got != 1 {
+			t.Fatalf("LinkRows() len = %d, want 1", got)
+		}
+
+		b.Hide()
+
+		if b.Visible() {
+			t.Error("note-links banner remained visible after Hide")
+		}
+
+		if title, detail, hint := b.Text(); title != "" || detail != "" || hint != "" {
+			t.Errorf("Text() after note-links Hide = (%q, %q, %q), want all empty", title, detail, hint)
+		}
+
+		if got := len(b.LinkRows()); got != 0 {
+			t.Errorf("LinkRows() len after Hide = %d, want 0", got)
+		}
+	})
+}

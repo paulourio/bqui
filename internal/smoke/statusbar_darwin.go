@@ -5,6 +5,8 @@ package smoke
 import (
 	"fmt"
 	"math"
+	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -185,6 +187,13 @@ func healthFlow(s *ui.Shell) healthSmokeResult {
 
 func costWarnFlow(s *ui.Shell) costWarnSmokeResult {
 	uri := "file:///smoke-cost-warn.sql"
+	if p := s.Workspace.DocPath(); p != "" {
+		uri = (&url.URL{Scheme: "file", Path: filepath.ToSlash(p)}).String()
+	} else if s.Editor != nil {
+		if active := s.Editor.ActiveURI(); active != "" {
+			uri = active
+		}
+	}
 	var r costWarnSmokeResult
 
 	// Without an estimate the segment goes, with no placeholder left.

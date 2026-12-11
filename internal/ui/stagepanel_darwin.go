@@ -59,10 +59,6 @@ var chips chipInks
 // colour (sql nil: plain), chips in their colours with their tooltip and
 // a var: link.
 func stepAppkitSpans(spans []stepSpan, sql map[app.SQLKind]objc.ID, dark bool) []appkit.Span {
-	return buildStepAppkitSpans(spans, sql, dark, true)
-}
-
-func buildStepAppkitSpans(spans []stepSpan, sql map[app.SQLKind]objc.ID, dark, withLinks bool) []appkit.Span {
 	out := make([]appkit.Span, len(spans))
 	pal := fallbackGraphPalette(dark)
 	base, fallbackLabel := pal.Base, pal.Label
@@ -77,11 +73,7 @@ func buildStepAppkitSpans(spans []stepSpan, sql map[app.SQLKind]objc.ID, dark, w
 			out[i] = appkit.Span{Text: s.Text, Color: sql[s.Kind]}
 		} else {
 			fg, bg := chips.ink(dark, s.Color, s.Selected)
-			if withLinks {
-				out[i] = appkit.Span{Text: s.Text, Color: fg, Background: bg, ToolTip: s.Tip, Link: varLink(s.Var)}
-			} else {
-				out[i] = appkit.Span{Text: s.Text, Color: fg, Background: bg}
-			}
+			out[i] = appkit.Span{Text: s.Text, Color: fg, Background: bg, ToolTip: s.Tip, Link: varLink(s.Var)}
 		}
 
 		if s.Call {
@@ -134,7 +126,7 @@ func (s *detailsSource) stepCell(r app.Detail) appkit.CellText {
 func (s *detailsSource) stepRestyleSpans(step *app.StepBody, dark bool) []appkit.Span {
 	spans := stepSpans(step, !s.stepVars, s.selVar, s.call)
 
-	return buildStepAppkitSpans(spans, s.sqlColors, dark, false)
+	return stepAppkitSpans(spans, s.sqlColors, dark)
 }
 
 // dark reports whether the details outline draws dark.

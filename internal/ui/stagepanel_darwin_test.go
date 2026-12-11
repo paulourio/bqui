@@ -96,7 +96,7 @@ func TestStageChipRestyle(t *testing.T) {
 	st, _ := pl.Stage(0)
 	s := newStageShell(t)
 
-	bgAt := func(v int) objc.ID {
+	attrAt := func(attr string, v int) objc.ID {
 		o := s.Inspector.DetailsOutline()
 		item := s.Inspector.StepRowItems()[0]
 		row := objc.Send[int64](o.View, "rowForItem:", objc.Number(item))
@@ -109,7 +109,7 @@ func TestStageChipRestyle(t *testing.T) {
 			return objc.Nil
 		}
 
-		return objc.Msg(as, "attribute:atIndex:effectiveRange:", objc.String("NSBackgroundColor"), uint64(i), objc.Nil)
+		return objc.Msg(as, "attribute:atIndex:effectiveRange:", objc.String(attr), uint64(i), objc.Nil)
 	}
 
 	onMain(t, func() {
@@ -118,21 +118,46 @@ func TestStageChipRestyle(t *testing.T) {
 		s.Inspector.ShowSections(st.Name, "plan stage", app.StageSections(pl, st))
 		objc.Msg(objc.Msg(s.Window, "contentView"), "layoutSubtreeIfNeeded")
 
-		before := bgAt(2)
+		before := attrAt("NSBackgroundColor", 2)
+		tip2Before := objc.GoString(attrAt("NSToolTip", 2))
+		tip3Before := objc.GoString(attrAt("NSToolTip", 3))
 		h0, _ := s.Inspector.DetailsOutline().BodyHeights()
 
-		s.Inspector.onLink(0, varLink(2))
+		checkLinks := func(phase string) {
+			t.Helper()
 
-		marked := bgAt(2)
+			for _, v := range []int{2, 3} {
+				want := varLink(v)
+				if got := objc.GoString(attrAt("NSLink", v)); got != want {
+					t.Errorf("%s: $%d link = %q, want %q", phase, v, got, want)
+				}
+			}
+
+			if tip2 := objc.GoString(attrAt("NSToolTip", 2)); tip2 != tip2Before {
+				t.Errorf("%s: $2 tooltip = %q, want %q", phase, tip2, tip2Before)
+			}
+
+			if tip3 := objc.GoString(attrAt("NSToolTip", 3)); tip3 != tip3Before {
+				t.Errorf("%s: $3 tooltip = %q, want %q", phase, tip3, tip3Before)
+			}
+		}
+
+		checkLinks("before")
+
+		s.Inspector.onLink(0, varLink(2))
+		checkLinks("marked")
+
+		marked := attrAt("NSBackgroundColor", 2)
 		h1, _ := s.Inspector.DetailsOutline().BodyHeights()
 
 		s.Inspector.onLink(0, varLink(2))
+		checkLinks("cleared")
 
 		if before == objc.Nil || marked == objc.Nil || objc.Send[bool](marked, "isEqual:", before) {
 			t.Errorf("the chip's tint did not change in place: before %v, marked %v", before, marked)
 		}
 
-		if after := bgAt(2); after == objc.Nil || !objc.Send[bool](after, "isEqual:", before) {
+		if after := attrAt("NSBackgroundColor", 2); after == objc.Nil || !objc.Send[bool](after, "isEqual:", before) {
 			t.Error("a second click did not restore the tint")
 		}
 
