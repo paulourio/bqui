@@ -296,19 +296,24 @@ func TestInspectorPartitionsJobDropsPlan(t *testing.T) {
 
 // Query Partitions writes the selected partitions' filter into the
 // editor's SELECT * of the same table, or appends a new query when the
-// statement at the cursor is another; a base table behind an authorized
-// view is queried through the view, with the column its copy's listing
-// names.
+// statement at the cursor is another, formatted either way; a base table
+// behind an authorized view is queried through the view, with the column
+// its copy's listing names.
 func TestInspectorQueryPartitions(t *testing.T) {
 	var fake *app.FakeBackend
 
-	// query is the explorer's Query template, filtered by where ("": none).
+	// query is the explorer's Query template, filtered by where ("": none),
+	// and formatted is the same query as bqfmt writes it.
 	query := func(table, where string) string {
 		if where != "" {
 			where = "\nWHERE " + where
 		}
 
 		return "SELECT *\nFROM `" + app.FakeProject + ".analytics." + table + "`" + where + "\nLIMIT 1000;" //nolint:unqueryvet // the template
+	}
+	formatted := func(table, where string) string {
+		//nolint:unqueryvet // the template, formatted
+		return "SELECT *\n  FROM `" + app.FakeProject + ".analytics." + table + "`\n WHERE " + where + "\n LIMIT 1000;"
 	}
 
 	s, _, _ := newLibraryShellWith(t, func(o *Options) {
@@ -340,15 +345,15 @@ func TestInspectorQueryPartitions(t *testing.T) {
 		s.Inspector.QueryPartitions(1)
 	})
 
-	// Rows 1 and 2 follow each other: one range over their two days of
-	// the TIMESTAMP column, placed in the open statement.
-	filtered := query("events", "`created_at` >= TIMESTAMP '2026-12-08' AND `created_at` < TIMESTAMP '2026-12-10'")
+	// Rows 1 and 2 follow each other: one BETWEEN over the DATE of the
+	// TIMESTAMP column, placed in the open statement.
+	filtered := formatted("events", "DATE(created_at) BETWEEN '2026-12-08' AND '2026-12-09'")
 	waitSQL(t, s, "the filter in the statement", func(sql string) bool { return sql == filtered+"\n" }) // the file ends with a newline
 
 	// The statement has a WHERE now: the next query is a new one.
 	onMain(t, func() { s.Inspector.QueryPartitions(5) })
 
-	day := query("events", "`created_at` >= TIMESTAMP '2026-12-05' AND `created_at` < TIMESTAMP '2026-12-06'")
+	day := formatted("events", "DATE(created_at) = '2026-12-05'")
 	waitSQL(t, s, "the appended query", func(sql string) bool { return sql == filtered+"\n\n"+day })
 
 	// Behind an authorized view, from the copy.
@@ -367,7 +372,7 @@ func TestInspectorQueryPartitions(t *testing.T) {
 
 	onMain(t, func() { s.Inspector.QueryPartitions(0) })
 
-	view := query("v_authorized", "`created_at` >= TIMESTAMP '2026-12-10' AND `created_at` < TIMESTAMP '2026-12-11'")
+	view := formatted("v_authorized", "DATE(created_at) = '2026-12-10'")
 	waitSQL(t, s, "the query of the view", func(sql string) bool { return strings.HasSuffix(sql, "\n\n"+view) })
 }
 

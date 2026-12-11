@@ -27,6 +27,11 @@ func init() {
 // backtick and line breaks, which a quoted identifier cannot hold as is.
 var quoteEscapes = strings.NewReplacer("\\", "\\\\", "`", "\\`", "\n", "\\n", "\r", "\\r")
 
+// QuoteName writes one name for SQL as quotePath writes a path's part: as
+// is when it is a plain identifier and not a reserved word, else
+// `quoted`.
+func QuoteName(name string) string { return quotePath([]string{name}) }
+
 // quotePath writes a column path for SQL: each part as is when it is a
 // plain identifier and not a reserved word, else `quoted`.
 func quotePath(path []string) string {
