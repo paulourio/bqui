@@ -69,9 +69,10 @@ func layoutKey(t *testing.T, ch string) uint16 {
 // TestGhostAskKey presses ⌃\\ as the keyboard does. With the completion
 // list open it only says to close the list; after Esc it asks the agent
 // for alternatives, and each further press shows the next one, wrapping
-// around, without another request. Typing over a suggestion keeps the
-// alternatives that start the same way. An ask that ends with nothing
-// new to show says why in the status bar.
+// around, without another request, and the status bar names the one
+// showing as x/y until it goes. Typing over a suggestion keeps the
+// alternatives that start the same way. An ask that shows nothing says
+// why in the status bar.
 func TestGhostAskKey(t *testing.T) {
 	var calls atomic.Int32
 	var alternatives atomic.Int32
@@ -162,9 +163,17 @@ func TestGhostAskKey(t *testing.T) {
 	if got := eval(`await waitFor(visible); return 'shown'`); got != "shown" {
 		t.Fatalf("after Esc: %s", got)
 	}
+	position := func(want string) {
+		t.Helper()
+		if !waitFor(4*time.Second, func() bool { return status() == want }) {
+			t.Errorf("status %q, want %q", status(), want)
+		}
+	}
+	position(ghostPositionText(1, 3))
 	for range 4 {
 		ask()
 	}
+	position(ghostPositionText(2, 3))
 	if got := eval(`
 		await new Promise(r=>setTimeout(r,500));
 		await waitFor(visible);
@@ -172,6 +181,10 @@ func TestGhostAskKey(t *testing.T) {
 		return m.getValue()
 	`); got != "select_two" || calls.Load() != 1 || alternatives.Load() != compose.GhostAlternatives {
 		t.Fatalf("rotation: %q, %d requests for %d alternatives", got, calls.Load(), alternatives.Load())
+	}
+	// Accepted: the position line goes.
+	if !waitFor(4*time.Second, func() bool { return status() == "" }) {
+		t.Errorf("after Tab: status %q", status())
 	}
 
 	// Typing "ec" over "ect_one" keeps ect_two and drops ex.
@@ -185,8 +198,10 @@ func TestGhostAskKey(t *testing.T) {
 	`); got != "selec" {
 		t.Fatalf("typing over: %q", got)
 	}
+	position(ghostPositionText(1, 2))
 	ask()
 	ask()
+	position(ghostPositionText(1, 2))
 	if got := eval(`
 		await new Promise(r=>setTimeout(r,500));
 		await waitFor(visible);
@@ -196,15 +211,22 @@ func TestGhostAskKey(t *testing.T) {
 		t.Fatalf("rotation after typing: %q, %d requests", got, calls.Load())
 	}
 
-	// One suggestion: a second press says there is no other.
+	// One suggestion: 1/1, and a second press asks nothing.
 	eval(`reset('-- single'); return ''`)
 	ask()
 	if got := eval(`await waitFor(visible); return 'shown'`); got != "shown" {
 		t.Fatal(got)
 	}
+	position(ghostPositionText(1, 1))
 	ask()
-	if !waitFor(4*time.Second, func() bool { return status() == ghostSingleText }) || calls.Load() != 3 {
-		t.Errorf("second press over one suggestion: status %q, %d requests", status(), calls.Load())
+	position(ghostPositionText(1, 1))
+	if calls.Load() != 3 {
+		t.Errorf("second press over one suggestion: %d requests", calls.Load())
+	}
+	// Esc dismisses it: the position line goes.
+	press(escape, 0)
+	if !waitFor(4*time.Second, func() bool { return status() == "" }) {
+		t.Errorf("after Esc: status %q", status())
 	}
 
 	for _, c := range []struct{ text, want string }{

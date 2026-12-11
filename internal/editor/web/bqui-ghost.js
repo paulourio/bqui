@@ -23,6 +23,22 @@ window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
 
   function showing(t) { return t.items[t.index]; }
 
+  // The status bar names the suggestion showing after ⌃\ (x/y) until it
+  // goes: announced says a position line is up.
+  var announced = false;
+
+  function announce() {
+    announced = true;
+    app('ghostHint', { hint: 'position', index: tail.index + 1, count: tail.items.length });
+  }
+
+  function drop() {
+    tail = null;
+    if (!announced) return;
+    announced = false;
+    app('ghostHint', { hint: 'clear' });
+  }
+
   function cancel() {
     if (!pending) return;
     var req = pending;
@@ -143,7 +159,7 @@ window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
   registration = register('sql', provider);
 
   function invalidate() { asking = false; ++sequence; cancel(); }
-  ed.onDidChangeModel(function () { tail = null; invalidate(); });
+  ed.onDidChangeModel(function () { drop(); invalidate(); });
   // Typing over the suggestion showing keeps what remains of it, and of
   // the other suggestions that start the same way.
   ed.onDidChangeModelContent(function (event) {
@@ -152,7 +168,7 @@ window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
     var change = event.changes[0], shown = showing(tail);
     if (event.changes.length !== 1 || change.rangeOffset !== tail.at || change.rangeLength ||
         !change.text || !shown.text.startsWith(change.text) || change.text === shown.text) {
-      tail = null;
+      drop();
       return;
     }
     var n = change.text.length;
@@ -165,14 +181,15 @@ window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
       return rest;
     });
     tail.index = tail.items.indexOf(shown);
+    if (announced) announce();
   });
   ed.onDidChangeCursorSelection(function () {
     invalidate();
-    if (tail && tail.at !== ed.getModel().getOffsetAt(ed.getPosition())) tail = null;
+    if (tail && tail.at !== ed.getModel().getOffsetAt(ed.getPosition())) drop();
   });
-  ed.onDidBlurEditorText(function () { invalidate(); tail = null; });
+  ed.onDidBlurEditorText(function () { invalidate(); drop(); });
   ed.onKeyDown(function (e) {
-    if (e.keyCode === monaco.KeyCode.Escape) { invalidate(); tail = null; }
+    if (e.keyCode === monaco.KeyCode.Escape) { invalidate(); drop(); }
   });
   ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.DownArrow, function () {
     ed.trigger('keyboard', 'editor.action.inlineSuggest.acceptNextLine', {});
@@ -188,7 +205,8 @@ window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
     // keymap binds; a Monaco key binding here would be out of its reach.
     // With the completion list open it only says to close the list (Esc)
     // first. Over an AI suggestion it shows the next one, wrapping around;
-    // otherwise it asks the AI source for alternatives at the cursor.
+    // otherwise it asks the AI source for alternatives at the cursor. The
+    // status bar names the suggestion showing, as x/y.
     id: 'bqui.askGhostText', label: 'Ask for AI Completion',
     precondition: 'editorTextFocus && !editorHasSelection && !inSnippetMode',
     run: async function () {
@@ -201,16 +219,15 @@ window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
       if (!available(model, pos)) return;
       if (tail && tail.model === model && tail.at === model.getOffsetAt(pos) &&
           (tail.items.length > 1 || tail.explicit)) {
-        if (tail.items.length === 1) {
-          app('ghostHint', { hint: 'single' });
-          return;
+        if (tail.items.length > 1) {
+          tail.index = (tail.index + 1) % tail.items.length;
+          await reshow();
         }
-        tail.index = (tail.index + 1) % tail.items.length;
-        await reshow();
+        if (tail) announce();
         return;
       }
       invalidate();
-      tail = null;
+      drop();
       ed.trigger('keyboard', 'editor.action.inlineSuggest.hide', {});
       var serial = sequence, version = model.getVersionId(), doc = state.doc, sentAt = performance.now();
       asking = true;
@@ -220,6 +237,7 @@ window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
             state.doc !== doc || model.getVersionId() !== version || !available(model, pos)) return;
         tail = answerTail(model, pos, answer, true);
         await reshow();
+        if (tail) announce();
       } finally { if (sequence === serial) asking = false; }
     },
   });
@@ -228,7 +246,7 @@ window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
     reply: reply,
     leaving: function () {
       invalidate();
-      tail = null;
+      drop();
       ed.trigger('bqui', 'editor.action.inlineSuggest.hide', {});
     },
     configure: function (next) {
@@ -236,7 +254,7 @@ window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
         return config[k] === next[k];
       })) return;
       invalidate();
-      tail = null;
+      drop();
       registration.dispose();
       config = next;
       provider.debounceDelayMs = next.bqpls === 'automatic' ? next.bqpls_delay : aiDelay(next);

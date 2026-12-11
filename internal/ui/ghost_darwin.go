@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"github.com/paulourio/bqlang/lsp"
@@ -87,15 +88,20 @@ type ghostRequest struct {
 	Version  int          `json:"version"`
 	Position lsp.Position `json:"position"`
 	// Hint names what a ghostHint message reports (ghostHintList,
-	// ghostHintSingle).
-	Hint string `json:"hint"`
+	// ghostHintPosition, ghostHintClear); Index and Count are the
+	// position's suggestion, from 1, and how many there are.
+	Hint  string `json:"hint"`
+	Index int    `json:"index"`
+	Count int    `json:"count"`
 }
 
 // The page's ghostHint messages: ⌃\ pressed while the completion list is
-// open, or again over the only suggestion an ask returned.
+// open; the AI suggestion showing after ⌃\ and its count; and the end of
+// that suggestion (accepted, dismissed or typed away).
 const (
-	ghostHintList   = "list"
-	ghostHintSingle = "single"
+	ghostHintList     = "list"
+	ghostHintPosition = "position"
+	ghostHintClear    = "clear"
 )
 
 // ghostItem is one suggestion in a ghostAI reply; ⌃\ rotates through
@@ -122,7 +128,7 @@ func (s *Shell) onGhost(method string, q ghostRequest) {
 		}
 		return
 	case "ghostHint":
-		s.ghostHint(q.Hint)
+		s.ghostHint(q)
 		return
 	}
 	reply := func(items []ghostItem) {
@@ -235,20 +241,34 @@ func (s *Shell) explainGhost(shown bool, problem string) {
 	}
 }
 
-// Status lines for explicit requests that show nothing new.
-const (
-	ghostNoneText   = "Ghost text: no suggestion at the cursor."
-	ghostSingleText = "Ghost text: no other suggestion at the cursor."
-)
+// ghostNoneText answers an explicit request with no suggestion.
+const ghostNoneText = "Ghost text: no suggestions."
 
-// ghostHint answers ⌃\ when the page has nothing to ask: the completion
-// list is open, or the only suggestion is already showing.
-func (s *Shell) ghostHint(hint string) {
-	switch hint {
+// ghostPositionText is the status line for the AI suggestion showing:
+// index, from 1, of count.
+func ghostPositionText(index, count int) string {
+	return "Ghost text: suggestion " + strconv.Itoa(index) + "/" + strconv.Itoa(count)
+}
+
+// ghostHint shows what the page reports: the completion list blocks ⌃\,
+// or which suggestion shows. The position line goes once its suggestion
+// does, unless another message replaced it.
+func (s *Shell) ghostHint(q ghostRequest) {
+	switch q.Hint {
 	case ghostHintList:
 		s.status(ghostListText(s.keys.keymap))
-	case ghostHintSingle:
-		s.status(ghostSingleText)
+	case ghostHintPosition:
+		// A sane position only: an answer holds at most a few.
+		if q.Index < 1 || q.Index > q.Count || q.Count > 16 {
+			return
+		}
+		s.ghostShown = ghostPositionText(q.Index, q.Count)
+		s.status(s.ghostShown)
+	case ghostHintClear:
+		if s.ghostShown != "" && s.Bar != nil {
+			s.Bar.Retract(s.ghostShown)
+		}
+		s.ghostShown = ""
 	}
 }
 
