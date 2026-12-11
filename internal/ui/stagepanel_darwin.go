@@ -59,8 +59,9 @@ func (c *chipInks) ink(dark bool, k int, selected bool) (fg, bg objc.ID) {
 var chips chipInks
 
 // stepAppkitSpans turns step spans into appkit spans: text in its SQL
-// colour (sql nil: plain), chips in their colours with their tooltip and
-// a var: link.
+// colour (sql nil: plain) with its tooltip (a decoded date or time), and
+// chips in their colours with their tooltip and a var: link. A restyle
+// builds the same spans, so it keeps both.
 func stepAppkitSpans(spans []stepSpan, sql map[app.SQLKind]objc.ID, dark bool) []appkit.Span {
 	out := make([]appkit.Span, len(spans))
 	pal := fallbackGraphPalette(dark)
@@ -72,12 +73,9 @@ func stepAppkitSpans(spans []stepSpan, sql map[app.SQLKind]objc.ID, dark bool) [
 	}
 
 	for i, s := range spans {
-		switch {
-		case s.Var == plan.NoVar && withLinks:
+		if s.Var == plan.NoVar {
 			out[i] = appkit.Span{Text: s.Text, Color: sql[s.Kind], ToolTip: s.Tip}
-		case s.Var == plan.NoVar:
-			out[i] = appkit.Span{Text: s.Text, Color: sql[s.Kind]}
-		default:
+		} else {
 			fg, bg := chips.ink(dark, s.Color, s.Selected)
 			out[i] = appkit.Span{Text: s.Text, Color: fg, Background: bg, ToolTip: s.Tip, Link: varLink(s.Var)}
 		}
