@@ -127,9 +127,9 @@ func nodeItem(n treeNode) uint64 {
 
 	switch {
 	case n.group >= 0:
-		local = pastGroupBase + uint64(n.group) //nolint:gosec // g ≥ 0
+		local = pastGroupBase + uint64(n.group)
 	case n.stmt >= 0:
-		local = uint64(n.stmt + 2) //nolint:gosec // stmt ≥ 0
+		local = uint64(n.stmt + 2)
 	}
 
 	return pastItemBit | uint64(n.past)<<pastLocalBits | local //nolint:gosec // store IDs are positive
@@ -138,13 +138,13 @@ func nodeItem(n treeNode) uint64 {
 // itemNode is the node of outline item item.
 func itemNode(item uint64) treeNode {
 	if item&pastItemBit != 0 {
-		n := runRoot(int64((item &^ pastItemBit) >> pastLocalBits)) //nolint:gosec // below 1<<50
+		n := runRoot(int64((item &^ pastItemBit) >> pastLocalBits))
 
 		switch local := item & pastLocalMask; {
 		case local >= pastGroupBase:
-			n.group = int(local - pastGroupBase) //nolint:gosec // small
+			n.group = int(local - pastGroupBase)
 		case local > 0:
-			n.stmt = int(local) - 2 //nolint:gosec // small
+			n.stmt = int(local) - 2
 		}
 
 		return n
@@ -838,9 +838,6 @@ func (l *JobList) PickedGroup() int {
 
 	return l.picked.group
 }
-
-// PickedNode is the picked node.
-func (l *JobList) PickedNode() treeNode { return l.picked }
 
 // IsExpanded reports whether group g shows its runs (smoke checks).
 func (l *JobList) IsExpanded(g int) bool { return l.outline.IsExpanded(groupItem(g)) }
