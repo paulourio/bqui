@@ -11,6 +11,8 @@ Because `bqlang/catalog` (`v1.23.0`) only accepts a single dot-separated `Search
 - **Pre-limit eviction:** `Store.SearchCached` and `PickerReader.Names` cap SQLite reads at `1024` rows (`maxDiskSearchRows`) and return at most `200` hits (`maxSearchCachedTablesLimit`). Broad queries such as `ds:sales tb:id` or `orders -staging` fill that cap with unrelated datasets or excluded rows before `bqui` can post-filter them.
 - **Client fan-out overhead:** Telescope works around missing predicates in `internal/app/picker/catalog_search.go` by synthesizing multiple dot-qualified `SearchRequest` calls and intersecting hits in memory. Explorer's background catalog search ([explorersearch.go](../internal/app/explorersearch.go)) still passes the raw filter string to `bqlang`, where `:` is parsed as a domain-scoped GCP project prefix and returns zero hits for `ds:sales tb:orders`.
 
+Status (2026-12-10): `bqlang/catalog` now takes a `SearchPredicate`. The Explorer sends its whole filter as one, and Telescope sends `p:`, `ds:`, `tb:` and its negated bare terms as one, keeping its positive bare terms as queries ([telescope.md](telescope.md)).
+
 Rejected alternative: moving the grammar parser into `bqlang`. The grammar covers `bqui`-only surfaces (BigQuery jobs, local runs, workbooks, Telescope modes) that `bqlang` does not own. Putting text syntax inside `bqlang` would leak UI vocabulary into the catalog library and force a `bqlang` release whenever a prefix or synonym changes.
 
 ---
@@ -80,7 +82,7 @@ type Schema struct {
 
 The function `Parse` resolves an alias to its canonical lower-case `Term.Field`. The file `internal/search/help.go` holds the one prefix table: each prefix's aliases, description, example and whether it applies to jobs only. The function `NewSchema(defaults, fields...)` builds a schema and its aliases from that table, `Help(schema)` renders the help text a field's "?" button shows, and `Undocumented(schema)` lists accepted prefixes with no description, which a test keeps empty. The function `Extract(input, schema, take)` takes the terms `take` accepts out of the input and returns the rest as typed; Telescope reads its exclusion tokens that way.
 
-Two parts of the table are not implemented yet: Telescope applies `p:` to catalog hits only, not to jobs, and History's Runs scope still uses the local database's full-text search, so prefixes and time windows apply to My jobs and Project jobs only.
+In Telescope, `p:` filters jobs by their project as well as catalog hits, and a positive `ds:` or `tb:` drops jobs, because both name catalog objects. One part of the table is not implemented yet: History's Runs scope still uses the local database's full-text search, so prefixes and time windows apply to My jobs and Project jobs only.
 
 ---
 
