@@ -12,6 +12,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/search"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -23,6 +24,8 @@ type Options struct {
 	Jobs      app.JobsBackend
 	Filter    bq.JobFilter
 	Loaded    []app.JobRow
+	// Now is the clock time windows resolve against; nil means time.Now.
+	Now func() time.Time
 }
 
 // Update is an immutable result snapshot for one search generation.
@@ -53,18 +56,34 @@ type libraryState struct {
 	ids        map[string]int
 	idsReady   bool
 	idsCut     bool
+	// labelBytes counts the header bytes read for l: (readLabels), within
+	// store.DefaultFindLimits.MaxBytes; labelsCut records reaching it.
+	labelBytes int64
+	labelsCut  bool
 }
 
 // jobState holds loaded and remote History data. loadedSQL is immutable after
-// New; remote fields are written once by fetchJobs before closing remoteDone.
+// New. cur is the jobs.list fetch for the current time window and prev the
+// one before it, whose SQL texts stay available for previews; mu guards
+// both pointers.
 type jobState struct {
-	remoteOnce    sync.Once
-	remoteDone    chan struct{}
-	remote        []app.JobRow
-	remoteErr     error
-	remotePartial bool
-	loadedSQL     map[bq.JobRef]string
-	remoteSQL     map[bq.JobRef]string
+	mu        sync.Mutex
+	cur, prev *remoteFetch
+	loadedSQL map[bq.JobRef]string
+}
+
+// remoteFetch is one jobs.list fetch for a time window resolved at at. Its
+// result fields are written once by fetchJobs before done closes.
+type remoteFetch struct {
+	window search.Window
+	at     time.Time
+	done   chan struct{}
+	cancel context.CancelFunc
+
+	rows    []app.JobRow
+	sql     map[bq.JobRef]string
+	err     error
+	partial bool
 }
 
 // Session owns workers, readers and candidate data until its panel closes.
@@ -118,10 +137,10 @@ func New(opts Options, publish func(Update)) *Session {
 		priorityProjects: buildPriorityProjects(opts.Explorer.PriorityProjects),
 		priorityDatasets: buildPriorityDatasets(opts.Explorer.PriorityDatasets),
 		liveDelay:        catalogLiveDelay,
-		jobs: jobState{
-			remoteDone: make(chan struct{}),
-			loadedSQL:  jobTexts(opts.Loaded),
-		},
+		jobs:             jobState{loadedSQL: jobTexts(opts.Loaded)},
+	}
+	if s.opts.Now == nil {
+		s.opts.Now = time.Now
 	}
 	s.fields.changed = make(chan struct{})
 	go s.loop()
@@ -305,6 +324,16 @@ func (s *Session) search(w work) {
 		s.publish(Update{Generation: w.generation, Done: true, Note: err.Error()})
 		return
 	}
+	window := m.g.window()
+	var fetch *remoteFetch
+	if m.Sources&Jobs != 0 {
+		// Loaded rows, local runs, files and the jobs.list bounds share the
+		// instant the window was first seen.
+		fetch = s.remoteFor(window)
+		m.g.now = fetch.at
+	} else {
+		m.g.now = s.opts.Now()
+	}
 	ch := make(chan batch, 4)
 	var wg sync.WaitGroup
 	start := func(scan func(context.Context, *matcher, *sendHits) error) {
@@ -318,7 +347,9 @@ func (s *Session) search(w work) {
 			out.flush(note)
 		})
 	}
-	if m.Sources&Catalog != 0 && m.Mode != SQL && m.Prompt != "" {
+	// phase 2: the catalog plan sends the window (Predicate.Window). Until
+	// the catalog has times, a window finds no catalog object.
+	if m.Sources&Catalog != 0 && m.Mode != SQL && m.Prompt != "" && window.IsZero() {
 		if (m.Mode == All || m.Mode == Names) &&
 			(s.catalog != nil || s.opts.Explorer.CatalogSearch != nil || len(s.opts.Explorer.Objects) > 0) {
 			start(s.searchCatalogNames)
@@ -327,36 +358,41 @@ func (s *Session) search(w work) {
 			start(s.searchFields)
 		}
 	}
+	bm := bareMatcher(&m, q)
 	if m.Sources&(Queries|Snapshots) != 0 {
-		start(s.searchFiles)
+		start(func(ctx context.Context, _ *matcher, out *sendHits) error { return s.searchFiles(ctx, bm, out) })
 	}
 	if m.Sources&Jobs != 0 {
-		jm := jobMatcher(&m, q)
-		start(func(ctx context.Context, _ *matcher, out *sendHits) error { return s.searchJobs(ctx, jm, out) })
+		start(func(ctx context.Context, _ *matcher, out *sendHits) error { return s.searchJobs(ctx, bm, fetch, out) })
 	}
 	go func() { wg.Wait(); close(ch) }()
-	s.collect(w, ch)
+	s.collect(w, m.g.note(), ch)
 }
 
-// jobMatcher is the matcher the job search reads for request q: m, or one
-// without the catalog's qualifiers when q has some (grammar.jobRequest).
-func jobMatcher(m *matcher, q Request) *matcher {
-	jq, ok := m.g.jobRequest(q)
+// bareMatcher is the matcher the job and file searches read for request q:
+// m, or one without any qualifier when q has some (grammar.bareRequest).
+func bareMatcher(m *matcher, q Request) *matcher {
+	br, ok := m.g.bareRequest(q)
 	if !ok {
 		return m
 	}
-	j, err := compile(jq)
+	b, err := compile(br)
 	if err != nil {
 		return m
 	}
-	j.g = m.g
-	return &j
+	b.g = m.g
+	return &b
 }
 
-func (s *Session) collect(w work, ch <-chan batch) {
+// collect publishes the ranked hits of one search, with note (the grammar's)
+// first among the notes.
+func (s *Session) collect(w work, note string, ch <-chan batch) {
 	catalogRank := newRanked()
 	otherRank := newRanked()
 	notes := []string{}
+	if note != "" {
+		notes = append(notes, note)
+	}
 	if s.openNote != "" {
 		notes = append(notes, s.openNote)
 	}

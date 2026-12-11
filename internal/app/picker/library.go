@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 
@@ -15,6 +16,40 @@ import (
 type fileName struct {
 	store.Query
 	qualified string
+	// labels are the file's header labels, read once when a search's l:
+	// needs them (labelsRead).
+	labels     map[string]string
+	labelsRead bool
+}
+
+// queryRow is a listed saved query as the file qualifiers read it, its
+// header labels read first when they are needed.
+func (s *Session) queryRow(m *matcher, q *fileName) fileRow {
+	if m.g.needsLabels() {
+		s.readLabels(q)
+	}
+	return fileRow{q: *q, labels: q.labels, modified: q.Modified}
+}
+
+// readLabels reads q's header labels once, within the library scan's byte
+// budget; past it the file has none and the search says coverage is
+// partial.
+func (s *Session) readLabels(q *fileName) {
+	if q.labelsRead {
+		return
+	}
+	q.labelsRead = true
+	lib := &s.library
+	left := store.DefaultFindLimits.MaxBytes - lib.labelBytes
+	if left <= 0 {
+		lib.labelsCut = true
+		return
+	}
+	meta, _, used, err := store.ReadPickerQuery(q.Path, left, true)
+	lib.labelBytes += used
+	if err == nil {
+		q.labels = meta.Labels
+	}
 }
 
 func makeFileName(q store.Query) fileName {
@@ -83,6 +118,7 @@ func (s *Session) searchFiles(ctx context.Context, m *matcher, out *sendHits) er
 	if s.library.filesCut {
 		out.flush("Library listing is partial")
 	}
+	s.flushLabelsNote(out)
 	if !snapshots {
 		return nil
 	}
@@ -106,7 +142,15 @@ func (s *Session) searchEditor(m *matcher, out *sendHits) {
 		return
 	}
 	f := makeFileName(q)
-	if m.names() && m.g.keepQuery(f, "") {
+	row := fileRow{q: f}
+	if m.g.needsLabels() {
+		s.readLabels(&f)
+		row.labels = f.labels
+	}
+	if info, err := os.Stat(tab.File); err == nil {
+		row.modified = info.ModTime()
+	}
+	if m.names() && m.g.keepQuery(&row, "") {
 		if score := queryNameScore(m, f); score > 0 {
 			h := queryHit(f)
 			h.FileID = id
@@ -114,7 +158,7 @@ func (s *Session) searchEditor(m *matcher, out *sendHits) {
 			out.add(h)
 		}
 	}
-	if m.sql() && m.g.keepQuery(f, tab.SQL) {
+	if m.sql() && m.g.keepQuery(&row, tab.SQL) {
 		if span, ok := m.locateLines(out.ctx, tab.SQL); ok {
 			h := queryHit(f)
 			h.FileID = id
@@ -186,7 +230,10 @@ func (s *Session) matchFileNames(ctx context.Context, m *matcher, out *sendHits,
 			return err
 		}
 		q := &files[i]
-		if q.Path == current.File || !m.g.keepQuery(*q, "") {
+		if q.Path == current.File {
+			continue
+		}
+		if row := s.queryRow(m, q); !m.g.keepQuery(&row, "") {
 			continue
 		}
 		score := queryNameScore(m, *q)
@@ -228,6 +275,13 @@ func (s *Session) searchQueries(ctx context.Context, m *matcher, out *sendHits) 
 	return nil
 }
 
+// flushLabelsNote says when saved queries' labels were left unread.
+func (s *Session) flushLabelsNote(out *sendHits) {
+	if s.library.labelsCut {
+		out.flush("Query label coverage is partial")
+	}
+}
+
 func searchQueryFile(ctx context.Context, m *matcher, out *sendHits, q fileName, isOpen bool, openID string, remaining *int64) bool {
 	headersOnly := !m.sql() || isOpen
 	meta, sql, used, err := store.ReadPickerQuery(q.Path, *remaining, headersOnly)
@@ -252,7 +306,8 @@ func searchQueryFile(ctx context.Context, m *matcher, out *sendHits, q fileName,
 }
 
 func emitQueryMatches(ctx context.Context, m *matcher, out *sendHits, q fileName, fileID string, meta store.SavedQuery, sql string, isOpen bool) {
-	if m.metadata() && m.g.keepQuery(q, "") {
+	row := fileRow{q: q, labels: meta.Labels, modified: q.Modified}
+	if m.metadata() && m.g.keepQuery(&row, "") {
 		metaTitle := meta.Title
 		if q.Title != "" {
 			metaTitle = q.Title
@@ -267,7 +322,7 @@ func emitQueryMatches(ctx context.Context, m *matcher, out *sendHits, q fileName
 			out.add(fillMatchedLine(body, h, span))
 		}
 	}
-	if m.sql() && !isOpen && m.g.keepQuery(q, sql) {
+	if m.sql() && !isOpen && m.g.keepQuery(&row, sql) {
 		if span, ok := m.locateLines(ctx, sql); ok {
 			h := queryHit(q)
 			h.FileID = fileID
@@ -376,10 +431,11 @@ func (s *Session) searchSnapshots(ctx context.Context, m *matcher, out *sendHits
 		}
 		counts[row.FileID]++
 		q := s.library.files[i]
-		if !m.g.keepBook(q) {
+		snap := fileRow{q: q, created: row.Taken, modified: row.Taken}
+		if !m.g.keepFile(&snap) {
 			return true
 		}
-		if m.g.keepQuery(q, "") {
+		if m.g.keepQuery(&snap, "") {
 			emitSnapshotHead(m, out, q, row)
 		}
 		if !m.sql() {
@@ -413,7 +469,8 @@ func (s *Session) searchSnapshots(ctx context.Context, m *matcher, out *sendHits
 // emitSnapshotBody adds the SQL hit of a snapshot's body, if the search
 // and the q: terms match it.
 func emitSnapshotBody(m *matcher, out *sendHits, q fileName, row store.PickerSnapshot, body string) {
-	if !m.g.keepQuery(q, body) {
+	snap := fileRow{q: q, created: row.Taken, modified: row.Taken}
+	if !m.g.keepQuery(&snap, body) {
 		return
 	}
 	if span, ok := m.locateLines(out.ctx, body); ok {

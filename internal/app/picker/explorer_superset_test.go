@@ -209,7 +209,7 @@ func TestTelescopeSupersetOfExplorerLoadedTree(t *testing.T) {
 				{Ref: bq.TableRef{Project: "proj-alpha", Dataset: "sales", Table: "events_20250103"}, Type: "TABLE"},
 			},
 			"proj-alpha.marketing": {
-				{Ref: bq.TableRef{Project: "proj-alpha", Dataset: "marketing", Table: "campaigns"}, Type: "TABLE"},
+				{Ref: bq.TableRef{Project: "proj-alpha", Dataset: "marketing", Table: "campaigns"}, Type: "TABLE", Labels: map[string]string{"team": "mkt"}},
 			},
 			"proj-staging.core": {
 				{Ref: bq.TableRef{Project: "proj-staging", Dataset: "core", Table: "orders"}, Type: "TABLE"},
@@ -282,6 +282,11 @@ func TestTelescopeSupersetOfExplorerLoadedTree(t *testing.T) {
 				"proj-alpha.sales.calc_tax",
 				"proj-alpha.sales.churn_pred",
 			},
+		},
+		{
+			prompt:      "l:team=mkt",
+			mustInclude: []string{"proj-alpha.marketing.campaigns"},
+			mustExclude: []string{"proj-alpha.sales.daily_orders", "proj-alpha.marketing"},
 		},
 		{
 			prompt: "tb:order",

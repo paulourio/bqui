@@ -52,7 +52,8 @@ func NewHighlighter(r Request) Highlighter {
 	// Every qualifier's value shows as typed in some column, so only the
 	// text and its polarity matter here.
 	for _, t := range search.Parse(r.Prompt, Grammar).Terms() {
-		if t.Negated || t.Text == "" || seen[t.Text] || len(h.terms) == MaxHighlightTerms {
+		// Windows never appear as text.
+		if t.Negated || t.Text == "" || t.Field == "past" || t.Field == "between" || seen[t.Text] || len(h.terms) == MaxHighlightTerms {
 			continue
 		}
 

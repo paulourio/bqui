@@ -87,6 +87,14 @@ func (q JobQuery) Qualifiers() JobQuery {
 	return q
 }
 
+// Without returns q without its terms on field, for a list that applies
+// that qualifier itself (Telescope's q:).
+func (q JobQuery) Without(field string) JobQuery {
+	q.q = q.q.Keep(func(t search.Term) bool { return t.Field != field })
+
+	return q
+}
+
 // Match reports whether r satisfies q with windows resolved at now.
 func (q JobQuery) Match(r *JobRow, now time.Time) bool { return q.q.At(now).Match(r) }
 

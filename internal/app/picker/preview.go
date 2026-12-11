@@ -171,15 +171,20 @@ func (s *Session) remoteOrLocalJobText(ctx context.Context, h Hit, ref bq.JobRef
 			return "", false, ctx.Err()
 		}
 	}
-	// Wait for the remote page when full SQL is not already available locally.
+	// Wait for the current remote fetch when full SQL is not already
+	// available locally.
+	fetches := s.fetches()
+	if len(fetches) == 0 {
+		return "", false, nil
+	}
 	select {
 	case <-ctx.Done():
 		return "", false, ctx.Err()
 	case <-s.ctx.Done():
 		return "", false, s.ctx.Err()
-	case <-s.jobs.remoteDone:
+	case <-fetches[0].done:
 	}
-	if text := s.jobs.remoteSQL[ref]; text != "" {
+	if text := s.loadedJobText(ref); text != "" {
 		return text, true, nil
 	}
 	return "", false, nil
@@ -205,12 +210,16 @@ func (s *Session) loadedJobText(ref bq.JobRef) string {
 	if text := s.jobs.loadedSQL[ref]; text != "" {
 		return text
 	}
-	select {
-	case <-s.jobs.remoteDone:
-		return s.jobs.remoteSQL[ref]
-	default:
-		return ""
+	for _, f := range s.fetches() {
+		select {
+		case <-f.done:
+			if text := f.sql[ref]; text != "" {
+				return text
+			}
+		default:
+		}
 	}
+	return ""
 }
 
 // Preview reads a bounded excerpt around a match.

@@ -2,6 +2,7 @@ package picker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/search"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -27,25 +29,87 @@ func jobTexts(rows []app.JobRow) map[bq.JobRef]string {
 	return texts
 }
 
-func (s *Session) fetchJobs() {
-	defer close(s.jobs.remoteDone)
-	if s.opts.Jobs == nil || s.opts.Filter.Project == "" {
+// Remote job bounds: the zero window lists one History page, as History's
+// first load does; a time window lists up to windowPages pages of it. The
+// whole fetch has remoteTimeout, and a window waits remoteDelay first, so
+// typing "past:30d" one key at a time fetches once.
+const (
+	windowPages   = 4
+	remoteTimeout = 10 * time.Second
+	remoteDelay   = catalogLiveDelay
+)
+
+// remoteFor returns the jobs.list fetch for window: the current one when
+// its window matches, else a new one, started now, which cancels the
+// current fetch and keeps it as the previous one.
+func (s *Session) remoteFor(window search.Window) *remoteFetch {
+	s.jobs.mu.Lock()
+	defer s.jobs.mu.Unlock()
+	if f := s.jobs.cur; f != nil && f.window == window {
+		return f
+	}
+	if f := s.jobs.cur; f != nil {
+		f.cancel()
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	f := &remoteFetch{window: window, at: s.opts.Now(), done: make(chan struct{}), cancel: cancel}
+	s.jobs.prev, s.jobs.cur = s.jobs.cur, f
+	s.tasks.Go(func() { s.fetchJobs(ctx, f) })
+	return f
+}
+
+// fetches returns the current and previous fetches, newest first.
+func (s *Session) fetches() []*remoteFetch {
+	s.jobs.mu.Lock()
+	defer s.jobs.mu.Unlock()
+	var out []*remoteFetch
+	for _, f := range []*remoteFetch{s.jobs.cur, s.jobs.prev} {
+		if f != nil {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// fetchJobs lists the History jobs created in f's window, resolved at f.at,
+// within the bounds above. A window no time fits lists nothing.
+func (s *Session) fetchJobs(ctx context.Context, f *remoteFetch) {
+	defer close(f.done)
+	if s.opts.Jobs == nil || s.opts.Filter.Project == "" || f.window.Empty() {
 		return
 	}
-	ctx, cancel := context.WithTimeout(s.ctx, 10*time.Second)
+	pages := 1
+	if !f.window.IsZero() {
+		pages = windowPages
+		timer := time.NewTimer(remoteDelay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, remoteTimeout)
 	defer cancel()
 	filter := s.opts.Filter
 	filter.Limit = app.HistoryPage
-	page, err := s.opts.Jobs.ListJobs(ctx, filter)
-	s.jobs.remoteErr = err
-	if page == nil {
-		return
+	filter.MinCreation, filter.MaxCreation = f.window.Bounds(f.at)
+	for range pages {
+		page, err := s.opts.Jobs.ListJobs(ctx, filter)
+		f.err = err
+		if page == nil {
+			break
+		}
+		for _, job := range page.Jobs[:min(len(page.Jobs), app.HistoryPage)] {
+			f.rows = append(f.rows, app.JobRowFromList(job))
+		}
+		f.partial = page.NextPageToken != "" || len(page.Jobs) > app.HistoryPage
+		if err != nil || page.NextPageToken == "" || ctx.Err() != nil {
+			break
+		}
+		filter.PageToken = page.NextPageToken
 	}
-	s.jobs.remotePartial = page.NextPageToken != "" || len(page.Jobs) > app.HistoryPage
-	for _, job := range page.Jobs[:min(len(page.Jobs), app.HistoryPage)] {
-		s.jobs.remote = append(s.jobs.remote, app.JobRowFromList(job))
-	}
-	s.jobs.remoteSQL = jobTexts(s.jobs.remote)
+	f.sql = jobTexts(f.rows)
 }
 
 func searchJob(m *matcher, row app.JobRow, runID int64, out *sendHits) {
@@ -120,7 +184,11 @@ func (s *Session) localJobHits(m *matcher, out *sendHits) error {
 			sql = ""
 		}
 		short = short || possibleRunPrefix(sql)
-		searchJob(m, app.JobRow{Ref: ref, State: r.State, Type: "QUERY", SQL: sql, Error: r.Error}, r.ID, out)
+		row := app.JobRow{Ref: ref, State: r.State, Type: "QUERY", SQL: sql, Error: r.Error, Created: r.Taken}
+		if r.Elapsed > 0 {
+			row.Ended = r.Taken.Add(r.Elapsed)
+		}
+		searchJob(m, row, r.ID, out)
 		return true
 	})
 	if cut {
@@ -132,8 +200,7 @@ func (s *Session) localJobHits(m *matcher, out *sendHits) error {
 	return err
 }
 
-func (s *Session) searchJobs(ctx context.Context, m *matcher, out *sendHits) error {
-	s.jobs.remoteOnce.Do(func() { s.tasks.Go(s.fetchJobs) })
+func (s *Session) searchJobs(ctx context.Context, m *matcher, f *remoteFetch, out *sendHits) error {
 	if err := s.searchJobPage(m, s.opts.Loaded, out); err != nil {
 		return err
 	}
@@ -144,13 +211,16 @@ func (s *Session) searchJobs(ctx context.Context, m *matcher, out *sendHits) err
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-s.jobs.remoteDone:
+	case <-f.done:
 	}
-	if s.jobs.remotePartial {
+	if f.partial {
 		out.flush("Remote History coverage is partial")
 	}
-	if err := s.searchJobPage(m, s.jobs.remote, out); err != nil {
+	if err := s.searchJobPage(m, f.rows, out); err != nil {
 		return err
 	}
-	return s.jobs.remoteErr
+	if errors.Is(f.err, context.Canceled) {
+		return nil
+	}
+	return f.err
 }

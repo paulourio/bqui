@@ -86,7 +86,7 @@ func (s *Session) buildCatalogPlan(m *matcher) catalogSearchPlan {
 	plan.scoreMatcher = compileNameMatcher(bestScoringTerm(terms))
 	pred, queries := catalogGrammarPredicate(terms)
 	if len(queries) == 0 {
-		if predicateText(pred) == "" {
+		if predicateText(pred) == "" && !hasPositiveLabel(pred) {
 			// Exclusions alone name nothing to list.
 			return plan
 		}
@@ -113,7 +113,7 @@ func (s *Session) buildCatalogPlan(m *matcher) catalogSearchPlan {
 // terms, the longest two of which become the requests' queries. The
 // predicate holds what the catalog matches on the same fields as
 // matchCatalogTerm does afterwards: p:, ds: and tb: on the project, dataset
-// and object name, and negated bare terms on any of them (Any, as the
+// and object name, l: on the labels, and negated bare terms on any of them (Any, as the
 // Explorer sends them; the client filter also drops a detail-text match).
 // Positive bare terms stay out of it, because they may match a hit's
 // detail text (its type or location), which the catalog does not hold.
@@ -127,6 +127,10 @@ func catalogGrammarPredicate(terms []search.Term) (p catalog.SearchPredicate, qu
 			f = &p.Dataset
 		case "tb":
 			f = &p.Leaf
+		case "l":
+			key, value, _ := strings.Cut(t.Text, "=")
+			p.Labels = append(p.Labels, catalog.LabelFilter{Key: key, Value: value, Negated: t.Negated})
+			continue
 		case "":
 			if !t.Negated {
 				if !slices.Contains(queries, t.Text) {
@@ -146,6 +150,17 @@ func catalogGrammarPredicate(terms []search.Term) (p catalog.SearchPredicate, qu
 	}
 	slices.SortStableFunc(queries, func(a, b string) int { return len(b) - len(a) })
 	return p, queries[:min(len(queries), 2)]
+}
+
+// hasPositiveLabel reports whether p requires a label, which names objects
+// to list even without text.
+func hasPositiveLabel(p catalog.SearchPredicate) bool {
+	for _, l := range p.Labels {
+		if !l.Negated {
+			return true
+		}
+	}
+	return false
 }
 
 // predicateFilters lists p's text filters.
@@ -290,7 +305,8 @@ func catalogGrammarKinds(terms []search.Term, tableObjectsOnly bool) []catalog.S
 		switch t.Field {
 		case "tb":
 			hasTB = true
-		case "ds":
+		case "ds", "l":
+			// Datasets and their leaves have labels; projects have none.
 			hasDS = true
 		}
 	}
@@ -466,6 +482,7 @@ type catalogSearchRow struct {
 	name   string
 	title  string
 	detail string
+	labels map[string]string
 }
 
 func (r *catalogSearchRow) Field(name string) (string, bool) {
@@ -515,6 +532,7 @@ func catalogHitRow(obj catalog.SearchHit) catalogSearchRow {
 		ds:     obj.Dataset,
 		name:   obj.Name,
 		detail: catalogHitDetail(obj),
+		labels: obj.Labels,
 	}
 }
 
@@ -553,6 +571,9 @@ func matchesCatalogGrammar(terms []search.Term, row *catalogSearchRow) bool {
 }
 
 func matchCatalogTerm(t search.Term, row *catalogSearchRow) bool {
+	if t.Field == "l" {
+		return search.LabelHit(row.labels, t.Text) != t.Negated
+	}
 	if t.Field != "" {
 		return rowFieldContains(row, t.Field, t.Text) != t.Negated
 	}
@@ -607,6 +628,7 @@ func (s *Session) searchExplorerObjects(ctx context.Context, m *matcher, plan *c
 			name:   obj.Name,
 			title:  entry.Title,
 			detail: entry.Detail,
+			labels: obj.Labels,
 		}
 		direct, nameScore := matchExplorerEntry(plan, obj, &row)
 		if direct {
@@ -702,9 +724,9 @@ func explorerEntryHit(entry app.ExplorerEntry) (catalog.SearchHit, bool) {
 	case app.KindProject:
 		return catalog.SearchHit{Kind: catalog.SearchKindProject, Project: o.Project, Name: o.Project}, true
 	case app.KindDataset:
-		return catalog.SearchHit{Kind: catalog.SearchKindDataset, Project: o.Project, Dataset: o.Dataset, Name: o.Dataset, Location: entry.Detail}, true
+		return catalog.SearchHit{Kind: catalog.SearchKindDataset, Project: o.Project, Dataset: o.Dataset, Name: o.Dataset, Location: entry.Detail, Labels: o.Labels}, true
 	case app.KindTable, app.KindView, app.KindMaterializedView, app.KindExternalTable, app.KindSnapshot:
-		return catalog.SearchHit{Kind: catalog.SearchKindTable, Project: o.Project, Dataset: o.Dataset, Name: o.Name, TableType: catalog.TableType(o.TableType)}, true
+		return catalog.SearchHit{Kind: catalog.SearchKindTable, Project: o.Project, Dataset: o.Dataset, Name: o.Name, TableType: catalog.TableType(o.TableType), Labels: o.Labels}, true
 	case app.KindShardGroup:
 		newest := ""
 		if len(o.Shards) > 0 {

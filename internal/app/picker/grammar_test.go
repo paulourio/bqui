@@ -16,51 +16,99 @@ import (
 )
 
 func TestParseGrammarPrefixesAndExclusions(t *testing.T) {
-	rest, g := parseGrammar("Orders job:AB1 -user:ann q:\"Group By\" w:fin -j: -w: -q: -p: -ds: -tb: tb:daily j:")
+	rest, g := parseGrammar("Orders job:AB1 -user:ann q:\"Group By\" w:fin l:env -j: -w: -q: -p: -ds: -tb: tb:daily j: past:1d")
 	if !strings.HasPrefix(rest, "Orders ") || !strings.HasSuffix(rest, " tb:daily") {
 		t.Fatalf("rest = %q", rest)
 	}
 
-	if got := search.Parse(rest, Grammar).Terms(); !slices.Equal(got, []search.Term{{Text: "orders"}, {Field: "tb", Text: "daily"}}) {
+	// The catalog reads the bare words and its own qualifiers; the job and
+	// file matchers read the bare words alone.
+	if got := search.Parse(rest, Grammar).Terms(); !slices.Equal(got, []search.Term{{Text: "orders"}, {Field: "l", Text: "env"}, {Field: "tb", Text: "daily"}}) {
 		t.Errorf("rest terms = %+v", got)
 	}
 
-	want := grammar{
-		jobs:         []search.Term{{Field: "j", Text: "ab1"}},
-		users:        []search.Term{{Field: "u", Text: "ann", Negated: true}},
-		sql:          []search.Term{{Field: "q", Text: "group by"}},
-		books:        []search.Term{{Field: "w", Text: "fin"}},
-		dropProjects: true, dropDatasets: true, dropLeaves: true,
-		dropJobs: true, dropQueries: true, noSQL: true,
+	if g.barePrompt != "Orders" {
+		t.Errorf("bare prompt = %q", g.barePrompt)
 	}
-	if !slices.Equal(g.jobs, want.jobs) || !slices.Equal(g.users, want.users) || !slices.Equal(g.sql, want.sql) || !slices.Equal(g.books, want.books) ||
-		g.dropProjects != want.dropProjects || g.dropDatasets != want.dropDatasets || g.dropLeaves != want.dropLeaves ||
-		g.dropJobs != want.dropJobs || g.dropQueries != want.dropQueries || g.noSQL != want.noSQL {
-		t.Errorf("grammar = %+v, want %+v", g, want)
+
+	if !slices.Equal(g.sql, []search.Term{{Field: "q", Text: "group by"}}) ||
+		!g.dropProjects || !g.dropDatasets || !g.dropLeaves || !g.dropJobs || !g.dropQueries || !g.noSQL {
+		t.Errorf("grammar = %+v", g)
+	}
+
+	r := g.apply(Request{Prompt: "x", Mode: All, Sources: AllSources}, rest)
+	if g.window() != (search.Window{Since: 24 * time.Hour}) {
+		t.Errorf("window = %+v", g.window())
+	}
+
+	var files []string
+	for _, term := range g.files.Terms() {
+		files = append(files, term.Field)
+	}
+
+	if !slices.Equal(files, []string{"j", "u", "w", "l", "tb", "past"}) {
+		t.Errorf("file terms = %v", files)
+	}
+
+	// j: and tb: describe no common kind, so nothing is left; -j: and -w:
+	// would drop the rest anyway.
+	if r.Sources != 0 {
+		t.Errorf("sources = %v", r.Sources)
 	}
 
 	// A prompt without Telescope's own terms passes through untouched.
-	for _, p := range []string{"  Orders  ", "tb:Daily ds:sales", `"a b" -c`, "id:x sql:y"} {
-		if rest, g := parseGrammar(p); rest != p || g.greps() || len(g.jobs) > 0 {
+	for _, p := range []string{"  Orders  ", "tb:Daily ds:sales", `"a b" -c`, "id:x sql:y", "l:env=prod"} {
+		if rest, g := parseGrammar(p); rest != p || g.greps() {
 			t.Errorf("parseGrammar(%q) = %q %+v", p, rest, g)
 		}
 	}
 }
 
-func TestTelescopeHelp(t *testing.T) {
-	if missing := search.Undocumented(Grammar); len(missing) > 0 {
-		t.Errorf("undocumented Telescope prefixes: %v", missing)
+// TestTelescopeSourceNarrowing checks decision 2: a positive qualifier keeps
+// only the sources that list what it describes, a negated one keeps them
+// all, and one that none of the checked sources can use is left out with a
+// note.
+func TestTelescopeSourceNarrowing(t *testing.T) {
+	tests := []struct {
+		prompt  string
+		sources Source
+		want    Source
+		note    string
+	}{
+		{"state:error", AllSources, Jobs, ""},
+		{"l:x", AllSources, Catalog | Queries | Jobs, ""},
+		{"-l:x", AllSources, AllSources, ""},
+		{"w:fin", AllSources, Queries | Snapshots, ""},
+		{"-state:x", AllSources, AllSources, ""},
+		{"p:prod", AllSources, Catalog | Jobs, ""},
+		{"ds:x", Catalog | Jobs, Catalog, ""},
+		{"w:fin orders", Jobs, Jobs, "w: doesn't apply to jobs"},
+		{"state:x orders", Catalog | Queries, Catalog | Queries, "state: doesn't apply to the catalog or queries"},
+		{"past:1d", Catalog | Jobs, Catalog | Jobs, search.CatalogWindowNote},
+		{"past:1d", Jobs, Jobs, ""},
 	}
+	for _, tc := range tests {
+		rest, g := parseGrammar(tc.prompt)
+		r := g.apply(Request{Prompt: tc.prompt, Mode: All, Sources: tc.sources}, rest)
+		if r.Sources != tc.want || g.note() != tc.note {
+			t.Errorf("%q over %v: sources %v note %q, want %v %q", tc.prompt, tc.sources, r.Sources, g.note(), tc.want, tc.note)
+		}
+	}
+}
 
+func TestTelescopeHelp(t *testing.T) {
 	help := Help()
-	for _, want := range []string{"p:", "ds:", "tb:", "j: or job:", "u: or user:", "q:", "w:", "-word hides", "-j: or -w: with no value", "-q: skips"} {
+	for _, want := range []string{
+		"p:", "ds:", "tb:", "j: or job:", "u: or user:", "q:", "w:", "l: or label:", "state:", "past:", "between:",
+		"-word hides", "-j: or -w: with no value", "-q: skips",
+	} {
 		if !strings.Contains(help, want) {
 			t.Errorf("Telescope help lacks %q:\n%s", want, help)
 		}
 	}
 
-	if strings.Contains(help, "past:") {
-		t.Errorf("Telescope help names past:, a History-only prefix:\n%s", help)
+	if strings.Contains(help, "Not used here") {
+		t.Errorf("Telescope help skips a prefix:\n%s", help)
 	}
 }
 
@@ -223,8 +271,8 @@ func TestTelescopeCatalogKindExclusions(t *testing.T) {
 		}
 	}
 
-	// j: and w: rule the catalog out.
-	for _, p := range []string{"sales j:x", "sales w:x", "q:sales"} {
+	// j:, w: and windows rule the catalog out.
+	for _, p := range []string{"sales j:x", "sales w:x", "q:sales", "sales past:1d"} {
 		if u := runSessionSearch(t, s, updates, Request{Prompt: p, Mode: All, Sources: AllSources}); len(kinds(u)) != 0 {
 			t.Errorf("%q kept catalog hits %v", p, kinds(u))
 		}

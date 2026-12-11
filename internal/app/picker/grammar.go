@@ -2,6 +2,7 @@ package picker
 
 import (
 	"strings"
+	"time"
 
 	"github.com/paulourio/bqlang/catalog"
 
@@ -9,106 +10,93 @@ import (
 	"github.com/paulourio/bqui/internal/search"
 )
 
-// Grammar is Telescope's search grammar (docs/search-grammar.md, sections
-// 2.1 and 2.2): the catalog's p:, ds: and tb:, as the Explorer reads them,
-// and j: (job:) and u: (user:) for jobs, q: for SQL bodies and w: for
-// workbooks. Its synonyms come from the one prefix table in package search.
-var Grammar = search.NewSchema(app.ExplorerGrammar.Default, "p", "ds", "tb", "j", "u", "q", "w")
+// Grammar is Telescope's search grammar: the one grammar every box parses
+// with (docs/search-grammar.md, sections 2.1 and 2.2), with the Explorer's
+// bare-term fields.
+var Grammar = search.NewGrammar(app.ExplorerGrammar.Default...)
 
-// Help is Telescope's search-syntax help: Grammar's, and the kind
+// Help is Telescope's search-syntax help: every qualifier, and the kind
 // exclusions an empty negated qualifier gives (grammar.exclude).
 func Help() string {
-	return search.Help(Grammar) +
+	return search.HelpFor(search.Box{Kinds: search.AllKinds}) +
 		"\n\n-p:, -ds:, -tb:, -j: or -w: with no value drops projects, datasets, tables, jobs or queries; -q: skips SQL text."
 }
 
-// grammar holds the terms Telescope applies itself, outside the matcher
-// and the catalog's grammar: the job, user, SQL and workbook qualifiers,
+// grammar holds what Telescope reads from a prompt besides the matcher's
+// words: the qualifiers each source applies, the time window, the notes,
 // and the commands an empty negated qualifier gives ("-j:" drops jobs).
 type grammar struct {
-	jobs, users, sql, books []search.Term
-	// words are the remaining positive bare terms. With a positive q: the
-	// search greps SQL, and each word must also appear in the hit's name
-	// or SQL.
+	// full is the prompt parsed whole; box decides which of its qualifiers
+	// apply to the sources the user checked.
+	full search.Query
+	box  search.Box
+	// jobs are the qualifiers jobs and local runs must pass (without q:,
+	// which sql and keepSQL apply); files those saved queries, open tabs
+	// and snapshots must pass (w:, l:, the windows, and negated terms of
+	// other kinds, which they pass).
+	jobs  app.JobQuery
+	files search.Query
+	// sql holds the q: terms. words are the remaining positive bare terms:
+	// with a positive q: the search greps SQL, and each word must also
+	// appear in the hit's name or SQL.
+	sql   []search.Term
 	words []string
 
-	// projects are the p: terms, which a job's project must pass. jobPrompt
-	// is the prompt without the catalog's qualifiers (p:, ds:, tb:), which
-	// the job matcher reads. catalogOnly is set by a positive ds: or tb:,
-	// which name catalog objects and so no job.
-	projects    []search.Term
-	jobPrompt   string
-	catalogOnly bool
+	// barePrompt is the prompt without any qualifier: what the job and
+	// file matchers read. now resolves the windows (Session.search sets it).
+	barePrompt string
+	now        time.Time
 	// parsed is set once parseGrammar has read a prompt. A grep mode skips
-	// parsing, and jobPrompt then means nothing.
+	// parsing, and barePrompt then means nothing.
 	parsed bool
 
 	dropProjects, dropDatasets, dropLeaves bool
 	dropJobs, dropQueries, noSQL           bool
 }
 
-// isCatalogQualifier reports whether t is one of the catalog's qualifiers,
-// which the job matcher does not read.
+// telescopeOwned reports whether Telescope applies t itself rather than the
+// catalog: the qualifiers that describe no catalog object, and every
+// qualifier with an empty value (positive ones add nothing while they are
+// typed; negated ones are commands).
+func telescopeOwned(t search.Term) bool {
+	switch t.Field {
+	case "":
+		return false
+	case "p", "ds", "tb", "l":
+		return t.Text == ""
+	}
+
+	return true
+}
+
+// isCatalogQualifier reports whether t is one of the catalog's qualifiers.
 func isCatalogQualifier(t search.Term) bool {
 	switch t.Field {
-	case "p", "ds", "tb":
+	case "p", "ds", "tb", "l":
 		return true
 	}
 
 	return false
 }
 
-// splitJobTerms sets the job matcher's prompt from rest, the prompt the
-// matcher and the catalog read, and the job filters its catalog qualifiers
-// give.
-func (g *grammar) splitJobTerms(rest string) {
-	g.parsed = true
-	jobPrompt, taken := search.Extract(rest, Grammar, isCatalogQualifier)
-	if len(taken) == 0 {
-		g.jobPrompt = rest
-
-		return
-	}
-
-	g.jobPrompt = strings.TrimSpace(jobPrompt)
-
-	for _, t := range taken {
-		switch {
-		case t.Field == "p":
-			g.projects = append(g.projects, t)
-		case !t.Negated:
-			g.catalogOnly = true
-		}
-	}
-}
-
-// telescopeOwned reports whether Telescope applies t itself rather than the
-// matcher: its own qualifiers, and every qualifier with an empty value
-// (positive ones add nothing while they are typed; negated ones are
-// commands).
-func telescopeOwned(t search.Term) bool {
-	switch t.Field {
-	case "j", "u", "q", "w":
-		return true
-	case "":
-		return false
-	}
-
-	return t.Text == ""
-}
-
 // parseGrammar splits prompt into what the matcher and the catalog search
-// (rest, with its other terms as typed) and the terms Telescope applies.
+// (rest: the bare words and the catalog's qualifiers, as typed) and the
+// terms Telescope applies.
 func parseGrammar(prompt string) (rest string, g grammar) {
-	rest, taken := search.Extract(prompt, Grammar, telescopeOwned)
-	if len(taken) == 0 {
-		g.splitJobTerms(prompt)
+	g.parsed = true
+	g.full = search.Parse(prompt, Grammar)
+	g.jobs = app.ParseJobQuery(prompt).Qualifiers()
 
-		return prompt, g
+	rest, taken := search.Extract(prompt, Grammar, telescopeOwned)
+	if len(taken) > 0 {
+		rest = strings.TrimSpace(rest)
 	}
 
-	rest = strings.TrimSpace(rest)
-	g.splitJobTerms(rest)
+	bare, cat := search.Extract(rest, Grammar, isCatalogQualifier)
+	g.barePrompt = rest
+	if len(cat) > 0 {
+		g.barePrompt = strings.TrimSpace(bare)
+	}
 
 	for _, t := range taken {
 		if t.Text == "" {
@@ -119,15 +107,8 @@ func parseGrammar(prompt string) (rest string, g grammar) {
 			continue
 		}
 
-		switch t.Field {
-		case "j":
-			g.jobs = append(g.jobs, t)
-		case "u":
-			g.users = append(g.users, t)
-		case "q":
+		if t.Field == "q" {
 			g.sql = append(g.sql, t)
-		case "w":
-			g.books = append(g.books, t)
 		}
 	}
 
@@ -166,21 +147,115 @@ func positive(terms []search.Term) bool {
 // greps reports whether a positive q: turns the search into an SQL grep.
 func (g *grammar) greps() bool { return positive(g.sql) && !g.noSQL }
 
-// apply narrows r for g: sources the qualifiers rule out go, a positive q:
-// greps SQL for its longest value, and a prompt left empty by the
-// qualifiers lists every candidate by name, for the qualifiers to filter.
+// kindsOf returns the kinds of object sources list: the catalog's (only
+// datasets and tables for ⌘2's table objects), queries, jobs and snapshots.
+func kindsOf(sources Source, tableObjectsOnly bool) search.Kind {
+	var k search.Kind
+	if sources&Catalog != 0 {
+		k |= search.Catalog
+		if tableObjectsOnly {
+			k = search.Datasets | search.Tables
+		}
+	}
+
+	if sources&Queries != 0 {
+		k |= search.Queries
+	}
+
+	if sources&Jobs != 0 {
+		k |= search.Jobs
+	}
+
+	if sources&Snapshots != 0 {
+		k |= search.Snapshots
+	}
+
+	return k
+}
+
+// sourcesOf returns the sources that list kinds k.
+func sourcesOf(k search.Kind) Source {
+	var s Source
+	if k&search.Catalog != 0 {
+		s |= Catalog
+	}
+
+	if k&search.Queries != 0 {
+		s |= Queries
+	}
+
+	if k&search.Jobs != 0 {
+		s |= Jobs
+	}
+
+	if k&search.Snapshots != 0 {
+		s |= Snapshots
+	}
+
+	return s
+}
+
+// nounOf names sources in a note: "the catalog, queries or jobs".
+func nounOf(sources Source) string {
+	var names []string
+	for _, n := range []struct {
+		s    Source
+		name string
+	}{{Catalog, "the catalog"}, {Queries, "queries"}, {Jobs, "jobs"}, {Snapshots, "snapshots"}} {
+		if sources&n.s != 0 {
+			names = append(names, n.name)
+		}
+	}
+
+	switch len(names) {
+	case 0:
+		return "the checked sources"
+	case 1:
+		return names[0]
+	}
+
+	return strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]
+}
+
+// note is the status line's note for the sources the user checked: the
+// qualifiers none of them can use, and that windows don't search the
+// catalog yet.
+func (g *grammar) note() string {
+	if !g.parsed {
+		return ""
+	}
+
+	return g.box.Note(g.full)
+}
+
+// apply narrows r for g: a qualifier none of the checked sources can use is
+// left out (note names it); every other positive qualifier keeps only the
+// sources that list what it describes; the exclusions drop theirs; a
+// positive q: greps SQL for its longest value; and a prompt left empty by
+// the qualifiers lists every candidate by name, for the qualifiers to
+// filter.
 func (g *grammar) apply(r Request, rest string) Request {
 	r.Prompt = rest
 
-	if positive(g.jobs) || positive(g.users) {
-		r.Sources &= Jobs
+	if g.parsed {
+		g.box = search.Box{Kinds: kindsOf(r.Sources, r.TableObjectsOnly), Noun: nounOf(r.Sources)}
+		applied := g.box.Filter(g.full)
+
+		for _, t := range applied.Terms() {
+			if t.Field != "" && !t.Negated {
+				r.Sources &= sourcesOf(search.Applies(t.Field))
+			}
+		}
+
+		g.files = applied.Keep(func(t search.Term) bool { return t.Field != "" && t.Field != "q" })
+		g.jobs = g.jobs.Without("q")
+
+		if !g.box.Applies("q") {
+			g.sql = nil
+		}
 	}
 
-	if positive(g.books) {
-		r.Sources &= Queries | Snapshots
-	}
-
-	if g.dropJobs || g.catalogOnly {
+	if g.dropJobs {
 		r.Sources &^= Jobs
 	}
 
@@ -207,6 +282,9 @@ func (g *grammar) apply(r Request, rest string) Request {
 
 	return r
 }
+
+// window is the time window the prompt's past: and between: give.
+func (g *grammar) window() search.Window { return g.files.Window() }
 
 // longestPositive returns the longest positive term's text.
 func longestPositive(terms []search.Term) string {
@@ -259,22 +337,22 @@ func (g *grammar) keepSQL(name, sql string) bool {
 	return true
 }
 
-// keepJob reports whether a job row passes j:, u:, p: and q:.
+// keepJob reports whether a job row passes the job qualifiers (p:, j:, u:,
+// l:, state:, type:, error: and the windows) and q:.
 func (g *grammar) keepJob(row *app.JobRow) bool {
-	return holds(g.jobs, row.Ref.JobID) && holds(g.users, row.User) && holds(g.projects, row.Ref.Project) &&
-		g.keepSQL(row.Ref.JobID, row.SQL)
+	return g.jobs.Match(row, g.now) && g.keepSQL(row.Ref.JobID, row.SQL)
 }
 
-// jobRequest is r as the job matcher reads it: without the catalog's
-// qualifiers, and by name when they were all it had. ok is false when r
-// needs no change (no catalog qualifier, or an SQL grep, whose prompt is
-// already q:'s value).
-func (g *grammar) jobRequest(r Request) (Request, bool) {
-	if !g.parsed || g.greps() || g.jobPrompt == r.Prompt {
+// bareRequest is r as the job and file matchers read it: without any
+// qualifier, and by name when they were all it had. ok is false when r
+// needs no change (no qualifier, or an SQL grep, whose prompt is already
+// q:'s value).
+func (g *grammar) bareRequest(r Request) (Request, bool) {
+	if !g.parsed || g.greps() || g.barePrompt == r.Prompt {
 		return r, false
 	}
 
-	r.Prompt = g.jobPrompt
+	r.Prompt = g.barePrompt
 	if r.Prompt == "" && (r.Mode == SQL || r.Mode == Metadata) {
 		r.Mode = Names
 	}
@@ -282,15 +360,51 @@ func (g *grammar) jobRequest(r Request) (Request, bool) {
 	return r, true
 }
 
-// keepQuery reports whether a saved query, an open tab or a snapshot of one
-// passes w: (its workbook or path) and q: (its SQL, "" when unread: a name
-// match is then kept only without q:).
-func (g *grammar) keepQuery(q fileName, sql string) bool {
-	return g.keepBook(q) && g.keepSQL(q.qualified, sql)
+// fileRow is a saved query, an open tab or a snapshot as the file
+// qualifiers read it: w: matches its path (which holds its workbook), l:
+// its header labels, and the windows its times.
+type fileRow struct {
+	q                 fileName
+	labels            map[string]string
+	created, modified time.Time
 }
 
-// keepBook reports whether a query's workbook or path passes w:.
-func (g *grammar) keepBook(q fileName) bool { return holds(g.books, q.Workbook, q.Path) }
+// Field implements search.Row.
+func (r *fileRow) Field(name string) (string, bool) {
+	if name == "w" {
+		return r.q.Path, true
+	}
+
+	return "", false
+}
+
+// RowLabels implements search.Labeled.
+func (r *fileRow) RowLabels() map[string]string { return r.labels }
+
+// RowTimes implements search.Timed.
+func (r *fileRow) RowTimes() (created, modified time.Time) { return r.created, r.modified }
+
+// keepFile reports whether a file row passes the file qualifiers.
+func (g *grammar) keepFile(r *fileRow) bool { return g.files.At(g.now).Match(r) }
+
+// keepQuery reports whether a saved query, an open tab or a snapshot of one
+// passes the file qualifiers and q: (its SQL, "" when unread: a name match
+// is then kept only without q:).
+func (g *grammar) keepQuery(r *fileRow, sql string) bool {
+	return g.keepFile(r) && g.keepSQL(r.q.qualified, sql)
+}
+
+// needsLabels reports whether the file qualifiers read labels, so saved
+// queries' headers must be read.
+func (g *grammar) needsLabels() bool {
+	for _, t := range g.files.Terms() {
+		if t.Field == "l" {
+			return true
+		}
+	}
+
+	return false
+}
 
 // keepsKind reports whether a catalog hit's kind survives "-p:", "-ds:"
 // and "-tb:".
