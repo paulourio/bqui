@@ -144,14 +144,46 @@ func (s *Shell) openChild(ref bq.JobRef) (*app.Run, func()) {
 
 // showPast shows a run of a past run's job (the job tree's pick) as Show
 // Results does, on Results unless the selected tab follows picks.
-// Results takes the creator's ownership (release is r.Release).
-func (s *Shell) showPast(r *app.Run, _ func(), fileID string) {
+// Results takes the creator's ownership (release is r.Release). Only a
+// past run's own job (root) binds the editor run, so sorting it can
+// edit the query: a statement's job may be one a loop or EXECUTE
+// IMMEDIATE ran, which the query does not hold as sent. The binding of
+// an earlier past pick goes first.
+func (s *Shell) showPast(r *app.Run, _ func(), fileID string, root bool) {
 	s.showRunCore(r, s.chartSource(r))
-	s.adoptPastRun(r, fileID)
+	s.dropPastBinding()
+
+	switch {
+	case fileID == "":
+	case root && fileID == s.Workspace.FileID():
+		s.adoptPastRun(r, fileID)
+		s.pastBound = r.Snapshot().ID
+	default:
+		s.noteResultsFile(r, fileID) // the query file's column styles
+	}
 
 	switch s.SelectedTab() {
 	case TabLineage, TabDiags, TabHistory:
 		s.SelectTab(TabResults)
+	}
+}
+
+// dropPastBinding forgets the editor run a past pick bound (or is
+// waiting to bind), with its marks; another run's stays.
+func (s *Shell) dropPastBinding() {
+	id := s.pastBound
+	if id == 0 {
+		return
+	}
+
+	s.pastBound = 0
+
+	if s.sortEdits.bindID == id {
+		s.sortEdits.bindID, s.sortEdits.bindDoc = 0, ""
+	}
+
+	if er := s.editorRun; er != nil && er.id == id {
+		s.clearEditorRun()
 	}
 }
 

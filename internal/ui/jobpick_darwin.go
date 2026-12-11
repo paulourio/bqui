@@ -38,8 +38,9 @@ type pickHost interface {
 	showChild(r *app.Run, release func())
 	// showPast shows a run of a past run's job (or of one of its
 	// statements') as Show Results does; fileID is the query file the
-	// past run came from.
-	showPast(r *app.Run, release func(), fileID string)
+	// past run came from; root says it is the run's own job, not a
+	// statement's.
+	showPast(r *app.Run, release func(), fileID string, root bool)
 	// showListing shows a script's statement listing in the tabs that
 	// follow the pick (the script itself is picked; state is the run's),
 	// hideListing their own views again.
@@ -1144,7 +1145,9 @@ func (p *jobPick) pickPast(n treeNode) {
 		child, release := p.host.openChild(ref)
 		p.child, p.childRunning = child, false
 		p.host.hideListing()
-		p.host.showPast(child, release, node.run.FileID)
+		// Only the run's own job is the query the editor holds: a
+		// statement's job may be one a loop or EXECUTE IMMEDIATE ran.
+		p.host.showPast(child, release, node.run.FileID, n.stmt < 0)
 	}
 
 	if n.stmt < 0 {

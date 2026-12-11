@@ -468,7 +468,9 @@ func (w *ResultsWindow) hideListing() { w.panes.Script.hide() }
 
 // showPast shows a past run's job; a window's tree lists no past runs,
 // so it is never asked to.
-func (w *ResultsWindow) showPast(r *app.Run, release func(), _ string) { w.showChild(r, release) }
+func (w *ResultsWindow) showPast(r *app.Run, release func(), _ string, _ bool) {
+	w.showChild(r, release)
+}
 
 // showGroupInfo shows a picked group's summary in the window's Job info.
 func (w *ResultsWindow) showGroupInfo(sections []app.Section) {

@@ -279,13 +279,15 @@ type Shell struct {
 	// open; panesDoc is the document the panes show (querypanes_darwin.go).
 	// pastRunGen drops a stale last-run lookup; autoPast is the past run
 	// the open query loaded by itself, until it ends; pastListGen drops a
-	// stale read of its past runs for the job tree (loadPastRuns).
+	// stale read of its past runs for the job tree (loadPastRuns);
+	// pastBound is the run a past pick bound the editor run to (0: none).
 	panes         app.QueryPanes[*parked]
 	panesDoc      string
 	panesFollowed bool
 	pastRunGen    int
 	autoPast      *autoPast
 	pastListGen   int
+	pastBound     int
 
 	// zoom is each pane's font zoom level; zoomWheels accumulate their
 	// ⌘-scrolls (zoom_darwin.go).

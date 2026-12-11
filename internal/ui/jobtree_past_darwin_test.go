@@ -11,6 +11,7 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/results"
 )
 
 // pastRoot is the past root of job jobID in the tree (zero: not listed).
@@ -447,4 +448,142 @@ func TestJobPickPastListingsBounded(t *testing.T) {
 			t.Errorf("%d listed, %d folded; want %d and %d", listed, folded, app.MaxPastListings, len(ids)-app.MaxPastListings)
 		}
 	})
+}
+
+// pastLoopDoc runs as the fake's loop fixture: a statement a FOR loop runs
+// 150 times, then a last one.
+const pastLoopDoc = "-- fake-fixture: loop-150\n" +
+	"FOR r IN (SELECT n FROM UNNEST(GENERATE_ARRAY(1, 150)) AS n) DO\n  SELECT r.n AS i;\n" +
+	"  IF (SELECT COUNT(*) FROM UNNEST([r.n])) > 0 THEN SELECT 1; END IF;\nEND FOR;\n\n\nSELECT 'done' AS d;\n"
+
+// pastDynamicDoc runs as the fake's dynamic-sql fixture: two EXECUTE
+// IMMEDIATE statements, and one a WHILE loop runs twice.
+const pastDynamicDoc = "-- fake-fixture: dynamic-sql\n" +
+	"EXECUTE IMMEDIATE 'SELECT 1 AS a';\nEXECUTE IMMEDIATE 'SELECT 2 AS b';\nDECLARE i INT64 DEFAULT 0;\n" +
+	"WHILE i < 2 DO\n  EXECUTE IMMEDIATE FORMAT('SELECT %d AS loop_%d', i, i);\n  SET i = i + 1;\nEND WHILE;\n"
+
+// A statement the query does not hold as sent (one a loop runs, dynamic
+// SQL): picked in the current script, a sort does not edit the query.
+// Picked as a past run's statement with no current run, it must not bind
+// the editor run either; the past run's own job still does.
+func TestJobPickPastStatementSortEdit(t *testing.T) {
+	for _, c := range []struct {
+		name, doc, text, col, reason string
+	}{
+		{"loop", pastLoopDoc, "r.n AS i", "i", app.ReasonStatementInLoop},
+		{"dynamic", pastDynamicDoc, "SELECT 1 AS a", "a", app.ReasonStatementDynamic},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := newPastRunShell(t, 2)
+
+			p.open(t, 1)
+			id := p.open(t, 0)
+			doc := c.doc
+
+			onMain(t, func() { p.s.Workspace.EditedDoc(p.s.Workspace.DocKey(), &doc, 0, 0) })
+
+			script := runScript(t, p, c.doc)
+			job := script.Snapshot().Job.JobID
+			col := results.Column{Name: c.col, Path: []int{0}}
+			find := func(sc app.Script) int {
+				for i, st := range sc.Statements {
+					if strings.Contains(st.Text, c.text) {
+						return i
+					}
+				}
+
+				return -1
+			}
+
+			waitMain(t, "the script recorded", func() bool {
+				runs, err := p.db.FileRuns(context.Background(), id, "", 10)
+
+				return err == nil && len(runs) == 1 && runs[0].Script
+			})
+
+			// Control: the current script's statement refuses the edit.
+			waitMain(t, "the current listing", func() bool { return find(p.s.pick.script) >= 0 && p.s.pick.finalLoaded })
+
+			var cur int
+
+			onMain(t, func() {
+				cur = find(p.s.pick.script)
+				p.s.pick.pickStatement(cur)
+			})
+			waitMain(t, "the current statement shown", func() bool {
+				r := p.s.Results.Current()
+
+				return r != nil && r.Snapshot().State == app.RunDone && shownJobID(p.s) == p.s.StatementJob(cur)
+			})
+			onMain(t, func() {
+				p.s.editQueryForSort(col, true, false)
+
+				if p.s.sortEdits.busy {
+					t.Error("control: a sort of the current statement plans an edit")
+				}
+			})
+
+			// As after a launch: no current run, no editor run.
+			onMain(t, func() {
+				if h := p.s.detachShown(); h != nil {
+					h.drop()
+				}
+
+				p.s.clearPanes()
+				p.s.clearEditorRun()
+				p.s.loadPastRuns()
+			})
+
+			waitMain(t, "the script as a lazy past root", func() bool { return pastRoot(p.s, job).Lazy })
+
+			past := pastRoot(p.s, job).Past
+			l := p.s.JobList()
+
+			// The past run's own job binds the editor run.
+			pickItem(t, p.s, l.PastItem(past, -1))
+			waitMain(t, "the past root bound", func() bool { return shownJobID(p.s) == job && p.s.editorRun != nil })
+
+			var (
+				stmt   int
+				stJob  string
+				reason string
+			)
+
+			waitMain(t, "the past listing", func() bool {
+				n := p.s.pick.pastNode(past)
+
+				return n != nil && n.script != nil && find(*n.script) >= 0
+			})
+			onMain(t, func() {
+				n := p.s.pick.pastNode(past)
+				stmt = find(*n.script)
+				stJob = n.script.Statements[stmt].Ref.JobID
+				reason = app.StatementEditRefusal(*n.script, stmt)
+				p.s.pick.userPick(treeNode{past: past, stmt: stmt, group: -1})
+			})
+
+			if reason != c.reason {
+				t.Fatalf("the past statement's refusal is %q, want %q", reason, c.reason)
+			}
+
+			waitMain(t, "the past statement shown", func() bool {
+				r := p.s.Results.Current()
+
+				return r != nil && r.Snapshot().State == app.RunDone && shownJobID(p.s) == stJob
+			})
+			time.Sleep(300 * time.Millisecond) // a late binding would land by now
+
+			onMain(t, func() {
+				if er := p.s.editorRun; er != nil {
+					t.Errorf("a past statement's pick left the editor run bound (run %d, sql %q)", er.id, er.sql)
+				}
+
+				p.s.editQueryForSort(col, true, false)
+
+				if p.s.sortEdits.busy {
+					t.Errorf("a sort of a past statement plans an edit of the query (the current one refuses: %q)", reason)
+				}
+			})
+		})
+	}
 }
