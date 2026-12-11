@@ -45,18 +45,55 @@ func TestHistorySearchNote(t *testing.T) {
 		t.Errorf("note %q shown %v id %q", text, shown, id)
 	}
 
-	if !slices.EqualFunc(got, want, func(a, b app.JobRow) bool { return a.Ref == b.Ref }) {
-		t.Errorf("w:fin state:done lists %d rows, state:done %d", len(got), len(want))
+	if len(want) == 0 || !slices.EqualFunc(got, want, func(a, b app.JobRow) bool { return a.Ref == b.Ref }) {
+		t.Errorf("w:fin state:done lists %d rows, state:done %d (want some)", len(got), len(want))
 	}
+
+	// While the note shows, the header places it between the count and the
+	// search field; hidden, it takes no room.
+	var withNote, withoutNote bool
 
 	onMain(t, func() {
-		p.SetFilter("")
-		text, shown = p.SearchNote()
+		withNote, withoutNote = objc.Send[bool](p.withNote[0], "isActive"), objc.Send[bool](p.withoutNote[0], "isActive")
 	})
 
-	if shown || text != "" {
-		t.Errorf("cleared filter: note %q shown %v", text, shown)
+	if !withNote || withoutNote {
+		t.Errorf("note shown: its constraints active %v, the plain ones %v", withNote, withoutNote)
 	}
+
+	// The Runs scope applies no prefix yet, and says so instead.
+	var runs, plain string
+	var plainShown bool
+
+	onMain(t, func() {
+		p.SetScope(HistoryScopeRuns)
+		runs, _ = p.SearchNote()
+		p.SetFilter("orders")
+		plain, plainShown = p.SearchNote()
+		p.SetFilter("")
+		p.SetScope(HistoryScopeMine)
+		text, shown = p.SearchNote()
+		withNote, withoutNote = objc.Send[bool](p.withNote[0], "isActive"), objc.Send[bool](p.withoutNote[0], "isActive")
+	})
+
+	if runs != runsNote || plainShown || plain != "" {
+		t.Errorf("Runs scope: note %q with prefixes, %q (shown %v) without", runs, plain, plainShown)
+	}
+
+	if shown || text != "" || withNote || !withoutNote {
+		t.Errorf("cleared filter: note %q shown %v, note constraints %v, plain %v", text, shown, withNote, withoutNote)
+	}
+}
+
+// below reports whether view lower sits under upper in their common
+// ancestor, whatever the ancestor's flipping.
+func below(lower, upper, ancestor objc.ID) bool {
+	l, u := appkit.ViewFrameIn(lower, ancestor), appkit.ViewFrameIn(upper, ancestor)
+	if objc.Send[bool](ancestor, "isFlipped") {
+		return l.Origin.Y >= u.Origin.Y+u.Size.Height
+	}
+
+	return l.Origin.Y+l.Size.Height <= u.Origin.Y
 }
 
 // TestUnifiedSidebarSearchNote checks the sidebar's note: a job qualifier is
@@ -108,6 +145,24 @@ func TestUnifiedSidebarSearchNote(t *testing.T) {
 		t.Errorf("j:x orders rows = %v, want those of orders %v", got, want)
 	}
 
+	// The list hangs below the shown note, and below the field once the
+	// note hides.
+	var underNote, underField bool
+
+	onMain(t, func() {
+		u := s.unified
+		objc.Msg(u.View, "layoutSubtreeIfNeeded")
+		underNote = below(u.Outline.Scroll, u.note, u.View)
+		u.SetFilter("orders")
+		objc.Msg(u.View, "layoutSubtreeIfNeeded")
+		underField = below(u.Outline.Scroll, u.Filter, u.View) &&
+			appkit.ViewFrameIn(u.Outline.Scroll, u.View).Size.Height > appkit.ViewFrameIn(u.note, u.View).Size.Height
+	})
+
+	if !underNote || !underField {
+		t.Errorf("outline below the note %v, below the field %v", underNote, underField)
+	}
+
 	onMain(t, func() {
 		s.unified.SetFilter("j:" + strings.Repeat("x", 200) + " " + strings.Repeat("u:y ", 20))
 		objc.Msg(s.unified.View, "layoutSubtreeIfNeeded")
@@ -140,6 +195,10 @@ func TestUnifiedSidebarQueryLabels(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if _, err := lib.CreateNamedQueryID(wb.Name, "untagged", "", "SELECT 3"); err != nil {
+		t.Fatal(err)
+	}
+
 	onMain(t, func() {
 		s.SelectSidebar(SidebarWorkbooks)
 		s.Workbooks.rebuild()
@@ -148,18 +207,26 @@ func TestUnifiedSidebarQueryLabels(t *testing.T) {
 
 	waitMain(t, "the saved queries' labels", func() bool { return s.unified.QueryLabelsRead() })
 
-	var found bool
-
-	onMain(t, func() {
-		for _, n := range s.unified.nodes {
-			if strings.HasSuffix(n.key, "tagged.sql") {
-				found = true
+	listed := func() (tagged, untagged bool) {
+		onMain(t, func() {
+			for _, n := range s.unified.nodes {
+				tagged = tagged || strings.HasSuffix(n.key, "/tagged.sql")
+				untagged = untagged || strings.HasSuffix(n.key, "/untagged.sql")
 			}
-		}
-	})
+		})
 
-	if !found {
-		t.Error("l:team=data does not list the labeled saved query")
+		return tagged, untagged
+	}
+
+	if tagged, untagged := listed(); !tagged || untagged {
+		t.Errorf("l:team=data lists tagged %v, untagged %v; want only tagged", tagged, untagged)
+	}
+
+	// Negative control: another value lists neither.
+	onMain(t, func() { s.unified.SetFilter("l:team=other") })
+
+	if tagged, untagged := listed(); tagged || untagged {
+		t.Errorf("l:team=other lists tagged %v, untagged %v", tagged, untagged)
 	}
 }
 
@@ -171,11 +238,14 @@ func TestPickerGrammarNote(t *testing.T) {
 	onMain(t, func() { s.openPicker() })
 	t.Cleanup(func() { onMain(t, func() { s.closePicker() }) })
 
+	// ⌘4 (the Jobs scope) checks Jobs only, as the key does.
 	onMain(t, func() {
 		w := s.searchWin
-		w.request.Sources = picker.Jobs
 		w.request.Prompt = "w:fin"
-		w.search()
+		w.selectScope(3)
+		if w.request.Sources != picker.Jobs {
+			t.Errorf("⌘4 checked sources %v, want Jobs", w.request.Sources)
+		}
 	})
 
 	var status string

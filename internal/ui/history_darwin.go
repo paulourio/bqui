@@ -53,13 +53,17 @@ type HistoryPane struct {
 	refresh objc.ID
 	count   objc.ID
 	search  objc.ID
-	// searchNote names the typed qualifiers that don't apply to jobs.
-	searchNote objc.ID
-	help       *searchHelp
-	jobs       objc.ID // the jobs table under its empty-state note
-	note       objc.ID
-	shown      bool
-	asking     bool
+	// searchNote names the typed qualifiers that don't apply to jobs, or
+	// says the Runs scope applies none. withNote and withoutNote place the
+	// header's count and search field around it, or without it while it
+	// is hidden, so a hidden note takes no room.
+	searchNote            objc.ID
+	withNote, withoutNote []objc.ID
+	help                  *searchHelp
+	jobs                  objc.ID // the jobs table under its empty-state note
+	note                  objc.ID
+	shown                 bool
+	asking                bool
 	// shownN and shownFirst are the rows the table last showed, to tell an
 	// appended page from replaced rows.
 	shownN     int
@@ -90,10 +94,7 @@ func (p *HistoryPane) SetFilter(q string) {
 	p.query = app.ParseJobQuery(q)
 	p.Runs.SetFilter(q)
 
-	note := p.query.Note()
-	appkit.SetString(p.searchNote, note)
-	appkit.SetToolTip(p.searchNote, note)
-	appkit.SetHidden(p.searchNote, note == "")
+	p.updateSearchNote()
 
 	// A changed window refetches the jobs, which reports the change.
 	if p.Model.SetWindow(p.query.Window()) {
@@ -199,9 +200,7 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 		appkit.Equal(appkit.Anchor(p.refresh, "leadingAnchor"), appkit.Anchor(p.scope.View, "trailingAnchor"), historyInset),
 		appkit.Equal(appkit.Anchor(p.count, "centerYAnchor"), appkit.Anchor(p.scope.View, "centerYAnchor"), 0),
 		appkit.Equal(appkit.Anchor(p.count, "leadingAnchor"), appkit.Anchor(p.refresh, "trailingAnchor"), historyInset),
-		appkit.LessOrEqual(appkit.Anchor(p.count, "trailingAnchor"), appkit.Anchor(p.searchNote, "leadingAnchor"), -historyInset),
 		appkit.Equal(appkit.Anchor(p.searchNote, "centerYAnchor"), appkit.Anchor(p.scope.View, "centerYAnchor"), 0),
-		appkit.Equal(appkit.Anchor(p.searchNote, "trailingAnchor"), appkit.Anchor(p.search, "leadingAnchor"), -historyInset),
 		appkit.GreaterOrEqualConst(appkit.Anchor(p.count, "widthAnchor"), historyCountMinW),
 		appkit.Equal(appkit.Anchor(p.search, "centerYAnchor"), appkit.Anchor(p.scope.View, "centerYAnchor"), 0),
 		appkit.Equal(appkit.Anchor(p.help.Button, "centerYAnchor"), appkit.Anchor(p.scope.View, "centerYAnchor"), 0),
@@ -226,6 +225,18 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 		appkit.Equal(appkit.Anchor(p.Runs.View, "trailingAnchor"), trail, 0),
 		appkit.Equal(appkit.Anchor(p.Runs.View, "bottomAnchor"), appkit.Anchor(p.View, "bottomAnchor"), 0),
 	)
+
+	// Owned by the view: updateSearchNote toggles them, and an inactive
+	// constraint has no other owner.
+	own := func(c objc.ID) objc.ID { return objc.Own(p.View, objc.Retain(c)) }
+	p.withNote = []objc.ID{
+		own(appkit.LessOrEqual(appkit.Anchor(p.count, "trailingAnchor"), appkit.Anchor(p.searchNote, "leadingAnchor"), -historyInset)),
+		own(appkit.Equal(appkit.Anchor(p.searchNote, "trailingAnchor"), appkit.Anchor(p.search, "leadingAnchor"), -historyInset)),
+	}
+	p.withoutNote = []objc.ID{
+		own(appkit.LessOrEqual(appkit.Anchor(p.count, "trailingAnchor"), appkit.Anchor(p.search, "leadingAnchor"), -historyInset)),
+	}
+	appkit.Activate(p.withoutNote...)
 
 	p.showScope()
 
@@ -279,6 +290,40 @@ func (p *HistoryPane) scopeChanged() {
 	p.Reload()
 	p.updateCount()
 	p.updateNote()
+	p.updateSearchNote()
+}
+
+// runsNote is the search note in the Runs scope, whose full-text search
+// applies no prefix yet.
+const runsNote = "prefixes don't apply to runs yet"
+
+// updateSearchNote shows the note for the filter in the selected scope:
+// the qualifiers jobs ignore, or, in Runs, that no prefix applies there.
+func (p *HistoryPane) updateSearchNote() {
+	note := p.query.Note()
+	if !p.jobsScope() {
+		note = ""
+		if !p.query.Qualifiers().Empty() || p.query.Note() != "" {
+			note = runsNote
+		}
+	}
+
+	appkit.SetString(p.searchNote, note)
+	appkit.SetToolTip(p.searchNote, note)
+	appkit.SetHidden(p.searchNote, note == "")
+
+	on, off := p.withNote, p.withoutNote
+	if note == "" {
+		on, off = off, on
+	}
+
+	for _, c := range off {
+		objc.Msg(c, "setActive:", false)
+	}
+
+	for _, c := range on {
+		objc.Msg(c, "setActive:", true)
+	}
 }
 
 // showScope shows the runs list or the jobs table, whichever the scope
