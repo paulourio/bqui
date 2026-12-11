@@ -50,6 +50,10 @@ func stepSpans(b *app.StepBody, names bool, selVar int, call string) []stepSpan 
 				} else {
 					sp.Tip = tip.Raw
 				}
+
+				if s.Tip != "" { // the numbers the chip's label hides
+					sp.Tip += "\n" + s.Tip
+				}
 			}
 
 			out = append(out, sp)

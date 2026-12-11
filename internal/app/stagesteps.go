@@ -17,8 +17,11 @@ const MaxTipBytes = 1 << 10
 type StepSeg struct {
 	Text string
 	Kind SQLKind
-	Var  int    // plan.NoVar for text
-	Tip  string // text only: the decoded value on hover ("" none)
+	Var  int // plan.NoVar for text
+	// Tip is, for text, the decoded value on hover; for a chip, the
+	// decoded numbers its label hides, added to its variable's tooltip
+	// ("" none).
+	Tip string
 }
 
 // VarTip is what hovering over a variable shows, in each form: under
@@ -401,8 +404,9 @@ func (sr *StepRender) nameItem(out []StepSeg, stage int64, item string, off int,
 		if v, label, ok := sr.collapse(stage, body); ok {
 			*chips--
 			out = appendText(out, lead)
+			from := off + len(lead)
 
-			return append(out, StepSeg{Text: label, Var: v})
+			return append(out, StepSeg{Text: label, Var: v, Tip: hiddenTips(lits, from, from+len(body))})
 		}
 	}
 
@@ -430,6 +434,28 @@ func (sr *StepRender) nameItem(out []StepSeg, stage int64, item string, off int,
 	}
 
 	return out
+}
+
+// hiddenTips lists the numbers of lits inside [from, to), which a chip
+// hides, one line each ("20123 = DATE 2025-02-04"), at most MaxTipBytes.
+func hiddenTips(lits []litTip, from, to int) string {
+	var sb strings.Builder
+
+	i := sort.Search(len(lits), func(i int) bool { return lits[i].Start >= from })
+
+	for ; i < len(lits) && lits[i].End <= to; i++ {
+		if sb.Len() > 0 {
+			sb.WriteByte('\n')
+		}
+
+		sb.WriteString(lits[i].Text + " = " + lits[i].Tip)
+
+		if sb.Len() > MaxTipBytes {
+			break
+		}
+	}
+
+	return plan.CutText(sb.String(), MaxTipBytes)
 }
 
 // collapse reports whether item only names its variable: "$20:word"

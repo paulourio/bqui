@@ -16,11 +16,11 @@ const maxStageLitTips = 4096
 // calls.
 const maxTypeDepth = 8
 
-// litTip is a number in a substep, at [Start, End) of its text, and its
-// decoded tooltip.
+// litTip is a number in a substep, its Text at [Start, End) of the
+// substep, and its decoded tooltip.
 type litTip struct {
 	Start, End int
-	Tip        string
+	Text, Tip  string
 }
 
 // fixedResult are calls whose result has one temporal type.
@@ -68,7 +68,7 @@ func (sr *StepRender) literalTips(stage int64, substep string) []litTip {
 			}
 
 			sr.litTips[stage]++
-			out = append(out, litTip{Start: a.Off, End: a.Off + len(a.Text), Tip: tip})
+			out = append(out, litTip{Start: a.Off, End: a.Off + len(a.Text), Text: a.Text, Tip: tip})
 		}
 	}
 

@@ -219,6 +219,61 @@ func TestStepLiteralTipsBound(t *testing.T) {
 	}
 }
 
+// A number inside an item the Names form collapses to a chip goes on the
+// chip's tooltip; the $n form keeps it on the number.
+func TestStepLiteralTipsCollapsedChip(t *testing.T) {
+	p := tipPlan([][]string{
+		{"READ", "$1:event_date", "FROM shop.sales.events"},
+		{"AGGREGATE", "$20 := COUNTIF(greater($1, 20123)), $21 := COUNTIF(less($1, 20067))"},
+	})
+	b, _ := NewStepRender(p, stubTypes).Body(0, 1)
+
+	var chips []string
+
+	for _, s := range b.Names[0] {
+		if s.Var != plan.NoVar {
+			chips = append(chips, s.Text+"|"+s.Tip)
+		} else if s.Tip != "" {
+			t.Errorf("Names text %q has tip %q", s.Text, s.Tip)
+		}
+	}
+
+	want := []string{
+		"COUNTIF(greater(event_date, 20123))|20123 = DATE 2025-02-04",
+		"COUNTIF(less(event_date, 20067))|20067 = DATE 2024-12-10",
+	}
+	if !slices.Equal(chips, want) {
+		t.Errorf("Names chips %q; want %q", chips, want)
+	}
+
+	if got := tipRuns(b.Raw[0]); !slices.Equal(got, []string{"20123=DATE 2025-02-04", "20067=DATE 2024-12-10"}) {
+		t.Errorf("$n tips %q", got)
+	}
+}
+
+// A chip's hidden numbers stop at MaxTipBytes; a list under it is whole.
+func TestHiddenTipsBound(t *testing.T) {
+	line := "20123 = DATE 2025-02-04"
+
+	for _, n := range []int{MaxTipBytes / (len(line) + 1), 2 * MaxTipBytes / len(line)} {
+		lits := make([]litTip, n)
+		for i := range lits {
+			lits[i] = litTip{Start: i * 10, End: i*10 + 5, Text: "20123", Tip: "DATE 2025-02-04"}
+		}
+
+		got := hiddenTips(lits, 0, n*10)
+		whole := strings.TrimSuffix(strings.Repeat(line+"\n", n), "\n")
+
+		if len(whole) <= MaxTipBytes && got != whole {
+			t.Errorf("%d numbers: tip cut to %d bytes", n, len(got))
+		}
+
+		if len(whole) > MaxTipBytes && (len(got) > MaxTipBytes+len("…") || !strings.HasSuffix(got, "…")) {
+			t.Errorf("%d numbers: tip of %d bytes, not cut at %d", n, len(got), MaxTipBytes)
+		}
+	}
+}
+
 // An operand up to maxTypedBytes is typed; a longer one is not.
 func TestStepLiteralTipsOperandBound(t *testing.T) {
 	for _, n := range []int{maxTypedBytes, maxTypedBytes + 1} {

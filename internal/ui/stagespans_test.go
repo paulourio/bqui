@@ -142,4 +142,11 @@ func TestStepSpansLiteralTip(t *testing.T) {
 			t.Errorf("names=%v: tips %q", names, tips)
 		}
 	}
+
+	// A chip that hides numbers adds them to its variable's tooltip, also
+	// when it uses the picked call.
+	b.Names = [][]app.StepSeg{{{Text: "COUNTIF(greater(d, 20123))", Var: 1, Tip: "20123 = " + tip}}}
+	if got := stepSpans(b, true, plan.NoVar, "COUNTIF")[0].Tip; got != "n1\n20123 = "+tip {
+		t.Errorf("collapsed chip tip %q", got)
+	}
 }
