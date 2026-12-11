@@ -298,6 +298,29 @@ func isTable(k NodeKind) bool {
 	return false
 }
 
+// treeFilter is a filter query split for textVisible: text is what a
+// match passes down, q's windows apply to each node.
+type treeFilter struct {
+	q, text           search.Query
+	keepsPlaceholders bool
+}
+
+// test reports whether node n (as row) matches the text, and whether it
+// passes the windows.
+func (f treeFilter) test(n *Node, row *treeRow) (match, inWin bool) {
+	if n.Kind == KindPlaceholder {
+		return false, f.keepsPlaceholders
+	}
+
+	if n.ID == RootID {
+		// The root is no object: it passes nothing down that its own
+		// times (none) would fail.
+		return f.q.Match(row), f.q.InWindow(row)
+	}
+
+	return f.text.Match(row), f.q.InWindow(row)
+}
+
 // textVisible returns the nodes the filter query q shows: those it matches,
 // their ancestors, and the descendants of matching containers. Placeholders
 // never match. Time windows are not passed down: a node a text match would
@@ -311,8 +334,7 @@ func (t *Tree) textVisible(q search.Query, info func(uint64) ObjectInfo) map[uin
 
 	vis := make(map[uint64]bool)
 	row := &treeRow{}
-	text := q.Text()
-	keepsPlaceholders := q.KeepsUnmatched()
+	f := treeFilter{q: q, text: q.Text(), keepsPlaceholders: q.KeepsUnmatched()}
 
 	var walk func(n *Node, ancestorMatch bool, ds, pj string) bool
 
@@ -329,14 +351,7 @@ func (t *Tree) textVisible(q search.Query, info func(uint64) ObjectInfo) map[uin
 		o := info(n.ID)
 		row.node, row.ds, row.pj = n, ds, pj
 		row.labels, row.created, row.modified = o.Labels, o.Created, o.Modified
-		match := n.Kind != KindPlaceholder && text.Match(row)
-		if n.ID == RootID {
-			// The root is no object: it passes nothing down that its
-			// own times (none) would fail.
-			match = q.Match(row)
-		}
-
-		inWin := n.Kind == KindPlaceholder && keepsPlaceholders || n.Kind != KindPlaceholder && q.InWindow(row)
+		match, inWin := f.test(n, row)
 		childVisible := false
 
 		for _, k := range n.Children {
