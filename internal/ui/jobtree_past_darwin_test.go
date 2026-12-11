@@ -154,6 +154,11 @@ func TestJobPickPastRunShowsJob(t *testing.T) {
 
 	pickItem(t, p.s, p.s.JobList().PastItem(ids[0], -1))
 	waitMain(t, "job_seed_001 shown", func() bool { return shownJobID(p.s) == "job_seed_001" })
+	waitMain(t, "job_seed_001 in Job info", func() bool {
+		v, _ := p.s.Job.Value("Job ID")
+
+		return strings.HasSuffix(v, "job_seed_001")
+	})
 
 	onMain(t, func() {
 		if kind := p.s.Results.Current().Snapshot().Kind; kind != app.RunKindJob {
@@ -162,10 +167,6 @@ func TestJobPickPastRunShowsJob(t *testing.T) {
 
 		if tab := p.s.SelectedTab(); tab != TabResults {
 			t.Errorf("tab %d after a pick from History, want Results", tab)
-		}
-
-		if v, _ := p.s.Job.Value("Job ID"); !strings.HasSuffix(v, "job_seed_001") {
-			t.Errorf("Job info shows %q", v)
 		}
 
 		p.s.SelectTab(TabJSON)
