@@ -55,8 +55,10 @@ var (
 )
 
 // recordRowView prepares a record table's row view rv for row: it records
-// the row's band, which setBackgroundColor: applies when AppKit colours
-// the row next, and redraws the rules.
+// the row's band, applies it when it changed, and redraws the rules.
+// AppKit colours a reused row view only when its alternating stripe
+// changes, so a view moving to a line of the same parity in a record of
+// the other band would otherwise keep its old band.
 func (t *Table) recordRowView(rv objc.ID, rs RecordSource, row int) {
 	rec, ok := rowRecords.Get(rv)
 	if !ok {
@@ -70,7 +72,13 @@ func (t *Table) recordRowView(rv objc.ID, rs RecordSource, row int) {
 		rowRecords.Bind(rv, rec)
 	}
 
-	rec.band = rs.RecordBand(row)
+	if band := rs.RecordBand(row); band != rec.band {
+		rec.band = band
+		if zebraRows {
+			objc.Msg(rv, "setBackgroundColor:", objc.Msg(t.View, "backgroundColor")) // the override picks the band
+		}
+	}
+
 	objc.Msg(rec.rules, "setNeedsDisplay:", true)
 }
 
