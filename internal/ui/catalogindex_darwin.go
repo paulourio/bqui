@@ -60,6 +60,12 @@ func (a *App) applyCatalogIndex() {
 	opts := a.lspOptions()
 	st := &a.catalogIndex
 
+	if a.objectTimes != nil {
+		// A replaced PARTITIONS copy setting drops the old one's problem
+		// at once, not at the next Telescope open.
+		a.objectTimes.SettingChanged(a.partitionSnapshot().ID)
+	}
+
 	if st.set && reflect.DeepEqual(st.cfg, cfg) && reflect.DeepEqual(st.lspOpts, opts) {
 		return
 	}

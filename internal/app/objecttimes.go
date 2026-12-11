@@ -123,6 +123,11 @@ func (o *ObjectTimes) resolveCopy(ctx context.Context, st TimesRefresher, in Tim
 	next := copyCache{id: in.CopyID, spec: spec, at: time.Now()}
 	if err != nil {
 		next.err = fmt.Errorf("PARTITIONS copy %s: %w", in.CopyID, err)
+		// A setting that stays broken keeps the time it first failed, so
+		// each open does not warn again about the same failure.
+		if c.id == in.CopyID && errText(c.err) == next.err.Error() {
+			next.at = c.at
+		}
 	}
 
 	o.store(next)
@@ -134,6 +139,19 @@ func (o *ObjectTimes) resolveCopy(ctx context.Context, st TimesRefresher, in Tim
 	spec.MaxBytesBilled = in.MaxBytesBilled
 
 	return &spec
+}
+
+// SettingChanged forgets the copy resolved for another setting value, and
+// with it bqui's own problem with that copy, so Settings stops showing a
+// failure of a value the user replaced. The next open resolves id.
+func (o *ObjectTimes) SettingChanged(id string) {
+	o.mu.Lock()
+	stale := o.copy.id != id && (o.copy.id != "" || o.copy.err != nil)
+	o.mu.Unlock()
+
+	if stale {
+		o.store(copyCache{})
+	}
 }
 
 // lookupCopy reads the copy's schema and builds its request.

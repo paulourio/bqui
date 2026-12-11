@@ -263,3 +263,45 @@ func TestObjectTimesTelescopeClosedSession(t *testing.T) {
 		t.Error("a closed session heard the outcome")
 	}
 }
+
+func TestObjectTimesSameFailureKeepsItsTime(t *testing.T) {
+	get := &countingGetter{err: errors.New("googleapi: Error 404: Not found")}
+	changes := 0
+	ot := &ObjectTimes{Tables: get, OnChange: func() { changes++ }}
+	st := &fakeRefresher{}
+	in := TimesInput{CopyID: "p.d.t"}
+
+	ot.Telescope(st, in, nil)(t.Context())
+	_, first := ot.CopyProblem()
+
+	time.Sleep(2 * time.Millisecond)
+	ot.Telescope(st, in, nil)(t.Context())
+
+	if _, at := ot.CopyProblem(); !at.Equal(first) || changes != 1 {
+		t.Errorf("the same failure moved to %v from %v (%d changes)", at, first, changes)
+	}
+
+	// Control: a different failure is a new problem with a new time.
+	get.mu.Lock()
+	get.err = errors.New("googleapi: Error 403: Access Denied")
+	get.mu.Unlock()
+	time.Sleep(2 * time.Millisecond)
+	ot.Telescope(st, in, nil)(t.Context())
+
+	if msg, at := ot.CopyProblem(); !at.After(first) || !strings.Contains(msg, "403") || changes != 2 {
+		t.Errorf("a new failure: %q at %v (%d changes)", msg, at, changes)
+	}
+
+	// Editing the setting clears the problem at once; the same value keeps it.
+	ot.SettingChanged("p.d.t")
+
+	if msg, _ := ot.CopyProblem(); msg == "" {
+		t.Error("the unchanged setting cleared the problem")
+	}
+
+	ot.SettingChanged("p.d.fixed")
+
+	if msg, _ := ot.CopyProblem(); msg != "" || changes != 3 {
+		t.Errorf("an edited setting kept %q (%d changes)", msg, changes)
+	}
+}
