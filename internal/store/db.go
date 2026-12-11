@@ -124,7 +124,7 @@ var schema = []string{
 		data BLOB NOT NULL
 	)`,
 	`CREATE INDEX column_styles_used ON column_styles(last_used)`,
-	// Daily usage totals (UTC day) and job deduplication; see usage.go.
+	// Daily usage totals (calendar day) and job deduplication; see usage.go.
 	`CREATE TABLE daily_usage (
 		day TEXT PRIMARY KEY,
 		slot_ms INTEGER NOT NULL DEFAULT 0,

@@ -10,15 +10,17 @@ import (
 
 // Daily usage limits and pricing defaults.
 const (
-	// UsageRetentionDays is how many UTC days of daily usage totals are kept;
+	// UsageRetentionDays is how many days of daily usage totals are kept;
 	// older days (and their job dedup keys) are pruned automatically.
 	UsageRetentionDays = 400
-	// UserUsageJobRetentionDays is how many UTC days of per-job rows are kept
+	// UserUsageJobRetentionDays is how many days of per-job rows are kept
 	// for user-wide usage deduplication and running-job updates.
 	UserUsageJobRetentionDays = 37
 	// MaxUsageDays caps the rows returned by UsageRange.
 	MaxUsageDays = UsageRetentionDays
-	// UsageDayLayout is the canonical UTC day key (YYYY-MM-DD).
+	// UsageDayLayout is the day key format (YYYY-MM-DD).
+	// Day keys are calendar days in the zone the caller passes; the app
+	// passes the local zone, so "today" starts at local midnight.
 	UsageDayLayout = "2006-01-02"
 	// DefaultSlotHourUSD is BigQuery Enterprise edition pay-as-you-go slot
 	// pricing (USD per slot-hour).
@@ -27,27 +29,27 @@ const (
 	MaxSlotHourUSD = 1000.0
 )
 
-// DailyUsage is the accumulated query usage for one UTC calendar day.
+// DailyUsage is the accumulated query usage for one calendar day.
 type DailyUsage struct {
-	Day         string // YYYY-MM-DD in UTC
+	Day         string // YYYY-MM-DD in the caller's zone
 	SlotMs      int64
 	Jobs        int64
 	BytesBilled int64
 }
 
-// UsageDay formats t as a UTC calendar day key (YYYY-MM-DD).
-func UsageDay(t time.Time) string {
-	return t.UTC().Format(UsageDayLayout)
+// UsageDay formats t as the calendar day key (YYYY-MM-DD) of t in loc.
+func UsageDay(t time.Time, loc *time.Location) string {
+	return t.In(loc).Format(UsageDayLayout)
 }
 
-// RecordUsage records one finished job's usage under at's UTC day and prunes
+// RecordUsage records one finished job's usage under at's calendar day in loc and prunes
 // records older than UsageRetentionDays before at. When jobKey is non-empty,
 // it deduplicates so the same job is never counted twice even across restarts;
 // recorded is false if jobKey was already recorded. Negative slotMs or
 // bytesBilled values are clamped to 0.
-func (d *DB) RecordUsage(ctx context.Context, at time.Time, jobKey string, slotMs, bytesBilled int64) (recorded bool, err error) {
-	day := UsageDay(at)
-	cutoff := UsageDay(at.UTC().AddDate(0, 0, -UsageRetentionDays))
+func (d *DB) RecordUsage(ctx context.Context, at time.Time, loc *time.Location, jobKey string, slotMs, bytesBilled int64) (recorded bool, err error) {
+	day := UsageDay(at, loc)
+	cutoff := UsageDay(at.In(loc).AddDate(0, 0, -UsageRetentionDays), loc)
 	slotMs = max(slotMs, 0)
 	bytesBilled = max(bytesBilled, 0)
 
@@ -132,7 +134,7 @@ func (d *DB) UsageRange(ctx context.Context, fromDay, toDay string) ([]DailyUsag
 }
 
 // PruneUsage deletes daily usage and dedup entries strictly older than
-// cutoffDay (YYYY-MM-DD in UTC).
+// cutoffDay (YYYY-MM-DD).
 func (d *DB) PruneUsage(ctx context.Context, cutoffDay string) error {
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -185,9 +187,10 @@ type UserUsageSyncUpdate struct {
 	Truncated    *bool
 }
 
-// SaveUserUsage upserts jobs for project, recomputes the affected UTC days in
-// user_daily_usage, optionally updates sync metadata, and prunes expired rows.
-func (d *DB) SaveUserUsage(ctx context.Context, project string, now time.Time, jobs []UserUsageJob, upd UserUsageSyncUpdate) error {
+// SaveUserUsage upserts jobs for project keyed by their calendar day in loc,
+// recomputes the affected days in user_daily_usage, optionally updates sync
+// metadata, and prunes expired rows.
+func (d *DB) SaveUserUsage(ctx context.Context, project string, now time.Time, loc *time.Location, jobs []UserUsageJob, upd UserUsageSyncUpdate) error {
 	if project == "" {
 		return nil
 	}
@@ -200,10 +203,10 @@ func (d *DB) SaveUserUsage(ctx context.Context, project string, now time.Time, j
 	defer func() { _ = tx.Rollback() }()
 
 	touched := make(map[string]struct{})
-	jobCutoff := UsageDay(now.UTC().AddDate(0, 0, -UserUsageJobRetentionDays))
+	jobCutoff := UsageDay(now.In(loc).AddDate(0, 0, -UserUsageJobRetentionDays), loc)
 
 	if len(jobs) > 0 {
-		if err := upsertUserUsageJobsTx(ctx, tx, project, jobCutoff, jobs, touched); err != nil {
+		if err := upsertUserUsageJobsTx(ctx, tx, project, jobCutoff, loc, jobs, touched); err != nil {
 			return err
 		}
 	}
@@ -216,7 +219,7 @@ func (d *DB) SaveUserUsage(ctx context.Context, project string, now time.Time, j
 		return err
 	}
 
-	dailyCutoff := UsageDay(now.UTC().AddDate(0, 0, -UsageRetentionDays))
+	dailyCutoff := UsageDay(now.In(loc).AddDate(0, 0, -UsageRetentionDays), loc)
 	if _, err := tx.ExecContext(ctx, `DELETE FROM user_usage_jobs WHERE project = ? AND day < ?`, project, jobCutoff); err != nil {
 		return fmt.Errorf("store: prune user usage jobs: %w", err)
 	}
@@ -232,7 +235,7 @@ func (d *DB) SaveUserUsage(ctx context.Context, project string, now time.Time, j
 	return nil
 }
 
-func upsertUserUsageJobsTx(ctx context.Context, tx *sql.Tx, project, jobCutoff string, jobs []UserUsageJob, touched map[string]struct{}) error {
+func upsertUserUsageJobsTx(ctx context.Context, tx *sql.Tx, project, jobCutoff string, loc *time.Location, jobs []UserUsageJob, touched map[string]struct{}) error {
 	findDay, err := tx.PrepareContext(ctx, `SELECT day FROM user_usage_jobs WHERE project = ? AND job_id = ?`)
 	if err != nil {
 		return fmt.Errorf("store: prepare user usage lookup: %w", err)
@@ -258,7 +261,7 @@ func upsertUserUsageJobsTx(ctx context.Context, tx *sql.Tx, project, jobCutoff s
 			continue
 		}
 
-		day := UsageDay(j.Created)
+		day := UsageDay(j.Created, loc)
 		if day < jobCutoff {
 			continue
 		}
@@ -316,6 +319,94 @@ func recomputeUserDailyTx(ctx context.Context, tx *sql.Tx, project string, touch
 	}
 
 	return nil
+}
+
+// RekeyUserUsageDays moves every stored user job to its calendar day in loc
+// and recomputes the daily totals of each day it leaves or joins. Jobs keyed
+// in another zone (UTC before usage days followed the local zone, or the zone
+// of an earlier launch) land on the right day. Daily totals older than the job
+// retention keep their old keys: their jobs are gone. It returns how many jobs
+// moved; with none to move it only reads.
+func (d *DB) RekeyUserUsageDays(ctx context.Context, loc *time.Location) (moved int, err error) {
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("store: rekey user usage: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	moves, err := userUsageMovesTx(ctx, tx, loc)
+	if err != nil {
+		return 0, err
+	}
+
+	if len(moves) == 0 {
+		return 0, nil
+	}
+
+	touched := make(map[string]map[string]struct{})
+
+	for _, m := range moves {
+		if _, err := tx.ExecContext(ctx, `UPDATE user_usage_jobs SET day = ? WHERE project = ? AND job_id = ?`,
+			m.to, m.project, m.jobID); err != nil {
+			return 0, fmt.Errorf("store: rekey user usage job: %w", err)
+		}
+
+		if touched[m.project] == nil {
+			touched[m.project] = make(map[string]struct{})
+		}
+
+		touched[m.project][m.from] = struct{}{}
+		touched[m.project][m.to] = struct{}{}
+	}
+
+	for project, days := range touched {
+		if err := recomputeUserDailyTx(ctx, tx, project, days); err != nil {
+			return 0, err
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("store: commit rekey user usage: %w", err)
+	}
+
+	return len(moves), nil
+}
+
+// userUsageMove is one stored user job whose day key differs from its day in
+// the zone being rekeyed to.
+type userUsageMove struct{ project, jobID, from, to string }
+
+func userUsageMovesTx(ctx context.Context, tx *sql.Tx, loc *time.Location) ([]userUsageMove, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT project, job_id, day, created FROM user_usage_jobs`)
+	if err != nil {
+		return nil, fmt.Errorf("store: rekey user usage: %w", err)
+	}
+	defer rows.Close()
+
+	var moves []userUsageMove
+
+	for rows.Next() {
+		var (
+			m       userUsageMove
+			created int64
+		)
+
+		if err := rows.Scan(&m.project, &m.jobID, &m.from, &created); err != nil {
+			return nil, fmt.Errorf("store: rekey user usage: %w", err)
+		}
+
+		m.to = UsageDay(time.UnixMilli(created), loc)
+		if m.to != m.from {
+			moves = append(moves, m)
+		}
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: rekey user usage: %w", err)
+	}
+
+	return moves, nil
 }
 
 func updateUserSyncTx(ctx context.Context, tx *sql.Tx, project string, upd UserUsageSyncUpdate) error {

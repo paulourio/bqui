@@ -178,12 +178,13 @@ func TestUsageTrackerPersistenceDedupeAndChartSeries(t *testing.T) {
 
 	// Seed a prior day 5 days ago directly in SQLite.
 	prior := now.AddDate(0, 0, -5)
-	if _, err = db.RecordUsage(context.Background(), prior, "p:US.prior", 7_200_000, 20<<20); err != nil {
+	if _, err = db.RecordUsage(context.Background(), prior, time.UTC, "p:US.prior", 7_200_000, 20<<20); err != nil {
 		t.Fatal(err)
 	}
 
 	tr := NewUsageTracker(db, nil)
 	tr.now = func() time.Time { return now }
+	tr.zone = time.UTC
 	tr.reload()
 
 	// 1. Successful query counts.
@@ -290,6 +291,7 @@ func TestUsageTrackerPersistenceDedupeAndChartSeries(t *testing.T) {
 
 	tr2 := NewUsageTracker(db2, nil)
 	tr2.now = func() time.Time { return now }
+	tr2.zone = time.UTC
 	tr2.reload()
 
 	tr2.Record(RunSnapshot{
@@ -401,5 +403,85 @@ func TestJobUsage(t *testing.T) {
 		if got := c.p.JobUsage(c.ms); !slices.Equal(got, c.want) {
 			t.Errorf("%s: JobUsage(%d) = %q, want %q", c.name, c.ms, got, c.want)
 		}
+	}
+}
+
+// TestUsageTrackerTodayFollowsLocalMidnight checks that Today and the chart's
+// days start at midnight in the tracker's zone. UTC is the control: there the
+// evening job belongs to the next day.
+func TestUsageTrackerTodayFollowsLocalMidnight(t *testing.T) {
+	brt := time.FixedZone("BRT", -3*3600)
+	now := time.Date(2026, 12, 2, 1, 30, 0, 0, time.UTC) // 22:30 on Dec 1 in BRT
+
+	jobs := []struct {
+		id     string
+		at     time.Time
+		slotMs int64
+	}{
+		{"morning", time.Date(2026, 12, 1, 13, 0, 0, 0, time.UTC), 1_000},  // Dec 1 10:00 BRT
+		{"evening", time.Date(2026, 12, 2, 1, 0, 0, 0, time.UTC), 2_000},   // Dec 1 22:00 BRT
+		{"lastNight", time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC), 4_000}, // Nov 30 23:00 BRT
+	}
+
+	cases := []struct {
+		zone          *time.Location
+		today         string
+		todaySlotMs   int64
+		yesterdaySlot int64
+	}{
+		{brt, "2026-12-01", 3_000, 4_000},
+		{time.UTC, "2026-12-02", 2_000, 5_000},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.zone.String(), func(t *testing.T) {
+			db, err := store.Open(filepath.Join(t.TempDir(), "bqui.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+
+			tr := NewUsageTracker(db, nil)
+			tr.now = func() time.Time { return now }
+			tr.zone = tc.zone
+
+			for i, j := range jobs {
+				tr.Record(RunSnapshot{
+					ID: i + 1, Kind: RunKindQuery, SQL: "SELECT 1", State: RunDone, Started: j.at,
+					Job: &bq.JobRef{Project: "p", Location: "US", JobID: j.id}, SlotMs: j.slotMs,
+				})
+			}
+
+			check := func(label string, s UsageSummary) {
+				t.Helper()
+
+				last, prev := s.Days[len(s.Days)-1], s.Days[len(s.Days)-2]
+				if s.TodayDay != tc.today || s.TodaySlotMs != tc.todaySlotMs || last.Day != tc.today || last.SlotMs != tc.todaySlotMs {
+					t.Errorf("%s: today %s %d ms, last bar %s %d ms; want %s %d ms",
+						label, s.TodayDay, s.TodaySlotMs, last.Day, last.SlotMs, tc.today, tc.todaySlotMs)
+				}
+
+				if prev.SlotMs != tc.yesterdaySlot {
+					t.Errorf("%s: yesterday %s %d ms, want %d", label, prev.Day, prev.SlotMs, tc.yesterdaySlot)
+				}
+
+				if !last.Date.Equal(usageToday(now, tc.zone)) || last.Date.In(tc.zone).Hour() != 0 {
+					t.Errorf("%s: last bar date %v, want midnight in %s", label, last.Date, tc.zone)
+				}
+			}
+
+			check("live", tr.Summary())
+
+			if !tr.Wait(5 * time.Second) {
+				t.Fatal("usage writes did not finish")
+			}
+
+			// A new launch reads the same days back from SQLite.
+			tr2 := NewUsageTracker(db, nil)
+			tr2.now = func() time.Time { return now }
+			tr2.zone = tc.zone
+			tr2.reload()
+			check("reloaded", tr2.Summary())
+		})
 	}
 }

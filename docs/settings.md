@@ -375,8 +375,9 @@ price_per_slot_hour = 0.33   # in reais: the symbol does not convert prices
 ```
 
 bqui tracks total slot milliseconds (`statistics.totalSlotMs`) for every query
-it starts (including failed and cancelled runs) per UTC calendar day in its
-local database, pruning days older than 400 days. Dry-run estimates before a
+it starts (including failed and cancelled runs) per local calendar day in its
+local database, pruning days older than 400 days. Today starts at local
+midnight. Dry-run estimates before a
 run still use `[cost] price_per_tib` (estimated bytes), while finished jobs and
 the status bar's 30-day usage chart price slot time as
 `totalSlotMs / 3,600,000 × price_per_slot_hour`. Setting `price_per_slot_hour = 0`

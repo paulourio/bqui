@@ -190,7 +190,7 @@ func (u *usageSegment) ensurePopover() {
 		return
 	}
 
-	u.title = appkit.BoldLabel("Usage — Last 30 Days (UTC)", usageTitleSize)
+	u.title = appkit.BoldLabel("Usage — Last 30 Days", usageTitleSize)
 	u.scope = appkit.NewSegmented(usageScopeLabels, func(i int) {
 		u.s.SetUsageScope(app.UsageScope(i))
 	})
@@ -563,7 +563,7 @@ func (c *usageCanvas) drawXLabels(left, plotW, baseY float64, font, secCol objc.
 }
 
 func (c *usageCanvas) drawHover(bounds appkit.Rect, day app.UsageDayPoint, font, bold, labelCol, secCol objc.ID) {
-	lines := []string{day.Day + " (UTC)"}
+	lines := []string{day.Day}
 	if c.summary.Pricing.Shown() {
 		lines = append(lines, c.summary.Pricing.Format(day.Cost)+" (slot time)")
 	}

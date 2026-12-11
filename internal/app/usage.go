@@ -23,7 +23,7 @@ const (
 	// DefaultCurrencySymbol is written with costs and by the Currency
 	// column format while [ui.usage] currency_symbol is unset.
 	DefaultCurrencySymbol = colstyle.DefaultCurrencySymbol
-	// UsageChartDays is the number of UTC days shown in the usage bar chart.
+	// UsageChartDays is the number of local calendar days shown in the usage bar chart.
 	UsageChartDays = 30
 	// msPerSlotHour converts slot milliseconds to slot-hours.
 	msPerSlotHour = 3_600_000.0
@@ -253,17 +253,17 @@ func ParseUsageScope(s string) UsageScope {
 	return UsageScopeAll
 }
 
-// UsageDayPoint is one UTC day in the 30-day usage summary.
+// UsageDayPoint is one local calendar day in the 30-day usage summary.
 type UsageDayPoint struct {
-	Day         string // YYYY-MM-DD (UTC)
-	Date        time.Time
+	Day         string    // YYYY-MM-DD in the local zone
+	Date        time.Time // local midnight that starts the day
 	SlotMs      int64
 	Jobs        int64
 	BytesBilled int64
 	Cost        float64 // in the summary's Pricing currency
 }
 
-// UsageSummary is a consistent snapshot of session, today (UTC) and 30-day
+// UsageSummary is a consistent snapshot of session, today (local) and 30-day
 // usage. Costs are in Pricing's currency.
 type UsageSummary struct {
 	Scope     UsageScope
@@ -310,7 +310,7 @@ func (s UsageSummary) ToolTip() string {
 
 	if !s.Pricing.Shown() {
 		return fmt.Sprintf(
-			"Today (UTC, slot time): %s · %d jobs\nSession: %s · %d jobs\nLast %d days: %s · %d jobs\nClick for 30-day usage chart.",
+			"Today (slot time): %s · %d jobs\nSession: %s · %d jobs\nLast %d days: %s · %d jobs\nClick for 30-day usage chart.",
 			FormatSlotTime(s.TodaySlotMs), s.TodayJobs,
 			FormatSlotTime(s.SessionSlotMs), s.SessionJobs,
 			len(s.Days), FormatSlotTime(s.Total30SlotMs), s.Total30Jobs,
@@ -318,7 +318,7 @@ func (s UsageSummary) ToolTip() string {
 	}
 
 	return fmt.Sprintf(
-		"Today (UTC, slot time): %s (%s · %d jobs)\nSession: %s (%s · %d jobs)\nLast %d days: %s (%s · %d jobs)\nRate: %s · Click for 30-day chart.",
+		"Today (slot time): %s (%s · %d jobs)\nSession: %s (%s · %d jobs)\nLast %d days: %s (%s · %d jobs)\nRate: %s · Click for 30-day chart.",
 		s.Pricing.Format(s.TodayCost), FormatSlotTime(s.TodaySlotMs), s.TodayJobs,
 		s.Pricing.Format(s.SessionCost), FormatSlotTime(s.SessionSlotMs), s.SessionJobs,
 		len(s.Days), s.Pricing.Format(s.Total30Cost), FormatSlotTime(s.Total30SlotMs), s.Total30Jobs,
@@ -331,7 +331,7 @@ func (s UsageSummary) allJobsToolTip() string {
 		return "All my jobs: choose a billing project in the status bar.\nClick for 30-day usage chart."
 	}
 
-	head := "All my jobs in " + s.Project + " (UTC, slot time)"
+	head := "All my jobs in " + s.Project + " (slot time)"
 
 	var body string
 	if !s.Pricing.Shown() {
@@ -389,12 +389,13 @@ type usageWrite struct {
 }
 
 // UsageTracker accumulates query slot-time usage for the current session and
-// per UTC calendar day, persisting daily totals in store.DB off the caller's
+// per local calendar day, persisting daily totals in store.DB off the caller's
 // goroutine. All methods are safe for concurrent use.
 type UsageTracker struct {
-	db  *store.DB
-	log *slog.Logger
-	now func() time.Time
+	db   *store.DB
+	log  *slog.Logger
+	now  func() time.Time
+	zone *time.Location // whose calendar days bucket usage (time.Local)
 
 	mu      sync.Mutex
 	pricing Pricing
@@ -412,7 +413,7 @@ type UsageTracker struct {
 }
 
 // NewUsageTracker creates a tracker backed by db (nil: in-memory only) and
-// loads the last UsageChartDays UTC days when db is non-nil.
+// loads the last UsageChartDays local days when db is non-nil.
 func NewUsageTracker(db *store.DB, log *slog.Logger) *UsageTracker {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
@@ -422,6 +423,7 @@ func NewUsageTracker(db *store.DB, log *slog.Logger) *UsageTracker {
 		db:      db,
 		log:     log,
 		now:     time.Now,
+		zone:    time.Local,
 		pricing: DefaultPricing(),
 		byDay:   make(map[string]store.DailyUsage, UsageChartDays),
 		seen:    make(map[string]struct{}),
@@ -453,15 +455,13 @@ func (t *UsageTracker) Pricing() Pricing {
 	return t.pricing
 }
 
-// reload reads the last UsageChartDays UTC days from SQLite into memory.
+// reload reads the last UsageChartDays local days from SQLite into memory.
 func (t *UsageTracker) reload() {
 	if t.db == nil {
 		return
 	}
 
-	now := t.now().UTC()
-	from := store.UsageDay(now.AddDate(0, 0, -(UsageChartDays - 1)))
-	to := store.UsageDay(now)
+	from, to := usageWindow(t.now(), t.zone)
 
 	ctx, cancel := context.WithTimeout(context.Background(), usageDBTimeout)
 	defer cancel()
@@ -518,14 +518,14 @@ func (t *UsageTracker) Record(snap RunSnapshot) bool {
 
 	t.rememberLocked(jobKey)
 
-	day := store.UsageDay(at)
+	day := store.UsageDay(at, t.zone)
 	cur := t.byDay[day]
 	cur.Day = day
 	cur.SlotMs += slotMs
 	cur.Jobs++
 	cur.BytesBilled += bytesBilled
 	t.byDay[day] = cur
-	t.pruneMemoryLocked(at.UTC())
+	t.pruneMemoryLocked(at)
 
 	t.sessionSlotMs += slotMs
 	t.sessionJobs++
@@ -585,13 +585,29 @@ func (t *UsageTracker) rememberLocked(key string) {
 	t.seenOrd = append(t.seenOrd, key)
 }
 
-func (t *UsageTracker) pruneMemoryLocked(nowUTC time.Time) {
-	cutoff := store.UsageDay(nowUTC.AddDate(0, 0, -(UsageChartDays + 7)))
+func (t *UsageTracker) pruneMemoryLocked(now time.Time) {
+	cutoff := store.UsageDay(now.In(t.zone).AddDate(0, 0, -(UsageChartDays+7)), t.zone)
 	for d := range t.byDay {
 		if d < cutoff {
 			delete(t.byDay, d)
 		}
 	}
+}
+
+// usageToday returns the midnight in zone that starts now's calendar day:
+// usage days, Today included, follow the local calendar.
+func usageToday(now time.Time, zone *time.Location) time.Time {
+	n := now.In(zone)
+
+	return time.Date(n.Year(), n.Month(), n.Day(), 0, 0, 0, 0, zone)
+}
+
+// usageWindow returns the first and last day keys of the UsageChartDays
+// calendar days in zone that end with now's day.
+func usageWindow(now time.Time, zone *time.Location) (from, to string) {
+	today := usageToday(now, zone)
+
+	return store.UsageDay(today.AddDate(0, 0, -(UsageChartDays-1)), zone), store.UsageDay(today, zone)
 }
 
 func (t *UsageTracker) enqueueLocked(w usageWrite) {
@@ -630,7 +646,7 @@ func (t *UsageTracker) drain(done chan struct{}) {
 		t.mu.Unlock()
 
 		ctx, cancel := context.WithTimeout(context.Background(), usageDBTimeout)
-		recorded, err := t.db.RecordUsage(ctx, w.at, w.jobKey, w.slotMs, w.bytesBilled)
+		recorded, err := t.db.RecordUsage(ctx, w.at, t.zone, w.jobKey, w.slotMs, w.bytesBilled)
 		cancel()
 
 		if err != nil && !errors.Is(err, context.Canceled) {
@@ -669,15 +685,14 @@ func (t *UsageTracker) Wait(d time.Duration) bool {
 	}
 }
 
-// Summary returns the current session, today (UTC) and 30-day usage series
+// Summary returns the current session, today (local) and 30-day usage series
 // priced at the active slot-hour rate. Days with no jobs are filled with 0.
 func (t *UsageTracker) Summary() UsageSummary {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 
-	now := t.now().UTC()
-	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
-	todayKey := store.UsageDay(today)
+	today := usageToday(t.now(), t.zone)
+	todayKey := store.UsageDay(today, t.zone)
 	price := t.pricing
 
 	days := make([]UsageDayPoint, UsageChartDays)
@@ -686,7 +701,7 @@ func (t *UsageTracker) Summary() UsageSummary {
 
 	for i := range UsageChartDays {
 		dt := today.AddDate(0, 0, -(UsageChartDays - 1 - i))
-		key := store.UsageDay(dt)
+		key := store.UsageDay(dt, t.zone)
 		u := t.byDay[key]
 		days[i] = UsageDayPoint{
 			Day:         key,
