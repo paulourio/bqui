@@ -67,9 +67,10 @@ type FakeBackend struct {
 	// bytes per row read).
 	DryRunBytes int64
 
-	mu   sync.Mutex
-	late map[string]int // child job → listings it still reads RUNNING (LateChildListings)
-	gets int            // GetJob calls for script child jobs (ChildGets)
+	mu    sync.Mutex
+	late  map[string]int // child job → listings it still reads RUNNING (LateChildListings)
+	gets  int            // GetJob calls for script child jobs (ChildGets)
+	lists int            // ListJobs calls for a script's child jobs (ChildListings)
 	// ctas are the tables fake CTAS statements created: their fake
 	// orders' count, -1 once dropped (fake_ctas.go).
 	ctas      map[bq.TableRef]int

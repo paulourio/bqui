@@ -176,6 +176,12 @@ func treeSymbols(s *ui.Shell) []string {
 	return out
 }
 
+// runNodeLabel reports a run node's label: when it started, today or
+// yesterday.
+func runNodeLabel(label string) bool {
+	return strings.HasPrefix(label, "Today ") || strings.HasPrefix(label, "Yesterday ")
+}
+
 // pickNode selects node stmt (-1: the root) as a click does.
 func pickNode(s *ui.Shell, stmt int) {
 	onMain(func() { s.JobList().Outline().Select(s.JobList().Item(stmt)) })
@@ -1029,7 +1035,9 @@ func scriptJobsChecks(rep *Report, r scriptJobsResult) {
 	rep.check("script-folded-start", r.Err == "" && r.StartFolded && r.StartWidth == 28 && r.PlainFolded &&
 		len(r.PlainRows) == 1 && strings.HasPrefix(r.PlainRows[0], "Query"),
 		"folded %v (%v pt), after SELECT 1 folded %v, unfolded rows %q %s", r.StartFolded, r.StartWidth, r.PlainFolded, r.PlainRows, r.Err)
-	rep.check("script-list", r.Unfolded && len(r.Labels) == 5 && strings.HasPrefix(r.Labels[0], "Script · ") &&
+	// The root is labelled by its start ("Yesterday" for a run across
+	// midnight).
+	rep.check("script-list", r.Unfolded && len(r.Labels) == 5 && runNodeLabel(r.Labels[0]) &&
 		r.Labels[1] == "1  CREATE TEMP smoke_a" && strings.HasPrefix(r.Labels[4], "4  WITH w AS") &&
 		slices.Equal(r.Symbols, []string{"checkmark.circle", "checkmark.circle", "checkmark.circle", "checkmark.circle", "checkmark.circle"}),
 		"unfolded %v, labels %q, symbols %q", r.Unfolded, r.Labels, r.Symbols)

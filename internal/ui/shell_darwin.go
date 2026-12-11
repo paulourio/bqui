@@ -278,12 +278,14 @@ type Shell struct {
 	// panes keeps each query's run and bottom tab while another query is
 	// open; panesDoc is the document the panes show (querypanes_darwin.go).
 	// pastRunGen drops a stale last-run lookup; autoPast is the past run
-	// the open query loaded by itself, until it ends.
+	// the open query loaded by itself, until it ends; pastListGen drops a
+	// stale read of its past runs for the job tree (loadPastRuns).
 	panes         app.QueryPanes[*parked]
 	panesDoc      string
 	panesFollowed bool
 	pastRunGen    int
 	autoPast      *autoPast
+	pastListGen   int
 
 	// zoom is each pane's font zoom level; zoomWheels accumulate their
 	// ⌘-scrolls (zoom_darwin.go).
@@ -367,10 +369,10 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.runPanes = newRunPanes(runPanesOptions{
 		Post: s.main, Notify: s.notify, NotifyError: s.notifyError, Fail: s.fail, Rows: s.Inspector, Jobs: opts.Jobs, OnStage: s.ShowStage, Statement: s.layout,
 		Listing: &listingHost{
-			pick:        func(i int) { s.pick.pickStatement(i) },
+			pick:        func(i int) { s.pick.pickListed(i) },
 			viewResults: s.viewStatementResults,
-			menu:        func(i int) []appkit.MenuItem { return s.pick.statementMenu(i) },
-			goTo:        func(st app.Statement) { s.pick.goTo(st) },
+			menu:        func(i int) []appkit.MenuItem { return s.pick.listedMenu(i) },
+			goTo:        func(st app.Statement) { s.pick.goToListed(st) },
 		},
 		Chart: chartHost{
 			post: s.main, app: s.App, picks: s.Workspace.ChartPicks(),
@@ -1332,7 +1334,7 @@ func (s *Shell) Stop() {
 // statement, selects Results and puts the focus in its grid (or on its
 // statement summary) once the statement's run shows them.
 func (s *Shell) viewStatementResults(stmt int) {
-	s.pick.pickStatement(stmt)
+	s.pick.pickListed(stmt)
 	s.SelectTab(TabResults)
 	s.focusChild = s.pick.child
 	s.focusChildResults()

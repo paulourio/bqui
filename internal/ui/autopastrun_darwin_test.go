@@ -19,6 +19,7 @@ import (
 type pastRunShell struct {
 	s       *Shell
 	db      *store.DB
+	fake    *app.FakeBackend
 	queries []store.Query
 }
 
@@ -57,6 +58,7 @@ func newPastRunShell(t *testing.T, n int) pastRunShell {
 	}
 
 	fake := &app.FakeBackend{}
+	p.fake = fake
 
 	onMain(t, func() {
 		var serr error

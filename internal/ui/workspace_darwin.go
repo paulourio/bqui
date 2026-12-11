@@ -403,9 +403,15 @@ func (s *Shell) recordFinished(snap app.RunSnapshot) {
 
 	s.Workspace.Finished(snap, s.BillingProject(), fileID)
 
-	// Recording is asynchronous; refresh the Runs tab shortly after.
+	// Recording is asynchronous; refresh the Runs tab and the job tree's
+	// past runs shortly after.
 	if fileID != "" && fileID == s.Workspace.FileID() {
-		time.AfterFunc(runsRefreshDelay, func() { s.main(s.Runs.Reload) })
+		time.AfterFunc(runsRefreshDelay, func() {
+			s.main(func() {
+				s.Runs.Reload()
+				s.loadPastRuns()
+			})
+		})
 	}
 }
 

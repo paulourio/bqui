@@ -208,6 +208,11 @@ type JobList struct {
 	onPick        func(treeNode)
 	onReclick     func(treeNode)
 	onDoubleClick func(treeNode)
+	// onExpandPast lists a past script's statements when the user
+	// unfolds its node (Lazy); opening holds those nodes until their
+	// statements arrive, to keep them unfolded across the reload.
+	onExpandPast func(runID int64)
+	opening      map[uint64]bool
 	// tree is all as outline items: the run roots in order, each node's
 	// children (a root's top rows, a group's runs), the past roots whose
 	// statements are not listed yet, and the row in all of each item.
@@ -230,6 +235,8 @@ func newJobList(onPick func(treeNode)) *JobList {
 			{ID: "dur", Width: jobListTrailMinWidth},
 		},
 		OnSelect:           l.selected,
+		OnExpand:           l.expanding,
+		OnCollapse:         func(item uint64) { delete(l.opening, item) },
 		OnSelectNow:        l.selecting,
 		OnReclick:          l.reclicked,
 		OnDoubleClick:      l.doubleClicked,
@@ -708,6 +715,16 @@ func (l *JobList) Show(rows []app.JobListRow, note string) {
 		l.outline.Expand(jobRootItem, false)
 	}
 
+	for item := range l.opening {
+		if !l.lazy[item] {
+			delete(l.opening, item)
+
+			if len(l.kids[item]) > 0 && !l.outline.IsExpanded(item) {
+				l.outline.Expand(item, false)
+			}
+		}
+	}
+
 	if l.pending == 0 { // else a selection on its way to selected: leave it
 		l.SelectNode(l.picked)
 	}
@@ -745,6 +762,35 @@ func (l *JobList) index() string {
 	}
 
 	return shape.String()
+}
+
+// expanding lists a past script's statements when its node unfolds
+// before they are listed.
+func (l *JobList) expanding(item uint64) {
+	if !l.lazy[item] {
+		return
+	}
+
+	if l.opening == nil {
+		l.opening = map[uint64]bool{}
+	}
+
+	l.opening[item] = true
+
+	if l.onExpandPast != nil {
+		l.onExpandPast(itemNode(item).past)
+	}
+}
+
+// CollapsePast folds past run id's node (its statements were dropped, or
+// could not be listed).
+func (l *JobList) CollapsePast(id int64) {
+	item := nodeItem(runRoot(id))
+	delete(l.opening, item)
+
+	if l.outline.IsExpanded(item) {
+		l.outline.Collapse(item, false)
+	}
 }
 
 // Select selects the current run's node stmt (-1: the root) without
@@ -868,6 +914,45 @@ func (l *JobList) Divider() objc.ID { return l.divider }
 
 // Rows returns the current run's nodes, its root first (smoke checks).
 func (l *JobList) Rows() []app.JobListRow { return l.rows }
+
+// PastRows returns the past runs' nodes in tree order (smoke checks).
+func (l *JobList) PastRows() []app.JobListRow {
+	var out []app.JobListRow
+
+	for _, r := range l.all {
+		if r.Past != 0 {
+			out = append(out, r)
+		}
+	}
+
+	return out
+}
+
+// PastItem is the outline item of past run runID's node stmt (-1: its
+// root; tests and smoke checks).
+func (l *JobList) PastItem(runID int64, stmt int) uint64 {
+	return nodeItem(treeNode{past: runID, stmt: stmt, group: -1})
+}
+
+// PastSymbol is the status icon past run runID's root shows on screen
+// ("" when it is not listed; smoke checks).
+func (l *JobList) PastSymbol(runID int64) string {
+	item := nodeItem(runRoot(runID))
+
+	i, ok := l.rowOf[item]
+	if !ok {
+		return ""
+	}
+
+	if sym, shown := l.outline.ShownSymbol(item); shown {
+		return sym
+	}
+
+	return treeSymbol(l.all[i].State)
+}
+
+// TrailText is what the trailing column shows for row r (smoke checks).
+func TrailText(r app.JobListRow) string { return trailText(r) }
 
 // Picked is the current run's picked node: a statement's index, -1 for
 // the root or a group; pickGone while a past run's node is picked.

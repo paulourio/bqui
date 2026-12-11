@@ -540,3 +540,143 @@ func TestJobListTrailNeverTruncates(t *testing.T) {
 
 	defer onMain(t, func() { objc.Msg(win, "close") })
 }
+
+// pastTreeRows are a current run with one statement, then past runs:
+// lazy (a script not listed yet) and listed (a script with two
+// statements, when listed is set), each with a root at least.
+func pastTreeRows(front, lazy, listedID int64, listed bool) []app.JobListRow {
+	root := func(past int64, label string, lazy bool) app.JobListRow {
+		return app.JobListRow{Stmt: -1, Group: -1, InGroup: -1, Past: past, Label: label, State: app.StatementDone, Lazy: lazy}
+	}
+	stmt := func(past int64, i int) app.JobListRow {
+		return app.JobListRow{Stmt: i, Group: -1, InGroup: -1, Past: past, Label: "statement " + strconv.Itoa(i+1), State: app.StatementDone}
+	}
+
+	rows := []app.JobListRow{root(0, "Today 14:32", false), stmt(0, 0)}
+	if front != 0 {
+		rows = append(rows, root(front, "Today 14:00", false))
+	}
+
+	rows = append(rows, root(lazy, "Today 13:10", !listed))
+	if listed {
+		rows = append(rows, stmt(lazy, 0))
+	}
+
+	return append(rows, root(listedID, "Yesterday 17:20", false), stmt(listedID, 0), stmt(listedID, 1))
+}
+
+// The tree lists past runs beside the current one: a lazy past script
+// unfolds once and asks for its statements, a past statement's pick
+// calls back with its node, and a reload that shifts the past runs keeps
+// what was unfolded and picked.
+func TestJobListPastNodes(t *testing.T) {
+	var (
+		l        *JobList
+		picked   []treeNode
+		expanded []int64
+	)
+
+	onMain(t, func() {
+		l = newJobList(func(n treeNode) { picked = append(picked, n); l.SelectNode(n) })
+		l.onExpandPast = func(id int64) { expanded = append(expanded, id) }
+		keepView(l.View)
+		l.SetFolded(false)
+		l.Show(pastTreeRows(0, 7, 5, false), "")
+
+		src := jobListSource{l}
+		if got := src.Children(0); len(got) != 3 || got[0] != jobRootItem || got[1] != l.PastItem(7, -1) || got[2] != l.PastItem(5, -1) {
+			t.Errorf("roots %v", got)
+		}
+
+		if !src.Expandable(l.PastItem(7, -1)) || len(src.Children(l.PastItem(7, -1))) != 0 {
+			t.Error("the lazy root is not expandable with no children")
+		}
+
+		if len(l.Rows()) != 2 || l.Rows()[0].Past != 0 {
+			t.Errorf("current rows %+v", l.Rows())
+		}
+
+		l.Outline().Expand(l.PastItem(7, -1), false)
+
+		if len(expanded) != 1 || expanded[0] != 7 {
+			t.Errorf("expanding the lazy root asked for %v, want [7]", expanded)
+		}
+
+		l.Outline().Expand(l.PastItem(5, -1), false)
+
+		if len(expanded) != 1 {
+			t.Errorf("expanding a listed root asked for %v", expanded)
+		}
+
+		l.SelectNode(treeNode{past: 5, stmt: 1, group: -1}) // no callback
+	})
+
+	time.Sleep(50 * time.Millisecond)
+
+	onMain(t, func() {
+		if len(picked) != 0 {
+			t.Errorf("SelectNode called back: %v", picked)
+		}
+
+		l.Outline().Select(l.PastItem(5, 0)) // as a click does
+	})
+
+	waitMain(t, "the past pick", func() bool { return len(picked) == 1 })
+
+	onMain(t, func() {
+		if want := (treeNode{past: 5, stmt: 0, group: -1}); picked[0] != want {
+			t.Errorf("picked %+v, want %+v", picked[0], want)
+		}
+
+		// A new run in front, and the lazy script listed.
+		l.Show(pastTreeRows(9, 7, 5, true), "")
+
+		if !l.Outline().IsExpanded(l.PastItem(5, -1)) || l.Outline().Selected() != l.PastItem(5, 0) {
+			t.Errorf("after the shift: run 5 expanded %v, selected %#x", l.Outline().IsExpanded(l.PastItem(5, -1)), l.Outline().Selected())
+		}
+
+		if !l.Outline().IsExpanded(l.PastItem(7, -1)) {
+			t.Error("the past script unfolded before its statements came is folded")
+		}
+
+		if l.Outline().IsExpanded(l.PastItem(9, -1)) {
+			t.Error("a new past root unfolded by itself")
+		}
+
+		if n := l.Picked(); n != pickGone {
+			t.Errorf("Picked() = %d with a past node picked", n)
+		}
+
+		l.CollapsePast(7)
+
+		if l.Outline().IsExpanded(l.PastItem(7, -1)) {
+			t.Error("CollapsePast left run 7 open")
+		}
+	})
+}
+
+// Past runs alone hide "No job yet" and leave the tree folded.
+func TestJobListEmptyOnlyWithoutRows(t *testing.T) {
+	onMain(t, func() {
+		l := newJobList(nil)
+		keepView(l.View)
+
+		hidden := func() bool { return objc.Send[bool](l.empty, "isHidden") }
+
+		if hidden() {
+			t.Error("an empty tree hides No job yet")
+		}
+
+		l.Show(pastTreeRows(0, 7, 5, false)[2:], "")
+
+		if !hidden() || !l.Folded() || len(l.Rows()) != 0 {
+			t.Errorf("past rows only: No job yet hidden %v, folded %v, %d current rows", hidden(), l.Folded(), len(l.Rows()))
+		}
+
+		l.Show(nil, "")
+
+		if hidden() {
+			t.Error("no rows: No job yet hidden")
+		}
+	})
+}
