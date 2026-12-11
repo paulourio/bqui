@@ -36,7 +36,7 @@ func TestNamesChipBound(t *testing.T) {
 	for _, n := range []int{plan.MaxStagePieces, plan.MaxStagePieces + 5} {
 		p := pieceStage(n)
 		st, _ := p.Stage(0)
-		sr := NewStepRender(p)
+		sr := NewStepRender(p, nil)
 		names, raw := 0, 0
 
 		for i := range st.Steps {
@@ -83,7 +83,7 @@ func TestStageTextCutNote(t *testing.T) {
 			QueryPlan: []*bigquery.ExplainQueryStage{{Id: 0, Name: "S00", Steps: []*bigquery.ExplainQueryStep{{Kind: "COMPUTE", Substeps: subs}}}},
 		}}})
 		st, _ := p.Stage(0)
-		rows := section(StageSections(p, st), "Steps")
+		rows := section(StageSections(p, st, nil), "Steps")
 
 		if _, ok := rows["Cut"]; ok != over {
 			t.Errorf("over %v: cut note %v (%q)", over, ok, rows["Cut"])

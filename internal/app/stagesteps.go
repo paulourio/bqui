@@ -1,6 +1,7 @@
 package app
 
 import (
+	"sort"
 	"strconv"
 	"strings"
 
@@ -16,7 +17,8 @@ const MaxTipBytes = 1 << 10
 type StepSeg struct {
 	Text string
 	Kind SQLKind
-	Var  int // plan.NoVar for text
+	Var  int    // plan.NoVar for text
+	Tip  string // text only: the decoded value on hover ("" none)
 }
 
 // VarTip is what hovering over a variable shows, in each form: under
@@ -72,11 +74,26 @@ type StepRender struct {
 	p    *plan.Plan
 	r    *plan.Resolver
 	tips map[int64]map[int]VarTip
+	// types answers column types for literal tooltips (nil: none);
+	// varTypes memoises each variable's type, litTips counts the
+	// tooltips each stage has made.
+	types    ColumnTypes
+	varTypes map[stageVar]Temporal
+	litTips  map[int64]int
 }
 
-// NewStepRender returns a renderer for p.
-func NewStepRender(p *plan.Plan) *StepRender {
-	return &StepRender{p: p, r: plan.NewResolver(p), tips: make(map[int64]map[int]VarTip)}
+type stageVar struct {
+	stage int64
+	v     int
+}
+
+// NewStepRender returns a renderer for p; types (nil: none) gives the
+// column types that decide which numbers get a decoded tooltip.
+func NewStepRender(p *plan.Plan, types ColumnTypes) *StepRender {
+	return &StepRender{
+		p: p, r: plan.NewResolver(p), tips: make(map[int64]map[int]VarTip),
+		types: types, varTypes: make(map[stageVar]Temporal), litTips: make(map[int64]int),
+	}
 }
 
 // Body renders step i of stage. False when the plan has no such step.
@@ -91,8 +108,9 @@ func (sr *StepRender) Body(stage int64, i int) (*StepBody, bool) {
 	b := &StepBody{Tips: tips, Order: sr.r.VarOrder()}
 
 	for _, line := range sv.Lines[i] {
-		b.Raw = append(b.Raw, RawSegs(line))
-		b.Names = append(b.Names, sr.nameSegs(stage, line))
+		lits := sr.literalTips(stage, lineText(line))
+		b.Raw = append(b.Raw, rawSegs(line, lits))
+		b.Names = append(b.Names, sr.nameSegs(stage, line, lits))
 	}
 
 	if n := st.Steps[i].CutSubsteps; n > 0 {
@@ -115,7 +133,7 @@ func (sr *StepRender) Lines(stage int64, i int, names bool) ([][]StepSeg, map[in
 
 	for j, line := range sv.Lines[i] {
 		if names {
-			out[j] = sr.nameSegs(stage, line)
+			out[j] = sr.nameSegs(stage, line, nil)
 		} else {
 			out[j] = RawSegs(line)
 		}
@@ -254,26 +272,77 @@ func (sr *StepRender) endLine(e plan.Explanation) string {
 
 // RawSegs is a substep as the plan writes it: text highlighted as SQL,
 // each variable a chip.
-func RawSegs(line []plan.Piece) []StepSeg {
+func RawSegs(line []plan.Piece) []StepSeg { return rawSegs(line, nil) }
+
+// rawSegs is RawSegs with the numbers at lits (offsets into the line's
+// text) carrying their tooltips.
+func rawSegs(line []plan.Piece, lits []litTip) []StepSeg {
 	var out []StepSeg
+
+	off := 0
 
 	for _, pc := range line {
 		if pc.Var != plan.NoVar {
 			out = append(out, StepSeg{Text: pc.Text, Var: pc.Var})
-
-			continue
+		} else {
+			out = appendTextAt(out, pc.Text, off, lits)
 		}
 
-		out = appendText(out, pc.Text)
+		off += len(pc.Text)
 	}
 
 	return out
 }
 
+// lineText is a substep's text, its pieces joined.
+func lineText(line []plan.Piece) string {
+	var sb strings.Builder
+
+	for _, pc := range line {
+		sb.WriteString(pc.Text)
+	}
+
+	return sb.String()
+}
+
 // appendText appends text highlighted as SQL.
 func appendText(out []StepSeg, text string) []StepSeg {
+	return appendTip(out, text, "")
+}
+
+func appendTip(out []StepSeg, text, tip string) []StepSeg {
 	for _, sp := range HighlightSQL(text) {
-		out = append(out, StepSeg{Text: sp.Text, Kind: sp.Kind, Var: plan.NoVar})
+		out = append(out, StepSeg{Text: sp.Text, Kind: sp.Kind, Var: plan.NoVar, Tip: tip})
+	}
+
+	return out
+}
+
+// appendTextAt appends text, which starts at offset off of its line,
+// highlighted as SQL, cut at each number of lits it holds so that the
+// number's segments carry its tooltip ("-3654" highlights as "-" and
+// "3654": both carry it). The text appended equals text.
+func appendTextAt(out []StepSeg, text string, off int, lits []litTip) []StepSeg {
+	end := off + len(text)
+	i := sort.Search(len(lits), func(i int) bool { return lits[i].End > off })
+	at := off // how far text is appended
+
+	for ; i < len(lits) && lits[i].Start < end; i++ {
+		l := lits[i]
+		from, to := max(l.Start, at), min(l.End, end)
+
+		if from > at {
+			out = appendText(out, text[at-off:from-off])
+		}
+
+		if to > from {
+			out = appendTip(out, text[from-off:to-off], l.Tip)
+			at = to
+		}
+	}
+
+	if at < end {
+		out = appendText(out, text[at-off:])
 	}
 
 	return out
@@ -284,8 +353,9 @@ func appendText(out []StepSeg, text string) []StepSeg {
 // ("$310 := $10", "$20:word", "$170 := COUNT($321)") collapses to the
 // variable's chip. It makes no more chips than line links (the parse
 // leaves variables past plan.MaxStagePieces as text), so the Names form
-// keeps that bound too.
-func (sr *StepRender) nameSegs(stage int64, line []plan.Piece) []StepSeg {
+// keeps that bound too. The numbers at lits carry their tooltips, except
+// inside an item collapsed to a chip.
+func (sr *StepRender) nameSegs(stage int64, line []plan.Piece, lits []litTip) []StepSeg {
 	var text strings.Builder
 
 	chips := 0
@@ -300,20 +370,25 @@ func (sr *StepRender) nameSegs(stage int64, line []plan.Piece) []StepSeg {
 
 	var out []StepSeg
 
+	off := 0 // the item's offset: items are joined by single commas
+
 	for i, item := range plan.SplitTopLevel(text.String()) {
 		if i > 0 {
 			out = appendText(out, ",")
+			off++
 		}
 
-		out = sr.nameItem(out, stage, item, &chips)
+		out = sr.nameItem(out, stage, item, off, lits, &chips)
+		off += len(item)
 	}
 
 	return out
 }
 
-// nameItem appends one top-level item of a substep, making at most
-// *chips chips (and counting them off).
-func (sr *StepRender) nameItem(out []StepSeg, stage int64, item string, chips *int) []StepSeg {
+// nameItem appends one top-level item of a substep, which starts at
+// offset off of its line, making at most *chips chips (and counting them
+// off).
+func (sr *StepRender) nameItem(out []StepSeg, stage int64, item string, off int, lits []litTip, chips *int) []StepSeg {
 	body := strings.TrimLeft(item, " \t")
 	lead := item[:len(item)-len(body)]
 
@@ -331,11 +406,15 @@ func (sr *StepRender) nameItem(out []StepSeg, stage int64, item string, chips *i
 		}
 	}
 
-	out = appendText(out, lead)
+	out = appendTextAt(out, lead, off, lits)
+	off += len(lead)
 
 	for _, pc := range plan.Pieces(body) {
+		at := off
+		off += len(pc.Text)
+
 		if pc.Var == plan.NoVar || *chips <= 0 {
-			out = appendText(out, pc.Text)
+			out = appendTextAt(out, pc.Text, at, lits)
 
 			continue
 		}

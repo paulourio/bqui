@@ -322,7 +322,7 @@ func (p *InspectorPane) showStage(pl *plan.Plan, id int64, post func(func())) {
 	job := stageJob{pl: pl, st: st, req: p.stageReq, gen: p.gen}
 
 	if pl.StepBytes() <= stageSyncBytes {
-		p.finishStage(job, app.StageSections(pl, st))
+		p.finishStage(job, app.StageSections(pl, st, nil))
 
 		return
 	}
@@ -342,7 +342,7 @@ func (p *InspectorPane) runStage(post func(func())) {
 	p.stageRuns++
 
 	go func() {
-		secs := app.StageSections(job.pl, job.st)
+		secs := app.StageSections(job.pl, job.st, nil)
 
 		post(func() {
 			p.stageBusy = false

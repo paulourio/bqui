@@ -76,7 +76,7 @@ func (p *PlanPane) stepCell(st plan.Stage, i int) appkit.CellText {
 
 	if !p.big {
 		if p.steps == nil {
-			p.steps = app.NewStepRender(p.plan)
+			p.steps = app.NewStepRender(p.plan, nil)
 		}
 
 		lines, order = p.steps.Lines(st.ID, i, !p.stepVars)
