@@ -28,6 +28,7 @@ type JobRow struct {
 	Type      string // QUERY, LOAD, EXTRACT, COPY
 	User      string
 	Created   time.Time
+	Ended     time.Time // zero while the job runs, or when unknown
 	Duration  time.Duration
 	Processed int64
 	SlotMs    int64
@@ -152,6 +153,10 @@ func fillJobRow(r *JobRow, cfg *bigquery.JobConfiguration, st *bigquery.JobStati
 
 	r.Created = time.UnixMilli(st.CreationTime)
 	r.SlotMs = st.TotalSlotMs
+
+	if st.EndTime > 0 {
+		r.Ended = time.UnixMilli(st.EndTime)
+	}
 
 	if st.EndTime > 0 && st.StartTime > 0 {
 		r.Duration = time.Duration(st.EndTime-st.StartTime) * time.Millisecond
@@ -621,11 +626,16 @@ func JobRowsFromRuns(runs []store.Run) []JobRow {
 			state = "error"
 		}
 
-		out = append(out, JobRow{
+		row := JobRow{
 			Ref:   bq.JobRef{Project: r.Project, JobID: r.JobID, Location: r.Location},
 			State: state, Type: "QUERY", User: LocalUser, Created: r.Started, Duration: r.Elapsed,
 			Processed: r.Bytes, SQL: r.SQL, Error: r.Error,
-		})
+		}
+		if r.Elapsed > 0 {
+			row.Ended = r.Started.Add(r.Elapsed)
+		}
+
+		out = append(out, row)
 	}
 
 	return out

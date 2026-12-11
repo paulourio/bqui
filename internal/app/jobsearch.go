@@ -1,28 +1,23 @@
 package app
 
 import (
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/paulourio/bqui/internal/search"
 )
 
-// jobGrammar is the job lists' grammar (docs/search-grammar.md, section
-// 2.1): j: (job:) the job ID, u: (user:) the user, p: the project, q: the
-// SQL, l: (label:) the labels, state:, type: and error:, and the time
-// windows past: and between:. A bare term searches the ID, user, state,
+// jobGrammar is the one search grammar (docs/search-grammar.md, section
+// 2.1) as the job lists read it: a bare term searches the ID, user, state,
 // type, error and SQL.
-var jobGrammar = search.NewSchema(
-	[]string{"j", "u", "state", "type", "error", "q"},
-	"j", "u", "p", "state", "type", "error", "q", "l", "past", "between",
-)
+var jobGrammar = search.NewGrammar("j", "u", "state", "type", "error", "q")
 
-// JobGrammar returns the job lists' grammar (help text, tests).
-func JobGrammar() search.Schema { return jobGrammar }
+// JobBox is the job lists' search box: it lists jobs, so qualifiers that
+// describe only other kinds (ds:, tb:, w:) are ignored with a note.
+var JobBox = search.Box{Kinds: search.Jobs, Noun: "jobs"}
 
-// JobSearchHelp is the job search field's help, generated from the grammar.
-func JobSearchHelp() string { return search.Help(jobGrammar) }
+// JobSearchHelp is the job search field's help, generated from the prefix
+// table.
+func JobSearchHelp() string { return search.HelpFor(JobBox) }
 
 // Field implements search.Row for the job lists.
 func (r JobRow) Field(name string) (string, bool) {
@@ -46,202 +41,54 @@ func (r JobRow) Field(name string) (string, bool) {
 	return "", false
 }
 
-// MaxJobAge bounds a time window's offsets: a longer one is cut to it.
-// BigQuery keeps about six months of job history, so the cut drops no job
-// jobs.list could return.
-const MaxJobAge = 400 * 24 * time.Hour
+// RowLabels implements search.Labeled: the job's labels.
+func (r JobRow) RowLabels() map[string]string { return r.Labels }
 
-// JobWindow is a creation-time window relative to now: jobs created after
-// now-Since (no lower bound when Since is 0) and up to now-Until (no upper
-// bound when Until is 0). past:10h is {Since: 10h}; between:30d-15d is
-// {Since: 30d, Until: 15d}.
-type JobWindow struct {
-	Since, Until time.Duration
-}
+// RowTimes implements search.Timed: a job is created, and changes when it
+// ends.
+func (r JobRow) RowTimes() (created, modified time.Time) { return r.Created, r.Ended }
 
-// IsZero reports whether w constrains nothing.
-func (w JobWindow) IsZero() bool { return w == JobWindow{} }
+// MaxJobAge bounds a time window's offsets (search.MaxAge).
+const MaxJobAge = search.MaxAge
 
-// Empty reports whether no time fits w, as past:1d between:30d-15d.
-func (w JobWindow) Empty() bool { return w.Since > 0 && w.Since <= w.Until }
+// JobWindow is a time window relative to now (search.Window). For jobs.list
+// it bounds the creation time.
+type JobWindow = search.Window
 
-// Bounds resolves w at now: the earliest and latest creation times, each
-// zero when unbounded. They are what jobs.list gets as minCreationTime and
-// maxCreationTime.
-func (w JobWindow) Bounds(now time.Time) (minTime, maxTime time.Time) {
-	if w.Since > 0 {
-		minTime = now.Add(-w.Since)
-	}
-
-	if w.Until > 0 {
-		maxTime = now.Add(-w.Until)
-	}
-
-	return minTime, maxTime
-}
-
-// contains reports whether created falls in w resolved at now. A window
-// keeps no job without a creation time.
-func (w JobWindow) contains(created, now time.Time) bool {
-	if w.IsZero() {
-		return true
-	}
-
-	if created.IsZero() || w.Empty() {
-		return false
-	}
-
-	lo, hi := w.Bounds(now)
-
-	return (lo.IsZero() || !created.Before(lo)) && (hi.IsZero() || !created.After(hi))
-}
-
-// intersect narrows w by v: both must hold.
-func (w JobWindow) intersect(v JobWindow) JobWindow {
-	if v.Since > 0 && (w.Since == 0 || v.Since < w.Since) {
-		w.Since = v.Since
-	}
-
-	w.Until = max(w.Until, v.Until)
-
-	return w
-}
-
-// parseAge reads an age such as 10h or 30d (units m, h, d, w), cut to
-// MaxJobAge. ok is false for anything else, so a value being typed adds no
-// constraint.
-func parseAge(s string) (time.Duration, bool) {
-	if len(s) < 2 {
-		return 0, false
-	}
-
-	var unit time.Duration
-
-	switch s[len(s)-1] {
-	case 'm':
-		unit = time.Minute
-	case 'h':
-		unit = time.Hour
-	case 'd':
-		unit = 24 * time.Hour
-	case 'w':
-		unit = 7 * 24 * time.Hour
-	default:
-		return 0, false
-	}
-
-	digits := s[:len(s)-1]
-	if digits[0] == '+' || digits[0] == '-' {
-		return 0, false
-	}
-
-	n, err := strconv.ParseUint(digits, 10, 32)
-	if err != nil {
-		return 0, false
-	}
-
-	if time.Duration(n) > MaxJobAge/unit {
-		return MaxJobAge, true
-	}
-
-	return time.Duration(n) * unit, true
-}
-
-// parseWindow reads a past: or between: value; ok is false when it is
-// malformed or selects no span (past:0h).
-func parseWindow(field, value string) (JobWindow, bool) {
-	switch field {
-	case "past":
-		d, ok := parseAge(value)
-		return JobWindow{Since: d}, ok && d > 0
-	case "between":
-		a, b, found := strings.Cut(value, "-")
-		if !found {
-			return JobWindow{}, false
-		}
-
-		da, okA := parseAge(a)
-		db, okB := parseAge(b)
-		w := JobWindow{Since: max(da, db), Until: min(da, db)}
-
-		return w, okA && okB && w.Since > 0
-	}
-
-	return JobWindow{}, false
-}
-
-// JobQuery is a parsed job-list search: text terms, label terms and time
-// windows.
+// JobQuery is a parsed job-list search.
 type JobQuery struct {
-	text   search.Query
-	labels []search.Term
-	window JobWindow   // past:, between: and -past:, sent to jobs.list
-	hide   []JobWindow // -between: windows, applied to loaded rows only
+	q    search.Query
+	note string
 }
 
-// ParseJobQuery reads a job-list search (see jobGrammar). Malformed windows
-// and label terms with neither key nor value add nothing.
+// ParseJobQuery reads a job-list search under the one grammar. Qualifiers
+// that describe no job are left out and named by Note.
 func ParseJobQuery(input string) JobQuery {
-	rest, taken := search.Extract(input, jobGrammar, func(t search.Term) bool {
-		return t.Field == "l" || t.Field == "past" || t.Field == "between"
-	})
+	q := search.Parse(input, jobGrammar)
 
-	q := JobQuery{text: search.Parse(rest, jobGrammar)}
+	return JobQuery{q: JobBox.Filter(q), note: JobBox.Note(q)}
+}
 
-	for _, t := range taken {
-		if t.Field == "l" {
-			if key, value, _ := strings.Cut(t.Text, "="); key != "" || value != "" {
-				q.labels = append(q.labels, t)
-			}
+// Window returns the creation-time window jobs.list should get.
+func (q JobQuery) Window() JobWindow { return q.q.Window() }
 
-			continue
-		}
+// Empty reports whether q keeps every row.
+func (q JobQuery) Empty() bool { return q.q.Empty() }
 
-		w, ok := parseWindow(t.Field, t.Text)
+// Note is the line under the search field: the typed qualifiers that do not
+// apply to jobs, or "".
+func (q JobQuery) Note() string { return q.note }
 
-		switch {
-		case !ok:
-		case !t.Negated:
-			q.window = q.window.intersect(w)
-		case w.Until == 0:
-			// -past:1d hides the last day: an upper bound jobs.list takes.
-			q.window = q.window.intersect(JobWindow{Until: w.Since})
-		default:
-			q.hide = append(q.hide, w)
-		}
-	}
+// Qualifiers returns q without its bare terms, for a list that ranks bare
+// words itself (Telescope).
+func (q JobQuery) Qualifiers() JobQuery {
+	q.q = q.q.Keep(func(t search.Term) bool { return t.Field != "" })
 
 	return q
 }
 
-// Window returns the creation-time window jobs.list should get.
-func (q JobQuery) Window() JobWindow { return q.window }
-
-// Empty reports whether q keeps every row.
-func (q JobQuery) Empty() bool {
-	return q.text.Empty() && len(q.labels) == 0 && q.window.IsZero() && len(q.hide) == 0
-}
-
 // Match reports whether r satisfies q with windows resolved at now.
-func (q JobQuery) Match(r *JobRow, now time.Time) bool {
-	if !q.window.contains(r.Created, now) {
-		return false
-	}
-
-	for _, w := range q.hide {
-		if !r.Created.IsZero() && w.contains(r.Created, now) {
-			return false
-		}
-	}
-
-	for _, t := range q.labels {
-		if labelHit(r.Labels, t.Text) == t.Negated {
-			return false
-		}
-	}
-
-	return q.text.Match(r)
-}
+func (q JobQuery) Match(r *JobRow, now time.Time) bool { return q.q.At(now).Match(r) }
 
 // Filter keeps the rows matching q at now, or rows itself when q is empty.
 func (q JobQuery) Filter(rows []JobRow, now time.Time) []JobRow {
@@ -249,10 +96,12 @@ func (q JobQuery) Filter(rows []JobRow, now time.Time) []JobRow {
 		return rows
 	}
 
+	at := q.q.At(now)
+
 	var out []JobRow
 
 	for i := range rows {
-		if q.Match(&rows[i], now) {
+		if at.Match(&rows[i]) {
 			out = append(out, rows[i])
 		}
 	}
@@ -260,25 +109,9 @@ func (q JobQuery) Filter(rows []JobRow, now time.Time) []JobRow {
 	return out
 }
 
-// labelHit reports whether a label matches the l: value "key=value", "key"
-// or "=value": the key contains key and the value contains value, ignoring
-// case and accents.
-func labelHit(labels map[string]string, term string) bool {
-	key, value, _ := strings.Cut(term, "=")
-
-	for k, v := range labels {
-		if search.ContainsFold(k, key) && search.ContainsFold(v, value) {
-			return true
-		}
-	}
-
-	return false
-}
-
-// FilterJobRows keeps the rows that match q under the job grammar (see
-// jobGrammar), with time windows resolved now: every term must match, so
-// "word shakes" keeps the rows whose SQL, job ID or user contain both
-// words.
+// FilterJobRows keeps the rows that match q under the job grammar, with
+// time windows resolved now: every term must match, so "word shakes" keeps
+// the rows whose SQL, job ID or user contain both words.
 func FilterJobRows(rows []JobRow, q string) []JobRow {
 	return ParseJobQuery(q).Filter(rows, time.Now())
 }

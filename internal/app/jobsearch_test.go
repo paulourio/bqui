@@ -12,7 +12,7 @@ import (
 	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/bq"
-	"github.com/paulourio/bqui/internal/search"
+	"github.com/paulourio/bqui/internal/store"
 )
 
 var searchNow = time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
@@ -110,82 +110,6 @@ func TestJobQueryLabels(t *testing.T) {
 	}
 }
 
-func TestParseAgeAndWindows(t *testing.T) {
-	day := 24 * time.Hour
-	ages := []struct {
-		in   string
-		want time.Duration
-		ok   bool
-	}{
-		{"10m", 10 * time.Minute, true},
-		{"10h", 10 * time.Hour, true},
-		{"30d", 30 * day, true},
-		{"2w", 14 * day, true},
-		{"0h", 0, true},
-		{"", 0, false},
-		{"h", 0, false},
-		{"10", 0, false},
-		{"10y", 0, false},
-		{"abc", 0, false},
-		{"1.5h", 0, false},
-		{"-3d", 0, false},
-		{"+3d", 0, false},
-		// The bound: just under it stays, past it is cut to MaxJobAge,
-		// and digits that overflow are malformed.
-		{"399d", 399 * day, true},
-		{"400d", MaxJobAge, true},
-		{"401d", MaxJobAge, true},
-		{"99999999m", MaxJobAge, true},
-		{"99999999999999999999d", 0, false},
-	}
-	for _, tc := range ages {
-		got, ok := parseAge(tc.in)
-		if got != tc.want || ok != tc.ok {
-			t.Errorf("parseAge(%q) = %v %v, want %v %v", tc.in, got, ok, tc.want, tc.ok)
-		}
-	}
-
-	windows := []struct {
-		query string
-		want  JobWindow
-	}{
-		{"past:10h", JobWindow{Since: 10 * time.Hour}},
-		{"past:30d", JobWindow{Since: 30 * day}},
-		{"between:30d-15d", JobWindow{Since: 30 * day, Until: 15 * day}},
-		{"between:15d-30d", JobWindow{Since: 30 * day, Until: 15 * day}}, // reversed
-		{"between:2w-0d", JobWindow{Since: 14 * day}},
-		{"-past:1d", JobWindow{Until: day}},
-		{"past:30d past:2d", JobWindow{Since: 2 * day}},
-		{"past:30d between:60d-10d", JobWindow{Since: 30 * day, Until: 10 * day}},
-		// Malformed or empty windows add nothing while they are typed.
-		{"past:abc", JobWindow{}},
-		{"past:0h", JobWindow{}},
-		{"past:", JobWindow{}},
-		{"between:30d-", JobWindow{}},
-		{"between:30d", JobWindow{}},
-		{"between:0d-0d", JobWindow{}},
-		{"-between:30d-15d", JobWindow{}}, // loaded rows only
-	}
-	for _, tc := range windows {
-		if got := ParseJobQuery(tc.query).Window(); got != tc.want {
-			t.Errorf("%q window = %+v, want %+v", tc.query, got, tc.want)
-		}
-	}
-
-	if !(JobWindow{Since: day, Until: 15 * day}).Empty() || (JobWindow{Since: 30 * day, Until: 15 * day}).Empty() {
-		t.Error("Empty misreads a window")
-	}
-
-	lo, hi := JobWindow{Since: 30 * day, Until: 15 * day}.Bounds(searchNow)
-	if !lo.Equal(searchNow.Add(-30*day)) || !hi.Equal(searchNow.Add(-15*day)) {
-		t.Errorf("Bounds = %v %v", lo, hi)
-	}
-
-	if lo, hi := (JobWindow{}).Bounds(searchNow); !lo.IsZero() || !hi.IsZero() {
-		t.Errorf("zero window Bounds = %v %v", lo, hi)
-	}
-}
-
 func TestJobQueryWindowsFilterRows(t *testing.T) {
 	tests := []struct {
 		query string
@@ -215,27 +139,125 @@ func TestJobQueryWindowsFilterRows(t *testing.T) {
 }
 
 func TestJobSearchHelp(t *testing.T) {
-	for name, s := range map[string]search.Schema{"job": JobGrammar(), "explorer": ExplorerGrammar} {
-		if missing := search.Undocumented(s); len(missing) > 0 {
-			t.Errorf("undocumented %s prefixes: %v", name, missing)
-		}
-	}
-
 	help := JobSearchHelp()
-	for _, want := range []string{"j: or job:", "u: or user:", "l: or label:", "q:", "p:", "state:", "type:", "error:", "past:", "between:", "jobs only", "-word hides"} {
+	for _, want := range []string{
+		"j: or job:", "u: or user:", "l: or label:", "q:", "p:", "state:", "type:", "error:", "past:", "between:",
+		"-word hides", "Not used here: ds:, tb:, w:",
+	} {
 		if !strings.Contains(help, want) {
 			t.Errorf("job help lacks %q:\n%s", want, help)
 		}
 	}
 
-	for line := range strings.SplitSeq(help, "\n") {
-		if (strings.HasPrefix(line, "past:  ") || strings.HasPrefix(line, "between:  ")) && !strings.Contains(line, "(jobs only)") {
-			t.Errorf("help line %q does not say jobs only", line)
-		}
+	if strings.Contains(help, "sql:") || strings.Contains(help, "id:") || strings.Contains(help, "catalog") {
+		t.Errorf("job help names a dropped prefix or the catalog:\n%s", help)
+	}
+}
+
+// TestJobQueryIgnoresOtherKinds checks decision 3: a qualifier that
+// describes no job is left out with a note, and the rest still runs.
+func TestJobQueryIgnoresOtherKinds(t *testing.T) {
+	q := ParseJobQuery("ds:x state:error")
+	if got, want := jobIDs(q.Filter(searchRows(), searchNow)), jobIDs(ParseJobQuery("state:error").Filter(searchRows(), searchNow)); !slices.Equal(got, want) {
+		t.Errorf("ds:x state:error kept %v, want %v", got, want)
 	}
 
-	if strings.Contains(help, "sql:") || strings.Contains(help, "id:") {
-		t.Errorf("job help names a dropped prefix:\n%s", help)
+	if q.Note() != "ds: doesn't apply to jobs" {
+		t.Errorf("note = %q", q.Note())
+	}
+
+	if n := ParseJobQuery("state:error l:env past:1d").Note(); n != "" {
+		t.Errorf("job qualifiers gave the note %q", n)
+	}
+}
+
+// TestJobQueryEndTime checks that a window keeps a job created before it and
+// ended inside it, and that a row with neither time fails.
+func TestJobQueryEndTime(t *testing.T) {
+	ended := JobRow{Created: searchNow.Add(-40 * 24 * time.Hour), Ended: searchNow.Add(-20 * 24 * time.Hour)}
+	q := ParseJobQuery("between:30d-15d")
+
+	if !q.Match(&ended, searchNow) {
+		t.Error("a job that ended in the window was dropped")
+	}
+
+	if q.Match(&JobRow{}, searchNow) {
+		t.Error("a row without times fits the window")
+	}
+
+	// -between: hides by creation time only.
+	if !ParseJobQuery("-between:30d-15d").Match(&ended, searchNow) {
+		t.Error("-between: hid a job created before it")
+	}
+
+	runs := JobRowsFromRuns([]store.Run{{Started: searchNow.Add(-time.Hour), Elapsed: time.Minute}, {Started: searchNow}})
+	if !runs[0].Ended.Equal(searchNow.Add(-59*time.Minute)) || !runs[1].Ended.IsZero() {
+		t.Errorf("run end times = %v, %v", runs[0].Ended, runs[1].Ended)
+	}
+}
+
+func TestJobQueryQualifiers(t *testing.T) {
+	q := ParseJobQuery("orders u:ann -beta").Qualifiers()
+	rows := []JobRow{{User: "ann", SQL: "nothing"}, {User: "bob", SQL: "orders"}}
+	if got := q.Filter(rows, searchNow); len(got) != 1 || got[0].User != "ann" {
+		t.Errorf("Qualifiers kept %+v", got)
+	}
+}
+
+// TestHistoryUnchanged compares History's filter with results recorded on
+// master a2fe1564 before the one grammar, over the same rows. The last
+// group changed on purpose: a qualifier for another kind used to be bare
+// text that matched nothing, and is now ignored.
+func TestHistoryUnchanged(t *testing.T) {
+	tests := []struct {
+		query string
+		want  []string
+	}{
+		{"", []string{"aa11", "bb22", "cc33"}},
+		{"j:bb22", []string{"bb22"}},
+		{"job:BB22", []string{"bb22"}},
+		{"u:ann", []string{"aa11"}},
+		{"p:ops", []string{"bb22"}},
+		{"p:sales -state:running", []string{"aa11"}},
+		{"state:error", []string{"bb22"}},
+		{"type:load", []string{"bb22"}},
+		{"error:quota", []string{"bb22"}},
+		{"q:shakespeare", []string{"aa11"}},
+		{"q:sao", []string{"cc33"}},
+		{"word shakes", []string{"aa11"}},
+		{"-u:ann", []string{"bb22", "cc33"}},
+		{"select -group", []string{"aa11"}},
+		{"l:team=data", []string{"aa11"}},
+		{"l:env", []string{"aa11", "bb22"}},
+		{"-l:env=prod", []string{"bb22", "cc33"}},
+		{"-label:env", []string{"cc33"}},
+		{"l:=", []string{"aa11", "bb22", "cc33"}},
+		{"l:nokey", []string{}},
+		{"past:10h", []string{"aa11"}},
+		{"past:30d", []string{"aa11", "bb22"}},
+		{"between:30d-15d", []string{"bb22"}},
+		{"between:15d-30d", []string{"bb22"}},
+		{"-past:1d", []string{"bb22", "cc33"}},
+		{"-between:30d-15d", []string{"aa11", "cc33"}},
+		{"past:1d between:30d-15d", []string{}},
+		{"past:30d u:bob", []string{"bb22"}},
+		{"past:abc", []string{"aa11", "bb22", "cc33"}},
+		{"past:30d -l:env=prod", []string{"bb22"}},
+		{"-past:30d -between:45d-35d", []string{}},
+		{"past:45d -between:30d-15d", []string{"aa11", "cc33"}},
+		{"between:45d-1h l:env", []string{"aa11", "bb22"}},
+		{"sql:select", []string{}},
+		{"id:bb22", []string{}},
+		// Changed on purpose (master kept none of these).
+		{"ds:x", []string{"aa11", "bb22", "cc33"}},
+		{"tb:y state:done", []string{"aa11"}},
+		{"w:fin", []string{"aa11", "bb22", "cc33"}},
+	}
+	for _, tc := range tests {
+		got := jobIDs(ParseJobQuery(tc.query).Filter(searchRows(), searchNow))
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%q kept %v, want %v", tc.query, got, tc.want)
+		}
 	}
 }
 

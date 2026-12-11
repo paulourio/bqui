@@ -14,7 +14,7 @@ import (
 
 // TestSearchHelpButtons checks the "?" buttons beside the History and
 // sidebar search fields: each shows its own grammar's help, opens and
-// closes its popover, and History's says past: and between: are jobs only.
+// closes its popover, and History's names past: and the prefixes it skips.
 func TestSearchHelpButtons(t *testing.T) {
 	s := newReleaseShell(t)
 
@@ -22,7 +22,7 @@ func TestSearchHelpButtons(t *testing.T) {
 		hb, htext := s.History.HelpButton()
 		sb, stext := s.SidebarHelp()
 
-		if htext != app.JobSearchHelp() || !strings.Contains(htext, "(jobs only)") {
+		if htext != app.JobSearchHelp() || !strings.Contains(htext, "past:") || !strings.Contains(htext, "Not used here: ds:") {
 			t.Errorf("History help:\n%s", htext)
 		}
 
