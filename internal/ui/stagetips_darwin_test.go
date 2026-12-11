@@ -123,6 +123,11 @@ func TestStageTypesRefresh(t *testing.T) {
 		}
 
 		h1, _ := s.Inspector.DetailsOutline().BodyHeights()
+
+		// BodyHeights lists the body cells in no fixed order.
+		slices.Sort(h0)
+		slices.Sort(h1)
+
 		if s.Inspector.gen != gen || s.Inspector.SelectedVar() != sel || sel != 1 || !slices.Equal(h0, h1) {
 			t.Errorf("gen %d→%d, marked %d→%d, heights %v→%v", gen, s.Inspector.gen, sel, s.Inspector.SelectedVar(), h0, h1)
 		}
