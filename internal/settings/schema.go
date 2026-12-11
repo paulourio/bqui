@@ -283,14 +283,12 @@ var coreUISettings = []Setting{
 			"Empty: the copy is read whole.",
 		bqconfig.KindString, "", nil, asColumnName),
 	uiKey("ui.catalog.information_schema_partitions_table", "INFORMATION_SCHEMA.PARTITIONS Copy",
-		"A table or view, such as project.dataset.partitions, holding a copy of INFORMATION_SCHEMA.PARTITIONS across your projects. "+
-			"The inspector's Partitions tab reads it for a view's base table you cannot read, such as behind an authorized view, "+
+		"A table or view, such as project.dataset.partitions, holding a copy of INFORMATION_SCHEMA.PARTITIONS across your projects, "+
+			"one current row per partition: project_id, dataset_id, table_id and partition_id, with records and bytes or INFORMATION_SCHEMA's "+
+			"total_rows and total_logical_bytes, and partition_column, partition_type and cluster_column when it has them. "+
+			"The inspector's Partitions tab reads it whole for a view's base table you cannot read, such as behind an authorized view, "+
 			"with one query when the tab first shows that table and one per refresh, under the preview's byte limit. Empty: off.",
 		bqconfig.KindString, "", nil, asPartitionsTable),
-	uiKey("ui.catalog.information_schema_partitions_partition", "Partition Column of the PARTITIONS Copy",
-		"The partition column of that copy, such as updated_at: the newer of yesterday's and the day before's partitions is read. "+
-			"Empty: the copy is read whole.",
-		bqconfig.KindString, "", nil, asPartitionsColumn),
 	uiKey("ui.labels.automatic", "Automatic Job Labels",
 		"Add run-by = bqui and bqui-workbook = the query's workbook to the labels of each job bqui runs. "+
 			"A label you set with either key keeps your value.",
@@ -393,12 +391,21 @@ func ReadUI(ui map[string]any, table string) (map[string]any, []string) {
 	}
 
 	for _, k := range slices.Sorted(maps.Keys(raw)) {
-		if !known[k] {
+		if !known[k] && !retiredUIKeys[table+"."+k] {
 			warnings = append(warnings, fmt.Sprintf("[ui.%s] %s: unknown option", table, k))
 		}
 	}
 
 	return out, warnings
+}
+
+// retiredUIKeys are keys bqui once read and no longer does, as
+// "table.key": a user file that still has one is read without a warning,
+// and the value changes nothing.
+var retiredUIKeys = map[string]bool{
+	// The copy of INFORMATION_SCHEMA.PARTITIONS holds current rows, so it
+	// is read whole (removed 2026-12-10).
+	"catalog.information_schema_partitions_partition": true,
 }
 
 func uiKey(path, title, desc string, kind bqconfig.SettingKind, def any, enum []string, conv func(any) (any, error)) Setting {
@@ -628,14 +635,6 @@ func asColumnName(v any) (any, error) {
 func asPartitionsTable(v any) (any, error) {
 	return asExternalColumnsOption(v, func(o *bqconfig.LSPOptions, s string) { o.ExternalInfoSchemaPartitionsID = s },
 		"use a table name such as project.dataset.partitions")
-}
-
-// asPartitionsColumn reads [ui.catalog]
-// information_schema_partitions_partition, a column name, with bqlang's
-// own check of external_information_schema_partitions_partition.
-func asPartitionsColumn(v any) (any, error) {
-	return asExternalColumnsOption(v, func(o *bqconfig.LSPOptions, s string) { o.ExternalInfoSchemaPartitionsPartition = s },
-		"use a column name such as updated_at")
 }
 
 func asExternalColumnsOption(v any, set func(*bqconfig.LSPOptions, string), hint string) (any, error) {

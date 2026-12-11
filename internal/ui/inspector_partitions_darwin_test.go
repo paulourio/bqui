@@ -188,7 +188,6 @@ func TestInspectorPartitionsAuthorizedView(t *testing.T) {
 
 	err := app.SetUserKeys(s.opts.Config.UserConfigPath(), "ui.catalog", []app.UserKey{
 		{Name: "information_schema_partitions_table", Value: app.FakePartitionsCopy},
-		{Name: "information_schema_partitions_partition", Value: "updated_at"},
 	})
 	if err != nil {
 		t.Fatal(err)

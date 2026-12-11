@@ -35,23 +35,24 @@ func TestCatalogIndexColumnsCopy(t *testing.T) {
 }
 
 // The copy of INFORMATION_SCHEMA.PARTITIONS reaches the options as
-// bqlang's external_information_schema_partitions_id and _partition, and
-// the Partitions tab reads it from there; values bqlang would reject keep
-// the default (off) and warn.
+// bqlang's external_information_schema_partitions_id, and the Partitions
+// tab reads it from there; a value bqlang would reject keeps the default
+// (off) and warns. The copy has no partition column setting any more: the
+// retired key is read without a warning and changes nothing.
 func TestCatalogIndexPartitionsCopy(t *testing.T) {
 	c, warnings := CatalogIndexSettings(map[string]any{"catalog": map[string]any{
-		"information_schema_partitions_table":     " meta-proj.metadata.partitions ",
-		"information_schema_partitions_partition": "updated_at",
+		"information_schema_partitions_table": " meta-proj.metadata.partitions ",
 	}})
-	if c.PartitionsTable != "meta-proj.metadata.partitions" || c.PartitionsPartition != "updated_at" || len(warnings) != 0 {
+	if c.PartitionsTable != "meta-proj.metadata.partitions" || len(warnings) != 0 {
 		t.Fatalf("got %+v, warnings %v", c, warnings)
 	}
 
 	o := bqconfig.DefaultLSPOptions()
 	c.ApplyLSP(o)
 
-	if got := PartitionSnapshotOf(o); got != (PartitionSnapshot{ID: "meta-proj.metadata.partitions", Partition: "updated_at"}) {
-		t.Fatalf("snapshot = %+v", got)
+	if got := PartitionSnapshotOf(o); got != (PartitionSnapshot{ID: "meta-proj.metadata.partitions"}) ||
+		o.ExternalInfoSchemaPartitionsPartition != "" {
+		t.Fatalf("snapshot = %+v, partition option %q", got, o.ExternalInfoSchemaPartitionsPartition)
 	}
 
 	if err := o.Validate(); err != nil {
@@ -59,10 +60,11 @@ func TestCatalogIndexPartitionsCopy(t *testing.T) {
 	}
 
 	c, warnings = CatalogIndexSettings(map[string]any{"catalog": map[string]any{
-		"information_schema_partitions_table": "p.d.partitions'; DROP", "information_schema_partitions_partition": "updated at",
+		"information_schema_partitions_table": "p.d.partitions'; DROP", "information_schema_partitions_partition": "updated_at",
 	}})
-	if len(warnings) != 2 || c.PartitionsTable != "" || c.PartitionsPartition != "" {
-		t.Errorf("invalid values: %+v, warnings %v", c, warnings)
+	if len(warnings) != 1 || c.PartitionsTable != "" ||
+		strings.Contains(strings.Join(warnings, "\n"), "information_schema_partitions_partition") {
+		t.Errorf("invalid and removed values: %+v, warnings %v", c, warnings)
 	}
 }
 

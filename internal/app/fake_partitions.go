@@ -80,13 +80,16 @@ func fakePartitionedTable(ref bq.TableRef) (*bigquery.Table, bool, error) {
 				{Name: "project_id", Type: "STRING"},
 				{Name: "dataset_id", Type: "STRING"},
 				{Name: "table_id", Type: "STRING"},
+				{Name: "partition_column", Type: "STRING"},
+				{Name: "partition_type", Type: "STRING"},
+				{Name: "cluster_column", Type: "STRING", Mode: "REPEATED"},
 				{Name: "partition_id", Type: "STRING"},
-				{Name: "total_rows", Type: "INTEGER"},
-				{Name: "total_logical_bytes", Type: "INTEGER"},
-				{Name: "last_modified_time", Type: "TIMESTAMP"},
-				{Name: "updated_at", Type: "DATE"},
+				{Name: "records", Type: "INTEGER"},
+				{Name: "bytes", Type: "INTEGER"},
+				{Name: "updated_at", Type: "TIMESTAMP"},
 			}},
 			TimePartitioning: &bigquery.TimePartitioning{Type: "DAY", Field: "updated_at"},
+			Clustering:       &bigquery.Clustering{Fields: []string{"project_id", "dataset_id", "table_id", "partition_id"}},
 		}, true, nil
 	}
 
@@ -110,8 +113,9 @@ func withFakePartitioning(t *bigquery.Table) *bigquery.Table {
 }
 
 // fakePartitionRows are the rows of a partitions listing (partitionsSQL
-// or snapshotPartitionsSQL), newest first, as BigQuery formats them; ok
-// is false for any other query. An hourly listing's IDs are hours.
+// or snapshotPartitionsSQL, whose copy has records, bytes and the
+// partitioning columns), newest first, as BigQuery formats them; ok is
+// false for any other query. An hourly listing's IDs are hours.
 func fakePartitionRows(sql string) (*fakeRows, bool) {
 	if !strings.Contains(sql, "partition_id") || !strings.Contains(sql, "AS `partition`") {
 		return nil, false
@@ -120,20 +124,20 @@ func fakePartitionRows(sql string) (*fakeRows, bool) {
 	hourly := strings.HasPrefix(sql, "SELECT COALESCE(FORMAT_DATETIME")
 	snapshot := !strings.Contains(sql, "INFORMATION_SCHEMA.PARTITIONS")
 
-	rows := &fakeRows{fields: []*bigquery.TableFieldSchema{
-		{Name: "partition", Type: "STRING"},
-		{Name: "total_rows", Type: "INTEGER"},
-		{Name: "total_logical_bytes", Type: "INTEGER"},
-	}}
-
-	if !snapshot {
-		rows.fields = append(rows.fields, &bigquery.TableFieldSchema{Name: "total_billable_bytes", Type: "INTEGER"})
+	field := func(name, typ string) *bigquery.TableFieldSchema {
+		return &bigquery.TableFieldSchema{Name: name, Type: typ}
 	}
 
-	rows.fields = append(rows.fields, &bigquery.TableFieldSchema{Name: "last_modified_time", Type: "TIMESTAMP"})
+	rows := &fakeRows{fields: []*bigquery.TableFieldSchema{
+		field("partition", "STRING"), field("total_rows", "INTEGER"), field("total_logical_bytes", "INTEGER"),
+		field("total_billable_bytes", "INTEGER"), field("last_modified_time", "TIMESTAMP"), field("storage_tier", "STRING"),
+	}}
 
-	if !snapshot {
-		rows.fields = append(rows.fields, &bigquery.TableFieldSchema{Name: "storage_tier", Type: "STRING"})
+	if snapshot {
+		rows.fields = []*bigquery.TableFieldSchema{
+			field("partition", "STRING"), field("records", "INTEGER"), field("bytes", "INTEGER"),
+			field(PartitionColumnName, "STRING"), field(PartitionTypeName, "STRING"), field(clusterColumnName, "STRING"),
+		}
 	}
 
 	for i := range FakePartitions {
@@ -147,22 +151,18 @@ func fakePartitionRows(sql string) (*fakeRows, bool) {
 		n := 1000 + 37*i
 		row := []any{label, strconv.Itoa(n), strconv.Itoa(n * 120)}
 
-		if !snapshot {
-			row = append(row, strconv.Itoa(n*120))
+		if snapshot {
+			rows.values = append(rows.values, append(row, "created_at", "TIMESTAMP", "user_id, country"))
+
+			continue
 		}
 
-		row = append(row, strconv.FormatInt(at.UnixMicro(), 10))
-
-		if !snapshot {
-			tier := "ACTIVE"
-			if i >= 30 {
-				tier = "LONG_TERM"
-			}
-
-			row = append(row, tier)
+		tier := "ACTIVE"
+		if i >= 30 {
+			tier = "LONG_TERM"
 		}
 
-		rows.values = append(rows.values, row)
+		rows.values = append(rows.values, append(row, strconv.Itoa(n*120), strconv.FormatInt(at.UnixMicro(), 10), tier))
 	}
 
 	return rows, true

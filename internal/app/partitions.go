@@ -83,10 +83,10 @@ type PartitionTarget struct {
 
 // PartitionSnapshot is the copy of INFORMATION_SCHEMA.PARTITIONS that
 // answers for tables the caller cannot read: bqlang's
-// external_information_schema_partitions_id and _partition.
+// external_information_schema_partitions_id. The copy holds each
+// partition's current row, so it is read whole.
 type PartitionSnapshot struct {
-	ID        string // project.dataset.table ("": none)
-	Partition string // its snapshot partition column ("": read whole)
+	ID string // project.dataset.table ("": none)
 }
 
 // partitionTarget describes t, or ok is false when it is not
@@ -484,7 +484,7 @@ func (rn *Runner) partitionsRequest(ctx context.Context, t PartitionTarget, base
 		return req, "", fmt.Errorf("app: reading the copy of INFORMATION_SCHEMA.PARTITIONS %s: %w", ref, err)
 	}
 
-	cols, err := snapshotColumnsOf(meta, snap.Partition)
+	cols, err := snapshotColumnsOf(meta)
 	if err != nil {
 		return req, "", fmt.Errorf("app: the copy of INFORMATION_SCHEMA.PARTITIONS %s: %w", ref, err)
 	}
@@ -521,16 +521,35 @@ func partitionsSQL(t PartitionTarget) string {
 // uses, found in its schema.
 type snapshotColumns struct {
 	project, dataset, table, id string
-	stats                       []string // of partitionStatColumns, those it has
-	partition                   string   // its snapshot partition column ("": none)
-	partitionIsDate             bool
+	stats                       []copyColumn // the counts and sizes it has
+	partitionType               string       // its partition_type column ("": none)
+	clusterArray                bool         // its cluster_column is an ARRAY<STRING>
+	extra                       []copyColumn // partition_column, partition_type, cluster_column, those it has
 }
+
+// copyColumn is a column of the copy, as named there, and the name the
+// listing gives it: the lowercase one the tab's formats and Query
+// Partitions look for, whatever case the copy uses.
+type copyColumn struct{ name, as string }
+
+// sql selects the column under its listing name.
+func (c copyColumn) sql() string {
+	if c.name == c.as {
+		return quoteIdent(c.name)
+	}
+
+	return quoteIdent(c.name) + " AS " + quoteIdent(c.as)
+}
+
+// snapshotStatColumns are the counts and sizes a copy may hold, in
+// INFORMATION_SCHEMA's names or a shorter naming (records, bytes).
+var snapshotStatColumns = append([]string{"records", "bytes"}, partitionStatColumns...)
 
 // snapshotColumnsOf finds the columns of a copy of
 // INFORMATION_SCHEMA.PARTITIONS, in either naming (project_id or
-// table_catalog, …). partition names its snapshot partition column ("":
-// none).
-func snapshotColumnsOf(meta *bigquery.Table, partition string) (snapshotColumns, error) {
+// table_catalog, …), and the columns that describe the partitioning
+// (partition_column, partition_type, cluster_column) when it has them.
+func snapshotColumnsOf(meta *bigquery.Table) (snapshotColumns, error) {
 	find := func(names ...string) *bigquery.TableFieldSchema { return fieldNamed(meta, names...) }
 
 	var (
@@ -558,23 +577,38 @@ func snapshotColumnsOf(meta *bigquery.Table, partition string) (snapshotColumns,
 		return out, fmt.Errorf("it has no column %s", strings.Join(missing, ", no column "))
 	}
 
-	for _, s := range partitionStatColumns {
+	for _, s := range snapshotStatColumns {
 		if f := find(s); f != nil {
-			out.stats = append(out.stats, f.Name)
+			out.stats = append(out.stats, copyColumn{name: f.Name, as: s})
 		}
 	}
 
-	if partition = strings.TrimSpace(partition); partition != "" {
-		f := find(partition)
+	for _, s := range []string{PartitionColumnName, PartitionTypeName, clusterColumnName} {
+		f := find(s)
 		if f == nil {
-			return out, fmt.Errorf("it has no partition column %s", partition)
+			continue
 		}
 
-		out.partition, out.partitionIsDate = f.Name, strings.EqualFold(f.Type, "DATE")
+		out.extra = append(out.extra, copyColumn{name: f.Name, as: s})
+
+		switch s {
+		case PartitionTypeName:
+			out.partitionType = f.Name
+		case clusterColumnName:
+			out.clusterArray = f.Mode == "REPEATED"
+		}
 	}
 
 	return out, nil
 }
+
+// Columns of a listing read from a copy that describe the partitioning;
+// Query Partitions reads the first two.
+const (
+	PartitionColumnName = "partition_column"
+	PartitionTypeName   = "partition_type"
+	clusterColumnName   = "cluster_column"
+)
 
 // fieldNamed is meta's first top-level field with one of names, case
 // ignored (nil for none).
@@ -594,37 +628,40 @@ func fieldNamed(meta *bigquery.Table, names ...string) *bigquery.TableFieldSchem
 	return nil
 }
 
-// snapshotPartitionsSQL lists t's partitions from the copy at ref. With a
-// snapshot partition column it reads yesterday's and the day before's
-// snapshots and keeps the newer one, as bqlang reads its copy of
-// INFORMATION_SCHEMA.COLUMNS.
+// snapshotPartitionsSQL lists t's partitions from the copy at ref, which
+// holds one current row per partition, so it is read whole. Partition
+// IDs read by their length: partition_type names the column's type, not
+// the unit, but an INT64 one stays as it is.
 func snapshotPartitionsSQL(ref bq.TableRef, c snapshotColumns, t PartitionTarget) string {
 	id := quoteIdent(c.id)
 
-	cols := []string{partitionLabelSQL(id, t.Unit) + " AS `partition`"}
+	label := partitionLabelSQL(id, t.Unit)
+	if c.partitionType != "" && t.Unit == UnitUnknown {
+		label = "IF(" + quoteIdent(c.partitionType) + " = 'INT64', " + id + ", " + label + ")"
+	}
+
+	cols := []string{label + " AS `partition`"}
 	for _, s := range c.stats {
-		cols = append(cols, quoteIdent(s))
+		cols = append(cols, s.sql())
+	}
+
+	for _, s := range c.extra {
+		if s.as == clusterColumnName && c.clusterArray {
+			cols = append(cols, "ARRAY_TO_STRING("+quoteIdent(s.name)+", ', ') AS "+quoteIdent(s.as))
+
+			continue
+		}
+
+		cols = append(cols, s.sql())
 	}
 
 	where := quoteIdent(c.project) + " = " + sqlString(t.Table.Project) +
 		" AND " + quoteIdent(c.dataset) + " = " + sqlString(t.Table.Dataset) +
 		" AND " + quoteIdent(c.table) + " = " + sqlString(t.Table.Table)
 
-	var qualify string
-
-	if c.partition != "" {
-		day := quoteIdent(c.partition)
-		if !c.partitionIsDate {
-			day = "DATE(" + day + ")"
-		}
-
-		where += "\n  AND " + day + " BETWEEN DATE_SUB(CURRENT_DATE(), INTERVAL 2 DAY) AND DATE_SUB(CURRENT_DATE(), INTERVAL 1 DAY)"
-		qualify = "\nQUALIFY " + day + " = MAX(" + day + ") OVER ()"
-	}
-
 	return "SELECT " + strings.Join(cols, ", ") +
 		"\nFROM " + ref.SQL() +
-		"\nWHERE " + where + qualify +
+		"\nWHERE " + where +
 		"\nORDER BY " + partitionOrderSQL(id) +
 		fmt.Sprintf("\nLIMIT %d", MaxPartitionRows)
 }

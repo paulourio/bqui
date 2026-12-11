@@ -302,21 +302,23 @@ func TestPartitionsFromSnapshot(t *testing.T) {
 		t.Fatalf("err = %v", s.Err)
 	}
 
-	s = wait(t, rn.Partitions(hidden, base, PartitionSnapshot{ID: FakePartitionsCopy, Partition: "updated_at"}))
+	// The copy holds current rows: it is read whole, with its own names
+	// for the counts and its partitioning columns.
+	s = wait(t, rn.Partitions(hidden, base, PartitionSnapshot{ID: FakePartitionsCopy}))
 	if s.State != RunDone || s.Err != nil || !strings.HasSuffix(s.Title, ", from "+FakePartitionsCopy) {
 		t.Fatalf("snapshot = %v %v %q", s.State, s.Err, s.Title)
 	}
 
 	req := be.last(t)
 	if req.Location != "EU" || !strings.Contains(req.SQL, "FROM `"+FakePartitionsCopy+"`") ||
-		!strings.Contains(req.SQL, "`table_id` = 'forbidden'") || !strings.Contains(req.SQL, "QUALIFY `updated_at` = MAX(`updated_at`) OVER ()") {
+		!strings.Contains(req.SQL, "`table_id` = 'forbidden'") || strings.Contains(req.SQL, "updated_at") ||
+		!strings.Contains(req.SQL, "`records`, `bytes`, `partition_column`, `partition_type`, "+
+			"ARRAY_TO_STRING(`cluster_column`, ', ') AS `cluster_column`") {
 		t.Errorf("request = %s in %s", req.SQL, req.Location)
 	}
 
-	// A copy missing a column fails naming it.
-	s = wait(t, rn.Partitions(hidden, base, PartitionSnapshot{ID: FakePartitionsCopy, Partition: "snapshot_day"}))
-	if s.Err == nil || !strings.Contains(s.Err.Error(), "no partition column snapshot_day") {
-		t.Errorf("err = %v", s.Err)
+	if row, err := s.Grid.Row(0); err != nil || row[0] != "2026-12-10" || row[3] != "created_at" || row[4] != "TIMESTAMP" {
+		t.Errorf("first row = %v, %v", row, err)
 	}
 }
 
@@ -347,7 +349,7 @@ func TestPartitionsFallBackToSnapshot(t *testing.T) {
 	base := bq.QueryRequest{Project: FakeProject, Location: "US"}
 	events := PartitionTarget{Table: fakeRef("events"), Unit: UnitDay, Column: "created_at", Readable: true}
 
-	s := wait(t, rn.Partitions(events, base, PartitionSnapshot{ID: FakePartitionsCopy, Partition: "updated_at"}))
+	s := wait(t, rn.Partitions(events, base, PartitionSnapshot{ID: FakePartitionsCopy}))
 	if s.State != RunDone || s.Err != nil || !strings.HasSuffix(s.Title, ", from "+FakePartitionsCopy) {
 		t.Fatalf("snapshot = %v %v %q", s.State, s.Err, s.Title)
 	}
@@ -410,27 +412,39 @@ func TestSnapshotColumnsOf(t *testing.T) {
 		return t
 	}
 
-	// INFORMATION_SCHEMA's own names, a TIMESTAMP snapshot column.
+	// INFORMATION_SCHEMA's own names; a column the copy adds is left out.
 	c, err := snapshotColumnsOf(schema("table_catalog:STRING", "table_schema:STRING", "TABLE_NAME:STRING",
-		"partition_id:STRING", "total_rows:INTEGER", "snapshot_ts:TIMESTAMP"), "snapshot_ts")
-	if err != nil || c.project != "table_catalog" || c.table != "TABLE_NAME" || len(c.stats) != 1 || c.partitionIsDate {
+		"partition_id:STRING", "total_rows:INTEGER", "snapshot_ts:TIMESTAMP"))
+	if err != nil || c.project != "table_catalog" || c.table != "TABLE_NAME" || len(c.stats) != 1 || len(c.extra) != 0 {
 		t.Fatalf("columns = %+v, %v", c, err)
 	}
 
+	want := "SELECT CASE LENGTH(`partition_id`) WHEN 10"
 	sql := snapshotPartitionsSQL(bq.TableRef{Project: "m", Dataset: "d", Table: "copy"}, c,
 		PartitionTarget{Table: bq.TableRef{Project: "p", Dataset: "d", Table: "t"}})
-	if !strings.Contains(sql, "DATE(`snapshot_ts`) BETWEEN DATE_SUB(CURRENT_DATE(), INTERVAL 2 DAY) AND DATE_SUB(CURRENT_DATE(), INTERVAL 1 DAY)") ||
-		!strings.Contains(sql, "CASE LENGTH(`partition_id`)") {
+
+	if !strings.HasPrefix(sql, want) || strings.Contains(sql, "snapshot_ts") || strings.Contains(sql, "QUALIFY") {
 		t.Errorf("sql = %s", sql)
 	}
 
-	// Without a snapshot column the copy is read whole.
-	c, err = snapshotColumnsOf(schema("project_id:STRING", "dataset_id:STRING", "table_id:STRING", "partition_id:STRING"), "")
-	if err != nil || strings.Contains(snapshotPartitionsSQL(bq.TableRef{}, c, PartitionTarget{}), "QUALIFY") {
-		t.Errorf("columns = %+v, %v", c, err)
+	// The shorter names, and the partitioning columns: an INT64
+	// partition's ID stays as it is, a STRING cluster_column as it is.
+	// Columns in another case read under their lowercase names, which the
+	// tab's formats and Query Partitions look for.
+	c, err = snapshotColumnsOf(schema("project_id:STRING", "dataset_id:STRING", "table_id:STRING", "partition_id:STRING",
+		"RECORDS:INTEGER", "bytes:INTEGER", "Partition_Column:STRING", "partition_type:STRING", "cluster_column:STRING"))
+	if err != nil || len(c.stats) != 2 || len(c.extra) != 3 {
+		t.Fatalf("columns = %+v, %v", c, err)
 	}
 
-	if _, err := snapshotColumnsOf(schema("project_id:STRING", "partition_id:STRING"), ""); err == nil ||
+	sql = snapshotPartitionsSQL(bq.TableRef{}, c, PartitionTarget{})
+	if !strings.HasPrefix(sql, "SELECT IF(`partition_type` = 'INT64', `partition_id`, CASE LENGTH(") ||
+		!strings.Contains(sql, ", `RECORDS` AS `records`, `bytes`, `Partition_Column` AS `partition_column`, "+
+			"`partition_type`, `cluster_column`\nFROM") {
+		t.Errorf("sql = %s", sql)
+	}
+
+	if _, err := snapshotColumnsOf(schema("project_id:STRING", "partition_id:STRING")); err == nil ||
 		!strings.Contains(err.Error(), "dataset_id or table_schema") {
 		t.Errorf("err = %v, want the missing columns named", err)
 	}
