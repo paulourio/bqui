@@ -47,5 +47,7 @@ func TestLiveComplete(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Logf("%v: %q (licenses %v)", time.Since(start).Round(time.Millisecond), got.Text, got.Licenses)
+	for i, g := range got {
+		t.Logf("%v: #%d %q (licenses %v)", time.Since(start).Round(time.Millisecond), i+1, g.Text, g.Licenses)
+	}
 }

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"path/filepath"
@@ -20,7 +21,7 @@ import (
 // off-thread.
 type ghostSession struct {
 	// complete asks Kiro's autocomplete API (source kiro_api).
-	complete func(context.Context, kiroapi.Request, bool) (kiroapi.Suggestion, string)
+	complete func(context.Context, kiroapi.Request, bool) ([]kiroapi.Suggestion, string)
 	// agent asks the Compose agent (source compose).
 	agent func(context.Context, compose.GhostRequest, bool) compose.GhostResult
 	// consent holds the sources the user allowed for this launch.
@@ -85,26 +86,47 @@ type ghostRequest struct {
 	Explicit bool         `json:"explicit"`
 	Version  int          `json:"version"`
 	Position lsp.Position `json:"position"`
+	// Hint names what a ghostHint message reports (ghostHintList,
+	// ghostHintSingle).
+	Hint string `json:"hint"`
+}
+
+// The page's ghostHint messages: ⌃\ pressed while the completion list is
+// open, or again over the only suggestion an ask returned.
+const (
+	ghostHintList   = "list"
+	ghostHintSingle = "single"
+)
+
+// ghostItem is one suggestion in a ghostAI reply; ⌃\ rotates through
+// them in order.
+type ghostItem struct {
+	Text     string   `json:"text"`
+	Licenses []string `json:"licenses,omitempty"`
 }
 
 func (p *EditorPane) receiveGhost(method string, params json.RawMessage) {
 	var q ghostRequest
 	// The agent's two context windows, in UTF-8 with JSON escaping.
-	if p.opts.OnGhost != nil && len(params) <= 1<<20 && json.Unmarshal(params, &q) == nil && q.ID > 0 {
+	if p.opts.OnGhost != nil && len(params) <= 1<<20 && json.Unmarshal(params, &q) == nil && (q.ID > 0 || method == "ghostHint") {
 		p.opts.OnGhost(method, q)
 	}
 }
 
 func (s *Shell) onGhost(method string, q ghostRequest) {
 	g := &s.ghost
-	if method == "ghostCancel" {
+	switch method {
+	case "ghostCancel":
 		if g.id == q.ID {
 			s.stopGhost()
 		}
 		return
+	case "ghostHint":
+		s.ghostHint(q.Hint)
+		return
 	}
-	reply := func(a kiroapi.Suggestion) {
-		_ = s.Editor.Bridge.SendApp("ghostAI", map[string]any{"id": q.ID, "version": q.Version, "text": a.Text, "licenses": a.Licenses})
+	reply := func(items []ghostItem) {
+		_ = s.Editor.Bridge.SendApp("ghostAI", map[string]any{"id": q.ID, "version": q.Version, "items": items})
 	}
 	before, after, timeout := ghostLimits(g.source)
 	available := g.complete != nil && g.unavailable == ""
@@ -115,12 +137,15 @@ func (s *Shell) onGhost(method string, q ghostRequest) {
 	if !available || !g.enabled(q.Explicit) ||
 		len(q.Before) > 4*before || len(q.After) > 4*after || len(q.URI) > 16<<10 ||
 		q.URI != s.Editor.ActiveURI() {
-		reply(kiroapi.Suggestion{})
+		if q.Explicit && !available {
+			s.warn("Ghost text: " + cmp.Or(g.problem(), "the AI source is unavailable"))
+		}
+		reply(nil)
 		return
 	}
 	if !g.consent[g.source] {
 		s.showGhostNotice()
-		reply(kiroapi.Suggestion{})
+		reply(nil)
 		return
 	}
 	if g.owner != nil {
@@ -128,7 +153,7 @@ func (s *Shell) onGhost(method string, q ghostRequest) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	g.owner, g.id, g.cancel = s, q.ID, cancel
-	finish := func(answer kiroapi.Suggestion) {
+	finish := func(answer []ghostItem) {
 		if g.owner != s || g.id != q.ID {
 			return
 		}
@@ -143,13 +168,18 @@ func (s *Shell) onGhost(method string, q ghostRequest) {
 }
 
 // askGhostAgent asks the Compose agent off the main thread and hands the
-// answer to finish on it. A blocking failure shows in the Ghost Text
-// submenu; any other shows in the status bar after an explicit request.
-func (s *Shell) askGhostAgent(ctx context.Context, cancel context.CancelFunc, q ghostRequest, finish func(kiroapi.Suggestion)) {
+// answer to finish on it. An explicit request asks for alternatives. A
+// blocking failure shows in the Ghost Text submenu, and in the status bar
+// too after an explicit request, as any other failure does.
+func (s *Shell) askGhostAgent(ctx context.Context, cancel context.CancelFunc, q ghostRequest, finish func([]ghostItem)) {
 	defer cancel()
 	g := &s.ghost
 	tables, temps := s.Editor.ghostContext(ctx, q, &g.temps)
-	res := g.agent(ctx, compose.GhostRequest{Before: q.Before, After: q.After, Tables: tables, Temps: temps}, q.Explicit)
+	r := compose.GhostRequest{Before: q.Before, After: q.After, Tables: tables, Temps: temps}
+	if q.Explicit {
+		r.Alternatives = compose.GhostAlternatives
+	}
+	res := g.agent(ctx, r, q.Explicit)
 	s.main(func() {
 		blocked := ""
 		if res.Blocked {
@@ -159,16 +189,21 @@ func (s *Shell) askGhostAgent(ctx context.Context, cancel context.CancelFunc, q 
 			g.agentUnavailable = blocked
 			s.refreshGhostMenus()
 		}
-		if res.Problem != "" && !res.Blocked && q.Explicit && g.owner == s && g.id == q.ID {
-			s.warn("Ghost text: " + res.Problem)
+		if q.Explicit && g.owner == s && g.id == q.ID {
+			s.explainGhost(len(res.Texts) > 0, res.Problem)
 		}
-		finish(kiroapi.Suggestion{Text: res.Text})
+		items := make([]ghostItem, len(res.Texts))
+		for i, text := range res.Texts {
+			items[i] = ghostItem{Text: text}
+		}
+		finish(items)
 	})
 }
 
 // askGhostAPI asks Kiro's autocomplete API off the main thread and hands
-// the answer to finish on it.
-func (s *Shell) askGhostAPI(ctx context.Context, cancel context.CancelFunc, q ghostRequest, finish func(kiroapi.Suggestion)) {
+// the answer to finish on it: every suggestion the service returned, which
+// ⌃\ rotates through.
+func (s *Shell) askGhostAPI(ctx context.Context, cancel context.CancelFunc, q ghostRequest, finish func([]ghostItem)) {
 	defer cancel()
 	g := &s.ghost
 	req := kiroapi.Request{Before: q.Before, After: q.After, Filename: filepath.Base(q.Filename), Language: "sql", Tables: s.Editor.ghostTables(ctx, q)}
@@ -178,8 +213,54 @@ func (s *Shell) askGhostAPI(ctx context.Context, cancel context.CancelFunc, q gh
 			g.unavailable = reason
 			s.refreshGhostMenus()
 		}
-		finish(answer)
+		if q.Explicit && g.owner == s && g.id == q.ID {
+			s.explainGhost(len(answer) > 0, reason)
+		}
+		items := make([]ghostItem, len(answer))
+		for i, a := range answer {
+			items[i] = ghostItem{Text: a.Text, Licenses: a.Licenses}
+		}
+		finish(items)
 	})
+}
+
+// explainGhost says why an explicit request (⌃\) shows nothing, so an
+// ask never ends in silence: the source's problem, or no suggestion.
+func (s *Shell) explainGhost(shown bool, problem string) {
+	switch {
+	case problem != "":
+		s.warn("Ghost text: " + problem)
+	case !shown:
+		s.status(ghostNoneText)
+	}
+}
+
+// Status lines for explicit requests that show nothing new.
+const (
+	ghostNoneText   = "Ghost text: no suggestion at the cursor."
+	ghostSingleText = "Ghost text: no other suggestion at the cursor."
+)
+
+// ghostHint answers ⌃\ when the page has nothing to ask: the completion
+// list is open, or the only suggestion is already showing.
+func (s *Shell) ghostHint(hint string) {
+	switch hint {
+	case ghostHintList:
+		s.status(ghostListText(s.keys.keymap))
+	case ghostHintSingle:
+		s.status(ghostSingleText)
+	}
+}
+
+// ghostListText asks to close the completion list first, naming the
+// current key for Ask for AI Completion.
+func ghostListText(km app.Keymap) string {
+	key := "Ask for AI Completion"
+	if sc, ok := km.MenuShortcut("bqui.askGhostText"); ok {
+		key = sc.Symbols()
+	}
+
+	return "Ghost text: press Esc to close the suggestion list, then " + key + "."
 }
 
 // For a multi-statement document prioritize the tables at the cursor, so
@@ -310,8 +391,8 @@ func (s *Shell) ghostMenu() appkit.MenuItem {
 	return appkit.MenuItem{Title: "Ghost Text", Symbol: "sparkles", Submenu: &appkit.Menu{Title: "Ghost Text", Items: items}}
 }
 
-// ghostOffText answers Ask for AI Completion while AI ghost text is off.
-const ghostOffText = "AI ghost text is off: choose On Request or Automatic in Query ▸ Ghost Text."
+// ghostOffText answers Ask for AI Completion while ghost text is off.
+const ghostOffText = "Ghost text is off: choose On Request or Automatic in Query ▸ Ghost Text."
 
 // askGhostText asks the AI source for ghost text at the editor's cursor,
 // or says why it cannot while AI ghost text is off.

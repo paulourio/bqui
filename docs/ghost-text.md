@@ -1,6 +1,6 @@
 # Ghost text: inline completions in the editor
 
-Ghost text shows a grey suggestion after the cursor that Tab accepts. bqui fills it from two layers. The first is bqpls, bqlang's language server running inside bqui, which knows the query's structure and schemas, costs nothing and runs automatically. The second is AI completion, off by default, with two sources:
+Ghost text shows a grey suggestion after the cursor that Tab accepts. bqui fills it from two layers. The first is bqpls, bqlang's language server running inside bqui, which knows the query's structure and schemas, costs nothing and runs automatically. The second is AI completion, which asks nothing until the user presses ⌃\ by default, with two sources:
 
 - **The Compose agent** (`ai_source = "compose"`, the default): the agent CLI that Compose runs ([compose.md](compose.md)), in a session of its own with the GoogleSQL guide that Compose's brief carries. It sees up to 32 KiB of the query, the table schemas and the temp tables, and answers with several lines when the query calls for them. A warm Kiro answered in 1.1–1.5 s on 2026-12-09, with Claude Haiku 4.5 at 0.40× credits; each request spends agent credits.
 - **Kiro's autocomplete API** (`ai_source = "kiro_api"`): an answer within a few hundred milliseconds from 10,240 characters around the cursor, usually short.
@@ -17,7 +17,9 @@ The keys follow VS Code, Kiro and Cursor. The editor uses the Tab rules in [the 
 | Accept one word | ⌘→ | only while ghost text is visible and the cursor sits right before it; otherwise end of line |
 | Accept one line | ⌘↓ | Monaco's `acceptNextLine`, which has no default key; bqui binds it while ghost text is visible |
 | Reject | Esc, or keep typing | a typed character that matches the ghost text keeps it; any other character drops it |
-| Ask now | ⌃\ | the command `bqui.askGhostText` (Query ▸ Ghost Text ▸ Ask for AI Completion) requests an AI suggestion at the cursor; while AI ghost text is off, the status bar says so |
+| Ask now | ⌃\ | the command `bqui.askGhostText` (Query ▸ Ghost Text ▸ Ask for AI Completion) requests up to four different AI suggestions at the cursor and shows the first. While the suggestion list is open, it asks nothing: the status bar says to close the list with Esc first. While AI ghost text is off, the status bar says so, and an ask that shows nothing says why: the source's problem, or no suggestion at the cursor |
+| Next suggestion | ⌃\ again | over an AI suggestion, shows the next one without another request, wrapping around after the last. Typing over a suggestion keeps the others that start with the typed text. Over the only suggestion, the status bar says there is no other; over an automatic suggestion, the key asks for alternatives |
+| Move in the suggestion list | ⌃N, ⌃P | Monaco's own Mac keys, like ↓ and ↑. Without the list they move the cursor a line down or up, as in any macOS text view |
 
 Ask now takes ⌃ where VS Code, Kiro and Cursor use ⌥\: on layouts such as Dvorak, ⌥ with a character key types an accent and the key never arrives. As a bqui command, it can be rebound in [keybindings.json](keybindings.md).
 
@@ -33,14 +35,14 @@ bqui shows no ghost text and sends no request in four cases:
 
 The `[ui.completion]` settings pick when each layer runs, which source the AI layer asks, and how long a pause in typing must be before it asks. [settings.md](settings.md#uicompletion) lists the keys with their ranges, generated from the settings schema:
 
-- `bqpls`: `"automatic"` (the default) or `"off"`, after a `bqpls_delay` pause (150 ms).
-- `ai`: `"off"` (the default), `"on_request"` or `"automatic"`.
+- `bqpls`: `"automatic"` (the default) or `"off"`, after a `bqpls_delay` pause (150 ms). It applies while `ai` is not `"off"`.
+- `ai`: `"off"`, `"on_request"` (the default) or `"automatic"`.
 - `ai_source`: `"compose"` (the default) or `"kiro_api"`.
 - `agent_delay` (1 s) and `ai_delay` (300 ms): the automatic pause for the agent and for the autocomplete API. The agent's pause is longer because each request spends agent credits.
 
 The AI modes:
-- **Off:** no AI request at all. This mode is the default: each request sends query text and table schemas to the vendor and spends the account's quota or credits, and some workplaces restrict where query text may go.
-- **On request:** the AI layer asks only when the user presses ⌃\, so ordinary typing sends nothing.
+- **Off:** no ghost text at all: no AI request, and bqpls' ghost text hidden too, so the menu's Off means what it says.
+- **On request:** the default. bqpls' ghost text shows, and the AI layer asks only when the user presses ⌃\, so ordinary typing sends nothing. Each request sends query text and table schemas to the vendor and spends the account's quota or credits, and some workplaces restrict where query text may go: the first one in a launch waits for the permission notice below.
 - **Automatic:** asks after a pause in typing, only when bqpls has nothing at the cursor.
 
 The status bar's Compose pull-down holds a Ghost Text submenu: Off, On Request and Automatic, then the source, Compose Agent or Kiro Autocomplete API. Query ▸ Ghost Text shows the same items, built from the same list (`compose.GhostMenu`). Both write the user file. When the source in use cannot answer, such as an agent that is not logged in, the submenu starts with the reason, and the health popover's Autocomplete row turns to an error with it.
@@ -61,7 +63,7 @@ The editor receives one completion function per source from the app. Each reques
 
 The type `compose.Ghost` asks the Compose agent, through `internal/acp` and the Compose service's warm CLI. It reuses the profile and model that Compose uses, the detection and launch, the isolation from the user's Kiro setup, the table block and the failure classification. It adds only what a completion needs:
 
-- **Its own agent and brief.** Beside `bqui-compose.md`, bqui writes `bqui-complete.md` into the Kiro workspace with `tools: []`, and selects it with `_meta.kiro.modeId`. Antigravity takes the brief through `_meta.antigravity.systemPrompt.append`, Codex through `systemPrompt` in `session/new`, and any other agent before the first prompt of each session. The brief is the GoogleSQL guide that Compose's brief carries ([`brief/guide.md`](../internal/compose/brief/guide.md)), under a contract of its own ([`brief/complete.md`](../internal/compose/brief/complete.md)): one `<completion>` tag that holds the text to insert at `⟦CURSOR⟧`, several lines when the query calls for them, or nothing. It has no scope tags, questions or `<answer>`. The user's rules file applies to both briefs.
+- **Its own agent and brief.** Beside `bqui-compose.md`, bqui writes `bqui-complete.md` into the Kiro workspace with `tools: []`, and selects it with `_meta.kiro.modeId`. Antigravity takes the brief through `_meta.antigravity.systemPrompt.append`, Codex through `systemPrompt` in `session/new`, and any other agent before the first prompt of each session. The brief is the GoogleSQL guide that Compose's brief carries ([`brief/guide.md`](../internal/compose/brief/guide.md)), under a contract of its own ([`brief/complete.md`](../internal/compose/brief/complete.md)): one `<completion>` tag that holds the text to insert at `⟦CURSOR⟧`, several lines when the query calls for them, or nothing. When the request carries `<alternatives>N</alternatives>`, the reply holds up to N tags, each a real alternative. It has no scope tags, questions or `<answer>`. The user's rules file applies to both briefs.
 - **Low effort.** The completion session asks for the `low` effort level, whatever effort Compose uses: a suggestion is useless after a few seconds. On 2026-12-10, Codex's default model at its `max` level took 6–20 s per suggestion, and the same model at `low` took 1.0–4.1 s in all but one request ([compose.md](compose.md#measurements)). A model without `low` gets its nearest level below, such as `minimal`, else its lowest level, and a model without levels is used as it is. Only the effort changes: the session keeps Compose's model, and the Compose boxes, the status bar and `[ui.compose.agents.<key>]` keep the user's level. Each agent keeps the model and level per session (Codex in `session/set_model`, Antigravity per model ID, Kiro through its `effortLevel` option), so the completion session never changes a box's level. The info log line `compose: ghost` names the model and the effort used.
 - **Its own session.** Ghost text never shares a Compose box's conversation. Each request carries the query around the cursor, the table block with the cursor's statement first, and the `CREATE TEMP TABLE` statements that the cursor's statement names when they lie above the text sent, all inline. The session has no MCP server and refuses every tool request. Since each request stands alone, the session is replaced after 8 requests or 256 KiB, so its context stays small.
 - **Parsing.** Text outside the tag is ignored, and so are stray markers and one Markdown fence. A leading newline stays, except after a cursor that starts its line; a trailing newline goes when the text after the cursor starts a line.
@@ -87,7 +89,8 @@ Live results on 2026-12-09 from the Linux host, Kiro 3.8.2, one explicit request
 3. **Cancel:** at most one request is in flight. A keystroke, a cursor move or a document switch cancels it through its context, and an answer for an older document version is dropped.
 4. **Timeout:** 2 s for the autocomplete API, 20 s for the agent. A later answer is useless for ghost text.
 5. **Cache:** the last 20 answers of each source, keyed by a hash of the request. Typing over a suggestion character by character reuses it instead of asking again.
-6. **Answer:** at most 4 KiB from the autocomplete API and 16 KiB from the agent, with CRLF turned into LF and control characters other than tab and newline removed. An empty answer shows nothing.
+6. **Alternatives:** an answer holds up to four different suggestions, best first, which ⌃\ rotates through. ⌃\ asks the agent for four with an `<alternatives>4</alternatives>` tag after the query; an automatic request asks for one, since each extra completion makes the reply longer. The autocomplete API's response already lists completions: bqui keeps up to four, without empty ones and repeats. Whether the API returns more than one, or takes a field that asks for more, needs a live check (To verify).
+7. **Answer:** at most 4 KiB per suggestion from the autocomplete API and 16 KiB from the agent, with CRLF turned into LF and control characters other than tab and newline removed. An empty answer shows nothing.
 
 ### Kiro backend
 
@@ -155,7 +158,8 @@ The agent's bounds are constants in `internal/compose/ghost.go`, and each has a 
 | One request | 20,480 characters | 73 KiB (`MaxGhostPromptBytes`) | cannot be passed: the parts above add up to less |
 | Requests in flight | 1 | 1 | the older one is cancelled |
 | Request time | 2 s | 20 s, the wait for a session included | cancelled; nothing shown |
-| Answer | 4 KiB | 16 KiB as it streams | dropped, or the turn cancelled; nothing shown |
+| Answer | 4 KiB per suggestion | 16 KiB as it streams | dropped, or the turn cancelled; nothing shown |
+| Suggestions per answer | 4 (`MaxSuggestions`) | 4 (`GhostAlternatives`) | the rest are ignored |
 | Session | none | 8 requests or 256 KiB of requests and replies | a fresh session takes the next request |
 | Cache | 20 answers | 20 answers | oldest evicted |
 | Backoff after errors | 1 s doubling to 60 s | 1 s doubling to 60 s | automatic requests skipped until the pause ends |
@@ -167,14 +171,14 @@ The agent's bounds are constants in `internal/compose/ghost.go`, and each has a 
 - `internal/complete` manages the autocomplete API's shared login, cache, auth retry and backoff. The editor gives the local provider first choice on automatic requests.
 - `internal/kiroapi`: token reading and the HTTP client.
 - `internal/compose`: `Ghost`, the agent backend, with its brief, bounds and session; `GhostTemps` picks the temp tables; `GhostMenu` is the Ghost Text submenu both menus show.
-- The Monaco provider in `bqui-ghost.js` uses the existing LSP transport for bqpls and a cancellable app message for AI. It binds ⌘↓, and registers the Ask now action that the keymap's ⌃\ runs.
+- The Monaco provider in `bqui-ghost.js` uses the existing LSP transport for bqpls and a cancellable app message for AI. It binds ⌘↓, and registers the Ask now action that the keymap's ⌃\ runs. The action keeps the answer's suggestions and rotates through them.
 
 ## Testing
 
 - **Token store:** fixture SQLite files with fake tokens cover each key name, a missing `profile_arn`, an expired token, a locked database and an unknown schema.
 - **HTTP:** a fake server in Go answers with each response row above, slow answers past 2 s, and oversized answers. The macOS integration test `TestGhostEditor` exercises the editor with a loopback AI service and checks that switching queries cancels a delayed HTTP request.
 - **Agent:** `internal/compose/ghost_test.go` drives `cmd/fakeacp` and checks the prompt it receives (guide, query, tables, temp tables), multi-line and empty replies, the low effort level beside a Compose box at its own level, the cancel on a keystroke, session rotation, a crash and a missing login, and every bound. The macOS test `TestGhostAgentEditor` runs the shipped editor with a fake agent: the temp table outside the window arrives, Tab accepts a multi-line answer, a keystroke cancels, a stale answer never shows, and typing in on-request mode asks nothing. The test `TestGhostTextMenu` checks the submenu, its Off default and the Query menu's copy.
-- **Keys.** The WebKit test dispatches Tab, ⌘→, ⌘↓ and Esc through Monaco. It also exercises Tab with selected text, an open suggestion list and a snippet placeholder.
+- **Keys.** The WebKit test dispatches Tab, ⌘→, ⌘↓ and Esc through Monaco. It also exercises Tab with selected text, an open suggestion list and a snippet placeholder. `TestGhostAskKey` sends ⌃\ and Esc as macOS builds them from the keyboard layout: the hint while the suggestion list is open, the ask after Esc, the rotation with its wrap-around and no second request, typing over alternatives, and the status lines for one suggestion, none and a blocked agent. `TestGhostAlternatives` checks the agent prompt's `<alternatives>` tag and the parsed, deduplicated answers.
 - **Live tests** (build tag `live`, run by hand): one autocomplete API request with the real token, and `TestLiveGhost`, five agent requests and a cancel through the real CLI, logging latency and suggestions.
 
 ## Editor implementation order
@@ -192,6 +196,7 @@ The editor steps can all run with synthetic queries and a fake AI service. The a
 - The Kiro CLI data folder on macOS.
 - Latency on the Mac and on the corporate network, for both sources.
 - How many credits one agent completion spends, and whether the guide in the agent file is cached across requests.
+- Whether the autocomplete API returns more than one completion, and whether it accepts a field such as `maxResults` that asks for more.
 
 ## Google's completion route
 
