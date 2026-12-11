@@ -514,6 +514,7 @@ func (p *InspectorPane) setState(st inspectorState) {
 // ShowSections shows prepared detail sections (plan stages).
 func (p *InspectorPane) ShowSections(title, subtitle string, sections []app.Section) {
 	p.recordInspected(nil)
+	p.stopStageTypes() // a stage's own load starts after this
 	p.gen++
 	p.rows.Leave()
 	p.current = app.ObjectInfo{Kind: app.KindPlaceholder, Name: title}
@@ -898,6 +899,8 @@ func (p *InspectorPane) SetPricing(pr app.Pricing) { p.fmt.Pricing = pr }
 
 // cancelFetches cancels any in-flight object metadata or job fetch.
 func (p *InspectorPane) cancelFetches() {
+	p.stopStageTypes()
+
 	if p.metaCancel != nil {
 		p.metaCancel()
 		p.metaCancel = nil

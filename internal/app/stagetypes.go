@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -17,9 +18,9 @@ type ColumnTypes func(table, column string) string
 // it have no known types.
 const MaxTypeTables = 32
 
-// typesWaitDefault is how long WaitMissing waits when ctx has no
-// deadline.
-const typesWaitDefault = 10 * time.Second
+// StageTypesWait bounds the wait for the tables that type a stage's
+// columns (WaitMissing, when ctx has no deadline sooner).
+const StageTypesWait = 10 * time.Second
 
 // CatalogColumnTypes answers ColumnTypes from the catalog store's
 // memory only (Store.PeekTable: no disk, no fetch), so it is safe on the
@@ -29,6 +30,7 @@ type CatalogColumnTypes struct {
 	store   *catalog.Store
 	metas   map[string]*catalog.TableMeta // nil: not in memory, or skipped
 	missing []catalog.TableRef
+	capped  bool // the table bound was reached (logged once)
 }
 
 // NewCatalogColumnTypes returns column types read from st; nil for a nil
@@ -68,6 +70,11 @@ func (c *CatalogColumnTypes) table(table string) *catalog.TableMeta {
 	}
 
 	if len(c.metas) >= MaxTypeTables {
+		if !c.capped {
+			c.capped = true
+			slog.Default().Debug("stage column types: table bound reached; later tables stay untyped", "max", MaxTypeTables, "table", table)
+		}
+
 		return nil
 	}
 
@@ -100,8 +107,9 @@ func (c *CatalogColumnTypes) Missing() []catalog.TableRef {
 }
 
 // WaitMissing loads the missing tables (disk cache, then a fetch) until
-// ctx ends, one Store.WaitForTable each with the time left; true when
-// any arrived. Run it off the main thread.
+// ctx ends: it asks the store for every one first, so their fetches
+// overlap, then waits for each with the time left; true when any
+// arrived. Run it off the main thread.
 func (c *CatalogColumnTypes) WaitMissing(ctx context.Context) bool {
 	if c == nil {
 		return false
@@ -109,10 +117,16 @@ func (c *CatalogColumnTypes) WaitMissing(ctx context.Context) bool {
 
 	deadline, ok := ctx.Deadline()
 	if !ok {
-		deadline = time.Now().Add(typesWaitDefault)
+		deadline = time.Now().Add(StageTypesWait)
 	}
 
 	arrived := false
+
+	for _, ref := range c.missing {
+		if _, ok := c.store.GetTable(ref); ok { // a miss enqueues its fetch
+			arrived = true
+		}
+	}
 
 	for _, ref := range c.missing {
 		left := time.Until(deadline)

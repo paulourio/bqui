@@ -6,7 +6,6 @@ import (
 	"context"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/paulourio/bqlang/catalog"
 
@@ -317,10 +316,6 @@ type stageJob struct {
 	types *app.CatalogColumnTypes
 }
 
-// stageTypesWait bounds the wait for the tables that type a shown
-// stage's columns.
-const stageTypesWait = 10 * time.Second
-
 // showStage shows stage id of pl in the Details tab. A large plan's
 // stage renders off the main thread, one at a time: a request made while
 // one renders waits, and only the newest waiting one runs next, so
@@ -399,12 +394,12 @@ func (p *InspectorPane) finishStage(job stageJob, secs []app.Section, post func(
 	}
 }
 
-// fillStageTypes waits, off the main thread and at most stageTypesWait,
+// fillStageTypes waits, off the main thread and at most app.StageTypesWait,
 // for the tables that type the stage's columns, then renders the stage
 // again (once) and gives the shown steps the new tooltips, unless
 // something else was shown meanwhile.
 func (p *InspectorPane) fillStageTypes(job stageJob, post func(func())) {
-	ctx, cancel := context.WithTimeout(context.Background(), stageTypesWait)
+	ctx, cancel := context.WithTimeout(context.Background(), app.StageTypesWait)
 	p.typesCancel = cancel
 
 	go func() {
@@ -417,12 +412,17 @@ func (p *InspectorPane) fillStageTypes(job stageJob, post func(func())) {
 		types := app.NewCatalogColumnTypes(job.types.Store())
 		secs := app.StageSections(job.pl, job.st, types.Lookup())
 
-		post(func() {
-			if p.gen == job.gen && p.stageReq == job.req {
-				p.applyStageTypes(secs)
-			}
-		})
+		post(func() { p.filledStageTypes(job, secs) })
 	}()
+}
+
+// filledStageTypes gives the shown stage the steps of secs, rendered for
+// job with more column types, unless another stage or object was shown
+// since (main thread).
+func (p *InspectorPane) filledStageTypes(job stageJob, secs []app.Section) {
+	if p.gen == job.gen && p.stageReq == job.req {
+		p.applyStageTypes(secs)
+	}
 }
 
 // applyStageTypes gives the shown step rows the steps of secs, the same

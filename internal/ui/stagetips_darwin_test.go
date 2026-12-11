@@ -12,6 +12,7 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/plan"
+	"github.com/paulourio/bqui/internal/results"
 )
 
 // tipStage is a stage that reads a DATE column and compares it with its
@@ -143,6 +144,69 @@ func TestStageTypesRefresh(t *testing.T) {
 
 		if _, tips := stepTips(s, "20123"); tips[0] != "DATE 2025-02-04" {
 			t.Errorf("a refused replace changed the tooltip to %q", tips[0])
+		}
+	})
+}
+
+// A fill for a stage that is no longer the one shown changes nothing:
+// neither after another object (stale generation) nor after another
+// stage request (stale request); a current one gives the tooltip.
+func TestStageTypesStaleFill(t *testing.T) {
+	pl, st := tipStage()
+	s := newStageShell(t)
+
+	onMain(t, func() {
+		layoutShell(s)
+		s.Inspector.setStepNames(false)
+
+		p := s.Inspector
+		typed := app.StageSections(pl, st, tipTypes)
+
+		for _, tc := range []struct {
+			name     string
+			gen, req uint64 // added to the current values
+			want     string
+		}{
+			{"stale gen", 1, 0, ""},
+			{"stale request", 0, 1, ""},
+			{"current", 0, 0, "DATE 2025-02-04"},
+		} {
+			p.ShowSections(st.Name, "plan stage", app.StageSections(pl, st, nil))
+			objc.Msg(objc.Msg(s.Window, "contentView"), "layoutSubtreeIfNeeded")
+
+			job := stageJob{pl: pl, st: st, gen: p.gen - tc.gen, req: p.stageReq - tc.req}
+			p.filledStageTypes(job, typed)
+			objc.Msg(objc.Msg(s.Window, "contentView"), "layoutSubtreeIfNeeded")
+
+			if _, tips := stepTips(s, "20123"); tips[0] != tc.want {
+				t.Errorf("%s: tooltip %q; want %q", tc.name, tips[0], tc.want)
+			}
+		}
+	})
+}
+
+// Showing anything else cancels a running load of stage column types.
+func TestStageTypesStopOnShow(t *testing.T) {
+	s := newStageShell(t)
+
+	onMain(t, func() {
+		p := s.Inspector
+
+		for name, show := range map[string]func(){
+			"sections": func() { p.ShowSections("S00", "plan stage", nil) },
+			"row":      func() { p.ShowRow([]results.Field{{Name: "a", Type: "INT64"}}, []any{int64(1)}, 0, "") },
+			"object": func() {
+				p.Show(app.ObjectInfo{Kind: app.KindTable, Project: app.FakeProject, Dataset: "analytics", Name: "users"})
+			},
+		} {
+			stopped := false
+			p.typesCancel = func() { stopped = true }
+
+			show()
+
+			if !stopped || p.typesCancel != nil {
+				t.Errorf("%s: load not stopped", name)
+			}
 		}
 	})
 }

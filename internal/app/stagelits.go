@@ -1,6 +1,7 @@
 package app
 
 import (
+	"log/slog"
 	"sort"
 	"strconv"
 	"strings"
@@ -64,6 +65,11 @@ func (sr *StepRender) literalTips(stage int64, substep string) []litTip {
 			}
 
 			if sr.litTips[stage] >= maxStageLitTips {
+				if sr.litTips[stage] == maxStageLitTips { // once per stage
+					sr.litTips[stage]++
+					slog.Default().Debug("stage literal tooltips: bound reached; later numbers get none", "stage", stage, "max", maxStageLitTips)
+				}
+
 				return sortLits(out)
 			}
 
