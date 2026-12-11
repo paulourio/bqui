@@ -101,10 +101,10 @@ func TestCatalogCopyErrorInStatusBar(t *testing.T) {
 			t.Errorf("the same failure posted again: %d messages, then %d", before, n)
 		}
 
-		for _, svc := range s.HealthSnapshot().Services {
-			if svc.Name == "Catalog" && svc.State != app.HealthDegraded {
-				t.Errorf("Catalog health = %v %q", svc.State, svc.Detail)
-			}
+		// The test shell is not live, so its health row reads "Offline";
+		// the status the row reads is the merged one.
+		if svc := app.CatalogHealth(true, s.catalogStatus()); svc.State != app.HealthDegraded {
+			t.Errorf("Catalog health = %v %q", svc.State, svc.Detail)
 		}
 	})
 }
