@@ -1135,7 +1135,7 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		p.onFlushed(params)
 	case "resent":
 		p.onResent(params)
-	case "ghostAI", "ghostCancel":
+	case "ghostAI", "ghostCancel", "ghostHint":
 		p.receiveGhost(method, params)
 	case "compose", "composeProbe", "composeStatus":
 		p.onCompose(method, params)

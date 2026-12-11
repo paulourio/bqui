@@ -171,21 +171,21 @@ func TestGhostEditor(t *testing.T) {
 		s.applyGhostOptions(settings)
 		s.Editor.SetOptions(settings)
 		s.ghost.unavailable = ""
-		s.ghost.complete = func(ctx context.Context, q kiroapi.Request, _ bool) (kiroapi.Suggestion, string) {
+		s.ghost.complete = func(ctx context.Context, q kiroapi.Request, _ bool) ([]kiroapi.Suggestion, string) {
 			var out kiroapi.Suggestion
 			r, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, strings.NewReader(q.Before))
 			if err != nil {
-				return out, err.Error()
+				return nil, err.Error()
 			}
 			resp, err := srv.Client().Do(r)
 			if err != nil {
-				return out, err.Error()
+				return nil, err.Error()
 			}
 			defer resp.Body.Close()
 			if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-				return out, err.Error()
+				return nil, err.Error()
 			}
-			return out, ""
+			return []kiroapi.Suggestion{out}, ""
 		}
 		objc.Msg(s.NSApp, "activateIgnoringOtherApps:", true)
 		objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)
@@ -433,10 +433,10 @@ func TestGhostAgentEditor(t *testing.T) {
 			case strings.HasSuffix(r.Before, "-- stale"):
 				<-release // answers although the request was cancelled
 
-				return compose.GhostResult{Text: " stale answer"}
+				return compose.GhostResult{Texts: []string{" stale answer"}}
 			}
 
-			return compose.GhostResult{Text: "order_qty,\n       s.order_qty * 2 AS double_qty"}
+			return compose.GhostResult{Texts: []string{"order_qty,\n       s.order_qty * 2 AS double_qty"}}
 		}
 		objc.Msg(s.NSApp, "activateIgnoringOtherApps:", true)
 		objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)

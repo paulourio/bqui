@@ -11,9 +11,17 @@ window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
   var empty = { items: [] };
   var register = monaco.languages.registerInlineCompletionsProvider;
   var registration;
-  // The remaining text of the last AI answer, only while edits type
-  // exactly over it. Keep partial accepts attached to the same model.
+  // The last AI answer at the cursor: its suggestions ({text, licenses},
+  // what remains of each), the one showing (index) and whether ⌃\ asked
+  // for it. It lives only while edits type exactly over the one showing;
+  // partial accepts stay attached to the same model.
   var tail = null;
+
+  function answerTail(model, pos, answer, explicit) {
+    return { model: model, at: model.getOffsetAt(pos), items: answer.items, index: 0, explicit: explicit };
+  }
+
+  function showing(t) { return t.items[t.index]; }
 
   function cancel() {
     if (!pending) return;
@@ -78,7 +86,7 @@ window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
   async function provide(model, pos, context, token) {
     if (token.isCancellationRequested || context.selectedSuggestionInfo || !available(model, pos)) return empty;
     var range = monaco.Range.fromPositions(pos, pos);
-    if (tail && tail.model === model && tail.at === model.getOffsetAt(pos)) return suggestion(range, tail.text, tail.licenses);
+    if (tail && tail.model === model && tail.at === model.getOffsetAt(pos)) return suggestion(range, showing(tail));
     if (asking) return empty;
     cancel();
     var beganAt = performance.now();
@@ -107,15 +115,22 @@ window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
       if (!current()) return empty;
       var sentAt = performance.now();
       var answer = await ai(serial, model, pos, false);
-      if (!answer || answer.version !== version || !answer.text || performance.now() - sentAt > config.timeout || !current()) return empty;
-      tail = { model: model, at: model.getOffsetAt(pos), text: answer.text, licenses: answer.licenses };
-      return suggestion(range, answer.text, answer.licenses);
+      if (!answered(answer, version, sentAt) || !current()) return empty;
+      tail = answerTail(model, pos, answer, false);
+      return suggestion(range, showing(tail));
     } finally { listener.dispose(); }
   }
 
-  function suggestion(range, text, licenses) {
-    var item = { range: range, insertText: text };
-    if (licenses && licenses.length) item.warning = { message: 'License: ' + licenses.join(', ') };
+  // answered reports an AI answer with suggestions for this version,
+  // in time.
+  function answered(answer, version, sentAt) {
+    return answer && answer.version === version && answer.items && answer.items.length > 0 &&
+      performance.now() - sentAt <= config.timeout;
+  }
+
+  function suggestion(range, shown) {
+    var item = { range: range, insertText: shown.text };
+    if (shown.licenses && shown.licenses.length) item.warning = { message: 'License: ' + shown.licenses.join(', ') };
     return { enableForwardStability: true, items: [item] };
   }
 
@@ -128,17 +143,27 @@ window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
 
   function invalidate() { asking = false; ++sequence; cancel(); }
   ed.onDidChangeModel(function () { tail = null; invalidate(); });
+  // Typing over the suggestion showing keeps what remains of it, and of
+  // the other suggestions that start the same way.
   ed.onDidChangeModelContent(function (event) {
     invalidate();
     if (!tail) return;
-    var change = event.changes[0];
+    var change = event.changes[0], shown = showing(tail);
     if (event.changes.length !== 1 || change.rangeOffset !== tail.at || change.rangeLength ||
-        !change.text || !tail.text.startsWith(change.text) || change.text === tail.text) {
+        !change.text || !shown.text.startsWith(change.text) || change.text === shown.text) {
       tail = null;
-    } else {
-      tail.at += change.text.length;
-      tail.text = tail.text.slice(change.text.length);
+      return;
     }
+    var n = change.text.length;
+    tail.at += n;
+    tail.items = tail.items.filter(function (it) {
+      return it === shown || (it.text.startsWith(change.text) && it.text !== change.text);
+    }).map(function (it) {
+      var rest = { text: it.text.slice(n), licenses: it.licenses };
+      if (it === shown) shown = rest;
+      return rest;
+    });
+    tail.index = tail.items.indexOf(shown);
   });
   ed.onDidChangeCursorSelection(function () {
     invalidate();
@@ -151,14 +176,38 @@ window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
   ed.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.DownArrow, function () {
     ed.trigger('keyboard', 'editor.action.inlineSuggest.acceptNextLine', {});
   }, 'editorTextFocus && inlineSuggestionVisible && cursorBeforeGhostText && !suggestWidgetVisible && !inSnippetMode');
+  // reshow replaces the ghost text with the suggestion tail shows.
+  function reshow() {
+    ed.trigger('keyboard', 'editor.action.inlineSuggest.hide', {});
+    return ed.getAction('editor.action.inlineSuggest.trigger').run();
+  }
+
   ed.addAction({
     // Run by the bqui.askGhostText command (⌃\ by default), which the
     // keymap binds; a Monaco key binding here would be out of its reach.
+    // With the completion list open it only says to close the list (Esc)
+    // first. Over an AI suggestion it shows the next one, wrapping around;
+    // otherwise it asks the AI source for alternatives at the cursor.
     id: 'bqui.askGhostText', label: 'Ask for AI Completion',
-    precondition: 'editorTextFocus && !editorHasSelection && !suggestWidgetVisible && !inSnippetMode',
+    precondition: 'editorTextFocus && !editorHasSelection && !inSnippetMode',
     run: async function () {
       var model = ed.getModel(), pos = ed.getPosition();
-      if (config.ai === 'off' || !available(model, pos)) return;
+      if (config.ai === 'off') return;
+      if (ed._contextKeyService.getContextKeyValue('suggestWidgetVisible')) {
+        app('ghostHint', { hint: 'list' });
+        return;
+      }
+      if (!available(model, pos)) return;
+      if (tail && tail.model === model && tail.at === model.getOffsetAt(pos) &&
+          (tail.items.length > 1 || tail.explicit)) {
+        if (tail.items.length === 1) {
+          app('ghostHint', { hint: 'single' });
+          return;
+        }
+        tail.index = (tail.index + 1) % tail.items.length;
+        await reshow();
+        return;
+      }
       invalidate();
       tail = null;
       ed.trigger('keyboard', 'editor.action.inlineSuggest.hide', {});
@@ -166,10 +215,10 @@ window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
       asking = true;
       try {
         var answer = await ai(serial, model, pos, true);
-        if (sequence !== serial || !answer || answer.version !== version || !answer.text || performance.now() - sentAt > config.timeout ||
+        if (sequence !== serial || !answered(answer, version, sentAt) ||
             state.doc !== doc || model.getVersionId() !== version || !available(model, pos)) return;
-        tail = { model: model, at: model.getOffsetAt(pos), text: answer.text, licenses: answer.licenses };
-        await ed.getAction('editor.action.inlineSuggest.trigger').run();
+        tail = answerTail(model, pos, answer, true);
+        await reshow();
       } finally { if (sequence === serial) asking = false; }
     },
   });
