@@ -180,10 +180,10 @@ func TestNewGrammarDeclaresTheTable(t *testing.T) {
 		}
 	}
 
-	if got := ScopeText(Catalog | Jobs); got != "Catalog, Jobs" {
-		t.Errorf("ScopeText = %q", got)
+	if got := scopeText(Catalog | Jobs); got != "Catalog, Jobs" {
+		t.Errorf("scopeText = %q", got)
 	}
-	if got := ScopeText(Datasets | Tables | Snapshots); got != "Datasets, Tables, Snapshots" {
-		t.Errorf("ScopeText = %q", got)
+	if got := scopeText(Datasets | Tables | Snapshots); got != "Datasets, Tables, Snapshots" {
+		t.Errorf("scopeText = %q", got)
 	}
 }

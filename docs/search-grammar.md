@@ -41,7 +41,7 @@ A qualifier filters the kinds of object it describes (the Applies-to column). A 
 | `past:` | — | Datasets, Tables, Jobs, Queries, Snapshots | Created or changed within a span ending now (for example `past:10h`, `past:30d`); see section 2.3. |
 | `between:` | — | Datasets, Tables, Jobs, Queries, Snapshots | Created or changed between two offsets from now (for example `between:30d-15d`); see section 2.3. |
 
-In the Applies-to column, Catalog stands for projects, datasets and tables, Tables means every dataset leaf (tables, views, models, routines, shard groups), and Jobs includes local runs. Projects have no times, so a time window drops them.
+The Prefix, Aliases and Applies-to columns are checked against the grammar's prefix table by a test; the Matches column is free text. In the Applies-to column, Catalog stands for projects, datasets and tables, Tables means every dataset leaf (tables, views, models, routines, shard groups), and Jobs includes local runs. Projects have no times, so a time window drops them.
 
 Removed prefixes: `pj:` (replaced by `p:`), `id:` (replaced by `j:` and `job:`), `sql:` (replaced by `q:`), and the planned `vw:` and `model:` (both covered by `tb:`).
 
@@ -49,7 +49,7 @@ Removed prefixes: `pj:` (replaced by `p:`), `id:` (replaced by `j:` and `job:`),
 
 `internal/search.Parse` drops qualified terms whose value is empty, so typing `p:prod` never flashes an empty result list on the colon keystroke. Surfaces that act on an empty value take those terms out of the input first with `search.Extract`, which sees them. Callers handle empty values by polarity:
 
-- **Positive empty prefix (`p:`, `ds:`, `tb:`, `j:`, `w:`, `q:`):** ignored during matching so typing `p:prod` never flashes an empty result list on the colon keystroke.
+- **Positive empty prefix (any prefix with no value):** ignored during matching so typing `p:prod` never flashes an empty result list on the colon keystroke.
 - **Negated empty kind prefix in Telescope:** drops that result category while keeping every other kind and source.
 
 | Token | Effect in Telescope |

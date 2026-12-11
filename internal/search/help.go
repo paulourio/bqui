@@ -25,7 +25,7 @@ const (
 	AllKinds = Catalog | Jobs | Queries | Snapshots
 )
 
-// kindNames names the kinds in ScopeText's order.
+// kindNames names the kinds in scopeText's order.
 var kindNames = []struct {
 	k    Kind
 	name string
@@ -38,9 +38,9 @@ var kindNames = []struct {
 	{Snapshots, "Snapshots"},
 }
 
-// ScopeText names the kinds in k as docs/search-grammar.md section 2.1
+// scopeText names the kinds in k as docs/search-grammar.md section 2.1
 // writes them: "Catalog" stands for all three catalog kinds.
-func ScopeText(k Kind) string {
+func scopeText(k Kind) string {
 	var names []string
 	if k&Catalog == Catalog {
 		names = append(names, "Catalog")
@@ -107,7 +107,7 @@ var prefixes = []Prefix{
 // AllKinds for a bare term ("") and for a field the table does not name,
 // such as a box's default fields.
 func Applies(field string) Kind {
-	if p, ok := Describe(field); ok {
+	if p, ok := describe(field); ok {
 		return p.Scope
 	}
 
@@ -129,8 +129,8 @@ func NewGrammar(defaults ...string) Schema {
 	return s
 }
 
-// Describe returns the documentation of the qualifier name (not a synonym).
-func Describe(name string) (Prefix, bool) {
+// describe returns the documentation of the qualifier name (not a synonym).
+func describe(name string) (Prefix, bool) {
 	i := slices.IndexFunc(prefixes, func(p Prefix) bool { return p.Name == name })
 	if i < 0 {
 		return Prefix{}, false
@@ -174,7 +174,7 @@ func Help(b Box) string {
 
 		buf.WriteString("  " + p.Matches)
 		if in := p.Scope & b.Kinds; in != b.Kinds {
-			buf.WriteString(" (" + strings.ToLower(ScopeText(in)) + ")")
+			buf.WriteString(" (" + strings.ToLower(scopeText(in)) + ")")
 		}
 
 		buf.WriteString(", as " + p.Example + "\n")

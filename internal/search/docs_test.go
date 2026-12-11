@@ -53,7 +53,7 @@ func readPrefixTable(doc string) []docRow {
 
 // prefixTableMismatches compares the documented rows with the prefix table:
 // the same prefixes in the same order, the same aliases, and an Applies-to
-// cell equal to ScopeText of the prefix's scope.
+// cell equal to scopeText of the prefix's scope.
 func prefixTableMismatches(rows []docRow, table []Prefix) []string {
 	var out []string
 	if len(rows) != len(table) {
@@ -72,7 +72,7 @@ func prefixTableMismatches(rows []docRow, table []Prefix) []string {
 			out = append(out, fmt.Sprintf("%s: aliases are %v in the docs, %v in the table", p.Name, r.aliases, p.Aliases))
 		}
 
-		if want := ScopeText(p.Scope); r.scope != want {
+		if want := scopeText(p.Scope); r.scope != want {
 			out = append(out, fmt.Sprintf("%s: applies to %q in the docs, %q in the table", p.Name, r.scope, want))
 		}
 	}
@@ -93,6 +93,47 @@ func TestDocsPrefixTableMatchesGrammar(t *testing.T) {
 
 	for _, m := range prefixTableMismatches(rows, prefixes) {
 		t.Error(m)
+	}
+}
+
+// missingPrefixes returns the table's prefixes the paragraph of doc that
+// holds marker does not name as `name:`.
+func missingPrefixes(doc, marker string, table []Prefix) []string {
+	var para string
+	for p := range strings.SplitSeq(doc, "\n\n") {
+		if strings.Contains(p, marker) {
+			para = p
+
+			break
+		}
+	}
+
+	var out []string
+	for _, p := range table {
+		if !strings.Contains(para, "`"+p.Name+":`") {
+			out = append(out, p.Name+":")
+		}
+	}
+
+	return out
+}
+
+// TestTelescopeDocListsEveryPrefix keeps telescope.md's Find by Name list
+// equal to the prefix table, so a new prefix cannot leave it stale.
+func TestTelescopeDocListsEveryPrefix(t *testing.T) {
+	doc, err := os.ReadFile("../../docs/telescope.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if missing := missingPrefixes(string(doc), "**Find by Name**", prefixes); len(missing) > 0 {
+		t.Errorf("docs/telescope.md's Find by Name list lacks %v", missing)
+	}
+
+	// Negative control: a list without w: misses it.
+	fixture := "Modes: **Find by Name** (`p:`, `ds:`).\n\nOther."
+	if got := missingPrefixes(fixture, "**Find by Name**", prefixes[:3]); !slices.Equal(got, []string{"tb:"}) {
+		t.Errorf("control missing = %v, want [tb:]", got)
 	}
 }
 
