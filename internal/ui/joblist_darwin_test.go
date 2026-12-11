@@ -643,7 +643,7 @@ func TestJobListPastNodes(t *testing.T) {
 			t.Error("a new past root unfolded by itself")
 		}
 
-		if n := l.Picked(); n != pickGone {
+		if n := l.Picked(); n != pickedPastNode {
 			t.Errorf("Picked() = %d with a past node picked", n)
 		}
 

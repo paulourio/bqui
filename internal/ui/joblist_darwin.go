@@ -965,11 +965,14 @@ func (l *JobList) PastSymbol(runID int64) string {
 // TrailText is what the trailing column shows for row r (smoke checks).
 func TrailText(r app.JobListRow) string { return trailText(r) }
 
+// pickedPastNode is what Picked gives while a past run's node is picked.
+const pickedPastNode = -3
+
 // Picked is the current run's picked node: a statement's index, -1 for
-// the root or a group; pickGone while a past run's node is picked.
+// the root or a group; pickedPastNode while a past run's node is picked.
 func (l *JobList) Picked() int {
 	if l.picked.past != 0 {
-		return pickGone
+		return pickedPastNode
 	}
 
 	if l.picked.group >= 0 {

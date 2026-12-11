@@ -256,14 +256,14 @@ func TestJobPickPastPickGuards(t *testing.T) {
 
 	onMain(t, func() { l.Outline().Expand(l.PastItem(past, -1), false) })
 	waitMain(t, "the past script's statements", func() bool {
-		n := p.s.pick.pastNode(past)
+		n, ok := p.s.pick.pastEntry(past)
 
-		return n != nil && n.script != nil && len(n.script.Statements) == 4
+		return ok && n.Script != nil && len(n.Script.Statements) == 4
 	})
 
 	var pastStmt string
 
-	onMain(t, func() { pastStmt = p.s.pick.pastNode(past).script.Statements[0].Ref.JobID })
+	onMain(t, func() { n, _ := p.s.pick.pastEntry(past); pastStmt = n.Script.Statements[0].Ref.JobID })
 
 	pickItem(t, p.s, l.PastItem(past, 0))
 	waitMain(t, "past statement 1", func() bool { return shownJobID(p.s) == pastStmt })
@@ -323,6 +323,20 @@ func TestJobPickPastPickGuards(t *testing.T) {
 		if n := l.picked; n != (treeNode{past: past, stmt: 0, group: -1}) {
 			t.Errorf("the tree marks %+v", n)
 		}
+
+		// The picked run leaves the list (it aged out): the panes keep its
+		// statement, the current script stays held, and no current
+		// statement takes the pick.
+		pk.setPast(nil, false)
+
+		if pk.pickedPast != 0 || pk.picked != pickGone || p.s.Results.Current() != child || p.s.HeldRun() != current {
+			t.Errorf("after the past run left: past %d, picked %d, shown kept %v, held kept %v",
+				pk.pickedPast, pk.picked, p.s.Results.Current() == child, p.s.HeldRun() == current)
+		}
+
+		if _, _, ok := pk.sortTarget(pk.snap.ID, child); ok {
+			t.Error("sortTarget applies the gone past pick to the current script")
+		}
 	})
 }
 
@@ -370,7 +384,7 @@ func TestJobPickPastScriptLazy(t *testing.T) {
 
 	var stmt3 string
 
-	onMain(t, func() { stmt3 = p.s.pick.pastNode(past).script.Statements[3].Ref.JobID })
+	onMain(t, func() { n, _ := p.s.pick.pastEntry(past); stmt3 = n.Script.Statements[3].Ref.JobID })
 
 	pickItem(t, p.s, l.PastItem(past, 3))
 	waitMain(t, "past statement 4's job", func() bool {
@@ -426,18 +440,18 @@ func TestJobPickPastListingsBounded(t *testing.T) {
 			l.Outline().Expand(l.PastItem(id, -1), false)
 		}
 
-		if a, q := p.s.pick.past.active, len(p.s.pick.past.queue); a != app.PastListers || q != len(ids)-app.PastListers {
+		if a, q := p.s.pick.past.InFlight(); a != app.PastListers || q != len(ids)-app.PastListers {
 			t.Errorf("%d listings in flight, %d queued; want %d and %d", a, q, app.PastListers, len(ids)-app.PastListers)
 		}
 	})
 
-	waitMain(t, "every listing done", func() bool { return p.s.pick.past.active == 0 && len(p.s.pick.past.queue) == 0 })
+	waitMain(t, "every listing done", func() bool { a, q := p.s.pick.past.InFlight(); return a == 0 && q == 0 })
 
 	onMain(t, func() {
 		listed, folded := 0, 0
 
 		for _, id := range ids {
-			if n := p.s.pick.pastNode(id); n != nil && n.script != nil {
+			if n, ok := p.s.pick.pastEntry(id); ok && n.Script != nil {
 				listed++
 			} else if !l.Outline().IsExpanded(l.PastItem(id, -1)) {
 				folded++
@@ -550,15 +564,15 @@ func TestJobPickPastStatementSortEdit(t *testing.T) {
 			)
 
 			waitMain(t, "the past listing", func() bool {
-				n := p.s.pick.pastNode(past)
+				n, ok := p.s.pick.pastEntry(past)
 
-				return n != nil && n.script != nil && find(*n.script) >= 0
+				return ok && n.Script != nil && find(*n.Script) >= 0
 			})
 			onMain(t, func() {
-				n := p.s.pick.pastNode(past)
-				stmt = find(*n.script)
-				stJob = n.script.Statements[stmt].Ref.JobID
-				reason = app.StatementEditRefusal(*n.script, stmt)
+				n, _ := p.s.pick.pastEntry(past)
+				stmt = find(*n.Script)
+				stJob = n.Script.Statements[stmt].Ref.JobID
+				reason = app.StatementEditRefusal(*n.Script, stmt)
 				p.s.pick.userPick(treeNode{past: past, stmt: stmt, group: -1})
 			})
 
@@ -586,4 +600,78 @@ func TestJobPickPastStatementSortEdit(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A script run ending while a past run shows: the past run stays shown,
+// the script stays held and is not listed twice once recorded.
+func TestJobPickRunEndsWhilePastPicked(t *testing.T) {
+	p := newPastRunShell(t, 2)
+
+	p.open(t, 1)
+	id := p.open(t, 0)
+	p.record(t, id, "job_seed_001", "", 2*time.Hour)
+
+	onMain(t, func() { p.s.loadPastRuns() })
+	waitMain(t, "the seeded past run", func() bool { return pastRoot(p.s, "job_seed_001").Past != 0 })
+
+	p.fake.Latency = 150 * time.Millisecond
+
+	var script *app.Run
+
+	onMain(t, func() {
+		p.s.RunSQL(pickTestScript)
+		script = p.s.Results.Current()
+	})
+
+	waitMain(t, "the script's job", func() bool { return script.Snapshot().Job != nil && len(p.s.JobList().Rows()) > 0 })
+
+	past := pastRoot(p.s, "job_seed_001").Past
+	pickItem(t, p.s, p.s.JobList().PastItem(past, -1))
+	waitMain(t, "the past job", func() bool { return shownJobID(p.s) == "job_seed_001" })
+
+	onMain(t, func() {
+		if p.s.HeldRun() != script {
+			t.Error("the running script is not held")
+		}
+	})
+
+	waitDone(t, script)
+	p.fake.Latency = 0
+
+	job := script.Snapshot().Job.JobID
+
+	waitMain(t, "the script recorded and the past runs read again", func() bool {
+		runs, err := p.db.FileRuns(context.Background(), id, "", 10)
+
+		return err == nil && len(runs) == 2 && p.s.pick.past.Has(runs[0].ID)
+	})
+
+	onMain(t, func() {
+		if shownJobID(p.s) != "job_seed_001" {
+			t.Errorf("after the script ended Results shows %q, want the past job", shownJobID(p.s))
+		}
+
+		if p.s.HeldRun() != script {
+			t.Error("the script is no longer held")
+		}
+
+		if pastRoot(p.s, job).Past != 0 {
+			t.Error("the finished current script is listed as a past run too")
+		}
+
+		roots := 0
+
+		for _, r := range p.s.JobList().all {
+			if r.Stmt < 0 && r.Group < 0 {
+				roots++
+			}
+		}
+
+		if roots != 2 {
+			t.Errorf("%d run roots, want 2 (current and one past)", roots)
+		}
+	})
+
+	pickItem(t, p.s, p.s.JobList().Item(-1))
+	waitMain(t, "the script back", func() bool { return p.s.Results.Current() == script })
 }
