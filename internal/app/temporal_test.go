@@ -1,13 +1,10 @@
 package app
 
 import (
-	"strconv"
 	"testing"
 )
 
 func TestDecodePlanLiteral(t *testing.T) {
-	const dt = 142480525536264192 // 2024-12-10T08:30:00
-
 	for _, tc := range []struct {
 		typ  Temporal
 		lit  string
@@ -46,21 +43,14 @@ func TestDecodePlanLiteral(t *testing.T) {
 		{TemporalTimestamp, "1.", "", false},
 		{TemporalTimestamp, ".5", "", false},
 
-		{TemporalDatetime, strconv.Itoa(dt), "2024-12-10T08:30:00", true},
-		{TemporalDatetime, "74904229642240", "0001-01-01T00:00:00", true},
-		{TemporalDatetime, "703674213004689983", "9999-12-31T23:59:59.999999", true},
-		{TemporalDatetime, "142439257477218304", "", false}, // Feb 30
-		{TemporalDatetime, "0", "", false},                  // year 0
-		{TemporalDatetime, "-5", "", false},
-		{TemporalDatetime, strconv.Itoa(1<<60 | dt), "", false},
-		{TemporalDatetime, "1.5", "", false},
-
-		{TemporalTime, "36373504288", "08:30:00.5", true},
-		{TemporalTime, "0", "00:00:00", true},
-		{TemporalTime, "102806536767", "23:59:59.999999", true},
-		{TemporalTime, "103079215104", "", false}, // hour 24
-		{TemporalTime, "55566139392", "", false},  // minute 60
-		{TemporalTime, strconv.Itoa(1 << 37), "", false},
+		// Plans write DATETIME as text; no number reads as one, nor as
+		// a TIME (never seen as a number). ZetaSQL's packed forms of
+		// 2024-12-10T08:30:00 and 08:30:00.5 are no exception.
+		{TemporalDatetime, "142480525536264192", "", false},
+		{TemporalDatetime, "2024-12-10 08:30:00", "", false},
+		{TemporalDatetime, "0", "", false},
+		{TemporalTime, "36373504288", "", false},
+		{TemporalTime, "0", "", false},
 
 		{NotTemporal, "20123", "", false},
 	} {
@@ -90,8 +80,6 @@ func TestLiteralTip(t *testing.T) {
 	}{
 		{TemporalDate, "20123", "DATE 2025-02-04"},
 		{TemporalTimestamp, "1733788800000000", "TIMESTAMP 2024-12-10 00:00:00 UTC"},
-		{TemporalDatetime, "142480525536264192", "DATETIME 2024-12-10T08:30:00"},
-		{TemporalTime, "36373504288", "TIME 08:30:00.5"},
 	} {
 		if got, ok := LiteralTip(tc.typ, tc.lit); !ok || got != tc.want {
 			t.Errorf("LiteralTip(%s, %q) = %q, %v; want %q", tc.typ, tc.lit, got, ok, tc.want)

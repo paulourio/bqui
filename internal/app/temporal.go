@@ -11,13 +11,14 @@ import (
 // Temporal is a BigQuery type whose values a query plan writes as
 // numbers.
 //
-// Forms: the captured plan corpus (internal/sqlmap/testdata/corpus/
-// p36-date-filter.json) writes TIMESTAMP '2020-01-01' as
-// 1577836800.000000000, seconds with a nine-digit fraction. Whole days
-// for DATE come from a user's report; whole microseconds for TIMESTAMP
-// and ZetaSQL's packed DATETIME and TIME encodings are not yet checked
-// against BigQuery. Every field of a packed value is validated, so a
-// wrong guess shows no tooltip rather than a wrong date.
+// Forms seen in BigQuery's plans (TestLivePlanTemporalLiterals,
+// 2026-12-10): TIMESTAMP '2020-01-01 00:00:00.25' as
+// 1577836800.250000000, seconds with a nine-digit fraction; DATE
+// '2025-02-04' as 20123 and DATE '1959-12-31' as -3654, whole days;
+// DATETIME '2024-12-10 08:30:00' as the text 2024-12-10 08:30:00, which
+// needs no decoding. TIME was not seen (the plan cut the filter); like
+// DATETIME, a TIME number gets no reading. Whole microseconds for
+// TIMESTAMP were not seen either and stay accepted.
 type Temporal uint8
 
 // Temporal types.
@@ -25,8 +26,8 @@ const (
 	NotTemporal       Temporal = iota
 	TemporalDate               // whole days since 1970-01-01
 	TemporalTimestamp          // seconds with a fraction ("1577836800.000000000"), or whole microseconds, since the epoch
-	TemporalDatetime           // ZetaSQL's packed 64-bit civil datetime with microseconds
-	TemporalTime               // ZetaSQL's packed 64-bit civil time with microseconds
+	TemporalDatetime           // written as text; no number decodes
+	TemporalTime               // not seen as a number; none decodes
 )
 
 // TemporalOf maps a BigQuery type name ("DATE", "timestamp") to its
@@ -73,8 +74,6 @@ const (
 	maxUnixSec      = 253402300799
 	minUnixMicros   = minUnixSec * 1_000_000
 	maxUnixMicros   = maxUnixSec*1_000_000 + 999_999
-	packedTimeBits  = 37 // a packed TIME's width; a DATETIME's date sits above it
-	packedBits      = 60 // a packed DATETIME's width
 )
 
 // DecodePlanLiteral reads lit, a number as a plan step writes it, as a
@@ -90,11 +89,7 @@ func DecodePlanLiteral(t Temporal, lit string) (string, bool) {
 		return decodeDate(lit)
 	case TemporalTimestamp:
 		return decodeTimestamp(lit)
-	case TemporalDatetime:
-		return decodeDatetime(lit)
-	case TemporalTime:
-		return decodeTime(lit)
-	case NotTemporal:
+	case NotTemporal, TemporalDatetime, TemporalTime:
 	}
 
 	return "", false
@@ -187,62 +182,4 @@ func decodeTimestamp(lit string) (string, bool) {
 	}
 
 	return results.FormatTimestamp(time.Unix(sec, nsec)), true
-}
-
-// clock is a packed TIME's fields, checked.
-func clock(v uint64) (h, m, s, us int, ok bool) {
-	us = int(v & (1<<20 - 1))
-	s = int(v >> 20 & (1<<6 - 1))
-	m = int(v >> 26 & (1<<6 - 1))
-	h = int(v >> 32 & (1<<5 - 1))
-
-	return h, m, s, us, h < 24 && m < 60 && s < 60 && us < 1_000_000
-}
-
-// parsePacked reads [0-9]+ below 1<<bits.
-func parsePacked(lit string, bits uint) (uint64, bool) {
-	if !allDigits(lit) {
-		return 0, false
-	}
-
-	v, err := strconv.ParseUint(lit, 10, 64)
-
-	return v, err == nil && v < 1<<bits
-}
-
-func decodeDatetime(lit string) (string, bool) {
-	v, ok := parsePacked(lit, packedBits)
-	if !ok {
-		return "", false
-	}
-
-	h, m, s, us, ok := clock(v)
-	day := int(v >> 37 & (1<<5 - 1))
-	month := int(v >> 42 & (1<<4 - 1))
-	year := int(v >> 46 & (1<<14 - 1))
-
-	if !ok || year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 {
-		return "", false
-	}
-
-	t := time.Date(year, time.Month(month), day, h, m, s, us*1000, time.UTC)
-	if t.Day() != day { // Feb 30 normalizes into March
-		return "", false
-	}
-
-	return results.FormatCivil(results.TypeDatetime, t)
-}
-
-func decodeTime(lit string) (string, bool) {
-	v, ok := parsePacked(lit, packedTimeBits)
-	if !ok {
-		return "", false
-	}
-
-	h, m, s, us, ok := clock(v)
-	if !ok {
-		return "", false
-	}
-
-	return results.FormatCivil(results.TypeTime, time.Date(0, 1, 1, h, m, s, us*1000, time.UTC))
 }
