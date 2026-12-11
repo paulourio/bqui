@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 
 	"github.com/paulourio/bqlang/catalog"
 )
@@ -102,11 +104,76 @@ func TestHealthSnapshotRollup(t *testing.T) {
 }
 
 func TestHealthDetailBounded(t *testing.T) {
-	longErr := errors.New(strings.Repeat("x", 300))
+	longErr := errors.New(strings.Repeat("x", 3*maxHealthDetailRunes))
 	svc := BigQueryHealth(true, RetryState{Err: longErr}, "p", nil)
 
 	if len([]rune(svc.Detail)) > maxHealthDetailRunes || !strings.HasSuffix(svc.Detail, "…") {
 		t.Errorf("long detail not bounded: len=%d detail=%q", len([]rune(svc.Detail)), svc.Detail)
+	}
+
+	// The tooltip shows at least 512 characters of the error; the problem
+	// keeps all of it.
+	tip := HealthSnapshot{Services: []ServiceHealth{svc}}.ToolTip()
+	if !strings.Contains(tip, strings.Repeat("x", 511)) {
+		t.Errorf("tooltip keeps under 512 characters of the error:\n%s", tip)
+	}
+
+	if svc.Problem.Message != longErr.Error() {
+		t.Errorf("problem message = %d bytes, want the whole %d", len(svc.Problem.Message), len(longErr.Error()))
+	}
+
+	// Control: an error just under the cap is shown whole.
+	short := strings.Repeat("y", maxHealthDetailRunes)
+	if got := BigQueryHealth(true, RetryState{Err: errors.New(short)}, "p", nil).Detail; got != short {
+		t.Errorf("detail at the cap was cut: %d runes", len([]rune(got)))
+	}
+}
+
+// A problem's message is bounded, cut on a rune boundary.
+func TestHealthProblemBounded(t *testing.T) {
+	msg := "x" + strings.Repeat("é", maxHealthProblemBytes) // the cap falls inside an é
+	p := newHealthProblem("", time.Time{}, msg)
+
+	if len(p.Message) > maxHealthProblemBytes+len("…") || !utf8.ValidString(p.Message) || !strings.HasSuffix(p.Message, "…") {
+		t.Errorf("problem not bounded: %d bytes, valid=%v", len(p.Message), utf8.ValidString(p.Message))
+	}
+
+	under := strings.Repeat("z", maxHealthProblemBytes)
+	if got := newHealthProblem("", time.Time{}, under).Message; got != under {
+		t.Errorf("problem at the cap was cut: %d bytes", len(got))
+	}
+}
+
+// The Catalog row names the request that failed, and its problem holds
+// the whole error with its request and time for the error window.
+func TestCatalogHealthProblem(t *testing.T) {
+	at := time.Date(2026, 12, 10, 14, 3, 12, 0, time.UTC)
+	full := "bigquery api error: http 500: " + strings.Repeat("Backend error. ", 60)
+	st := catalog.CatalogIndexStatus{
+		Enabled: true, LastError: full, LastErrorScope: "tables of proj-a.sales", LastErrorAt: at,
+		Coverage: catalog.IndexCoverage{KnownProjects: 1, IndexedProjects: 1},
+	}
+
+	svc := CatalogHealth(true, st)
+	if svc.State != HealthDegraded || !strings.HasPrefix(svc.Detail, "tables of proj-a.sales: bigquery api error: http 500: Backend error.") {
+		t.Fatalf("got %v %q", svc.State, svc.Detail)
+	}
+
+	want := HealthProblem{Scope: "tables of proj-a.sales", At: at, Message: full}
+	if svc.Problem != want {
+		t.Fatalf("problem = %+v, want %+v", svc.Problem, want)
+	}
+
+	text := svc.ProblemText()
+	for _, part := range []string{"Catalog: Degraded\n", "Request: tables of proj-a.sales\n", "Time: " + at.Local().Format("2006-01-02 15:04:05"), "\n\n" + full} {
+		if !strings.Contains(text, part) {
+			t.Errorf("problem text lacks %q:\n%s", part, text)
+		}
+	}
+
+	// A healthy index has no problem, and no error window to open.
+	if svc := CatalogHealth(true, catalog.CatalogIndexStatus{Enabled: true}); svc.ProblemText() != "" {
+		t.Errorf("healthy catalog has a problem: %q", svc.ProblemText())
 	}
 }
 

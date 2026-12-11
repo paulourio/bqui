@@ -3,6 +3,8 @@ package app
 import (
 	"fmt"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/paulourio/bqlang/catalog"
 )
@@ -39,10 +41,66 @@ type ServiceHealth struct {
 	Name   string
 	State  HealthState
 	Detail string
+	// Problem is the whole error behind the state, for the error window;
+	// Detail is its one-line summary. Zero when there is none.
+	Problem HealthProblem
 	// OwnSegment marks a service the status bar shows in a segment of
 	// its own (Compose). The health indicator leaves it out, so the bar
 	// does not name one problem twice; the tooltip and popover list it.
 	OwnSegment bool
+}
+
+// HealthProblem is a failure in full: what failed, when, and the error
+// text as the service gave it.
+type HealthProblem struct {
+	Scope   string    // what the request read, such as "tables of p.ds" ("": not known)
+	At      time.Time // when it failed (zero: not known)
+	Message string    // at most maxHealthProblemBytes
+}
+
+// maxHealthProblemBytes bounds a problem's message: bqlang keeps 1 KiB of
+// BigQuery's text, and its own wrapping adds a few words.
+const maxHealthProblemBytes = 16 << 10
+
+// newHealthProblem is msg's problem, cut at maxHealthProblemBytes on a
+// rune boundary.
+func newHealthProblem(scope string, at time.Time, msg string) HealthProblem {
+	if len(msg) > maxHealthProblemBytes {
+		cut := maxHealthProblemBytes
+		for cut > 0 && !utf8.RuneStart(msg[cut]) {
+			cut--
+		}
+
+		msg = msg[:cut] + "…"
+	}
+
+	return HealthProblem{Scope: scope, At: at, Message: msg}
+}
+
+// ProblemText is svc's problem as the error window shows and copies it:
+// the service and its state, the request and time when known, then the
+// error.
+func (svc ServiceHealth) ProblemText() string {
+	p := svc.Problem
+	if p.Message == "" {
+		return ""
+	}
+
+	var b strings.Builder
+
+	b.WriteString(svc.Name + ": " + svc.State.Label())
+
+	if p.Scope != "" {
+		b.WriteString("\nRequest: " + p.Scope)
+	}
+
+	if !p.At.IsZero() {
+		b.WriteString("\nTime: " + p.At.Local().Format("2006-01-02 15:04:05 MST"))
+	}
+
+	b.WriteString("\n\n" + p.Message)
+
+	return b.String()
 }
 
 // issue reports whether svc counts against the health indicator.
@@ -154,7 +212,9 @@ func (h HealthSnapshot) ToolTip() string {
 	return b.String()
 }
 
-const maxHealthDetailRunes = 120
+// maxHealthDetailRunes caps a detail line: the tooltip shows it whole, and
+// the popover row two lines of it. The error window shows the rest.
+const maxHealthDetailRunes = 512
 
 // trimHealthDetail normalizes whitespace and caps a reason string so a long
 // backend error never explodes the popover or tooltip.
@@ -183,9 +243,15 @@ func BigQueryHealth(live bool, load RetryState, billingProject string, otherErr 
 	case load.Waiting:
 		return ServiceHealth{Name: "BigQuery", State: HealthDegraded, Detail: trimHealthDetail("Retrying: " + Explain(load.Err).Summary())}
 	case load.Err != nil:
-		return ServiceHealth{Name: "BigQuery", State: HealthError, Detail: trimHealthDetail(load.Err.Error())}
+		return ServiceHealth{
+			Name: "BigQuery", State: HealthError, Detail: trimHealthDetail(load.Err.Error()),
+			Problem: newHealthProblem("the project list", time.Time{}, load.Err.Error()),
+		}
 	case otherErr != nil:
-		return ServiceHealth{Name: "BigQuery", State: HealthError, Detail: trimHealthDetail(otherErr.Error())}
+		return ServiceHealth{
+			Name: "BigQuery", State: HealthError, Detail: trimHealthDetail(otherErr.Error()),
+			Problem: newHealthProblem("", time.Time{}, otherErr.Error()),
+		}
 	}
 
 	if billingProject == "" {
@@ -329,7 +395,15 @@ func CatalogHealth(live bool, st catalog.CatalogIndexStatus) ServiceHealth {
 
 	switch {
 	case st.LastError != "":
-		return ServiceHealth{Name: name, State: HealthDegraded, Detail: trimHealthDetail(st.LastError + " · " + cov)}
+		failed := st.LastError
+		if st.LastErrorScope != "" {
+			failed = st.LastErrorScope + ": " + failed
+		}
+
+		return ServiceHealth{
+			Name: name, State: HealthDegraded, Detail: trimHealthDetail(failed + " · " + cov),
+			Problem: newHealthProblem(st.LastErrorScope, st.LastErrorAt, st.LastError),
+		}
 	case st.RateLimited:
 		return ServiceHealth{Name: name, State: HealthOK, Detail: trimHealthDetail("Slowed by BigQuery rate limits · " + cov)}
 	case st.Running && st.LeaseHeld:

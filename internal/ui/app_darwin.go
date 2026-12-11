@@ -51,7 +51,8 @@ type App struct {
 	compose      *compose.Service // the Compose agents every window's boxes share
 	themeErrs    []error
 	prefs        *prefsWindow
-	help         *helpWindow // the Help window, while open
+	help         *helpWindow        // the Help window, while open
+	healthError  *healthErrorWindow // a service's whole error, while open
 	keys         keyState
 	// lineageOn is [ui.lineage] enabled: the Lineage tab exists.
 	lineageOn bool

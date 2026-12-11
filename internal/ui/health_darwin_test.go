@@ -209,7 +209,7 @@ func TestHealthPopoverFollowsUISize(t *testing.T) {
 						what, i, iconW(r), iconH(r), healthRowIconSize*scale, healthRowIconSize*scale)
 				}
 
-				for kind, v := range map[string]objc.ID{"name": r.name, "state": r.state, "detail": r.detail} {
+				for kind, v := range map[string]objc.ID{"name": r.name, "state": r.state, "detail": r.detail, "full error": r.fullError} {
 					if !near(fontSize(v), statusFontSize*scale) {
 						t.Errorf("%s: row %d %s font %v, want %v", what, i, kind, fontSize(v), statusFontSize*scale)
 					}

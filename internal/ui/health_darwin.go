@@ -38,6 +38,9 @@ type healthRow struct {
 	name   objc.ID
 	state  objc.ID
 	detail objc.ID
+	// fullError opens the error window; shown while the service has a
+	// problem.
+	fullError objc.ID
 }
 
 // healthSegment is the status bar's service health indicator dot and popover.
@@ -52,6 +55,7 @@ type healthSegment struct {
 	root       objc.ID // the popover's content view
 	rootW      objc.ID // width constraint on root
 	rows       []healthRow
+	snap       app.HealthSnapshot // what the rows show
 }
 
 // newHealthSegment builds the status bar health dot button and appends it to
@@ -67,7 +71,8 @@ func (s *Shell) newHealthSegment() {
 	h.refresh(s.HealthSnapshot())
 }
 
-func newHealthRow() healthRow {
+// newHealthRow makes the popover's row i.
+func (h *healthSegment) newHealthRow(i int) healthRow {
 	iconSize := appkit.UISize(healthRowIconSize)
 	r := healthRow{
 		icon:   objc.Msg(objc.Cls("NSImageView"), "imageViewWithImage:", appkit.SymbolImage("checkmark.circle.fill", "OK")),
@@ -92,10 +97,37 @@ func newHealthRow() healthRow {
 	appkit.SetHuggingPriority(rowSpacer, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
 	appkit.SetCompressionResistance(rowSpacer, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
 
+	r.fullError = newStatusButton("Show Full Error…", "Show the whole error, to read or copy", "Show full error", func() {
+		h.showProblem(i)
+	})
+	objc.Msg(r.fullError, "setContentTintColor:", appkit.SystemColor("linkColor"))
+	appkit.SetHidden(r.fullError, true)
+
+	// The button keeps its natural width, at the row's leading edge.
+	fullErrorSpacer := appkit.NewView()
+	appkit.SetHuggingPriority(fullErrorSpacer, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
+	fullErrorLine := appkit.HStack(0, r.fullError, fullErrorSpacer)
+
 	topLine := appkit.HStack(6, r.icon, r.name, rowSpacer, r.state)
-	r.view = appkit.VStack(healthLineSpacing, 0, topLine, r.detail)
+	r.view = appkit.VStack(healthLineSpacing, 0, topLine, r.detail, fullErrorLine)
 
 	return r
+}
+
+// showProblem opens the error window on the problem of row i's service.
+// The popover closes first: the window takes the focus.
+func (h *healthSegment) showProblem(i int) {
+	if i >= len(h.snap.Services) {
+		return
+	}
+
+	svc := h.snap.Services[i]
+
+	if h.pop != nil {
+		h.pop.Close()
+	}
+
+	h.s.ShowHealthProblem(svc)
 }
 
 func (h *healthSegment) ensurePopover() {
@@ -198,6 +230,7 @@ func (h *healthSegment) fitPopover() {
 		setHealthLabelFont(r.name, bodySize, true)
 		setHealthLabelFont(r.state, bodySize, false)
 		setHealthLabelFont(r.detail, bodySize, false)
+		setHealthLabelFont(r.fullError, bodySize, false)
 	}
 
 	objc.Msg(h.rootW, "setConstant:", popW)
@@ -249,8 +282,10 @@ func (h *healthSegment) syncPopover(snap app.HealthSnapshot) {
 		return
 	}
 
+	h.snap = snap
+
 	for len(h.rows) < len(snap.Services) {
-		r := newHealthRow()
+		r := h.newHealthRow(len(h.rows))
 		h.rows = append(h.rows, r)
 		objc.Msg(h.body, "addArrangedSubview:", r.view)
 		appkit.Activate(appkit.Equal(appkit.Anchor(r.view, "widthAnchor"), appkit.Anchor(h.body, "widthAnchor"), 0))
@@ -274,6 +309,7 @@ func (h *healthSegment) syncPopover(snap app.HealthSnapshot) {
 		appkit.SetString(r.detail, svc.Detail)
 		// An empty detail would leave a blank line under the row.
 		appkit.SetHidden(r.detail, svc.Detail == "")
+		appkit.SetHidden(r.fullError, svc.ProblemText() == "")
 	}
 
 	h.pop.SetSize(appkit.UISize(healthPopWidth), h.fittedHeight())
