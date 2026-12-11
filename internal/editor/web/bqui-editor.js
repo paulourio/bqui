@@ -394,6 +394,57 @@
   var focusWantedAt = 0;
   var focusSeq = 0;
   var focusTarget = null;
+  // referenceEdit is the edit Telescope's Insert Reference (⌘I) makes for
+  // the catalog object id (project.dataset.name) at the selection. An empty
+  // document gets a query on a table. After an opening backtick or single
+  // quote the name goes in bare and closes the quote, unless the closing
+  // quote already follows. Anywhere else, after FROM included, it goes in
+  // quoted in backticks. caret is where the cursor goes: after the name and
+  // its closing quote.
+  function referenceEdit(model, sel, id, table) {
+    if (table && model.getValue().trim() === '') {
+      var whole = 'SELECT *\n  FROM `' + id + '`';
+      return { range: model.getFullModelRange(), text: whole, caret: { lineNumber: 2, column: whole.length - whole.indexOf('\n') } };
+    }
+    var line = model.getLineContent(sel.startLineNumber);
+    var before = line.slice(0, sel.startColumn - 1);
+    var next = model.getLineContent(sel.endLineNumber).charAt(sel.endColumn - 1);
+    var quote = before.slice(-1);
+    var text = '`' + id + '`';
+    var skip = 0;
+    if ((quote === '`' || quote === "'") && openQuote(before) === quote) {
+      text = next === quote ? id : id + quote;
+      skip = next === quote ? 1 : 0;
+    }
+    return { range: sel, text: text, caret: { lineNumber: sel.startLineNumber, column: sel.startColumn + text.length + skip } };
+  }
+  // openQuote returns the quote (', " or `) left open at the end of line, or
+  // '' when none is: a backslash escapes the next character inside a quote,
+  // and -- or # outside one starts a comment, which holds no quote.
+  function openQuote(line) {
+    var open = '';
+    for (var i = 0; i < line.length; i++) {
+      var c = line.charAt(i);
+      if (open) {
+        if (c === '\\') i++;
+        else if (c === open) open = '';
+      } else if (c === "'" || c === '"' || c === '`') {
+        open = c;
+      } else if (c === '#' || (c === '-' && line.charAt(i + 1) === '-')) {
+        return '';
+      }
+    }
+    return open;
+  }
+  // insertReference applies referenceEdit as its own undo step.
+  function insertReference(ed, id, table) {
+    var e = referenceEdit(ed.getModel(), ed.getSelection(), id, table);
+    ed.pushUndoStop();
+    ed.executeEdits('bqui', [{ range: e.range, text: e.text, forceMoveMarkers: true }]);
+    ed.pushUndoStop();
+    ed.setPosition(e.caret);
+    ed.revealPosition(e.caret);
+  }
   function takeFocus(fn) {
     focusWantedAt = performance.now();
     focusSeq++;
@@ -1030,6 +1081,16 @@
         takeFocus();
         break;
       }
+      case 'insertReference':
+        // p: { id, table } (Telescope's ⌘I; referenceEdit).
+        if (p.id && !ed.getOption(monaco.editor.EditorOption.readOnly)) {
+          insertReference(ed, p.id, !!p.table);
+          takeFocus();
+        }
+        break;
+      case 'referenceProbe':
+        window.bqui.referenceProbe(p.cases || []);
+        break;
       case 'appendText': {
         // Append a statement after the current text (or replace an empty
         // buffer), select it and reveal it. Undoable as one edit.
@@ -1366,6 +1427,21 @@
       });
       state.maxDropChars = 0;
       app('dropProbe', { drops: out });
+    },
+    // referenceProbe runs Telescope's Insert Reference on each case (text,
+    // a selection from line:column to endLine:endColumn, 1-based, and the
+    // object's id and table flag) and reports the text and cursor that
+    // result (tests). It leaves the last case's text in the editor.
+    referenceProbe: function (cases) {
+      var ed = state.editor, model = ed.getModel();
+      var out = cases.map(function (c) {
+        model.setValue(c.text);
+        ed.setSelection(new monaco.Range(c.line, c.column, c.endLine || c.line, c.endColumn || c.column));
+        insertReference(ed, c.id, !!c.table);
+        var pos = ed.getPosition();
+        return { text: model.getValue(), line: pos.lineNumber, column: pos.column };
+      });
+      app('referenceProbe', { cases: out });
     },
     // selfTest is used by the smoke harness: it exercises completion, markers
     // and semantic tokens end to end and reports what Monaco actually shows.

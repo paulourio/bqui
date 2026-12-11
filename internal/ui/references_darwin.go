@@ -77,9 +77,23 @@ func (s *Shell) referenceTarget(ok func(app.ObjectInfo) bool) (app.ObjectInfo, b
 
 func canCopy(info app.ObjectInfo) bool { return info.CopyText() != "" }
 
+// telescopeKey returns Telescope when its panel is the key window: Insert
+// Reference then acts on its selection.
+func (s *Shell) telescopeKey() (*pickerWindow, bool) {
+	w := s.searchWin
+	return w, w != nil && w.isKey()
+}
+
 // InsertReference inserts the selected object's SQL reference at the
-// editor's cursor and focuses the editor (Edit ▸ Insert Reference).
+// editor's cursor and focuses the editor (Edit ▸ Insert Reference). While
+// Telescope is key, it inserts Telescope's selection instead.
 func (s *Shell) InsertReference() {
+	if w, ok := s.telescopeKey(); ok {
+		w.insertReference()
+
+		return
+	}
+
 	info, ok := s.referenceTarget(app.ObjectInfo.CanInsert)
 	if !ok {
 		appkit.Beep()
@@ -92,6 +106,12 @@ func (s *Shell) InsertReference() {
 }
 
 func (s *Shell) insertEnabled() bool {
+	if w, ok := s.telescopeKey(); ok {
+		_, ok = w.reference()
+
+		return ok
+	}
+
 	_, ok := s.referenceTarget(app.ObjectInfo.CanInsert)
 
 	return ok

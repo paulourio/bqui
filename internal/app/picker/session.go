@@ -329,10 +329,26 @@ func (s *Session) search(w work) {
 		start(s.searchFiles)
 	}
 	if m.Sources&Jobs != 0 {
-		start(s.searchJobs)
+		jm := jobMatcher(&m, q)
+		start(func(ctx context.Context, _ *matcher, out *sendHits) error { return s.searchJobs(ctx, jm, out) })
 	}
 	go func() { wg.Wait(); close(ch) }()
 	s.collect(w, ch)
+}
+
+// jobMatcher is the matcher the job search reads for request q: m, or one
+// without the catalog's qualifiers when q has some (grammar.jobRequest).
+func jobMatcher(m *matcher, q Request) *matcher {
+	jq, ok := m.g.jobRequest(q)
+	if !ok {
+		return m
+	}
+	j, err := compile(jq)
+	if err != nil {
+		return m
+	}
+	j.g = m.g
+	return &j
 }
 
 func (s *Session) collect(w work, ch <-chan batch) {

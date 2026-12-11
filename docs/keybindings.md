@@ -105,7 +105,7 @@ The bottom pane and inspector commands number their tabs by position, as Xcode d
 
 ⌘N creates a query in the selected folder (or at the folder root when none is selected). ⇧⌘N opens a new window with a new query in the current query’s folder. ⌥⌘O opens another folder in a window, or focuses its window when that folder is already open.
 
-Insert Reference acts on the explorer's selection while the explorer has focus. Otherwise it acts on the object the inspector shows, and failing that on the explorer's selection. Edit > Copy (⌘C) in the explorer copies the selected object's SQL reference, or a project's ID; text fields, the editor and the results grid keep their own Copy.
+Insert Reference acts on the explorer's selection while the explorer has focus. Otherwise it acts on the object the inspector shows, and failing that on the explorer's selection. While Telescope (⌘T) is in front, it inserts Telescope's selected table, view, shard group or routine and closes Telescope: an empty editor gets a `SELECT *` query on a table, a name typed after an opening backtick or single quote closes it, and elsewhere the name goes in backticks. Edit > Copy (⌘C) in the explorer copies the selected object's SQL reference, or a project's ID; text fields, the editor and the results grid keep their own Copy.
 
 Save writes the text the editor shows, including keystrokes typed within the last 300 ms, and the status bar confirms it.
 

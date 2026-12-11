@@ -84,39 +84,141 @@ func (s *Session) buildCatalogPlan(m *matcher) catalogSearchPlan {
 		return plan
 	}
 	plan.scoreMatcher = compileNameMatcher(bestScoringTerm(terms))
-	plan.reqs = appendFoldedCatalogReqs(catalogGrammarRequests(
-		terms,
-		m.TableObjectsOnly,
-		s.opts.Explorer.PriorityProjects,
-		s.opts.Explorer.PriorityDatasets,
-	))
+	pred, queries := catalogGrammarPredicate(terms)
+	if len(queries) == 0 {
+		if predicateText(pred) == "" {
+			// Exclusions alone name nothing to list.
+			return plan
+		}
+		queries = []string{""}
+	}
+	base := catalog.SearchRequest{
+		Predicate:        pred,
+		Limit:            catalogGrammarLimit,
+		Kinds:            catalogGrammarKinds(terms, m.TableObjectsOnly),
+		PriorityProjects: s.opts.Explorer.PriorityProjects,
+		PriorityDatasets: s.opts.Explorer.PriorityDatasets,
+	}
+	for _, q := range queries {
+		req := base
+		req.Query = q
+		plan.reqs = append(plan.reqs, req)
+	}
+	plan.reqs = appendFoldedCatalogReqs(plan.reqs)
 	return plan
 }
 
-// appendFoldedCatalogReqs adds an accent-folded lowercase catalog request for
-// any non-ASCII query so typing "cartão" also finds ASCII catalog names like
-// "cartao" in bqlang/catalog.
+// catalogGrammarPredicate splits the grammar's terms between what the
+// catalog applies before its limit (the predicate) and the positive bare
+// terms, the longest two of which become the requests' queries. The
+// predicate holds what the catalog matches on the same fields as
+// matchCatalogTerm does afterwards: p:, ds: and tb: on the project, dataset
+// and object name, and negated bare terms on the object name (Leaf, which
+// the catalog applies to dataset leaves only; the client filter drops the
+// rest). Positive bare terms stay out of it, because they may match a hit's
+// detail text (its type or location), which the catalog does not hold.
+func catalogGrammarPredicate(terms []search.Term) (p catalog.SearchPredicate, queries []string) {
+	for _, t := range terms {
+		var f *catalog.TextFilter
+		switch t.Field {
+		case "p":
+			f = &p.Project
+		case "ds":
+			f = &p.Dataset
+		case "tb":
+			f = &p.Leaf
+		case "":
+			if !t.Negated {
+				if !slices.Contains(queries, t.Text) {
+					queries = append(queries, t.Text)
+				}
+				continue
+			}
+			f = &p.Leaf
+		default:
+			continue
+		}
+		if t.Negated {
+			f.MustNot = append(f.MustNot, t.Text)
+		} else {
+			f.Must = append(f.Must, t.Text)
+		}
+	}
+	slices.SortStableFunc(queries, func(a, b string) int { return len(b) - len(a) })
+	return p, queries[:min(len(queries), 2)]
+}
+
+// predicateFilters lists p's text filters.
+func predicateFilters(p *catalog.SearchPredicate) []*catalog.TextFilter {
+	return []*catalog.TextFilter{&p.Project, &p.Dataset, &p.Leaf, &p.Any}
+}
+
+// predicateText joins p's positive terms: "" when it has none.
+func predicateText(p catalog.SearchPredicate) string {
+	var b strings.Builder
+	for _, f := range predicateFilters(&p) {
+		for _, t := range f.Must {
+			b.WriteString(t)
+		}
+	}
+	return b.String()
+}
+
+// foldPredicate returns p with its positive terms accent-folded and
+// lowercased, and false when no term changes. The catalog compares without
+// folding accents; the negated terms stay as typed, and emitCatalogHits
+// applies them folded.
+func foldPredicate(p catalog.SearchPredicate) (catalog.SearchPredicate, bool) {
+	changed := false
+	out := p
+	for _, f := range predicateFilters(&out) {
+		must := slices.Clone(f.Must)
+		for i, t := range must {
+			if folded, ok := foldTerm(t); ok {
+				must[i] = folded
+				changed = true
+			}
+		}
+		f.Must = must
+	}
+	return out, changed
+}
+
+// foldTerm returns a non-ASCII term accent-folded and lowercased, and false
+// when that changes nothing.
+func foldTerm(t string) (string, bool) {
+	if search.IndexNonASCII(t) < 0 {
+		return t, false
+	}
+	folded := strings.ToLower(search.Fold(t))
+	if folded == "" || strings.EqualFold(folded, t) {
+		return t, false
+	}
+	return folded, true
+}
+
+// appendFoldedCatalogReqs adds, for each request with a non-ASCII query or
+// positive predicate term, a copy with those accent-folded and lowercased,
+// so typing "cartão" also finds ASCII catalog names like "cartao" in
+// bqlang/catalog.
 func appendFoldedCatalogReqs(reqs []catalog.SearchRequest) []catalog.SearchRequest {
 	base := len(reqs)
 	for i := range base {
-		q := reqs[i].Query
-		if search.IndexNonASCII(q) < 0 {
-			continue
-		}
-		folded := strings.ToLower(search.Fold(q))
-		if folded == "" || strings.EqualFold(folded, q) {
+		q, queryFolded := foldTerm(reqs[i].Query)
+		pred, predFolded := foldPredicate(reqs[i].Predicate)
+		if !queryFolded && !predFolded {
 			continue
 		}
 		dup := false
 		for j := range reqs {
-			if strings.EqualFold(reqs[j].Query, folded) {
+			if !predFolded && strings.EqualFold(reqs[j].Query, q) {
 				dup = true
 				break
 			}
 		}
 		if !dup {
 			alt := reqs[i]
-			alt.Query = folded
+			alt.Query, alt.Predicate = q, pred
 			reqs = append(reqs, alt)
 		}
 	}
@@ -179,30 +281,6 @@ func longer(a, b string) string {
 	return a
 }
 
-func catalogGrammarRequests(
-	terms []search.Term,
-	tableObjectsOnly bool,
-	prioProjects []string,
-	prioDatasets []catalog.DatasetRef,
-) []catalog.SearchRequest {
-	queries := catalogGrammarQueries(terms)
-	if len(queries) == 0 {
-		return nil
-	}
-	kinds := catalogGrammarKinds(terms, tableObjectsOnly)
-	reqs := make([]catalog.SearchRequest, 0, len(queries))
-	for _, q := range queries {
-		reqs = append(reqs, catalog.SearchRequest{
-			Query:            q,
-			Limit:            catalogGrammarLimit,
-			Kinds:            kinds,
-			PriorityProjects: prioProjects,
-			PriorityDatasets: prioDatasets,
-		})
-	}
-	return reqs
-}
-
 func catalogGrammarKinds(terms []search.Term, tableObjectsOnly bool) []catalog.SearchObjectKind {
 	var hasTB, hasDS bool
 	for _, t := range terms {
@@ -232,74 +310,6 @@ func catalogGrammarKinds(terms []search.Term, tableObjectsOnly bool) []catalog.S
 		return tableObjectKinds
 	}
 	return nil
-}
-
-func catalogGrammarQueries(terms []search.Term) []string {
-	var pjTerms, dsTerms, nameTerms []string
-	for _, t := range terms {
-		if t.Negated || t.Text == "" {
-			continue
-		}
-		switch t.Field {
-		case "p":
-			pjTerms = appendUnique(pjTerms, t.Text)
-		case "ds":
-			dsTerms = appendUnique(dsTerms, t.Text)
-		case "tb", "":
-			nameTerms = appendUnique(nameTerms, t.Text)
-		}
-	}
-	bestPJ := longestString(pjTerms)
-	bestDS := longestString(dsTerms)
-	bestName := longestString(nameTerms)
-
-	var out []string
-	add := func(q string) {
-		if q != "" {
-			out = appendUnique(out, q)
-		}
-	}
-	switch {
-	case bestPJ != "" && bestDS != "" && bestName != "":
-		add(bestPJ + "." + bestDS + "." + bestName)
-		add(bestName)
-	case bestDS != "" && bestName != "":
-		add(bestDS + "." + bestName)
-		add(bestName)
-	case bestPJ != "" && bestDS != "":
-		add(bestPJ + "." + bestDS)
-		add(bestDS)
-		add(bestDS + ".")
-	case bestDS != "":
-		add(bestDS)
-		add(bestDS + ".")
-	case bestPJ != "" && bestName != "":
-		add(bestName)
-	case bestPJ != "":
-		add(bestPJ)
-		add(bestPJ + ".")
-	case len(nameTerms) > 0:
-		slices.SortFunc(nameTerms, func(a, b string) int { return len(b) - len(a) })
-		for _, q := range nameTerms[:min(len(nameTerms), 2)] {
-			add(q)
-		}
-	}
-	return out
-}
-
-func appendUnique(dst []string, v string) []string {
-	if slices.Contains(dst, v) {
-		return dst
-	}
-	return append(dst, v)
-}
-
-func longestString(vals []string) string {
-	best := ""
-	for _, v := range vals {
-		best = longer(best, v)
-	}
-	return best
 }
 
 func (s *Session) searchCatalogNames(ctx context.Context, m *matcher, out *sendHits) error {
@@ -362,10 +372,12 @@ func (s *Session) searchCatalogLive(ctx context.Context, plan *catalogSearchPlan
 	return firstErr
 }
 
+// filterLiveRequests keeps the requests whose query and positive predicate
+// terms together are long enough to search BigQuery for.
 func filterLiveRequests(reqs []catalog.SearchRequest) []catalog.SearchRequest {
 	out := make([]catalog.SearchRequest, 0, len(reqs))
 	for _, req := range reqs {
-		if utf8.RuneCountInString(req.Query) >= catalogLiveMinChars {
+		if utf8.RuneCountInString(req.Query+predicateText(req.Predicate)) >= catalogLiveMinChars {
 			out = append(out, req)
 		}
 	}
