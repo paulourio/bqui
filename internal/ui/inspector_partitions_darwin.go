@@ -66,6 +66,10 @@ type partitionsTab struct {
 type partitionPlan struct {
 	targets []app.PartitionTarget
 	chosen  int
+	// columns are the partition columns read from the copy of
+	// INFORMATION_SCHEMA.PARTITIONS for targets whose metadata cannot be
+	// read, by target index, once Query Partitions needed them.
+	columns map[int]app.PartitionColumn
 }
 
 // dataPanes are the inspector's result grids, the preview's and the
@@ -446,6 +450,8 @@ func (p *InspectorPane) partitionsMenu(row int) []appkit.MenuItem {
 // listing, or of line row's when it lies outside the selection: into the
 // editor's statement at the cursor when that statement only reads the
 // same table (SELECT * FROM it), else as a new statement at the end. A
+// table whose metadata cannot be read has its partition column read once
+// from the copy of INFORMATION_SCHEMA.PARTITIONS, off the main thread. A
 // selection it cannot filter is refused in the status bar.
 func (p *InspectorPane) QueryPartitions(row int) {
 	t := p.parts
@@ -456,25 +462,79 @@ func (p *InspectorPane) QueryPartitions(row int) {
 		return
 	}
 
-	picks, listed, err := p.partitionPicks(row)
+	picks, err := p.partitionPicks(row)
+	if err != nil {
+		p.notifyPartitionQuery(err)
 
-	var (
-		table bq.TableRef
-		col   app.PartitionColumn
-		where string
-	)
-
-	if err == nil {
-		table, col, err = app.PartitionQuerySource(p.current.ObjectRef(), p.table, plan.targets[plan.chosen], listed)
+		return
 	}
 
+	i := plan.chosen
+	target := plan.targets[i]
+
+	listed, known := plan.columns[i]
+	snap := p.host.app.partitionSnapshot()
+
+	if target.Column != "" || known || snap.ID == "" {
+		p.queryPartitionsOf(sh, plan, i, picks, listed)
+
+		return
+	}
+
+	rn := p.runner()
+	if rn == nil {
+		return
+	}
+
+	base, err := p.host.app.previewRequest(p.table.Location)
+	if err != nil {
+		p.notifyPartitionQuery(err)
+
+		return
+	}
+
+	sh.status("Reading the partition column of " + target.Table.String() + " from " + snap.ID + "…")
+
+	id := t.forID
+
+	go func() {
+		col, err := rn.CopyPartitionColumn(context.Background(), target, base, snap)
+
+		p.post(func() {
+			if t.forID != id || t.plans.peek(id) != plan || plan.chosen != i {
+				return // the tab moved on
+			}
+
+			if err != nil {
+				p.notifyPartitionQuery(err)
+
+				return
+			}
+
+			if plan.columns == nil {
+				plan.columns = make(map[int]app.PartitionColumn)
+			}
+
+			plan.columns[i] = col
+			p.queryPartitionsOf(sh, plan, i, picks, col)
+		})
+	}()
+}
+
+// queryPartitionsOf writes the query of picks in plan's table i, whose
+// partition column a copy names as listed (zero: none or not needed).
+func (p *InspectorPane) queryPartitionsOf(sh *Shell, plan *partitionPlan, i int, picks []app.PartitionPick,
+	listed app.PartitionColumn,
+) {
+	table, col, err := app.PartitionQuerySource(p.current.ObjectRef(), p.table, plan.targets[i], listed)
+
+	var where string
 	if err == nil {
 		where, err = app.PartitionWhere(col, picks)
 	}
 
 	if err != nil {
-		msg := err.Error()
-		p.host.notifyError(strings.ToUpper(msg[:1]) + msg[1:] + ".")
+		p.notifyPartitionQuery(err)
 
 		return
 	}
@@ -482,15 +542,21 @@ func (p *InspectorPane) QueryPartitions(row int) {
 	sh.addPartitionQuery(table, where)
 }
 
+// notifyPartitionQuery says in the status bar why Query Partitions
+// wrote nothing.
+func (p *InspectorPane) notifyPartitionQuery(err error) {
+	msg := err.Error()
+	p.host.notifyError(strings.ToUpper(msg[:1]) + msg[1:] + ".")
+}
+
 // partitionPicks reads the partitions of the selected listing lines (or
-// of line row alone, outside the selection), and the partition column a
-// copy's listing names for them (partition_column, partition_type).
-func (p *InspectorPane) partitionPicks(row int) ([]app.PartitionPick, app.PartitionColumn, error) {
+// of line row alone, outside the selection).
+func (p *InspectorPane) partitionPicks(row int) ([]app.PartitionPick, error) {
 	pane := p.parts.pane
 	label := pane.ColumnIndex("partition")
 
 	if pane.grid == nil || label < 0 {
-		return nil, app.PartitionColumn{}, fmt.Errorf("%w: the listing has not loaded", app.ErrPartitionQuery)
+		return nil, fmt.Errorf("%w: the listing has not loaded", app.ErrPartitionQuery)
 	}
 
 	lines := []int{row}
@@ -503,43 +569,19 @@ func (p *InspectorPane) partitionPicks(row int) ([]app.PartitionPick, app.Partit
 
 	sel.Close()
 
-	cell := func(line int64, col int) (string, int64, bool) {
-		if col < 0 {
-			return "", 0, false
-		}
-
-		c, pos, err := pane.grid.Cell(line, col)
-		if err != nil || c.Kind != results.Value {
-			return "", pos.Row, false
-		}
-
-		s, _ := c.V.(string)
-
-		return s, pos.Row, true
-	}
-
-	var (
-		picks  []app.PartitionPick
-		listed app.PartitionColumn
-	)
+	var picks []app.PartitionPick
 
 	for _, l := range lines {
-		line := pane.gridLine(int64(l))
-
-		v, r, ok := cell(line, label)
-		if !ok || len(picks) > 0 && picks[len(picks)-1].Row == r {
+		c, pos, err := pane.grid.Cell(pane.gridLine(int64(l)), label)
+		if err != nil || c.Kind != results.Value || len(picks) > 0 && picks[len(picks)-1].Row == pos.Row {
 			continue // a row's later line
 		}
 
-		picks = append(picks, app.PartitionPick{Row: r, Label: v})
-
-		if len(picks) == 1 {
-			listed.Name, _, _ = cell(line, pane.ColumnIndex(app.PartitionColumnName))
-			listed.Type, _, _ = cell(line, pane.ColumnIndex(app.PartitionTypeName))
-		}
+		v, _ := c.V.(string)
+		picks = append(picks, app.PartitionPick{Row: pos.Row, Label: v})
 	}
 
-	return picks, listed, nil
+	return picks, nil
 }
 
 // addPartitionQuery writes the filter where on table into the editor:

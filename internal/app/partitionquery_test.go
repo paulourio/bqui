@@ -130,7 +130,9 @@ func TestPartitionWhere(t *testing.T) {
 			"ts >= TIMESTAMP '2026-12-10 13:00:00' AND ts < TIMESTAMP '2026-12-10 14:00:00'",
 		},
 		{"copy daily", PartitionColumn{Name: "ts", Type: "TIMESTAMP"}, picks("0:2026-12-10"), "DATE(ts) = '2026-12-10'"},
-		{"copy of unknown type", PartitionColumn{Name: "d"}, picks("0:2026-12-10"), "d >= '2026-12-10' AND d < '2026-12-11'"},
+		// Without a type, a day is still one DATE, whatever the column holds.
+		{"copy of unknown type", PartitionColumn{Name: "d"}, picks("0:2026-12-10"), "DATE(d) = '2026-12-10'"},
+		{"copy of unknown type, months", PartitionColumn{Name: "d"}, picks("0:2026-12"), "d >= '2026-12-01' AND d < '2027-01-01'"},
 	}
 
 	for _, tc := range cases {
