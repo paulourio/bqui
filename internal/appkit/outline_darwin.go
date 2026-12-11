@@ -767,7 +767,7 @@ func outlinePasteboardWriter(self objc.ID, _ objc.SEL, _, item objc.ID) objc.ID 
 		if text := o.opts.DragText(id); text != "" {
 			o.dragged = true
 
-			return objc.String(text) // autoreleased; NSString is an NSPasteboardWriting
+			return nsString(text) // autoreleased; NSString is an NSPasteboardWriting
 		}
 	}
 
@@ -786,7 +786,7 @@ func (o *Outline) dragPayload(id uint64) string {
 
 func (o *Outline) newDragPasteboardItem(id uint64) objc.ID {
 	pbItem := objc.Msg(objc.New("NSPasteboardItem"), "autorelease")
-	objc.Send[bool](pbItem, "setString:forType:", objc.String(o.dragPayload(id)), objc.StaticString(OutlineDragType))
+	objc.Send[bool](pbItem, "setString:forType:", nsString(o.dragPayload(id)), objc.StaticString(OutlineDragType))
 
 	return pbItem
 }
@@ -1004,8 +1004,8 @@ func (o *Outline) initColumns(cols []Column) {
 	}
 
 	for i, c := range cols {
-		col := objc.Msg(objc.Msg(objc.Cls("NSTableColumn"), "alloc"), "initWithIdentifier:", objc.String(c.ID))
-		objc.Msg(objc.Msg(col, "headerCell"), "setStringValue:", objc.String(c.Title))
+		col := objc.Msg(objc.Msg(objc.Cls("NSTableColumn"), "alloc"), "initWithIdentifier:", nsString(c.ID))
+		objc.Msg(objc.Msg(col, "headerCell"), "setStringValue:", nsString(c.Title))
 		fitHeaderCell(objc.Msg(col, "headerCell"), false, uiTitleSize())
 		objc.Msg(col, "setResizingMask:", columnResizeUserAndAuto)
 
@@ -2178,7 +2178,7 @@ func stringOrNil(s string) objc.ID {
 		return objc.Nil
 	}
 
-	return objc.String(s)
+	return nsString(s)
 }
 
 // Focused reports whether the outline is its window's first responder.

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/paulourio/bqui/internal/fsbound"
 )
@@ -155,7 +156,7 @@ func readSidecarFile(path string) (s Sidecar, exists bool, err error) {
 	b, err := fsbound.ReadFile(path, MaxSidecarBytes)
 
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENAMETOOLONG):
 		return Sidecar{}, false, nil
 	case errors.Is(err, fsbound.ErrTooLarge):
 		return Sidecar{}, true, fmt.Errorf("%w: %w", ErrSidecarUnreadable, err)
@@ -413,13 +414,191 @@ func moveSidecarDir(anchor, fromRelDir, toRelDir string) error {
 		return fmt.Errorf("store: move folder sidecars: %w", err)
 	}
 
-	if err := os.Rename(src, dst); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	err := os.Rename(src, dst)
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		pruneBquiMetaDirs(anchor, filepath.Dir(src))
+
+		return nil
+	}
+
+	if !isDirNotEmptyOrExists(err) {
 		return fmt.Errorf("store: move folder sidecars: %w", err)
+	}
+
+	if sfi, serr := os.Stat(src); serr == nil {
+		if dfi, derr := os.Stat(dst); derr == nil && os.SameFile(sfi, dfi) {
+			return nil
+		}
+	}
+
+	if cerr := cleanOrphanedSidecarDir(dst); cerr != nil {
+		return fmt.Errorf("store: move folder sidecars: %w", cerr)
+	}
+
+	if err = os.Rename(src, dst); err == nil || errors.Is(err, fs.ErrNotExist) {
+		pruneBquiMetaDirs(anchor, filepath.Dir(src))
+
+		return nil
+	}
+
+	if !isDirNotEmptyOrExists(err) {
+		return fmt.Errorf("store: move folder sidecars: %w", err)
+	}
+
+	if merr := mergeSidecarDir(src, dst); merr != nil {
+		return fmt.Errorf("store: move folder sidecars: %w", merr)
 	}
 
 	pruneBquiMetaDirs(anchor, filepath.Dir(src))
 
 	return nil
+}
+
+func isDirNotEmptyOrExists(err error) bool {
+	return errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) || errors.Is(err, fs.ErrExist)
+}
+
+func cleanOrphanedSidecarDir(dst string) error {
+	left := fsbound.DefaultLimits.MaxEntries
+
+	return removeDirTreeBounded(dst, 0, &left)
+}
+
+func removeDirTreeBounded(dir string, depth int, left *int) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+
+		return err
+	}
+
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing symlink %s", filepath.Base(dir))
+	}
+
+	if !info.IsDir() {
+		return os.Remove(dir)
+	}
+
+	if depth > fsbound.DefaultLimits.MaxDepth {
+		return fmt.Errorf("orphaned sidecar directory exceeds depth limit %d", fsbound.DefaultLimits.MaxDepth)
+	}
+
+	entries, trunc, err := fsbound.ReadDir(dir, *left)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+
+		return err
+	}
+
+	*left -= len(entries)
+	if trunc {
+		return fmt.Errorf("orphaned sidecar directory exceeds entry limit %d", fsbound.DefaultLimits.MaxEntries)
+	}
+
+	for _, e := range entries {
+		if rerr := removeDirEntryBounded(dir, e, depth, left); rerr != nil {
+			return rerr
+		}
+	}
+
+	if rerr := os.Remove(dir); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+		return rerr
+	}
+
+	return nil
+}
+
+func removeDirEntryBounded(dir string, e fs.DirEntry, depth int, left *int) error {
+	if e.Type()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing symlink %s", e.Name())
+	}
+
+	p := filepath.Join(dir, e.Name())
+	if e.IsDir() {
+		return removeDirTreeBounded(p, depth+1, left)
+	}
+
+	if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	return nil
+}
+
+func mergeSidecarDir(src, dst string) error {
+	var srcDirs []string
+	seenDir := map[string]bool{}
+
+	trunc, err := fsbound.Walk(src, fsbound.DefaultLimits, func(p string, _ fs.DirEntry) error {
+		rel, rerr := filepath.Rel(src, p)
+		if rerr != nil {
+			return rerr
+		}
+
+		target := filepath.Join(dst, rel)
+		if merr := os.MkdirAll(filepath.Dir(target), dirPerm); merr != nil {
+			return merr
+		}
+
+		if tinfo, lerr := os.Lstat(target); lerr == nil && tinfo.IsDir() {
+			left := fsbound.DefaultLimits.MaxEntries
+			if cerr := removeDirTreeBounded(target, 0, &left); cerr != nil {
+				return cerr
+			}
+		}
+
+		if rerr := os.Rename(p, target); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
+			return rerr
+		}
+
+		d := filepath.Dir(p)
+		if !seenDir[d] {
+			seenDir[d] = true
+			srcDirs = append(srcDirs, d)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	if trunc {
+		return errors.New("source sidecar directory exceeds walk limits")
+	}
+
+	slices.SortFunc(srcDirs, func(a, b string) int { return len(b) - len(a) })
+	for _, d := range srcDirs {
+		pruneWithinRoot(src, d)
+	}
+
+	_ = os.Remove(src)
+
+	return nil
+}
+
+func pruneWithinRoot(root, dir string) {
+	root = filepath.Clean(root)
+	cur := filepath.Clean(dir)
+	prefix := root + string(filepath.Separator)
+
+	for cur == root || strings.HasPrefix(cur, prefix) {
+		if os.Remove(cur) != nil {
+			return
+		}
+
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return
+		}
+
+		cur = parent
+	}
 }
 
 // copySidecar copies from's sidecar (the first of sidecarSources that exists)
@@ -431,13 +610,14 @@ func copySidecar(from, to string) error {
 	)
 
 	for _, src := range sidecarSources(from) {
-		if b, err = fsbound.ReadFile(src, MaxSidecarBytes); !errors.Is(err, fs.ErrNotExist) {
+		b, err = fsbound.ReadFile(src, MaxSidecarBytes)
+		if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENAMETOOLONG) {
 			break
 		}
 	}
 
 	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENAMETOOLONG):
 		return nil
 	case err != nil:
 		return fmt.Errorf("store: copy sidecar: %w", err)

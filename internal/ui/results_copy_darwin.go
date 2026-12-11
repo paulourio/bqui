@@ -94,9 +94,15 @@ func (p *ResultsPane) copyAll(kind app.CopyKind) {
 		return
 	}
 
+	req := p.copyAllRequest(kind)
+
 	startCopy(p.post, p.Notify, copyJob{
-		run: p.shownRun(), NotifyError: p.notifyError, req: p.copyAllRequest(kind),
-		done: func(res app.CopyResult) { p.sample.follow("Copy All copied", res.Sample) },
+		run: p.shownRun(), NotifyError: p.notifyError, req: req,
+		done: func(res app.CopyResult) {
+			if p.grid != nil && p.grid == req.Grid {
+				p.sample.follow("Copy All copied", res.Sample)
+			}
+		},
 	})
 }
 

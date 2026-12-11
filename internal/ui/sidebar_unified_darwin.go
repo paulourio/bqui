@@ -238,6 +238,7 @@ func (u *UnifiedSidebar) sections() []sidebar.Item[app.ItemKind] {
 // show rebuilds the rows through the filter, reloads the outline and
 // restores its expansion and selection.
 func (u *UnifiedSidebar) show() {
+	u.pending = false
 	rows := sidebar.Build(u.sections(), u.query)
 	roots, kids := sidebar.Outline(rows)
 
@@ -345,7 +346,9 @@ func (u *UnifiedSidebar) onExpand(id uint64) {
 
 	// Unfolding a folder shows the open query again: select it, as the
 	// Queries pane did.
-	if n.kind.Source == app.SourceQueries {
+	if n.header && n.key == sectionPrefix+"queries" && u.s.Workbooks != nil && !u.s.Workbooks.read {
+		u.s.main(u.s.Workbooks.Reload)
+	} else if n.kind.Source == app.SourceQueries {
 		u.s.main(func() { u.selectOpen() })
 	}
 }
@@ -516,6 +519,10 @@ func (s unifiedSource) Expandable(id uint64) bool {
 		return true
 	}
 
+	if n.header && n.key == sectionPrefix+"queries" && s.u.s.Workbooks != nil && !s.u.s.Workbooks.read && s.u.s.Workspace.Library() != nil {
+		return true
+	}
+
 	node, ok := explorerNode(n)
 
 	return ok && s.u.s.Explorer.Model.Expandable(node)
@@ -535,15 +542,28 @@ func (s unifiedSource) Cell(id uint64) appkit.OutlineCell {
 		return appkit.OutlineCell{Title: n.title, Symbol: "folder", ToolTip: n.detail, Italic: true}
 	case n.kind.Source == app.SourceQueries && n.kind.Query == app.QueryDraft:
 		return appkit.OutlineCell{Title: n.title, Symbol: "doc.text", ToolTip: n.detail, Italic: true}
+	case n.kind.Source == app.SourceQueries && n.kind.Query == app.QueryNote:
+		return appkit.OutlineCell{Title: n.title, ToolTip: n.detail, Secondary: true}
 	case n.kind.Source == app.SourceQueries:
 		return s.u.queryCell(n)
 	case n.kind.Source == app.SourceCurrentQuery && n.kind.Node == app.KindSection:
 		return appkit.OutlineCell{Title: n.title, ToolTip: n.detail}
 	}
 
+	symbol := kindSymbol(n.kind.Node)
+	if node, ok := explorerNode(n); ok && s.u.s.Explorer.Model.IsStarred(node) {
+		symbol = "star.fill"
+	} else if n.kind.Source == app.SourceCurrentQuery && n.kind.Node == app.KindDataset {
+		if tid, ok := s.u.tableID(n); ok {
+			if tn, ok := s.u.s.Workbooks.tables.byID[tid]; ok && s.u.s.isStarred(tn.Object) {
+				symbol = "star.fill"
+			}
+		}
+	}
+
 	return appkit.OutlineCell{
 		Title:     n.title,
-		Symbol:    kindSymbol(n.kind.Node),
+		Symbol:    symbol,
 		ToolTip:   n.detail,
 		Secondary: n.kind.Node == app.KindPlaceholder,
 	}
@@ -551,7 +571,7 @@ func (s unifiedSource) Cell(id uint64) appkit.OutlineCell {
 
 // queriesID is the Queries pane's outline item of a folder or saved-query row.
 func (u *UnifiedSidebar) queriesID(n sidebarNode) (uint64, bool) {
-	if n.header || n.kind.Source != app.SourceQueries {
+	if n.header || n.kind.Source != app.SourceQueries || n.kind.Query == app.QueryNote {
 		return 0, false
 	}
 

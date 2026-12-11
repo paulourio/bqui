@@ -59,8 +59,18 @@ func (s *Shell) AddProject(project string) {
 	}
 
 	if s.settings.Pin(project) {
-		s.Explorer.Model.SetProjects(s.settings.PinnedProjects)
-		s.rebuildBillingMenu()
+		if s.App != nil {
+			for _, w := range s.windows {
+				if !w.closed {
+					w.showPinned()
+					w.rebuildBillingMenu()
+				}
+			}
+		} else {
+			s.showPinned()
+			s.rebuildBillingMenu()
+		}
+
 		s.saveSettings()
 	}
 

@@ -485,9 +485,12 @@ func unescape(s string) (string, error) {
 			b.WriteByte(0x1b)
 		case '"', '\\':
 			b.WriteByte(s[i])
-		case 'u', 'U':
+		case 'x', 'u', 'U':
 			n := 4
-			if s[i] == 'U' {
+			switch s[i] {
+			case 'x':
+				n = 2
+			case 'U':
 				n = 8
 			}
 

@@ -922,6 +922,10 @@ func (p *InspectorPane) Close() {
 	p.gen++
 	p.rows.Close()
 	p.closePartitions()
+	if p.preview != nil {
+		p.preview.Reset()
+		p.preview.releaseShades()
+	}
 
 	if p.copyToActions != objc.Nil {
 		objc.Release(p.copyToActions)

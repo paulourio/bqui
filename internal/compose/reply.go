@@ -189,7 +189,7 @@ func tagBlocks(text string) (blocks []tagBlock, unterminated bool) {
 	for pos := 0; ; {
 		scope, at := firstTag(text, pos)
 		if scope == ScopeNone {
-			return blocks, false
+			return blocks, unterminated
 		}
 
 		if s := strings.Index(text[pos:at], "<summary>"); s >= 0 {
@@ -200,16 +200,155 @@ func tagBlocks(text string) (blocks []tagBlock, unterminated bool) {
 			}
 		}
 
-		body := at + len(scope.Tag()) + 2
+		openTag := "<" + scope.Tag() + ">"
+		closeTag := "</" + scope.Tag() + ">"
+		body := at + len(openTag)
 
-		n := strings.Index(text[body:], "</"+scope.Tag()+">")
-		if n < 0 {
-			return blocks, true
+		end, reanchoredAt := scanBlockEnd(text, at, body, scope, openTag, closeTag)
+		if end < 0 {
+			unterminated = true
+			pos = body
+
+			continue
 		}
 
-		blocks = append(blocks, tagBlock{scope: scope, open: at, body: body, end: body + n})
-		pos = body + n + len(scope.Tag()) + 3
+		if reanchoredAt >= 0 {
+			at = reanchoredAt
+			body = at + len(openTag)
+		}
+
+		blocks = append(blocks, tagBlock{scope: scope, open: at, body: body, end: end})
+		pos = end + len(closeTag)
 	}
+}
+
+func scanBlockEnd(text string, at, body int, scope Scope, openTag, closeTag string) (end, reanchoredAt int) {
+	sqlScope := scope != ScopeAnswer && scope != ScopeQuestions
+	canReanchor := !isStandaloneTagLine(text, at, body)
+	reanchoredAt = -1
+
+	for i := body; i < len(text); {
+		if sqlScope {
+			switch {
+			case strings.HasPrefix(text[i:], "/*"):
+				if k := strings.Index(text[i+2:], "*/"); k >= 0 {
+					i += 2 + k + 2
+
+					continue
+				}
+			case strings.HasPrefix(text[i:], "'''") || strings.HasPrefix(text[i:], `"""`):
+				i = skipTripleQuoted(text, i, isRawPrefix(text, i))
+
+				continue
+			case text[i] == '\'' || text[i] == '"':
+				i = skipQuotedLine(text, i, isRawPrefix(text, i))
+
+				continue
+			case text[i] == '`':
+				i = skipQuotedLine(text, i, false)
+
+				continue
+			}
+		}
+
+		if strings.HasPrefix(text[i:], closeTag) {
+			return i, reanchoredAt
+		}
+
+		if canReanchor && strings.HasPrefix(text[i:], openTag) && isStandaloneTagLine(text, i, i+len(openTag)) {
+			reanchoredAt = i
+			i += len(openTag)
+
+			continue
+		}
+
+		i++
+	}
+
+	return -1, -1
+}
+
+func isStandaloneTagLine(text string, start, end int) bool {
+	for i := start - 1; i >= 0 && text[i] != '\n'; i-- {
+		if text[i] != ' ' && text[i] != '\t' {
+			return false
+		}
+	}
+
+	for i := end; i < len(text) && text[i] != '\n'; i++ {
+		if text[i] != ' ' && text[i] != '\t' && text[i] != '\r' {
+			return false
+		}
+	}
+
+	return true
+}
+
+func isIdentByte(b byte) bool {
+	return b == '_' || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+func isRawPrefix(text string, quoteAt int) bool {
+	if quoteAt == 0 {
+		return false
+	}
+
+	c := text[quoteAt-1]
+	if c == 'r' || c == 'R' {
+		if quoteAt == 1 || !isIdentByte(text[quoteAt-2]) {
+			return true
+		}
+
+		if (text[quoteAt-2] == 'b' || text[quoteAt-2] == 'B') && (quoteAt == 2 || !isIdentByte(text[quoteAt-3])) {
+			return true
+		}
+	}
+
+	if (c == 'b' || c == 'B') && quoteAt >= 2 && (text[quoteAt-2] == 'r' || text[quoteAt-2] == 'R') {
+		return quoteAt == 2 || !isIdentByte(text[quoteAt-3])
+	}
+
+	return false
+}
+
+func skipTripleQuoted(text string, start int, raw bool) int {
+	delim := text[start : start+3]
+	for i := start + 3; i < len(text); {
+		if !raw && text[i] == '\\' && i+1 < len(text) {
+			i += 2
+
+			continue
+		}
+
+		if strings.HasPrefix(text[i:], delim) {
+			return i + 3
+		}
+
+		i++
+	}
+
+	return len(text)
+}
+
+func skipQuotedLine(text string, start int, raw bool) int {
+	q := text[start]
+	i := start + 1
+
+	for i < len(text) && text[i] != '\n' {
+		if !raw && text[i] == '\\' && i+1 < len(text) && text[i+1] != '\n' {
+			i += 2
+
+			continue
+		}
+
+		if text[i] == q {
+			return i + 1
+		}
+
+		i++
+	}
+
+	return i
 }
 
 // firstTag finds the earliest opening scope tag at or after from.

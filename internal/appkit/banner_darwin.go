@@ -170,17 +170,17 @@ func (b *Banner) ShowNoteLinks(title string, links []BannerLink, hint string) {
 	b.runs = b.runs[:0]
 
 	for i, r := range b.rows {
-		if i >= len(links) {
-			SetHidden(r.row, true)
+		if i < len(links) {
+			l := links[i]
+			b.runs = append(b.runs, l.Run)
+			setLinkTitle(r.button, l.Label)
+			SetString(r.text, l.Text)
+			SetHidden(r.row, false)
 
 			continue
 		}
 
-		l := links[i]
-		b.runs = append(b.runs, l.Run)
-		setLinkTitle(r.button, l.Label)
-		SetString(r.text, l.Text)
-		SetHidden(r.row, false)
+		SetHidden(r.row, true)
 	}
 
 	SetHidden(b.links, len(links) == 0)
@@ -295,6 +295,8 @@ func linkTitle(title string) objc.ID {
 }
 
 func (b *Banner) fill(title, detail, hint string) {
+	clear(b.runs)
+	b.runs = b.runs[:0]
 	SetHidden(b.links, true)
 	SetString(b.title, title)
 	SetString(b.detail, detail)
@@ -304,8 +306,23 @@ func (b *Banner) fill(title, detail, hint string) {
 	SetHidden(b.View, false)
 }
 
-// Hide hides the banner.
-func (b *Banner) Hide() { SetHidden(b.View, true) }
+// Hide hides the banner and clears stale text and link callbacks.
+func (b *Banner) Hide() {
+	clear(b.runs)
+	b.runs = b.runs[:0]
+
+	for _, r := range b.rows {
+		SetHidden(r.row, true)
+	}
+
+	SetHidden(b.links, true)
+	SetString(b.title, "")
+	SetString(b.detail, "")
+	SetString(b.hint, "")
+	SetHidden(b.detail, true)
+	SetHidden(b.hint, true)
+	SetHidden(b.View, true)
+}
 
 // Visible reports whether the banner is shown.
 func (b *Banner) Visible() bool { return !objc.Send[bool](b.View, "isHidden") }

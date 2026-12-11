@@ -48,12 +48,13 @@ func Monaco(p Palette, dark bool) MonacoTheme {
 		}
 	}
 
-	if p.Editor.Foreground != "" {
+	if fg := hex(p.Editor.Foreground); fg != "" {
 		// The empty token is the default text style.
-		mt.Rules = append([]MonacoRule{{Token: "", Foreground: hex(p.Editor.Foreground)}}, mt.Rules...)
+		mt.Rules = append([]MonacoRule{{Token: "", Foreground: fg}}, mt.Rules...)
 	}
 
 	set := func(key, color string) {
+		color = strings.TrimSpace(color)
 		if color != "" {
 			mt.Colors[key] = color
 		}
@@ -103,16 +104,27 @@ func rule(token string, s Style) MonacoRule {
 	return r
 }
 
-// hex strips '#' and any alpha (Monaco token colors are rrggbb).
+// hex strips whitespace, '#' and any alpha (Monaco token colors are rrggbb).
 func hex(c string) string {
-	h := strings.TrimPrefix(c, "#")
-	if len(h) == 3 {
+	h := strings.TrimPrefix(strings.TrimSpace(c), "#")
+	switch len(h) {
+	case 3, 4:
 		h = string([]byte{h[0], h[0], h[1], h[1], h[2], h[2]})
+	case 6, 8:
+		h = h[:6]
+	default:
+		return ""
 	}
 
-	if len(h) > 6 {
-		h = h[:6]
+	for i := range len(h) {
+		if !isHexDigit(h[i]) {
+			return ""
+		}
 	}
 
 	return strings.ToLower(h)
+}
+
+func isHexDigit(b byte) bool {
+	return b >= '0' && b <= '9' || b >= 'a' && b <= 'f' || b >= 'A' && b <= 'F'
 }

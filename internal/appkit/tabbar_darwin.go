@@ -72,11 +72,17 @@ func (t *TabBar) click(i int) {
 	}
 
 	t.Select(i)
-	t.change(i)
+	if t.change != nil {
+		t.change(i)
+	}
 }
 
 // segment returns tab i's rectangle in the bar's (flipped) coordinates.
 func (t *TabBar) segment(bounds Rect, i int) Rect {
+	if len(t.buttons) == 0 {
+		return Rect{}
+	}
+
 	w := (bounds.Size.Width - 2*tabInset) / float64(len(t.buttons))
 
 	return MakeRect(tabInset+float64(i)*w, tabInset, w, bounds.Size.Height-2*tabInset)
@@ -100,8 +106,25 @@ func (t *TabBar) Draw(bounds Rect) {
 // MouseDown selects the tab under a click on the track's margin, outside
 // every button.
 func (t *TabBar) MouseDown(p Point) {
+	if len(t.buttons) == 0 {
+		return
+	}
+
 	bounds := objc.Send[Rect](t.View, "bounds")
+	if bounds.Size.Width <= 0 {
+		return
+	}
+
 	w := (bounds.Size.Width - 2*tabInset) / float64(len(t.buttons))
+	if w <= 0 {
+		i := 0
+		if p.X >= bounds.Size.Width/2 {
+			i = len(t.buttons) - 1
+		}
+		t.click(i)
+
+		return
+	}
 
 	i := int((p.X - tabInset) / w)
 	t.click(min(max(i, 0), len(t.buttons)-1))
@@ -129,7 +152,7 @@ func (t *TabBar) restyle() {
 
 		attrs := objc.Msg(objc.Cls("NSDictionary"), "dictionaryWithObjects:forKeys:",
 			objc.Array(UIFont(tabFontSize, weight, false), color, style), objc.Array(fontKey, colorKey, paraKey))
-		title := objc.Msg(objc.Msg(objc.Msg(objc.Cls("NSAttributedString"), "alloc"), "initWithString:attributes:", objc.String(t.labels[i]), attrs), "autorelease")
+		title := objc.Msg(objc.Msg(objc.Msg(objc.Cls("NSAttributedString"), "alloc"), "initWithString:attributes:", nsString(t.labels[i]), attrs), "autorelease")
 		objc.Msg(b, "setAttributedTitle:", title)
 	}
 

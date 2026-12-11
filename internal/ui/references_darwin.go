@@ -12,7 +12,55 @@ import (
 // otherwise the inspector's object, otherwise the explorer's selection.
 // ok filters the candidates. It reads cached state only (menu validation
 // calls it on every pass).
+func (s *Shell) unifiedReferenceTarget() (info app.ObjectInfo, found, treeFocus bool) {
+	if s.unified == nil {
+		return app.ObjectInfo{}, false, false
+	}
+
+	n, has := s.unified.nodes[s.unified.Outline.Selected()]
+	if !has || n.header {
+		return app.ObjectInfo{}, false, false
+	}
+
+	switch n.kind.Source {
+	case app.SourceExplorer:
+		if id, isNode := explorerNode(n); isNode {
+			info, found = s.Explorer.Model.Info(id)
+		}
+
+		treeFocus = s.unified.Outline.Focused()
+	case app.SourceCurrentQuery:
+		if tid, isTable := s.unified.tableID(n); isTable {
+			info, found = s.currentQueryObject(tid)
+		}
+
+		treeFocus = s.unified.Outline.Focused()
+	case app.SourceQueries:
+	}
+
+	return info, found, treeFocus
+}
+
+func (s *Shell) currentQueryObject(tid uint64) (app.ObjectInfo, bool) {
+	tn, ok := s.Workbooks.tables.byID[tid]
+	if !ok || tn.Temp != nil || tn.Kind == app.KindPlaceholder || tn.Object.Kind == app.KindPlaceholder {
+		return app.ObjectInfo{}, false
+	}
+
+	return tn.Object, true
+}
+
 func (s *Shell) referenceTarget(ok func(app.ObjectInfo) bool) (app.ObjectInfo, bool) {
+	if uInfo, uFound, treeFocus := s.unifiedReferenceTarget(); treeFocus {
+		return uInfo, uFound && ok(uInfo)
+	} else if uFound && ok(uInfo) {
+		if s.Inspector != nil && ok(s.Inspector.current) {
+			return s.Inspector.current, true
+		}
+
+		return uInfo, true
+	}
+
 	explorer, found := s.Explorer.Model.Info(s.Explorer.Outline.Selected())
 	explorerOK := found && ok(explorer)
 

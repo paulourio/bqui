@@ -81,6 +81,7 @@ func (w *walker) condition(expr node, label string, seq int32, vars ...ref) {
 	u := unit{op: OpCondition, seq: seq, frame: w.frame, offset: w.offset(expr), uses: w.usesOf(expr)}
 	if w.lit == 0 {
 		u.vars = vars
+		u.scoped = len(vars) > 0
 	}
 	bs := &sink{self: -1}
 
@@ -337,11 +338,24 @@ func (w *walker) forStmt(n *googlesql.ASTForInStatement) {
 
 	text := variable + " IN (" + w.condText(query) + ")"
 
-	w.framed(FrameLoop, "FOR", cutText(text), w.keyword(n, "FOR"), func(bool, int32) {
+	entered := false
+
+	w.framed(FrameLoop, "FOR", cutText(text), w.keyword(n, "FOR"), func(opened bool, fr int32) {
+		if opened && variable != "" && w.lit == 0 {
+			w.f.frames[fr].loopVar = cutText(variable)
+		}
+
+		before := w.kept
 		if body != nil {
 			w.stmts(body)
 		}
+
+		entered = opened && w.kept > before
 	})
+
+	if len(loopVar) > 0 && w.lit == 0 && !entered {
+		w.keepUnit(unit{frame: w.frame, vars: loopVar, exit: true})
+	}
 }
 
 // blockBody walks the body or a handler with its own declarations. Its
@@ -353,7 +367,7 @@ func (w *walker) blockBody(list node) {
 	w.stmts(list)
 
 	if len(w.locals) > 0 {
-		w.keepUnit(unit{frame: w.frame, vars: w.locals})
+		w.keepUnit(unit{frame: w.frame, vars: w.locals, exit: true})
 	}
 
 	w.locals = outer

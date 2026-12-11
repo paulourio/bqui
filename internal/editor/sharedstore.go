@@ -30,6 +30,8 @@ import (
 // cross-process lease), so one process never runs two indexers, and the
 // index status subscribers follow the current store.
 type SharedStores struct {
+	coordMu sync.Mutex // serializes coordinator transitions
+
 	mu      sync.Mutex
 	entries []*sharedStore // the last one is current
 	log     *slog.Logger
@@ -66,11 +68,6 @@ func (ss *SharedStores) acquire(opts *bqconfig.LSPOptions) (*catalog.Store, func
 
 	ss.mu.Lock()
 
-	var prev *catalog.Store // the current store before this call
-	if n := len(ss.entries); n > 0 {
-		prev = ss.entries[n-1].store
-	}
-
 	i := slices.IndexFunc(ss.entries, func(c *sharedStore) bool { return reflect.DeepEqual(c.opts, opts) })
 
 	var e *sharedStore
@@ -94,19 +91,11 @@ func (ss *SharedStores) acquire(opts *bqconfig.LSPOptions) (*catalog.Store, func
 
 	e.users++
 	ss.closeUnusedLocked()
-	cfg := ss.index
-	watched := ss.watched
 	ss.mu.Unlock()
 
 	// The current store coordinates the index; the one it replaces turns
 	// passive, as every other store was made.
-	if watched != e.store {
-		if prev != e.store {
-			prev.SetIndexConfig(passive(cfg)) // nil-safe; a closed store ignores it
-		}
-
-		ss.coordinate(e.store, cfg)
-	}
+	ss.syncCoordinator(false)
 
 	var once sync.Once
 
@@ -120,27 +109,54 @@ func passive(cfg catalog.IndexConfig) catalog.IndexConfig {
 	return cfg
 }
 
-// coordinate makes st the index coordinator: it gets cfg, starts its
-// indexer when cfg enables it, and carries the status subscribers.
-func (ss *SharedStores) coordinate(st *catalog.Store, cfg catalog.IndexConfig) {
-	st.SetIndexConfig(cfg)
-
-	if cfg.Enabled {
-		st.StartBackgroundIndex()
-	}
-
-	unsub := st.SubscribeIndexStatus(ss.notifyIndex)
+// syncCoordinator makes the current store the index coordinator with the
+// latest config, passivating any previously watched store and moving the
+// status subscription atomically under coordMu.
+func (ss *SharedStores) syncCoordinator(force bool) {
+	ss.coordMu.Lock()
+	defer ss.coordMu.Unlock()
 
 	ss.mu.Lock()
-	old := ss.unsubCur
-	ss.unsubCur, ss.watched = unsub, st
+
+	var cur *catalog.Store
+	if n := len(ss.entries); n > 0 {
+		cur = ss.entries[n-1].store
+	}
+
+	watched := ss.watched
+	cfg := ss.index
 	ss.mu.Unlock()
+
+	if cur == nil || (!force && watched == cur) {
+		return
+	}
+
+	if watched != nil && watched != cur {
+		watched.SetIndexConfig(passive(cfg)) // nil-safe; a closed store ignores it
+	}
+
+	cur.SetIndexConfig(cfg)
+
+	if cfg.Enabled {
+		cur.StartBackgroundIndex()
+	}
+
+	var old func()
+
+	if watched != cur {
+		unsub := cur.SubscribeIndexStatus(ss.notifyIndex)
+
+		ss.mu.Lock()
+		old = ss.unsubCur
+		ss.unsubCur, ss.watched = unsub, cur
+		ss.mu.Unlock()
+	}
 
 	if old != nil {
 		old()
 	}
 
-	ss.notifyIndex() // the status now comes from another store
+	ss.notifyIndex() // the status now comes from another store or config
 }
 
 // Prime makes the store for opts current without a bridge, as the next
@@ -164,10 +180,11 @@ func (ss *SharedStores) Prime(opts *bqconfig.LSPOptions) error {
 func (ss *SharedStores) SetIndexConfig(cfg catalog.IndexConfig) {
 	ss.mu.Lock()
 	ss.index = cfg
+	hasEntries := len(ss.entries) > 0
 	ss.mu.Unlock()
 
-	if st := ss.Current(); st != nil {
-		ss.coordinate(st, cfg)
+	if hasEntries {
+		ss.syncCoordinator(true)
 	}
 }
 

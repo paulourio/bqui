@@ -192,6 +192,7 @@ type boxState struct {
 	asking   bool
 	askInstr string
 	rounds   []Round
+	claim    *activeClaim
 }
 
 // NewController returns a controller for one editor.
@@ -267,18 +268,27 @@ func (c *Controller) Handle(raw json.RawMessage) {
 		c.closeBox(r.ID)
 		c.open(r)
 	case "done": // accepted or discarded
-		var dryCancel context.CancelFunc
+		var (
+			dryCancel context.CancelFunc
+			cl        *activeClaim
+		)
 
 		c.mu.Lock()
 		if st := c.boxes[r.ID]; st != nil {
 			dryCancel = st.dryCancel
 			st.dryCancel = nil
+			cl = st.claim
+			st.claim = nil
 		}
 
 		if c.active == r.ID {
 			c.active = 0
 		}
 		c.mu.Unlock()
+
+		if cl != nil {
+			c.svc.releaseActive(cl)
+		}
 
 		if dryCancel != nil {
 			dryCancel()
@@ -694,7 +704,7 @@ func (c *Controller) sendIf(st *boxState, gen int, msg Message) {
 }
 
 // claim makes the box the active one, discarding another box's request
-// or review first (one Compose at a time).
+// or review first (one Compose at a time across the app).
 func (c *Controller) claim(id int) (*boxState, bool) {
 	c.mu.Lock()
 
@@ -711,10 +721,20 @@ func (c *Controller) claim(id int) (*boxState, bool) {
 	var old *boxState
 	if prev != 0 && prev != id {
 		old = c.boxes[prev]
+		if old != nil {
+			old.claim = nil
+		}
 	}
 
 	if st.cancel != nil {
 		st.cancel()
+	}
+
+	cl := st.claim
+	if cl == nil {
+		cl = &activeClaim{}
+		cl.discard = func() { c.discardByClaim(id, cl) }
+		st.claim = cl
 	}
 	c.mu.Unlock()
 
@@ -723,7 +743,38 @@ func (c *Controller) claim(id int) (*boxState, bool) {
 		c.host.Send(Message{Op: "discarded", ID: old.id, Text: "Another Compose started; this one was discarded"})
 	}
 
+	c.svc.claimActive(cl)
+
+	c.mu.Lock()
+	stillValid := c.boxes[id] == st && st.claim == cl
+	c.mu.Unlock()
+
+	if !stillValid {
+		c.svc.releaseActive(cl)
+
+		return nil, false
+	}
+
 	return st, true
+}
+
+func (c *Controller) discardByClaim(id int, cl *activeClaim) {
+	c.mu.Lock()
+	old := c.boxes[id]
+	if old == nil || old.claim != cl {
+		c.mu.Unlock()
+
+		return
+	}
+
+	old.claim = nil
+	if c.active == id {
+		c.active = 0
+	}
+	c.mu.Unlock()
+
+	c.cancelRequest(old)
+	c.host.Send(Message{Op: "discarded", ID: old.id, Text: "Another Compose started; this one was discarded"})
 }
 
 func (c *Controller) waitOpen(ctx context.Context, st *boxState) (*Box, error) {
@@ -1100,7 +1151,14 @@ func (c *Controller) release(st *boxState) {
 	if c.active == st.id {
 		c.active = 0
 	}
+
+	cl := st.claim
+	st.claim = nil
 	c.mu.Unlock()
+
+	if cl != nil {
+		c.svc.releaseActive(cl)
+	}
 }
 
 func (c *Controller) stop(id int) {
@@ -1122,6 +1180,8 @@ func (c *Controller) cancelRequest(st *boxState) {
 	cancel := st.cancel
 	dryCancel := st.dryCancel
 	st.dryCancel = nil
+	cl := st.claim
+	st.claim = nil
 	if c.active == st.id {
 		c.active = 0
 	}
@@ -1129,6 +1189,10 @@ func (c *Controller) cancelRequest(st *boxState) {
 	asking := st.asking
 	st.asking = false
 	c.mu.Unlock()
+
+	if cl != nil {
+		c.svc.releaseActive(cl)
+	}
 
 	if cancel != nil {
 		cancel()
@@ -1155,6 +1219,7 @@ func (c *Controller) closeBox(id int) {
 	var (
 		cancel    context.CancelFunc
 		dryCancel context.CancelFunc
+		cl        *activeClaim
 		asking    bool
 	)
 
@@ -1164,10 +1229,16 @@ func (c *Controller) closeBox(id int) {
 		st.cancel = nil
 		dryCancel = st.dryCancel
 		st.dryCancel = nil
+		cl = st.claim
+		st.claim = nil
 		asking = st.asking
 		st.asking, st.rounds = false, nil
 	}
 	c.mu.Unlock()
+
+	if cl != nil {
+		c.svc.releaseActive(cl)
+	}
 
 	if st == nil {
 		return

@@ -3,6 +3,7 @@ package sqlmap
 import (
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // ExprKind says what a plan expression is.
@@ -607,10 +608,12 @@ func scanString(s string, i int) (string, int, bool) {
 	for j := i + 1; j < len(s); j++ {
 		switch s[j] {
 		case '\\':
-			if j+1 < len(s) {
-				j++
-				b.WriteByte(s[j])
+			n, ok := writeEscape(&b, s[j:])
+			if !ok {
+				return "", min(j+2, len(s)), false
 			}
+
+			j += n - 1
 		case q:
 			return b.String(), j + 1, true
 		default:
@@ -620,6 +623,81 @@ func scanString(s string, i int) (string, int, bool) {
 
 	return "", len(s), false
 }
+
+// writeEscape decodes one GoogleSQL backslash escape at the start of s and
+// returns its byte length in s.
+func writeEscape(b *strings.Builder, s string) (int, bool) {
+	if len(s) < 2 {
+		return 0, false
+	}
+
+	switch c := s[1]; c {
+	case 'a':
+		b.WriteByte('\a')
+	case 'b':
+		b.WriteByte('\b')
+	case 'f':
+		b.WriteByte('\f')
+	case 'n':
+		b.WriteByte('\n')
+	case 'r':
+		b.WriteByte('\r')
+	case 't':
+		b.WriteByte('\t')
+	case 'v':
+		b.WriteByte('\v')
+	case '\\', '\'', '"', '`', '?':
+		b.WriteByte(c)
+	case 'x', 'X':
+		if len(s) < 4 {
+			return 0, false
+		}
+
+		v, err := strconv.ParseUint(s[2:4], 16, 8)
+		if err != nil {
+			return 0, false
+		}
+
+		b.WriteByte(byte(v))
+
+		return 4, true
+	case 'u', 'U':
+		digits := 4
+		if c == 'U' {
+			digits = 8
+		}
+
+		if len(s) < 2+digits {
+			return 0, false
+		}
+
+		v, err := strconv.ParseUint(s[2:2+digits], 16, 32)
+		if err != nil || v > utf8.MaxRune || !utf8.ValidRune(rune(v)) {
+			return 0, false
+		}
+
+		b.WriteRune(rune(v))
+
+		return 2 + digits, true
+	default:
+		if c >= '0' && c <= '3' && len(s) >= 4 && isOctal(s[2]) && isOctal(s[3]) {
+			v, err := strconv.ParseUint(s[1:4], 8, 8)
+			if err != nil {
+				return 0, false
+			}
+
+			b.WriteByte(byte(v))
+
+			return 4, true
+		}
+
+		return 0, false
+	}
+
+	return 2, true
+}
+
+func isOctal(c byte) bool { return c >= '0' && c <= '7' }
 
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }
 

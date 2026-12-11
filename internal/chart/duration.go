@@ -109,7 +109,12 @@ func niceMultiples(lo, hi, st float64) (float64, float64) {
 
 func durLayout(lo, hi float64, n int, u float64, nice bool) (float64, float64, float64, []float64) {
 	steps := func(lo, hi float64) []float64 {
-		return durSteps(min((hi/2-lo/2)/float64(n)*2, math.MaxFloat64), u) // the span may overflow
+		target := (hi/2 - lo/2) / float64(n) * 2 // the span may overflow
+		if span := hi - lo; !math.IsInf(span, 0) {
+			target = span / float64(n)
+		}
+
+		return durSteps(min(target, math.MaxFloat64), u)
 	}
 
 	cands := steps(lo, hi)

@@ -8,7 +8,7 @@ import "github.com/paulourio/bqui/internal/objc"
 func NewPanelWindow(title string, frame Rect) objc.ID {
 	w := objc.Msg(objc.Msg(objc.Cls("NSWindow"), "alloc"),
 		"initWithContentRect:styleMask:backing:defer:", frame, WindowStyleTitled|WindowStyleClosable, backingStoreBuffered, false)
-	objc.Msg(w, "setTitle:", objc.String(title))
+	objc.Msg(w, "setTitle:", nsString(title))
 	objc.Msg(w, "setReleasedWhenClosed:", false)
 
 	return w
@@ -41,7 +41,7 @@ func StringValue(control objc.ID) string {
 func Button(title string, fn func()) objc.ID {
 	target := objc.NewTarget(func(objc.ID) { fn() })
 	b := objc.Msg(objc.Cls("NSButton"), "buttonWithTitle:target:action:",
-		objc.String(title), target, objc.Sel(objc.ActionSelector))
+		nsString(title), target, objc.Sel(objc.ActionSelector))
 
 	objc.Own(b, target) // the button keeps its target
 	FitUIFont(b)
@@ -106,7 +106,7 @@ func checkbox(cls objc.ID, title string, on bool, onChange func(on bool)) objc.I
 			onChange(Checked(b))
 		}
 	})
-	b = objc.Msg(cls, "checkboxWithTitle:target:action:", objc.String(title),
+	b = objc.Msg(cls, "checkboxWithTitle:target:action:", nsString(title),
 		t, objc.Sel(objc.ActionSelector))
 	objc.Own(b, t)
 	FitUIFont(b)
@@ -124,7 +124,7 @@ func Radio(title string, on bool, onChange func()) objc.ID {
 			onChange()
 		}
 	})
-	b := objc.Msg(objc.Cls("NSButton"), "radioButtonWithTitle:target:action:", objc.String(title),
+	b := objc.Msg(objc.Cls("NSButton"), "radioButtonWithTitle:target:action:", nsString(title),
 		t, objc.Sel(objc.ActionSelector))
 	objc.Own(b, t) // the button keeps its target
 	FitUIFont(b)

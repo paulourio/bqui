@@ -34,6 +34,8 @@ const (
 	QueryDraft
 	// QueryDraftFolder is a folder that keeping the draft will create.
 	QueryDraftFolder
+	// QueryNote is a non-actionable truncation notice from store.Tree.
+	QueryNote
 )
 
 // ItemKind is the kind of one item of the unified sidebar: its source tree and
@@ -84,7 +86,52 @@ func ExplorerItems(tr *Tree, children func(uint64) []uint64, id uint64) []sideba
 // the tree displays them. A folder's children follow its Children order; when
 // that is empty, folders come before queries, as the tree lists them.
 func QueryItems(t store.Tree) []sidebar.Item[ItemKind] {
-	return queryLevel(t.Dirs, t.Queries, t.Children)
+	var out []sidebar.Item[ItemKind]
+
+	if t.RootTruncated {
+		out = append(out, queryNoteItem(
+			t.Root+"\x00note",
+			"Only "+CountInt(int64(t.FolderLimit))+" folders of the library are read",
+			"The root folder holds more than "+CountInt(int64(t.FolderLimit))+" entries; items past them are not listed. "+
+				"Which ones are read follows the folder's order on disk, not their names.",
+		))
+	}
+
+	out = append(out, queryLevel(t.Dirs, t.Queries, t.Children)...)
+
+	if t.SkippedDirs > 0 {
+		title := CountInt(int64(t.SkippedDirs)) + " more folders are not listed"
+		if t.SkippedDirs == 1 {
+			title = "1 more folder is not listed"
+		}
+
+		out = append(out, queryNoteItem(
+			t.Root+"\x00budget",
+			title,
+			"The Queries tree reads at most "+CountInt(int64(t.EntryBudget))+" entries across folders. "+
+				"Use Show Folder in Finder to see the rest.",
+		))
+	}
+
+	if t.HitDepthLimit {
+		out = append(out, queryNoteItem(
+			t.Root+"\x00depth",
+			"Folders deeper than "+strconv.Itoa(t.MaxDepth)+" levels are not listed",
+			"The Queries tree descends at most "+strconv.Itoa(t.MaxDepth)+" folder levels below the opened root folder.",
+		))
+	}
+
+	return out
+}
+
+func queryNoteItem(key, title, detail string) sidebar.Item[ItemKind] {
+	return sidebar.Item[ItemKind]{
+		Key:       "note:" + key,
+		Kind:      ItemKind{Source: SourceQueries, Query: QueryNote},
+		Title:     title,
+		Detail:    detail,
+		Unmatched: true,
+	}
 }
 
 func queryLevel(dirs []store.DirNode, queries []store.Query, children []store.TreeChild) []sidebar.Item[ItemKind] {
@@ -120,11 +167,27 @@ func queryLevel(dirs []store.DirNode, queries []store.Query, children []store.Tr
 }
 
 func folderItem(d store.DirNode) sidebar.Item[ItemKind] {
+	children := queryLevel(d.Dirs, d.Queries, d.Children)
+	if d.Truncated {
+		noteKey := d.Path
+		if noteKey == "" {
+			noteKey = d.RelDir
+		}
+
+		children = append(children, queryNoteItem(
+			noteKey+"\x00note",
+			"Only "+CountInt(int64(d.Limit))+" files of this folder are read",
+			"The folder holds more than "+CountInt(int64(d.Limit))+" files; queries past them are not listed, "+
+				"and ⌘1–⌘9 count only the listed ones. Which ones are read follows the folder's order on disk, not their names. "+
+				"Move queries into subfolders to list them all.",
+		))
+	}
+
 	return sidebar.Item[ItemKind]{
 		Key:      "dir:" + d.RelDir,
 		Kind:     ItemKind{Source: SourceQueries, Query: QueryFolder},
 		Title:    d.Name,
-		Children: queryLevel(d.Dirs, d.Queries, d.Children),
+		Children: children,
 	}
 }
 

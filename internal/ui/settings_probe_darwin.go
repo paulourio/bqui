@@ -194,8 +194,7 @@ func (s *Shell) SettingsSelectWorkbook(name string) bool {
 
 		if rel == name || filepath.Base(dir) == name {
 			appkit.SelectPopUp(s.prefs.workbook, i)
-			s.prefs.wbIndex = i
-			s.prefs.selectTab(int(settings.LevelWorkbook))
+			s.prefs.selectWorkbook(i)
 
 			return true
 		}

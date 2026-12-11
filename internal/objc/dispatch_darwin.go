@@ -52,8 +52,10 @@ var (
 	mainRunLoop uintptr
 	mainSource  uintptr
 	drainTramp  uintptr
+	trampOnce   sync.Once
 
 	cfRunLoopGetMain      func() uintptr
+	cfRunLoopGetCurrent   func() uintptr
 	cfRunLoopSourceCreate func(allocator uintptr, order int64, ctx *cfRunLoopSourceContext) uintptr
 	cfRunLoopAddSource    func(rl, source, mode uintptr)
 	cfRunLoopSourceSignal func(source uintptr)
@@ -85,47 +87,78 @@ var (
 var errRunLoopSource = errors.New("objc: CFRunLoopSourceCreate returned nil")
 
 func initDispatch() error {
+	if err := registerDispatchCF(); err != nil {
+		return err
+	}
+
+	return initDispatchOn(cfRunLoopGetMain())
+}
+
+func registerDispatchCF() error {
 	cf, err := lib(coreFoundation)
 	if err != nil {
 		return err
 	}
 
-	commonModes, err := Const(coreFoundation, "kCFRunLoopCommonModes")
-	if err != nil {
-		return fmt.Errorf("objc: kCFRunLoopCommonModes: %w", err)
-	}
-
 	purego.RegisterLibFunc(&cfRunLoopGetMain, cf, "CFRunLoopGetMain")
+	purego.RegisterLibFunc(&cfRunLoopGetCurrent, cf, "CFRunLoopGetCurrent")
 	purego.RegisterLibFunc(&cfRunLoopSourceCreate, cf, "CFRunLoopSourceCreate")
 	purego.RegisterLibFunc(&cfRunLoopAddSource, cf, "CFRunLoopAddSource")
 	purego.RegisterLibFunc(&cfRunLoopSourceSignal, cf, "CFRunLoopSourceSignal")
 	purego.RegisterLibFunc(&cfRunLoopWakeUp, cf, "CFRunLoopWakeUp")
 
-	drainTramp = purego.NewCallback(drainMain)
-	mainRunLoop = cfRunLoopGetMain()
+	return nil
+}
+
+func initDispatchOn(rl uintptr) error {
+	commonModes, err := Const(coreFoundation, "kCFRunLoopCommonModes")
+	if err != nil {
+		return fmt.Errorf("objc: kCFRunLoopCommonModes: %w", err)
+	}
+
+	trampOnce.Do(func() {
+		drainTramp = purego.NewCallback(drainMain)
+	})
 
 	ctx := cfRunLoopSourceContext{
 		version: 0,
 		perform: drainTramp,
 	}
 
-	mainSource = cfRunLoopSourceCreate(0, 0, &ctx)
-	if mainSource == 0 {
+	src := cfRunLoopSourceCreate(0, 0, &ctx)
+	if src == 0 {
 		return errRunLoopSource
 	}
 
-	cfRunLoopAddSource(mainRunLoop, mainSource, uintptr(commonModes))
+	cfRunLoopAddSource(rl, src, uintptr(commonModes))
+
+	pendingMu.Lock()
+	mainRunLoop = rl
+	mainSource = src
+	signal := len(pending) > 0 && !pendingSignaled
+	if signal {
+		pendingSignaled = true
+	}
+	pendingMu.Unlock()
+
+	if signal {
+		signalMain()
+	}
 
 	return nil
 }
 
 func signalMain() {
-	if mainSource == 0 || mainRunLoop == 0 {
+	pendingMu.Lock()
+	src, rl := mainSource, mainRunLoop
+	pendingMu.Unlock()
+
+	if src == 0 || rl == 0 {
 		return
 	}
 
-	cfRunLoopSourceSignal(mainSource)
-	cfRunLoopWakeUp(mainRunLoop)
+	cfRunLoopSourceSignal(src)
+	cfRunLoopWakeUp(rl)
 }
 
 // Main schedules fn to run on the AppKit main thread. It is safe to call from
@@ -167,8 +200,10 @@ func Main(fn func()) {
 	}
 
 	pending = append(pending, fn)
-	schedule = !pendingSignaled
-	pendingSignaled = true
+	if mainSource != 0 && mainRunLoop != 0 && !pendingSignaled {
+		schedule = true
+		pendingSignaled = true
+	}
 
 	if !pendingWarned && len(pending) >= warnPending {
 		pendingWarned = true
@@ -252,8 +287,10 @@ func popMainLocked(end uint64, deadline time.Time) (fn func(), signal bool) {
 		}
 	}
 
-	signal = !pendingSignaled
-	pendingSignaled = true
+	if mainSource != 0 && mainRunLoop != 0 && !pendingSignaled {
+		signal = true
+		pendingSignaled = true
+	}
 
 	return fn, signal
 }

@@ -108,8 +108,10 @@ func (s *Shell) placeRunAgain(gen int, doc string, ref bq.JobRef, sql string) {
 	s.runAgain.cancel = cancel
 	s.status("Looking for the query of job " + ref.JobID + "…")
 
+	ws := s.workspace()
+
 	go func() {
-		res, err := s.Workspace.FindQueryWithSQL(ctx, sql, store.DefaultFindLimits)
+		res, err := ws.FindQueryWithSQL(ctx, sql, store.DefaultFindLimits)
 
 		s.main(func() {
 			cancel()

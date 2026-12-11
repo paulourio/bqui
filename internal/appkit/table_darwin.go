@@ -317,7 +317,12 @@ var (
 // maxFontSets bounds fontSets: the grid size plus each zoomed table's
 // size, in each table's family. When full, every set is released and
 // rebuilt on demand.
-const maxFontSets = 32
+const (
+	maxFontSets    = 32
+	maxSpanAttrs   = 256
+	maxBoldFonts   = 64
+	maxTextHeights = 64
+)
 
 // maxSepWidths bounds fontSet.sepWidths (in practice one or two decimal
 // separators).
@@ -388,15 +393,22 @@ func releaseFontSets() {
 
 	clear(fontSets)
 	clear(textHeights)
+	releaseSpanAttrs()
+	releaseBoldFonts()
+}
 
+func releaseSpanAttrs() {
 	for _, a := range spanAttrs {
 		objc.Release(a)
 	}
 
 	clear(spanAttrs)
+}
 
-	for _, f := range boldFonts {
+func releaseBoldFonts() {
+	for k, f := range boldFonts {
 		objc.Release(f)
+		objc.Release(k)
 	}
 
 	clear(boldFonts)
@@ -467,10 +479,18 @@ func withBold(s objc.ID, spans []Span, font objc.ID) objc.ID {
 }
 
 // boldFont returns the cached bold version of font (font itself when the
-// family has no bold face).
+// family has no bold face). Both key and value are retained while cached.
 func boldFont(font objc.ID) objc.ID {
+	if font == objc.Nil {
+		return objc.Nil
+	}
+
 	if f, ok := boldFonts[font]; ok {
 		return f
+	}
+
+	if len(boldFonts) >= maxBoldFonts {
+		releaseBoldFonts()
 	}
 
 	fm := objc.Msg(objc.Cls("NSFontManager"), "sharedFontManager")
@@ -480,6 +500,7 @@ func boldFont(font objc.ID) objc.ID {
 		f = font
 	}
 
+	objc.Retain(font)
 	f = objc.Retain(f)
 	boldFonts[font] = f
 
@@ -581,10 +602,14 @@ func spanExtras(spans []Span) []spanExtra {
 }
 
 // spanAttributes returns the cached {font, label color} attributes for
-// font (released when the grid font size changes).
+// font (released when the grid or UI font size changes).
 func spanAttributes(font objc.ID) objc.ID {
 	if a, ok := spanAttrs[font]; ok {
 		return a
+	}
+
+	if len(spanAttrs) >= maxSpanAttrs {
+		releaseSpanAttrs()
 	}
 
 	fontKey, colorKey := attributeKeys()
@@ -671,7 +696,7 @@ func measureAt(family string, size float64, text string, mono bool) float64 {
 			return
 		}
 
-		s := objc.String(text)
+		s := nsString(text)
 		if s == objc.Nil {
 			return
 		}
@@ -946,18 +971,18 @@ func (t *Table) SetColumns(cols []TableColumn) {
 }
 
 func (t *Table) addColumn(idx int, c TableColumn, fittedW float64) {
-	col := objc.Msg(objc.Msg(objc.Cls("NSTableColumn"), "alloc"), "initWithIdentifier:", objc.String(c.ID))
+	col := objc.Msg(objc.Msg(objc.Cls("NSTableColumn"), "alloc"), "initWithIdentifier:", nsString(c.ID))
 	t.colIDs[col] = c.ID
 	t.colByID[c.ID] = col
 	t.colDisplayIdx[col] = idx
 
 	header := objc.Msg(col, "headerCell")
-	objc.Msg(header, "setStringValue:", objc.String(c.Title))
+	objc.Msg(header, "setStringValue:", nsString(c.Title))
 	fitHeaderCell(header, c.Italic, t.TitleFontSize())
 	objc.Msg(header, "setAlignment:", c.Align.textAlignment(textAlignmentNatural))
 
 	if c.ToolTip != "" {
-		objc.Msg(col, "setHeaderToolTip:", objc.String(c.ToolTip))
+		objc.Msg(col, "setHeaderToolTip:", nsString(c.ToolTip))
 	}
 
 	if c.MinWidth > 0 {
@@ -1097,7 +1122,7 @@ func (t *Table) SetColumnTitle(id, title string) {
 
 	t.cols[i].Title = title
 	cell := objc.Msg(col, "headerCell")
-	objc.Msg(cell, "setStringValue:", objc.String(title))
+	objc.Msg(cell, "setStringValue:", nsString(title))
 	fitHeaderCell(cell, t.cols[i].Italic, t.TitleFontSize())
 
 	if header := objc.Msg(t.View, "headerView"); header != objc.Nil {
@@ -1181,7 +1206,7 @@ func (t *Table) columnID(col objc.ID) string {
 // identifierString returns the retained NSString for s cached in *p.
 func identifierString(p *objc.ID, s string) objc.ID {
 	if *p == objc.Nil {
-		*p = objc.Retain(objc.String(s))
+		*p = objc.Retain(nsString(s))
 	}
 
 	return *p
@@ -1605,6 +1630,10 @@ func textHeight(font objc.ID) float64 {
 
 	objc.Msg(heightLabel, "setFont:", font)
 	h := objc.Send[Size](heightLabel, "intrinsicContentSize").Height
+	if len(textHeights) >= maxTextHeights {
+		clear(textHeights)
+	}
+
 	textHeights[font] = h
 
 	return h
@@ -1720,7 +1749,7 @@ func (t *Table) DecimalMetrics(sep string) (digitW, sepW float64, ok bool) {
 		two := objc.Send[Size](objc.String("00"), "sizeWithAttributes:", fs.measureRegular).Width
 		w = pair - two
 		if w <= 0 {
-			w = objc.Send[Size](objc.String(sep), "sizeWithAttributes:", fs.measureRegular).Width
+			w = objc.Send[Size](nsString(sep), "sizeWithAttributes:", fs.measureRegular).Width
 		}
 	})
 

@@ -439,7 +439,11 @@ func (p *ResultsPane) promoteDerived(r *app.Run, snap app.RunSnapshot, g *result
 	p.cols = g.Columns()
 	p.lines = lines
 	p.fontSize = p.Table.FontSize()
+	p.problem = false
+	p.bannerID, p.noteID = 0, 0
 
+	p.Banner.Hide()
+	p.sample.Set("")
 	appkit.SetHidden(p.Table.Scroll, len(p.cols) == 0)
 	appkit.SetHidden(p.empty, len(p.cols) > 0)
 

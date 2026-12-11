@@ -187,17 +187,18 @@ func capSubsteps(in []string, budget *int) ([]string, int, bool) {
 // prefix of at most limit bytes that ends on a rune boundary and not
 // inside a $n variable, plus "…".
 func CutText(s string, limit int) string {
+	limit = max(limit, 0)
 	if len(s) <= limit {
 		return s
 	}
 
-	cut := max(limit, 0)
+	cut := limit
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
 
 	// Never inside a variable: "$12345" cut to "$12…" would read as $12.
-	if isDigit(s[cut]) {
+	if cut < len(s) && isDigit(s[cut]) {
 		j := cut
 		for j > 0 && isDigit(s[j-1]) {
 			j--

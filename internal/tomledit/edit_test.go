@@ -250,3 +250,20 @@ func TestLargeDocumentIsLinear(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestHexEscapeEdgeCases(t *testing.T) {
+	doc := []byte("[cost]\nsym = \"\\xe9\"\n[ui.editor]\nminimap = true\n")
+	out, err := Set(doc, split("ui.editor.minimap"), false)
+	if err != nil {
+		t.Fatalf("Set with \\xe9 failed: %v", err)
+	}
+	if !strings.Contains(string(out), `sym = "\xe9"`) {
+		t.Fatalf("output corrupted: %s", out)
+	}
+
+	for _, bad := range []string{`a = "\x2"`, `a = "\xzz"`} {
+		if _, err := scan(bad + "\n"); err == nil {
+			t.Errorf("scan(%q) unexpectedly succeeded", bad)
+		}
+	}
+}

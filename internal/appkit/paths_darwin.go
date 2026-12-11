@@ -122,5 +122,5 @@ func DrawTextAligned(s string, r Rect, font, color objc.ID, align CellAlign) {
 	objc.Msg(attrs, "setObject:forKey:", font, constant("NSFontAttributeName", "NSFont"))
 	objc.Msg(attrs, "setObject:forKey:", color, constant("NSForegroundColorAttributeName", "NSColor"))
 	objc.Msg(attrs, "setObject:forKey:", style, constant("NSParagraphStyleAttributeName", "NSParagraphStyle"))
-	objc.Msg(objc.String(s), "drawInRect:withAttributes:", r, attrs)
+	objc.Msg(nsString(s), "drawInRect:withAttributes:", r, attrs)
 }

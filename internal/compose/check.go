@@ -215,7 +215,7 @@ func (p Prompt) changedRegions(doc string) []regionPair {
 
 	a, b := splitLines(p.doc), splitLines(doc)
 
-	hunks := diffLines(a, b)
+	hunks := diffLines(normLines(a), normLines(b))
 	if len(hunks) == 0 {
 		return nil
 	}

@@ -261,3 +261,54 @@ func TestCreateNamedQueryBound(t *testing.T) {
 		t.Errorf("queries after the refused create: %v", names(qs))
 	}
 }
+
+func TestLibraryTraversalGuardsOnListCacheAndDuplicate(t *testing.T) {
+	parent := t.TempDir()
+	outside := filepath.Join(parent, "outside")
+	libDir := filepath.Join(parent, "lib")
+
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(libDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	secretPath := filepath.Join(outside, "secret.sql")
+	if err := os.WriteFile(secretPath, []byte("SELECT 'secret';\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(libDir, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	gitSQL := filepath.Join(libDir, ".git", "hidden.sql")
+	if err := os.WriteFile(gitSQL, []byte("SELECT 1;\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	l, err := OpenFolder(libDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+
+	for _, bad := range []string{"../outside", ".git", "node_modules"} {
+		if _, err := l.List(bad); !errors.Is(err, ErrBadName) {
+			t.Errorf("List(%q) = %v, want ErrBadName", bad, err)
+		}
+		if _, _, err := l.CachedQueries(bad); !errors.Is(err, ErrBadName) {
+			t.Errorf("CachedQueries(%q) = %v, want ErrBadName", bad, err)
+		}
+	}
+
+	for _, badQ := range []Query{
+		{Name: "secret", Path: secretPath, Workbook: ""},
+		{Name: "secret", Path: secretPath, Workbook: "../outside"},
+		{Name: "hidden", Path: gitSQL, Workbook: ".git"},
+		{Name: "../escape", Path: filepath.Join(libDir, "ok.sql"), Workbook: ""},
+	} {
+		if _, err := l.DuplicateQuery(badQ); !errors.Is(err, ErrBadName) {
+			t.Errorf("DuplicateQuery(%+v) = %v, want ErrBadName", badQ, err)
+		}
+	}
+}

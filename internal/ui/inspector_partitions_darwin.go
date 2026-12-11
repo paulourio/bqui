@@ -181,6 +181,7 @@ func (p *InspectorPane) forgetPartitions(id string) {
 // closePartitions releases every listing kept (window closed).
 func (p *InspectorPane) closePartitions() {
 	p.resetPartitions()
+	p.parts.pane.releaseShades()
 	p.parts.runs.clear()
 	p.parts.plans.clear()
 }

@@ -208,11 +208,27 @@ func (l *linker) fit(u *unit, lo *layout, vu *varUses) int {
 // reads as fit, in source order, folds the rest, and stops the build
 // at the first item left out.
 func (l *linker) emit(in, base int32, u *unit) bool {
+	if u.drop != "" {
+		l.forget(nameKey{temp: true, name: u.drop})
+
+		return true
+	}
+
+	if u.exit {
+		l.exitScope(u)
+
+		return true
+	}
+
 	vu := l.uses(in, u)
 
 	// A unit kept only for its variables draws when it uses a traced one;
 	// otherwise what it assigns now holds a constant.
 	if !u.draws() && vu.empty() {
+		if u.scoped {
+			l.enterScope(u)
+		}
+
 		l.endVars(u)
 
 		return true
@@ -231,6 +247,10 @@ func (l *linker) emit(in, base int32, u *unit) bool {
 
 	if !l.materialize(in) {
 		return l.stop(CutFrames, in, u.offset, num)
+	}
+
+	if u.scoped {
+		l.enterScope(u)
 	}
 
 	l.draw(in, num, u, &lo, keep, &vu)

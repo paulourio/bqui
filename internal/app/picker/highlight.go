@@ -36,9 +36,9 @@ func NewHighlighter(r Request) Highlighter {
 		return Highlighter{}
 	}
 
-	if r.Regex && (r.Mode == SQL || r.Mode == Metadata) {
-		m, err := compile(Request{Prompt: r.Prompt, Mode: SQL, Regex: true})
-		if err != nil {
+	if r.Mode == SQL || r.Mode == Metadata {
+		m, err := compile(Request{Prompt: r.Prompt, Mode: SQL, Regex: r.Regex})
+		if err != nil || (m.pattern == nil && len(m.literal) == 0) {
 			return Highlighter{}
 		}
 
@@ -141,9 +141,10 @@ func mergeSpans(spans []ByteSpan) []ByteSpan {
 	return out
 }
 
-// runeStart returns the largest index <= n at a rune boundary of s.
+// runeStart returns the largest index <= n at a rune boundary of s (bounded to
+// utf8.UTFMax-1 steps on invalid UTF-8).
 func runeStart(s string, n int) int {
-	for n > 0 && n < len(s) && !utf8.RuneStart(s[n]) {
+	for steps := 0; n > 0 && n < len(s) && !utf8.RuneStart(s[n]) && steps < utf8.UTFMax-1; steps++ {
 		n--
 	}
 

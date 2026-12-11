@@ -114,6 +114,14 @@ type linker struct {
 	loopReads []LoopRead
 	loopSeen  map[[2]int32]bool
 	mergedIn  map[int32]int32 // merged version → the laned frame it merges
+	shadows   []shadow        // outer variable versions shadowed by block/FOR scopes
+}
+
+type shadow struct {
+	key  nameKey
+	prev int32
+	had  bool
+	mark int
 }
 
 // newLinker starts a graph; feed it the statements in order with input,
@@ -238,7 +246,7 @@ func (l *linker) box(in, num int32, u *unit) int32 {
 		flags |= FlagDynamic
 	}
 
-	if !u.unknown && u.target.name != "" && strings.HasSuffix(u.label, " "+u.target.name) {
+	if !u.unknown && u.target.name != "" && !l.isTempTarget(u) && strings.HasSuffix(u.label, " "+u.target.name) {
 		flags |= FlagTargetLabel
 	}
 
@@ -276,11 +284,28 @@ func boolByte(b bool) byte {
 	return 0
 }
 
+func (l *linker) isTempTarget(u *unit) bool {
+	if u.target.name == "" {
+		return false
+	}
+
+	if u.tempWrite || u.target.session {
+		return true
+	}
+
+	if u.target.qualified {
+		return false
+	}
+
+	_, isTemp := l.cur[nameKey{temp: true, name: u.target.name}]
+
+	return isTemp
+}
+
 // write adds the version a unit writes.
 func (l *linker) write(in int32, u *unit, out int32) {
 	t := u.target
-	_, isTemp := l.cur[nameKey{temp: true, name: t.name}]
-	temp := u.tempWrite || t.session || (!t.qualified && isTemp)
+	temp := l.isTempTarget(u)
 
 	n := Node{Kind: KindTable, Flags: FlagWritten, Name: l.strs.id(t.name), Parent: -1}
 	if temp {
@@ -300,6 +325,54 @@ func (l *linker) write(in int32, u *unit, out int32) {
 	}
 
 	l.set(key, id)
+}
+
+func (l *linker) enterScope(u *unit) {
+	mark := len(l.journal)
+	for _, v := range u.vars {
+		key := varKey(v.name)
+		prev, had := l.cur[key]
+		l.shadows = append(l.shadows, shadow{key: key, prev: prev, had: had, mark: mark})
+	}
+}
+
+func (l *linker) exitScope(u *unit) {
+	for _, v := range slices.Backward(u.vars) {
+		l.exitVar(varKey(v.name))
+	}
+}
+
+func (l *linker) exitVar(key nameKey) {
+	if idx := l.popShadow(key); idx >= 0 {
+		sh := l.shadows[idx]
+		l.shadows = slices.Delete(l.shadows, idx, idx+1)
+
+		for j := sh.mark; j < len(l.journal); j++ {
+			if l.journal[j].key == key {
+				l.journal[j].local = true
+			}
+		}
+
+		if sh.had {
+			l.cur[key] = sh.prev
+		} else {
+			delete(l.cur, key)
+		}
+
+		return
+	}
+
+	l.forget(key)
+}
+
+func (l *linker) popShadow(key nameKey) int {
+	for i := range slices.Backward(l.shadows) {
+		if l.shadows[i].key == key {
+			return i
+		}
+	}
+
+	return -1
 }
 
 // finish compacts the provisional graph and fills versions, result

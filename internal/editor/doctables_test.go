@@ -183,3 +183,26 @@ func TestSamePath(t *testing.T) {
 		}
 	}
 }
+
+func TestURIPathAndSamePathPercent(t *testing.T) {
+	p1, ok1 := URIPath("file:///users/me/queries/top_10%_users.sql")
+	if !ok1 || p1 != "/users/me/queries/top_10%_users.sql" {
+		t.Fatalf("URIPath raw %% = (%q, %v), want (/users/me/queries/top_10%%_users.sql, true)", p1, ok1)
+	}
+
+	if !SamePath("file:///users/me/queries/top_10%_users.sql", "/Users/me/queries/top_10%_users.sql") {
+		t.Fatal("SamePath failed on raw % filename")
+	}
+
+	if !SamePath("file:///users/me/queries/rate_%20_check.sql", "/Users/me/queries/rate_%20_check.sql") {
+		t.Fatal("SamePath failed on literal %20 filename")
+	}
+
+	if !SamePath("file:///users/me/queries/100%25_%231%3f.sql", "/Users/me/queries/100%_#1?.sql") {
+		t.Fatal("SamePath failed on standard percent-encoded filename")
+	}
+
+	if !SamePath("file:///users/me/queries/rate_%20_%231%3F.sql", "/Users/me/queries/rate_%20_#1?.sql") {
+		t.Fatal("SamePath failed on skipEncoding filename with literal %20 and #/?")
+	}
+}

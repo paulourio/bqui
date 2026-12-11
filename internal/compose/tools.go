@@ -71,8 +71,8 @@ type toolServer struct {
 	sem chan struct{}
 	wg  sync.WaitGroup
 
-	mu   sync.RWMutex
-	turn *toolTurn
+	mu    sync.RWMutex
+	turns []*toolTurn
 
 	closeOnce sync.Once
 }
@@ -156,15 +156,23 @@ func (s *toolServer) mcpServer(execPath string, extraArgs []string, extraEnv []a
 }
 
 func (s *toolServer) setTurn(t *toolTurn) {
+	if t == nil {
+		return
+	}
+
 	s.mu.Lock()
-	s.turn = t
+	s.turns = append(s.turns, t)
 	s.mu.Unlock()
 }
 
 func (s *toolServer) clearTurn(t *toolTurn) {
 	s.mu.Lock()
-	if s.turn == t {
-		s.turn = nil
+	for i, cur := range s.turns {
+		if cur == t {
+			s.turns = slices.Delete(s.turns, i, i+1)
+
+			break
+		}
 	}
 	s.mu.Unlock()
 }
@@ -173,7 +181,13 @@ func (s *toolServer) activeTurn() *toolTurn {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	return s.turn
+	for _, t := range slices.Backward(s.turns) {
+		if t != nil && (t.ctx == nil || t.ctx.Err() == nil) {
+			return t
+		}
+	}
+
+	return nil
 }
 
 func (s *toolServer) Close() {
@@ -514,6 +528,10 @@ func allowBquiTool(req acp.PermissionRequest) bool {
 			}
 		}
 
+		return false
+	}
+
+	if req.ServerName != "" {
 		return false
 	}
 

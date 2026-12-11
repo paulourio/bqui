@@ -447,6 +447,10 @@ func (w *walker) simple(n node) {
 	u.inPlace = sh.op == OpInsert || sh.op == OpUpdate || sh.op == OpMerge || sh.op == OpDelete
 
 	switch s := n.(type) {
+	case *googlesql.ASTDropStatement:
+		if w.dropTemp(s) {
+			return
+		}
 	case *googlesql.ASTAuxLoadDataStatement:
 		u.tempWrite, _ = s.IsTempTable()
 		mode, _ := s.InsertionMode()
@@ -495,6 +499,32 @@ func (w *walker) simple(n node) {
 	w.finish(&u, bs, sh, w.labelTail(n, sh, name))
 }
 
+func (w *walker) dropTemp(s *googlesql.ASTDropStatement) bool {
+	k, err := s.SchemaObjectKind()
+	if err != nil || k != googlesql.SchemaObjectKindKTable {
+		return false
+	}
+
+	p, err := s.Name()
+	if err != nil || p == nil {
+		return false
+	}
+
+	vec, err := p.ToIdentifierVector()
+	if err != nil || len(vec) == 0 {
+		return false
+	}
+
+	r := makeRef(vec, 0)
+	if !r.session && r.qualified {
+		return false
+	}
+
+	w.keepUnit(unit{frame: w.frame, drop: r.name})
+
+	return true
+}
+
 // pathTarget records a statement's first path: the written name, or the
 // name its label shows. It returns the name as written.
 func (w *walker) pathTarget(p *googlesql.ASTPathExpression, u *unit, sh shape, sc *scope) string {
@@ -525,7 +555,7 @@ func (w *walker) stmtChild(c node, u *unit, sc *scope) {
 	case *googlesql.ASTFromClause:
 		w.from(x, sc)
 	case *googlesql.ASTTablePathExpression, *googlesql.ASTTableSubquery, *googlesql.ASTJoin,
-		*googlesql.ASTParenthesizedJoin, *googlesql.ASTTVF:
+		*googlesql.ASTParenthesizedJoin, *googlesql.ASTTVF, *googlesql.ASTGraphTableQuery:
 		w.tableExpr(c, sc)
 	case *googlesql.ASTCloneDataSource, *googlesql.ASTCopyDataSource:
 		w.each(x, func(p node) {

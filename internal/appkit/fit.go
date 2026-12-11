@@ -38,31 +38,31 @@ type FitLimits struct {
 // ~55 ms there; at 12 pt any text past 256 bytes passes the 360 pt cap.
 var DefaultFitLimits = FitLimits{Pad: 18, Min: 48, Max: 360, Cells: 20_000, Measures: 2_048, TextBytes: 256}
 
-// WithDefaults returns l with zero fields set to DefaultFitLimits.
+// WithDefaults returns l with zero or negative fields set to DefaultFitLimits.
 func (l FitLimits) WithDefaults() FitLimits {
 	d := DefaultFitLimits
 
-	if l.Pad == 0 {
+	if !(l.Pad > 0) {
 		l.Pad = d.Pad
 	}
 
-	if l.Min == 0 {
+	if !(l.Min > 0) {
 		l.Min = d.Min
 	}
 
-	if l.Max == 0 {
+	if !(l.Max > 0) {
 		l.Max = d.Max
 	}
 
-	if l.Cells == 0 {
+	if l.Cells <= 0 {
 		l.Cells = d.Cells
 	}
 
-	if l.Measures == 0 {
+	if l.Measures <= 0 {
 		l.Measures = d.Measures
 	}
 
-	if l.TextBytes == 0 {
+	if l.TextBytes <= 0 {
 		l.TextBytes = d.TextBytes
 	}
 
@@ -98,14 +98,26 @@ func FitSampleRows(rows, cols, maxRows, cells int) int {
 }
 
 // ClipFitText returns at most the first n bytes of s, cut at a rune
-// boundary.
+// boundary (backing off at most utf8.UTFMax-1 bytes across invalid UTF-8
+// continuation runs).
 func ClipFitText(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
+
 	if len(s) <= n {
 		return s
 	}
 
-	for n > 0 && !utf8.RuneStart(s[n]) {
+	orig := n
+	floor := max(0, n-(utf8.UTFMax-1))
+
+	for n > floor && !utf8.RuneStart(s[n]) {
 		n--
+	}
+
+	if !utf8.RuneStart(s[n]) {
+		return s[:orig]
 	}
 
 	return s[:n]

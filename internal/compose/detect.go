@@ -33,6 +33,7 @@ type Finder struct {
 
 	mu    sync.Mutex
 	cache map[string]string // name → path, "" when not found
+	gen   int
 }
 
 // plainName is a binary name safe to put in a shell command line.
@@ -57,6 +58,7 @@ func (f *Finder) Find(ctx context.Context, p Profile) string {
 
 	f.mu.Lock()
 	path, ok := f.cache[name]
+	gen := f.gen
 	f.mu.Unlock()
 
 	if ok {
@@ -64,13 +66,18 @@ func (f *Finder) Find(ctx context.Context, p Profile) string {
 	}
 
 	path = f.lookup(ctx, name, p.Path)
-
-	f.mu.Lock()
-	if f.cache == nil {
-		f.cache = map[string]string{}
+	if path == "" && ctx.Err() != nil {
+		return ""
 	}
 
-	f.cache[name] = path
+	f.mu.Lock()
+	if f.gen == gen {
+		if f.cache == nil {
+			f.cache = map[string]string{}
+		}
+
+		f.cache[name] = path
+	}
 	f.mu.Unlock()
 
 	return path
@@ -80,6 +87,7 @@ func (f *Finder) Find(ctx context.Context, p Profile) string {
 func (f *Finder) Reset() {
 	f.mu.Lock()
 	f.cache = nil
+	f.gen++
 	f.mu.Unlock()
 }
 

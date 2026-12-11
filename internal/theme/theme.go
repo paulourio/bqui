@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -58,6 +59,8 @@ const (
 	DefaultUIFontSize = 13.0
 	MinUIFontSize     = 9.0
 	MaxUIFontSize     = 24.0
+	// MaxFontSize caps theme editor/grid font sizes.
+	MaxFontSize = 72.0
 
 	defaultEditorSize = 13.0
 	defaultGridSize   = 12.0
@@ -68,7 +71,7 @@ const (
 // draws fractional sizes, and exact ratios let live views move from one
 // interface size to another without drift.
 func Scaled(size, ui float64) float64 {
-	if ui <= 0 || ui == DefaultUIFontSize {
+	if math.IsNaN(ui) || math.IsInf(ui, 0) || ui <= 0 || ui == DefaultUIFontSize {
 		return size
 	}
 
@@ -182,8 +185,8 @@ func (t *Theme) Validate() error {
 		return fmt.Errorf("theme %s: appearance must be system, light or dark, not %q", t.Name, t.Appearance)
 	}
 
-	if t.Fonts.EditorSize < 0 || t.Fonts.GridSize < 0 {
-		return fmt.Errorf("theme %s: font sizes must be positive (or left out to follow the interface size)", t.Name)
+	if !validFontSize(t.Fonts.EditorSize) || !validFontSize(t.Fonts.GridSize) {
+		return fmt.Errorf("theme %s: font sizes must be finite between 0 and %g (0 follows the interface size)", t.Name, MaxFontSize)
 	}
 
 	for _, v := range []struct {
@@ -202,6 +205,10 @@ func (t *Theme) Validate() error {
 	}
 
 	return nil
+}
+
+func validFontSize(size float64) bool {
+	return !math.IsNaN(size) && !math.IsInf(size, 0) && size >= 0 && size <= MaxFontSize
 }
 
 // colors lists every color of a palette by key (validation).
@@ -226,18 +233,23 @@ func (p Palette) colors() map[string]string {
 // RGBA is a parsed color with components in [0, 1].
 type RGBA struct{ R, G, B, A float64 }
 
-// ParseColor parses #rgb, #rrggbb or #rrggbbaa.
+// ParseColor parses #rgb, #rgba, #rrggbb or #rrggbbaa.
 func ParseColor(s string) (RGBA, error) {
-	h := strings.TrimPrefix(strings.TrimSpace(s), "#")
-	if len(h) == 3 {
-		h = string([]byte{h[0], h[0], h[1], h[1], h[2], h[2]})
+	trimmed := strings.TrimSpace(s)
+	h, ok := strings.CutPrefix(trimmed, "#")
+	if !ok {
+		return RGBA{}, fmt.Errorf("bad color %q (want #rrggbb)", s)
 	}
 
-	if len(h) == 6 {
+	switch len(h) {
+	case 3:
+		h = string([]byte{h[0], h[0], h[1], h[1], h[2], h[2], 'f', 'f'})
+	case 4:
+		h = string([]byte{h[0], h[0], h[1], h[1], h[2], h[2], h[3], h[3]})
+	case 6:
 		h += "ff"
-	}
-
-	if len(h) != 8 || !strings.HasPrefix(strings.TrimSpace(s), "#") {
+	case 8:
+	default:
 		return RGBA{}, fmt.Errorf("bad color %q (want #rrggbb)", s)
 	}
 

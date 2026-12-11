@@ -237,6 +237,7 @@ func TestPlanRefusals(t *testing.T) {
 		{"SELECT 1 AS x, 2 AS x", "x", "more than once"},
 		{"SELECT 1 AS X, 2 AS x", "x", "more than once"},
 		{"FROM t |> AGGREGATE COUNT(*) AS k GROUP BY k", "k", "more than once"},
+		{"FROM orders |> AGGREGATE COUNT(*) AS cnt GROUP BY a.status ASC, b.status DESC", "cnt", "more than once"},
 		{"SELECT *, a.id FROM t1 AS a JOIN t2 AS b ON a.id = b.id", "id", "* from a join"},
 	} {
 		_, err := Plan(tc.sql, p(tc.col), true)

@@ -1054,20 +1054,59 @@ func (p *WorkbooksPane) SelectedQuery() (store.Query, bool) {
 	return *n.query, true
 }
 
+func (p *WorkbooksPane) unifiedSelectedWorkbook() (string, bool) {
+	if p.Outline.Focused() || p.s == nil || p.s.unified == nil {
+		return "", false
+	}
+
+	u := p.s.unified
+	n, ok := u.nodes[u.Outline.Selected()]
+	if !ok || n.header || n.kind.Source != app.SourceQueries {
+		return "", false
+	}
+
+	if rel, ok := strings.CutPrefix(n.key, "dir:"); ok {
+		return rel, true
+	}
+
+	if wid, ok := u.queriesID(n); ok {
+		if wn, ok := p.nodes[wid]; ok {
+			return workbookOfNode(wn)
+		}
+	}
+
+	if n.kind.Query == app.QueryDraft {
+		if d, ok := p.s.Workspace.Draft(); ok {
+			return d.Workbook, true
+		}
+	}
+
+	return "", false
+}
+
+func workbookOfNode(n wbNode) (string, bool) {
+	switch {
+	case n.workbook != nil:
+		return n.workbook.Name, true
+	case n.query != nil:
+		return n.query.Workbook, true
+	case n.noteOf != nil:
+		return n.noteOf.Name, true
+	default:
+		return "", false
+	}
+}
+
 // SelectedWorkbook is the target folder RelDir of the selection, or of the open
 // query ("" when at the library root).
 func (p *WorkbooksPane) SelectedWorkbook() string {
+	if wb, ok := p.unifiedSelectedWorkbook(); ok {
+		return wb
+	}
+
 	if n, ok := p.nodes[p.Outline.Selected()]; ok {
-		if n.workbook != nil {
-			return n.workbook.Name
-		}
-
-		if n.query != nil {
-			return n.query.Workbook
-		}
-
-		if n.noteOf != nil {
-			return n.noteOf.Name
+		if wb, ok := workbookOfNode(n); ok {
+			return wb
 		}
 	}
 
@@ -1096,6 +1135,26 @@ func (p *WorkbooksPane) SelectedWorkbook() string {
 // selectedFocusedFolder returns the selected folder's RelDir only when the
 // outline itself has keyboard focus on a folder row.
 func (p *WorkbooksPane) selectedFocusedFolder() (string, bool) {
+	if p.s != nil && p.s.unified != nil && p.s.unified.Outline.Focused() {
+		u := p.s.unified
+		n, ok := u.nodes[u.Outline.Selected()]
+		if !ok || n.header || n.kind.Source != app.SourceQueries {
+			return "", false
+		}
+
+		if rel, ok := strings.CutPrefix(n.key, "dir:"); ok && n.kind.Query != app.QueryDraftFolder {
+			return rel, true
+		}
+
+		if wid, ok := u.queriesID(n); ok {
+			if wn, ok := p.nodes[wid]; ok && wn.noteOf != nil {
+				return wn.noteOf.Name, true
+			}
+		}
+
+		return "", false
+	}
+
 	if !p.Outline.Focused() {
 		return "", false
 	}

@@ -54,11 +54,13 @@ func Analyze(sql string) Order {
 type keyNode struct {
 	Key
 
-	start, end int
-	collate    string // its COLLATE clause as written ("": none)
-	nulls      int    // nullsAsDefault, nullsFirst or nullsLast, as written
-	odd        bool   // another modifier (options)
-	suffix     string // an AGGREGATE item's ASC/DESC [NULLS …] as written
+	start, end         int
+	exprStart, exprEnd int
+	rangeUnprojected   bool
+	collate            string // its COLLATE clause as written ("": none)
+	nulls              int    // nullsAsDefault, nullsFirst or nullsLast, as written
+	odd                bool   // another modifier (options)
+	suffix             string // an AGGREGATE item's ASC/DESC [NULLS …] as written
 }
 
 // orderKeys are the keys of the order the query returns: those of its
@@ -115,9 +117,11 @@ func (lq *lastQuery) keysOf(ob *googlesql.ASTOrderBy) []keyNode {
 				continue
 			}
 
+			k.exprStart, k.exprEnd = span(part)
+
 			switch e := part.(type) {
 			case *googlesql.ASTPathExpression:
-				k.Path = lq.unqualify(lq.pathNames(e))
+				k.Path, k.rangeUnprojected = lq.unqualify(lq.pathNames(e))
 			case *googlesql.ASTIntLiteral:
 				k.Ordinal, _ = strconv.Atoi(lq.text(e))
 			}
@@ -214,7 +218,9 @@ func (lq *lastQuery) suffixed(n googlesql.ASTNode, all bool) (k keyNode, cut [2]
 		}
 	case expr != nil:
 		if pe, isPath := expr.(*googlesql.ASTPathExpression); isPath {
-			k.Path = lq.pathNames(pe)
+			if names := lq.pathNames(pe); len(names) > 0 {
+				k.Path = []string{names[len(names)-1]}
+			}
 		}
 	}
 

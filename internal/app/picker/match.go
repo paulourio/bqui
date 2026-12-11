@@ -681,16 +681,16 @@ func fillMatchedLine(body string, h Hit, span lineSpan) Hit {
 
 func matchedLine(body, line string, h Hit, n, offset, start, end int) Hit {
 	left := max(0, start-96)
-	for left > 0 && left < len(line) && !utf8.RuneStart(line[left]) {
+	for steps := 0; left > 0 && left < len(line) && !utf8.RuneStart(line[left]) && steps < utf8.UTFMax-1; steps++ {
 		left--
 	}
 	right := min(len(line), left+384)
-	for right < len(line) && !utf8.RuneStart(line[right]) {
+	for steps := 0; right < len(line) && !utf8.RuneStart(line[right]) && steps < utf8.UTFMax-1; steps++ {
 		right++
 	}
 	pos := offset + start
 	anchor := max(0, pos-1024)
-	for anchor > 0 && anchor < len(body) && !utf8.RuneStart(body[anchor]) {
+	for steps := 0; anchor > 0 && anchor < len(body) && !utf8.RuneStart(body[anchor]) && steps < utf8.UTFMax-1; steps++ {
 		anchor--
 	}
 	h.previewOffset, h.previewLine = anchor, n-strings.Count(body[anchor:pos], "\n")

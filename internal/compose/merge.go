@@ -53,13 +53,15 @@ type Merged struct {
 // that touch no user hunk are moved to where their lines now are. Hunks
 // that overlap, or insert at the same line, are a conflict.
 func Merge(base, answer, current string) Merged {
-	b, a, c := splitLines(base), splitLines(answer), splitLines(current)
+	bRaw, aRaw, cRaw := splitLines(base), splitLines(answer), splitLines(current)
+	b, a, c := normLines(bRaw), normLines(aRaw), normLines(cRaw)
 	ai, user := diffLines(b, a), diffLines(b, c)
+	eol := detectEOL(current, base)
 
 	var out Merged
 
 	for _, g := range cluster(ai, user) {
-		region, ok := g.place(user, b, a, c)
+		region, ok := g.place(user, b, a, c, cRaw, eol)
 		if !ok {
 			continue // the current text already reads as the answer
 		}
@@ -173,7 +175,7 @@ func toCurrent(user []hunk, line int) int {
 // place renders the group as one change of the current text: the group's
 // base lines as they are now, replaced by the answer's version of them.
 // ok is false for a group whose answer equals the current text.
-func (g group) place(user []hunk, b, a, c []string) (Change, bool) {
+func (g group) place(user []hunk, b, a, c, cRaw []string, eol string) (Change, bool) {
 	// The group's lines in the current text. Base lines before the first
 	// and after the last overlapped user hunk are unchanged by the user.
 	c0 := toCurrent(user, g.a0)
@@ -206,12 +208,47 @@ func (g group) place(user []hunk, b, a, c []string) (Change, bool) {
 		text.WriteString(b[line])
 	}
 
-	old := strings.Join(c[c0:c1], "")
-	if old == text.String() {
+	normOld := strings.Join(c[c0:c1], "")
+	if normOld == text.String() {
 		return Change{}, false
 	}
 
-	return Change{Line: c0, OldLines: c1 - c0, Old: old, Text: text.String()}, true
+	old := strings.Join(cRaw[c0:c1], "")
+
+	outText := text.String()
+	if eol == "\r\n" {
+		outText = strings.ReplaceAll(outText, "\n", "\r\n")
+	}
+
+	return Change{Line: c0, OldLines: c1 - c0, Old: old, Text: outText}, true
+}
+
+func normLines(lines []string) []string {
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		if strings.ContainsRune(l, '\r') {
+			l = strings.ReplaceAll(l, "\r\n", "\n")
+			l = strings.ReplaceAll(l, "\r", "\n")
+		}
+
+		out[i] = l
+	}
+
+	return out
+}
+
+func detectEOL(current, base string) string {
+	for _, s := range []string{current, base} {
+		if strings.Contains(s, "\r\n") {
+			return "\r\n"
+		}
+
+		if strings.ContainsRune(s, '\n') {
+			return "\n"
+		}
+	}
+
+	return "\n"
 }
 
 // kind tells an edit conflict from a deletion of the whole target: the

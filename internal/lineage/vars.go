@@ -34,6 +34,7 @@ func (w *walker) assign(n node, u *unit, sc *scope) bool {
 		}
 
 		u.block = w.locals != nil
+		u.scoped = u.block
 	case *googlesql.ASTSingleAssignment:
 		if id, err := s.Variable(); err == nil && id != nil {
 			names = id
@@ -269,8 +270,17 @@ func nameList(text string, i int) ([]ref, int) {
 // name's bounds and where it ends; next == i when there is none.
 func identAt(text string, i int) (lo, hi, next int) {
 	if i < len(text) && text[i] == '`' {
-		if j := strings.IndexByte(text[i+1:], '`'); j > 0 {
-			return i + 1, i + 1 + j, i + j + 2
+		for j := i + 1; j < len(text); j++ {
+			switch text[j] {
+			case '\\':
+				j++
+			case '`':
+				if j > i+1 {
+					return i + 1, j, j + 1
+				}
+
+				return i, i, i
+			}
 		}
 
 		return i, i, i
@@ -346,12 +356,7 @@ func eachName(text string, sp span, fn func(name string)) {
 		case c == '\'' || c == '"':
 			i, prev, afterAS = skipString(s, i), c, false
 		case c == '`':
-			j := strings.IndexByte(s[i+1:], '`')
-			if j < 0 {
-				return
-			}
-
-			i, prev, afterAS = i+j+2, '`', false
+			i, prev, afterAS = skipBacktick(s, i), '`', false
 		case c >= '0' && c <= '9':
 			i, prev, afterAS = identEnd(s, i), '0', false
 		case identByte(c):
@@ -391,26 +396,34 @@ func isStringPrefix(w string) bool {
 	return false
 }
 
+// skipBacktick skips the backtick-quoted identifier that starts at s[i].
+func skipBacktick(s string, i int) int {
+	for j := i + 1; j < len(s); j++ {
+		switch s[j] {
+		case '\\':
+			j++
+		case '`':
+			return j + 1
+		}
+	}
+
+	return len(s)
+}
+
 // skipString skips the string literal that starts at text[i] (a quote),
 // triple-quoted ones and backslash escapes included.
 func skipString(text string, i int) int {
-	q := text[i]
-
-	if strings.HasPrefix(text[i:], string([]byte{q, q, q})) {
-		end := strings.Index(text[i+3:], string([]byte{q, q, q}))
-		if end < 0 {
-			return len(text)
-		}
-
-		return i + 3 + end + 3
+	delim := text[i : i+1]
+	if strings.HasPrefix(text[i:], strings.Repeat(delim, 3)) {
+		delim = strings.Repeat(delim, 3)
 	}
 
-	for j := i + 1; j < len(text); j++ {
-		switch text[j] {
-		case '\\':
+	for j := i + len(delim); j < len(text); j++ {
+		switch {
+		case text[j] == '\\':
 			j++
-		case q:
-			return j + 1
+		case strings.HasPrefix(text[j:], delim):
+			return j + len(delim)
 		}
 	}
 

@@ -112,3 +112,52 @@ func checkVariableFlow(t *testing.T, g *Graph, from, to string, want bool) {
 		t.Errorf("reachability %s -> %s: want %t\n%s", from, to, want, dump(g))
 	}
 }
+
+func TestVariableScopeAndDropEdges(t *testing.T) {
+	t.Run("begin exception shadow preserves outer", func(t *testing.T) {
+		g := buildSQL(t, `DECLARE x INT64 DEFAULT (SELECT MAX(id) FROM outer_tbl);
+BEGIN
+  DECLARE x INT64 DEFAULT (SELECT MAX(id) FROM inner_tbl);
+  SELECT x;
+EXCEPTION WHEN ERROR THEN
+  SELECT x;
+END;
+SELECT x;`)
+		checkVariableFlow(t, &g, "outer_tbl", "<Result>", true)
+		checkVariableFlow(t, &g, "inner_tbl", "<Result>", false)
+	})
+
+	t.Run("for loop shadows and restores outer", func(t *testing.T) {
+		g := buildSQL(t, `DECLARE r INT64 DEFAULT (SELECT MAX(id) FROM outer_tbl);
+FOR r IN (SELECT id FROM loop_tbl) DO
+  INSERT INTO log_tbl VALUES (r.id);
+END FOR;
+SELECT r;`)
+		checkVariableFlow(t, &g, "outer_tbl", "log_tbl", false)
+		checkVariableFlow(t, &g, "loop_tbl", "log_tbl", true)
+		checkVariableFlow(t, &g, "outer_tbl", "<Result>", true)
+		checkVariableFlow(t, &g, "loop_tbl", "<Result>", false)
+	})
+
+	t.Run("conditional drop temp table", func(t *testing.T) {
+		gKeep := buildSQL(t, `CREATE TEMP TABLE stage AS SELECT id FROM raw_tbl;
+IF TRUE THEN
+  DROP TABLE stage;
+END IF;
+SELECT id FROM stage;`)
+		if d := dump(&gKeep); !strings.Contains(d, "temp stage -> 4 · SELECT") {
+			t.Errorf("one-sided IF DROP TABLE should keep temp stage:\n%s", d)
+		}
+
+		gDrop := buildSQL(t, `CREATE TEMP TABLE stage AS SELECT id FROM raw_tbl;
+IF TRUE THEN
+  DROP TABLE stage;
+ELSE
+  DROP TABLE stage;
+END IF;
+SELECT id FROM stage;`)
+		if d := dump(&gDrop); strings.Contains(d, "temp stage -> 5 · SELECT") {
+			t.Errorf("all-branch DROP TABLE should expire temp stage:\n%s", d)
+		}
+	})
+}

@@ -37,7 +37,7 @@ func Find(sql string) ([]Create, error) {
 func appendCreates(out []Create, n googlesql.ASTNode) []Create {
 	switch n := n.(type) {
 	case *googlesql.ASTCreateTableStatement:
-		if temp, err := n.IsTemp(); err != nil || !temp {
+		if !isTempCreate(n) {
 			return out
 		}
 
@@ -47,6 +47,10 @@ func appendCreates(out []Create, n googlesql.ASTNode) []Create {
 		}
 
 		return out
+	case *googlesql.ASTQueryStatement:
+		if ct := pipeCreateTable(n); ct != nil {
+			return appendCreates(out, ct)
+		}
 	case *googlesql.ASTStatementList, *googlesql.ASTBeginEndBlock, *googlesql.ASTIfStatement,
 		*googlesql.ASTElseifClauseList, *googlesql.ASTElseifClause, *googlesql.ASTCaseStatement,
 		*googlesql.ASTWhenThenClauseList, *googlesql.ASTWhenThenClause, *googlesql.ASTWhileStatement,
@@ -77,8 +81,12 @@ func Target(sql string) (string, bool) {
 
 		switch st := stmts[0].(type) {
 		case *googlesql.ASTCreateTableStatement:
-			if temp, err := st.IsTemp(); err == nil && temp {
+			if isTempCreate(st) {
 				name, ok = lastName(st.Name())
+			}
+		case *googlesql.ASTQueryStatement:
+			if ct := pipeCreateTable(st); ct != nil && isTempCreate(ct) {
+				name, ok = lastName(ct.Name())
 			}
 		case *googlesql.ASTDropStatement:
 			if k, err := st.SchemaObjectKind(); err == nil && k == googlesql.SchemaObjectKindKTable && tempPath(st.Name()) {
@@ -88,6 +96,51 @@ func Target(sql string) (string, bool) {
 	})
 
 	return name, ok
+}
+
+func pipeCreateTable(qs *googlesql.ASTQueryStatement) *googlesql.ASTCreateTableStatement {
+	for _, c := range sqlorder.Children(qs) {
+		q, ok := c.(*googlesql.ASTQuery)
+		if !ok {
+			continue
+		}
+
+		for _, qc := range sqlorder.Children(q) {
+			p, ok := qc.(*googlesql.ASTPipeCreateTable)
+			if !ok {
+				continue
+			}
+
+			for _, pc := range sqlorder.Children(p) {
+				if ct, ok := pc.(*googlesql.ASTCreateTableStatement); ok {
+					return ct
+				}
+			}
+		}
+	}
+
+	return nil
+}
+
+func isTempCreate(st *googlesql.ASTCreateTableStatement) bool {
+	if temp, err := st.IsTemp(); err == nil && temp {
+		return true
+	}
+
+	return isSessionPath(st.Name())
+}
+
+func isSessionPath(p *googlesql.ASTPathExpression, err error) bool {
+	if err != nil || p == nil {
+		return false
+	}
+
+	names, err := p.ToIdentifierVector()
+	if err != nil {
+		return false
+	}
+
+	return len(names) == 2 && strings.EqualFold(names[0], "_SESSION")
 }
 
 // tempPath reports a path that can name a temp table: one name, or

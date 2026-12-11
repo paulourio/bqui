@@ -457,28 +457,40 @@ func runJobs(ctx context.Context, g *globals, c *bq.Client, args []string) error
 	rows := make([][]string, 0, len(page.Jobs))
 
 	for _, j := range page.Jobs {
-		var created, dur, bytes, stmt string
-
-		if st := j.Statistics; st != nil {
-			created = time.UnixMilli(st.CreationTime).Format(time.DateTime)
-			if st.EndTime > 0 {
-				dur = (time.Duration(st.EndTime-st.StartTime) * time.Millisecond).String()
-			}
-
-			if st.Query != nil {
-				bytes, stmt = humanBytes(st.Query.TotalBytesProcessed), st.Query.StatementType
-			}
+		if j == nil {
+			continue
 		}
 
-		status := strings.ToLower(j.State)
-		if j.ErrorResult != nil {
-			status = "error"
-		}
-
-		rows = append(rows, []string{j.JobReference.JobId, status, j.UserEmail, created, dur, bytes, stmt})
+		rows = append(rows, jobListRow(j))
 	}
 
 	return g.table("JOB\tSTATE\tUSER\tCREATED\tDURATION\tPROCESSED\tSTATEMENT", rows)
+}
+
+func jobListRow(j *bigquery.JobListJobs) []string {
+	var jobID, created, dur, bytes, stmt string
+
+	if j.JobReference != nil {
+		jobID = j.JobReference.JobId
+	}
+
+	if st := j.Statistics; st != nil {
+		created = time.UnixMilli(st.CreationTime).Format(time.DateTime)
+		if st.StartTime > 0 && st.EndTime >= st.StartTime {
+			dur = (time.Duration(st.EndTime-st.StartTime) * time.Millisecond).String()
+		}
+
+		if st.Query != nil {
+			bytes, stmt = humanBytes(st.Query.TotalBytesProcessed), st.Query.StatementType
+		}
+	}
+
+	status := strings.ToLower(j.State)
+	if j.ErrorResult != nil {
+		status = "error"
+	}
+
+	return []string{jobID, status, j.UserEmail, created, dur, bytes, stmt}
 }
 
 func runJob(ctx context.Context, g *globals, c *bq.Client, args []string) error {
@@ -502,17 +514,30 @@ func runJob(ctx context.Context, g *globals, c *bq.Client, args []string) error 
 		return err
 	}
 
-	if g.asJSON || job.Statistics == nil || job.Statistics.Query == nil {
+	if g.asJSON || job == nil || job.Statistics == nil || job.Statistics.Query == nil {
 		return g.json(job)
+	}
+
+	var jobID, state string
+	if job.JobReference != nil {
+		jobID = job.JobReference.JobId
+	}
+
+	if job.Status != nil {
+		state = job.Status.State
 	}
 
 	q := job.Statistics.Query
 	fmt.Fprintf(g.stdout, "%s  state=%s  statement=%s  processed=%s  slot=%s\n\n",
-		job.JobReference.JobId, job.Status.State, q.StatementType, humanBytes(q.TotalBytesProcessed),
+		jobID, state, q.StatementType, humanBytes(q.TotalBytesProcessed),
 		time.Duration(job.Statistics.TotalSlotMs)*time.Millisecond)
 
 	rows := make([][]string, 0, len(q.QueryPlan))
 	for _, s := range q.QueryPlan {
+		if s == nil {
+			continue
+		}
+
 		rows = append(rows, []string{
 			strconv.FormatInt(s.Id, 10), s.Name, s.Status,
 			strconv.FormatInt(s.RecordsRead, 10), strconv.FormatInt(s.RecordsWritten, 10),

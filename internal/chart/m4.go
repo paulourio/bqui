@@ -112,6 +112,14 @@ func columnOf(x float64, d Domain, n int) int {
 		return n
 	}
 
+	if span := d.Max - d.Min; !math.IsInf(span, 0) {
+		if span == 0 {
+			return 0
+		}
+
+		return min(int((x-d.Min)/span*float64(n)), n-1)
+	}
+
 	span := d.Max/2 - d.Min/2 // halves: the span may overflow
 	if span == 0 {
 		return 0

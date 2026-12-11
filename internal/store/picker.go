@@ -52,7 +52,7 @@ func (d *DB) OpenPickerReader(ctx context.Context) (*PickerReader, error) {
 	if path == "" {
 		return nil, errors.New("picker requires a file-backed history database")
 	}
-	uri := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro"}
+	uri := url.URL{Scheme: "file", Path: filepath.ToSlash(path), RawQuery: "mode=ro&_pragma=busy_timeout(5000)"}
 	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
 		return nil, err

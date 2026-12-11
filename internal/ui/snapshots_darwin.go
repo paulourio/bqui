@@ -67,14 +67,15 @@ func (s *Shell) RestoreSnapshot(q store.Query, e app.SnapshotEntry) {
 		s.OpenLibraryQuery(q.Path)
 	}
 
-	doc := s.Workspace.DocKey()
-	if !s.isOpenQuery(q.Path) || doc == "" || doc != s.Workspace.FileID() {
+	ws := s.workspace()
+	doc := ws.DocKey()
+	if !s.isOpenQuery(q.Path) || doc == "" || doc != ws.FileID() {
 		return
 	}
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), snapshotRestoreTimeout)
-		text, err := s.Workspace.SnapshotText(ctx, doc, e.ID)
+		text, err := ws.SnapshotText(ctx, doc, e.ID)
 
 		cancel()
 

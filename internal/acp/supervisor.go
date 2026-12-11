@@ -88,23 +88,30 @@ func (s *Supervisor) Open(ctx context.Context, p SessionParams) (*Session, error
 	if err == nil {
 		var sess *Session
 
-		sess, err = a.NewSession(sctx, p)
+		sess, err = a.newSession(sctx, p, true)
 		if err == nil {
 			return s.adopt(a, gen, sess)
 		}
 	}
 
-	return nil, s.failed(ctx, a, err)
+	return nil, s.failed(ctx, a, gen, err)
 }
 
 func (s *Supervisor) ensure(ctx context.Context) (*Agent, int, error) {
 	s.mu.Lock()
 	a, gen := s.agent, s.gen
-	s.mu.Unlock()
-
 	if a != nil && a.Alive() {
-		return a, gen, nil
+		a.mu.Lock()
+		if !a.closing {
+			a.sessions++
+			a.mu.Unlock()
+			s.mu.Unlock()
+
+			return a, gen, nil
+		}
+		a.mu.Unlock()
 	}
+	s.mu.Unlock()
 
 	a, err := Start(ctx, s.cfg.Command, s.cfg.Options)
 	if err != nil {
@@ -112,6 +119,17 @@ func (s *Supervisor) ensure(ctx context.Context) (*Agent, int, error) {
 	}
 
 	s.mu.Lock()
+	if s.gen != gen {
+		s.mu.Unlock()
+		a.Close()
+
+		return nil, gen, &Error{Kind: KindCanceled, Agent: a.name, Message: "settings changed"}
+	}
+
+	a.mu.Lock()
+	a.sessions++
+	a.onIdle = s.checkIdle
+	a.mu.Unlock()
 	s.agent = a
 	s.mu.Unlock()
 
@@ -130,7 +148,6 @@ func (s *Supervisor) adopt(a *Agent, gen int, sess *Session) (*Session, error) {
 		return nil, &Error{Kind: KindCanceled, Agent: a.name, Message: "settings changed"}
 	}
 
-	a.setOnIdle(s.checkIdle)
 	s.armIdle()
 
 	return sess, nil
@@ -151,7 +168,7 @@ func (s *Supervisor) Pid() int {
 }
 
 // failed classifies a start or session/new failure and records it.
-func (s *Supervisor) failed(ctx context.Context, a *Agent, err error) error {
+func (s *Supervisor) failed(ctx context.Context, a *Agent, gen int, err error) error {
 	var e *Error
 	if !errors.As(err, &e) {
 		e = &Error{Kind: KindDied, Agent: s.agentName(), Err: err}
@@ -165,8 +182,26 @@ func (s *Supervisor) failed(ctx context.Context, a *Agent, err error) error {
 		e = &Error{Kind: KindStartTimeout, Agent: e.Agent, Limit: s.cfg.StartTimeout, Err: e.Err}
 	}
 
-	if a != nil && e.Kind != KindCanceled && e.Kind != KindAgent && e.Kind != KindModel {
-		a.Close() // a timed-out or broken start leaves no process
+	if a != nil {
+		if e.Kind != KindCanceled && e.Kind != KindAgent && e.Kind != KindModel {
+			a.Close() // a timed-out or broken start leaves no process
+		} else {
+			s.mu.Lock()
+			stale := s.gen != gen
+			if stale && s.agent == a {
+				s.agent = nil
+			}
+			s.mu.Unlock()
+
+			switch {
+			case stale:
+				a.Close()
+			case s.cfg.IdleTimeout < 0:
+				s.checkIdle()
+			default:
+				s.armIdle()
+			}
+		}
 	}
 
 	// The failure limit stops crash loops. A missing login or binary is
@@ -266,29 +301,31 @@ func (s *Supervisor) armIdle() {
 func (s *Supervisor) checkIdle() {
 	s.mu.Lock()
 	a := s.agent
-	s.mu.Unlock()
-
 	if a == nil || !a.Alive() {
-		return
-	}
-
-	last, idle := a.idleSince()
-
-	left := s.cfg.IdleTimeout - time.Since(last)
-	if !idle || left > 0 {
-		s.mu.Lock()
-		if s.idle != nil {
-			s.idle.Reset(max(left, time.Second))
-		}
 		s.mu.Unlock()
 
 		return
 	}
 
-	s.mu.Lock()
-	if s.agent == a {
-		s.agent = nil
+	a.mu.Lock()
+	last, idle := a.lastUse, a.active == 0 && a.sessions == 0 && !a.closing
+	left := s.cfg.IdleTimeout - time.Since(last)
+
+	if !idle || left > 0 {
+		a.mu.Unlock()
+
+		if s.idle != nil && s.cfg.IdleTimeout >= 0 {
+			s.idle.Reset(max(left, time.Second))
+		}
+
+		s.mu.Unlock()
+
+		return
 	}
+
+	a.closing = true
+	s.agent = nil
+	a.mu.Unlock()
 	s.mu.Unlock()
 
 	a.log.Info("acp agent idle; stopping", "agent", a.name)

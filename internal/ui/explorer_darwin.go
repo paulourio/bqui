@@ -140,6 +140,20 @@ func (p *ExplorerPane) HeaderViews() (search, star objc.ID) { return p.search, p
 func (p *ExplorerPane) ToggleStar(info app.ObjectInfo) {
 	p.s.settings.ToggleStar(info.Project, info.Dataset)
 	p.s.saveSettings()
+
+	if p.s.App != nil {
+		for _, w := range p.s.windows {
+			if !w.closed {
+				w.Explorer.Model.SetStarred(w.settings.Starred)
+				if w.unified != nil {
+					w.unified.Refresh()
+				}
+			}
+		}
+
+		return
+	}
+
 	p.Model.SetStarred(p.s.settings.Starred)
 }
 

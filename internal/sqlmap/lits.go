@@ -1,6 +1,7 @@
 package sqlmap
 
 import (
+	"fmt"
 	"math"
 	"strconv"
 	"strings"
@@ -17,7 +18,12 @@ import (
 func normNumber(s string) string {
 	s = strings.TrimSpace(s)
 
-	if i, err := strconv.ParseInt(s, 0, 64); err == nil {
+	base := 10
+	if hasHexPrefix(s) {
+		base = 0
+	}
+
+	if i, err := strconv.ParseInt(s, base, 64); err == nil {
 		return strconv.FormatInt(i, 10)
 	}
 
@@ -41,13 +47,35 @@ var timestampLayouts = []string{
 	"2006-01-02 15:04:05.999999999Z07:00", "2006-01-02T15:04:05.999999999Z07:00",
 }
 
+func hasHexPrefix(s string) bool {
+	if len(s) > 0 && (s[0] == '+' || s[0] == '-') {
+		s = s[1:]
+	}
+
+	return strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X")
+}
+
 // epochOf is a TIMESTAMP literal's value in seconds since the epoch, as a
 // plan's FILTER writes it (1577836800.000000000); text it cannot read
 // comes back unchanged.
 func epochOf(v string) string {
 	for _, l := range timestampLayouts {
 		if t, err := time.Parse(l, v); err == nil {
-			return normNumber(strconv.FormatFloat(float64(t.UnixNano())/1e9, 'f', -1, 64))
+			sec, ns := t.Unix(), t.Nanosecond()
+			if ns == 0 {
+				return strconv.FormatInt(sec, 10)
+			}
+
+			sign := ""
+			if sec < 0 {
+				sec++
+				ns = 1_000_000_000 - ns
+				if sec == 0 {
+					sign = "-"
+				}
+			}
+
+			return normNumber(fmt.Sprintf("%s%d.%09d", sign, sec, ns))
 		}
 	}
 

@@ -151,16 +151,14 @@ func parseQueryBytes(path string, b []byte, needBody bool) (SavedQuery, string, 
 	var q SavedQuery
 	bodyBytes := b
 
-	if rest, ok := bytes.CutPrefix(b, []byte(headerOpen)); ok {
-		if meta, sqlBytes, ok := bytes.Cut(rest, []byte(headerClose)); ok {
-			decoded, err := decodeQueryHeader(path, meta)
-			if err != nil {
-				return SavedQuery{}, "", err
-			}
-
-			q = decoded
-			bodyBytes = bytes.TrimPrefix(sqlBytes, []byte("\n"))
+	if meta, sqlBytes, _, ok := cutQueryHeader(b); ok {
+		decoded, err := decodeQueryHeader(path, meta)
+		if err != nil {
+			return SavedQuery{}, "", err
 		}
+
+		q = decoded
+		bodyBytes = sqlBytes
 	}
 
 	q.Path = path
@@ -175,6 +173,34 @@ func parseQueryBytes(path string, b []byte, needBody bool) (SavedQuery, string, 
 	}
 
 	return q, body, nil
+}
+
+func cutQueryHeader(b []byte) (meta, sqlBytes []byte, hasOpen, ok bool) {
+	var rest []byte
+	switch {
+	case bytes.HasPrefix(b, []byte("/* bqui\r\n")):
+		rest = b[len("/* bqui\r\n"):]
+	case bytes.HasPrefix(b, []byte(headerOpen)):
+		rest = b[len(headerOpen):]
+	default:
+		return nil, b, false, false
+	}
+
+	iLF := bytes.Index(rest, []byte(headerClose))
+	iCRLF := bytes.Index(rest, []byte("*/\r\n"))
+
+	idx, closeLen := -1, 0
+	if iLF >= 0 && (iCRLF < 0 || iLF < iCRLF) {
+		idx, closeLen = iLF, len(headerClose)
+	} else if iCRLF >= 0 {
+		idx, closeLen = iCRLF, len("*/\r\n")
+	}
+
+	if idx < 0 {
+		return nil, b, true, false
+	}
+
+	return rest[:idx], rest[idx+closeLen:], true, true
 }
 
 func decodeQueryHeader(path string, meta []byte) (SavedQuery, error) {
@@ -226,9 +252,13 @@ func encodeQuery(q SavedQuery, sqlText string) ([]byte, error) {
 		buf.WriteString(headerClose)
 	}
 
-	if sqlText != "" || meta.Len() > 0 {
-		buf.WriteString(strings.TrimRight(sqlText, "\n"))
-		buf.WriteString("\n")
+	if sqlText != "" {
+		if strings.TrimRight(sqlText, "\r\n") == "" {
+			buf.WriteString(sqlText)
+		} else {
+			buf.WriteString(strings.TrimRight(sqlText, "\n"))
+			buf.WriteString("\n")
+		}
 	}
 
 	return buf.Bytes(), nil

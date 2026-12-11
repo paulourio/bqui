@@ -3,6 +3,7 @@ package theme
 import (
 	"encoding/json"
 	"errors"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -51,7 +52,11 @@ func TestParseColor(t *testing.T) {
 		t.Errorf("short color = %+v", c)
 	}
 
-	for _, bad := range []string{"red", "ff0000", "#ff00", "#gggggg"} {
+	if c, err := ParseColor("#2688"); err != nil || c.R == 0 || c.A == 0 || c.A == 1 {
+		t.Errorf("short alpha color = %+v, %v", c, err)
+	}
+
+	for _, bad := range []string{"red", "ff0000", "#ff000", "#gggggg"} {
 		if _, err := ParseColor(bad); err == nil {
 			t.Errorf("%q parsed", bad)
 		}
@@ -433,5 +438,30 @@ func TestListEntryBoundAndSaveAtomic(t *testing.T) {
 	_, errs = List(dir)
 	if len(errs) == 0 || !strings.Contains(errs[0].Error(), "more than 4 entries") {
 		t.Fatalf("List over bound: errs = %v, want error naming limit 4", errs)
+	}
+}
+
+func TestValidateFontBoundsAndMonacoShortAlpha(t *testing.T) {
+	for _, badSize := range []float64{-1, math.NaN(), math.Inf(1), math.Inf(-1), MaxFontSize + 1} {
+		th := Default()
+		th.Fonts.EditorSize = badSize
+		if err := th.Validate(); err == nil {
+			t.Errorf("Validate accepted EditorSize=%v", badSize)
+		}
+
+		th2 := Default()
+		th2.Fonts.GridSize = badSize
+		if err := th2.Validate(); err == nil {
+			t.Errorf("Validate accepted GridSize=%v", badSize)
+		}
+	}
+
+	th := Default()
+	th.Light.Tokens["keyword"] = Style{Color: " #2688 "}
+	mt := Monaco(th.Light, false)
+	for _, r := range mt.Rules {
+		if r.Token == "keyword" && r.Foreground != "226688" {
+			t.Errorf("Monaco keyword Foreground = %q, want 226688", r.Foreground)
+		}
 	}
 }

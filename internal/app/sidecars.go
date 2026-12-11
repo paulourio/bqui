@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -108,6 +109,10 @@ type Sidecars struct {
 	queue    []string                 // paths with a write pending, in order
 	inFlight string                   // the path being written ("" none)
 	done     chan struct{}            // closed when the running drain exits; nil when idle
+
+	writersMu sync.Mutex
+	snaps     map[*snapshotWriter]struct{}
+	runs      map[*runWriter]struct{}
 }
 
 type sidecarBinding struct{ id, path string }
@@ -591,9 +596,12 @@ func (k *Sidecars) Move(from string, move func() (string, error)) error {
 		}
 	}
 
-	for _, el := range k.ids {
+	for id, el := range k.ids {
 		if b := bindingOf(el); b.path == from {
 			b.path = to
+		} else if b.path == to {
+			delete(k.ids, id)
+			k.idOrder.Remove(el)
 		}
 	}
 
@@ -659,9 +667,13 @@ func (k *Sidecars) MoveDir(fromDir string, move func() (string, error)) error {
 		}
 	}
 
-	for _, el := range k.ids {
+	toPrefix := toDir + string(filepath.Separator)
+	for id, el := range k.ids {
 		if b := bindingOf(el); strings.HasPrefix(b.path, prefix) {
 			b.path = filepath.Join(toDir, strings.TrimPrefix(b.path, prefix))
+		} else if strings.HasPrefix(b.path, toPrefix) {
+			delete(k.ids, id)
+			k.idOrder.Remove(el)
 		}
 	}
 
@@ -696,8 +708,23 @@ func (k *Sidecars) Remove(path string, remove func() error) error {
 	k.io.Lock()
 	defer k.io.Unlock()
 
+	canon := store.CanonicalPath(path)
+	isDir := false
+	if st, err := os.Stat(path); err == nil {
+		isDir = st.IsDir()
+	}
+
 	if err := remove(); err != nil {
 		return err
+	}
+
+	if k.db != nil && canon != "" {
+		tomb := filepath.Join(string(filepath.Separator), ".bqui-removed", store.NewID())
+		ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
+		if merr := k.db.MoveFileIdentity(ctx, canon, tomb, isDir); merr != nil {
+			k.log.Warn("file identities not cleared on remove", "path", path, "err", merr)
+		}
+		cancel()
 	}
 
 	path = filepath.Clean(path)
@@ -715,7 +742,92 @@ func (k *Sidecars) Remove(path string, remove func() error) error {
 
 	k.queue = slices.DeleteFunc(k.queue, under)
 
+	for id, el := range k.ids {
+		if under(bindingOf(el).path) {
+			delete(k.ids, id)
+			k.idOrder.Remove(el)
+		}
+	}
+
 	return nil
+}
+
+func (k *Sidecars) registerSnapshotWriter(s *snapshotWriter) {
+	if k == nil || s == nil {
+		return
+	}
+
+	k.writersMu.Lock()
+	if k.snaps == nil {
+		k.snaps = make(map[*snapshotWriter]struct{})
+	}
+	k.snaps[s] = struct{}{}
+	k.writersMu.Unlock()
+}
+
+func (k *Sidecars) unregisterSnapshotWriter(s *snapshotWriter) {
+	if k == nil || s == nil {
+		return
+	}
+
+	k.writersMu.Lock()
+	delete(k.snaps, s)
+	k.writersMu.Unlock()
+}
+
+func (k *Sidecars) snapshotWriters() []*snapshotWriter {
+	if k == nil {
+		return nil
+	}
+
+	k.writersMu.Lock()
+	defer k.writersMu.Unlock()
+
+	out := make([]*snapshotWriter, 0, len(k.snaps))
+	for s := range k.snaps {
+		out = append(out, s)
+	}
+
+	return out
+}
+
+func (k *Sidecars) registerRunWriter(r *runWriter) {
+	if k == nil || r == nil {
+		return
+	}
+
+	k.writersMu.Lock()
+	if k.runs == nil {
+		k.runs = make(map[*runWriter]struct{})
+	}
+	k.runs[r] = struct{}{}
+	k.writersMu.Unlock()
+}
+
+func (k *Sidecars) unregisterRunWriter(r *runWriter) {
+	if k == nil || r == nil {
+		return
+	}
+
+	k.writersMu.Lock()
+	delete(k.runs, r)
+	k.writersMu.Unlock()
+}
+
+func (k *Sidecars) allRunWriters() []*runWriter {
+	if k == nil {
+		return nil
+	}
+
+	k.writersMu.Lock()
+	defer k.writersMu.Unlock()
+
+	out := make([]*runWriter, 0, len(k.runs))
+	for r := range k.runs {
+		out = append(out, r)
+	}
+
+	return out
 }
 
 // Forget drops the sidecars kept in memory without a pending write

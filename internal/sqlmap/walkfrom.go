@@ -62,7 +62,7 @@ func (w *walker) tablePath(x *googlesql.ASTTablePathExpression, b int32) {
 	var (
 		alias, offset string
 		path          *googlesql.ASTPathExpression
-		unnest        node
+		unnest        *googlesql.ASTUnnestExpression
 	)
 
 	for _, c := range sqlorder.Children(x) {
@@ -86,7 +86,7 @@ func (w *walker) tablePath(x *googlesql.ASTTablePathExpression, b int32) {
 		w.expr(unnest, b, InFrom)
 
 		elem := int32(-1)
-		if len(w.d.Refs) == refs+1 {
+		if isUnnestPath(unnest) && len(w.d.Refs) == refs+1 && w.d.Refs[refs].Block == b {
 			elem = int32(refs) //nolint:gosec // bounded by MaxIndexNodes
 		}
 
@@ -99,6 +99,32 @@ func (w *walker) tablePath(x *googlesql.ASTTablePathExpression, b int32) {
 		// The offset is a range variable with no columns of its own.
 		w.addSource(Source{Kind: SrcUnnest, Block: b, Alias: offset, Def: -1, Elem: -1, Cols: []string{}})
 	}
+}
+
+func isUnnestPath(u *googlesql.ASTUnnestExpression) bool {
+	if u == nil {
+		return false
+	}
+
+	if e, err := u.Expression(); err == nil && e != nil {
+		_, ok := e.(*googlesql.ASTPathExpression)
+
+		return ok
+	}
+
+	if ea, err := u.Expressions(0); err == nil && ea != nil {
+		if _, err2 := u.Expressions(1); err2 == nil {
+			return false
+		}
+
+		if e, err := ea.Expression(); err == nil && e != nil {
+			_, ok := e.(*googlesql.ASTPathExpression)
+
+			return ok
+		}
+	}
+
+	return false
 }
 
 // pathSource indexes a FROM path: a CTE, an array of a range variable,

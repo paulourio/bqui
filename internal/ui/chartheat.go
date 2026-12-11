@@ -106,26 +106,40 @@ const heatMaxPixels = 16 << 20
 // w × h points has at most heatMaxPixels pixels (each side rounded up);
 // 0 when that is below heatMinScale. O(1).
 func fitScale(w, h, scale float64) float64 {
-	px := func(s float64) float64 { return math.Ceil(w*s) * math.Ceil(h*s) }
-
-	if px(scale) <= heatMaxPixels {
-		return scale
-	}
-
-	s := math.Sqrt(heatMaxPixels / (w * h))
-	for range 8 { // the rounding up costs at most a pixel a side
-		if px(s) <= heatMaxPixels {
-			break
-		}
-
-		s *= 0.999
-	}
-
-	if s < heatMinScale || px(s) > heatMaxPixels {
+	if !(w > 0 && h > 0 && scale > 0) {
 		return 0
 	}
 
-	return s
+	px := func(s float64) float64 { return math.Ceil(w*s) * math.Ceil(h*s) }
+
+	if px(scale) <= heatMaxPixels {
+		if scale < heatMinScale {
+			return 0
+		}
+
+		return scale
+	}
+
+	if px(heatMinScale) > heatMaxPixels {
+		return 0
+	}
+
+	lo := heatMinScale
+	hi := min(scale, math.Sqrt(heatMaxPixels/(w*h)))
+	if hi < lo {
+		hi = lo
+	}
+
+	for range 48 {
+		mid := 0.5 * (lo + hi)
+		if px(mid) <= heatMaxPixels {
+			lo = mid
+		} else {
+			hi = mid
+		}
+	}
+
+	return lo
 }
 
 // cellSpan is the extent of cell i in a line of cells step points

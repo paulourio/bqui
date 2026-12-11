@@ -282,7 +282,7 @@ func buildItem(it MenuItem) objc.ID {
 	}
 
 	if it.ID != "" {
-		objc.Msg(mi, "setIdentifier:", objc.String(it.ID)) // for objc.MenuItemGate
+		objc.Msg(mi, "setIdentifier:", nsString(it.ID)) // for objc.MenuItemGate
 	}
 
 	if it.Disabled {
@@ -290,7 +290,7 @@ func buildItem(it MenuItem) objc.ID {
 	}
 
 	if it.ToolTip != "" {
-		objc.Msg(mi, "setToolTip:", objc.String(it.ToolTip))
+		objc.Msg(mi, "setToolTip:", nsString(it.ToolTip))
 	}
 
 	if it.Hidden {

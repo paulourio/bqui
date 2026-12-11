@@ -54,7 +54,13 @@ func (s step) next() step {
 // tickStep is d3-array's tickIncrement: the 1-2-5 step nearest to
 // span/n, choosing the factor by the thresholds √50, √10 and √2.
 func tickStep(lo, hi float64, n int) (step, bool) {
-	half := (hi/2 - lo/2) / float64(n) // half of span/n: the span may overflow
+	var half float64
+	if span := hi - lo; !math.IsInf(span, 0) {
+		half = span / float64(2*n)
+	} else {
+		half = (hi/2 - lo/2) / float64(n) // half of span/n: the span may overflow
+	}
+
 	if !(half > 0) {
 		return step{}, false
 	}
@@ -200,8 +206,19 @@ func linearLayout(lo, hi float64, n int, nice bool) (float64, float64, step, []f
 // Pad.
 func prepareLinear(d Domain, o LinearOptions) (float64, float64) {
 	lo, hi := d.Min, d.Max
-	if hi/2-lo/2 <= collapseRel*max(math.Abs(lo), math.Abs(hi))/2 {
+
+	var collapsed bool
+	if span := hi - lo; !math.IsInf(span, 0) {
+		collapsed = span <= collapseRel*max(math.Abs(lo), math.Abs(hi))
+	} else {
+		collapsed = hi/2-lo/2 <= collapseRel*max(math.Abs(lo), math.Abs(hi))/2
+	}
+
+	if collapsed {
 		v := lo/2 + hi/2
+		if sum := lo + hi; !math.IsInf(sum, 0) {
+			v = sum / 2
+		}
 
 		h := 1.0
 		if math.Abs(v) >= tinyMagnitude {
@@ -216,7 +233,13 @@ func prepareLinear(d Domain, o LinearOptions) (float64, float64) {
 	}
 
 	if p := min(max(o.Pad, 0), 0.5); p > 0 {
-		h := (hi/2 - lo/2) * 2 * p
+		var h float64
+		if span := hi - lo; !math.IsInf(span, 0) {
+			h = span * p
+		} else {
+			h = (hi/2 - lo/2) * 2 * p
+		}
+
 		lo, hi = clampFinite(lo-h), clampFinite(hi+h)
 	}
 
@@ -236,7 +259,13 @@ func Linear(d Domain, sp Space, o LinearOptions) Axis {
 
 	lo, hi := prepareLinear(d, o)
 	maxAbs := max(math.Abs(lo), math.Abs(hi))
-	guess := o.Format.ForTicks((hi/2-lo/2)/5, maxAbs)
+
+	stepGuess := (hi/2 - lo/2) / 5
+	if span := hi - lo; !math.IsInf(span, 0) {
+		stepGuess = span / 10
+	}
+
+	guess := o.Format.ForTicks(stepGuess, maxAbs)
 	w0 := max(sp.labelSize(label(guess, lo)), sp.labelSize(label(guess, hi)))
 
 	u := tickUnit(o.Format, maxAbs)

@@ -27,7 +27,7 @@ func NewSegmented(labels []string, onChange func(index int)) *Segmented {
 	FitUIFont(s.View)
 
 	for i, l := range labels {
-		objc.Msg(s.View, "setLabel:forSegment:", objc.String(l), int64(i))
+		objc.Msg(s.View, "setLabel:forSegment:", nsString(l), int64(i))
 		objc.Msg(s.View, "setWidth:forSegment:", segmentWidth(l), int64(i))
 		objc.Msg(s.View, "setEnabled:forSegment:", true, int64(i))
 	}
@@ -66,7 +66,7 @@ func (s *Segmented) SetLabels(labels []string) {
 	objc.Msg(s.View, "setSegmentCount:", int64(len(labels)))
 
 	for i, l := range labels {
-		objc.Msg(s.View, "setLabel:forSegment:", objc.String(l), int64(i))
+		objc.Msg(s.View, "setLabel:forSegment:", nsString(l), int64(i))
 		objc.Msg(s.View, "setWidth:forSegment:", segmentWidth(l), int64(i))
 		objc.Msg(s.View, "setEnabled:forSegment:", true, int64(i))
 	}
@@ -140,7 +140,7 @@ func (s *Segmented) SetSegmentLabel(i int, label string) {
 		return
 	}
 
-	objc.Msg(s.View, "setLabel:forSegment:", objc.String(label), int64(i))
+	objc.Msg(s.View, "setLabel:forSegment:", nsString(label), int64(i))
 }
 
 // SetSegmentWidth sets the explicit width of segment i.
@@ -270,7 +270,7 @@ func PasteboardString() string {
 
 // OpenURL opens url with the default handler (browser for https).
 func OpenURL(url string) bool {
-	u := objc.Msg(objc.Cls("NSURL"), "URLWithString:", objc.String(url))
+	u := objc.Msg(objc.Cls("NSURL"), "URLWithString:", nsString(url))
 	if u == objc.Nil {
 		return false
 	}
@@ -286,8 +286,11 @@ func OpenURL(url string) bool {
 func OpenFileWith(path, bundleID string) (name string, preferred, ok bool) {
 	ws := objc.Msg(objc.Cls("NSWorkspace"), "sharedWorkspace")
 	url := fileURL(path)
+	if url == objc.Nil {
+		return "", false, false
+	}
 
-	app := objc.Msg(ws, "URLForApplicationWithBundleIdentifier:", objc.String(bundleID))
+	app := objc.Msg(ws, "URLForApplicationWithBundleIdentifier:", nsString(bundleID))
 	preferred = app != objc.Nil
 
 	if !preferred {
@@ -322,7 +325,11 @@ const modalResponseOK int64 = 1
 func SaveFile(title, defaultName string) (string, bool) { return SaveFileIn(title, "", defaultName) }
 
 func fileURL(path string) objc.ID {
-	return objc.Msg(objc.Cls("NSURL"), "fileURLWithPath:", objc.String(path))
+	if path == "" || strings.IndexByte(path, 0) >= 0 {
+		return objc.Nil
+	}
+
+	return objc.Msg(objc.Cls("NSURL"), "fileURLWithPath:", nsString(path))
 }
 
 // SaveFileIn runs a save panel starting in dir ("" = last used).
@@ -344,15 +351,15 @@ func SaveFileIn(title, dir, defaultName string) (string, bool) {
 // with the panel's Hide extension box.
 func newSavePanel(title, dir, defaultName string) objc.ID {
 	panel := objc.Msg(objc.Cls("NSSavePanel"), "savePanel")
-	objc.Msg(panel, "setTitle:", objc.String(title))
+	objc.Msg(panel, "setTitle:", nsString(title))
 	objc.Msg(panel, "setCanCreateDirectories:", true)
 
-	if dir != "" {
-		objc.Msg(panel, "setDirectoryURL:", fileURL(dir))
+	if u := fileURL(dir); u != objc.Nil {
+		objc.Msg(panel, "setDirectoryURL:", u)
 	}
 
 	if ext := strings.TrimPrefix(filepath.Ext(defaultName), "."); ext != "" {
-		if t := objc.Msg(objc.Cls("UTType"), "typeWithFilenameExtension:", objc.String(ext)); t != objc.Nil {
+		if t := objc.Msg(objc.Cls("UTType"), "typeWithFilenameExtension:", nsString(ext)); t != objc.Nil {
 			objc.Msg(panel, "setAllowedContentTypes:", objc.Array(t))
 		}
 
@@ -362,7 +369,7 @@ func newSavePanel(title, dir, defaultName string) objc.ID {
 
 	// The name goes last: setting the file type or the extension's
 	// visibility rewrites the name field.
-	objc.Msg(panel, "setNameFieldStringValue:", objc.String(defaultName))
+	objc.Msg(panel, "setNameFieldStringValue:", nsString(defaultName))
 
 	return panel
 }
@@ -370,14 +377,14 @@ func newSavePanel(title, dir, defaultName string) objc.ID {
 // OpenFolder runs an open panel for choosing a single directory.
 func OpenFolder(title, dir string) (string, bool) {
 	panel := objc.Msg(objc.Cls("NSOpenPanel"), "openPanel")
-	objc.Msg(panel, "setTitle:", objc.String(title))
+	objc.Msg(panel, "setTitle:", nsString(title))
 	objc.Msg(panel, "setCanChooseFiles:", false)
 	objc.Msg(panel, "setCanChooseDirectories:", true)
 	objc.Msg(panel, "setCanCreateDirectories:", true)
 	objc.Msg(panel, "setAllowsMultipleSelection:", false)
 
-	if dir != "" {
-		objc.Msg(panel, "setDirectoryURL:", fileURL(dir))
+	if u := fileURL(dir); u != objc.Nil {
+		objc.Msg(panel, "setDirectoryURL:", u)
 	}
 
 	if objc.Send[int64](panel, "runModal") != modalResponseOK {
@@ -390,13 +397,14 @@ func OpenFolder(title, dir string) (string, bool) {
 // NoteRecentDocumentURL registers path with macOS's shared NSDocumentController
 // so Dock recents list opened folders natively.
 func NoteRecentDocumentURL(path string) {
-	if path == "" {
+	u := fileURL(path)
+	if u == objc.Nil {
 		return
 	}
 
 	dc := objc.Msg(objc.Cls("NSDocumentController"), "sharedDocumentController")
 	if dc != objc.Nil {
-		objc.Msg(dc, "noteNewRecentDocumentURL:", fileURL(path))
+		objc.Msg(dc, "noteNewRecentDocumentURL:", u)
 	}
 }
 
@@ -441,20 +449,20 @@ func WindowRepresentedPath(window objc.ID) string {
 // OpenFile runs an open panel for one file with one of the extensions.
 func OpenFile(title, dir string, extensions ...string) (string, bool) {
 	panel := objc.Msg(objc.Cls("NSOpenPanel"), "openPanel")
-	objc.Msg(panel, "setTitle:", objc.String(title))
+	objc.Msg(panel, "setTitle:", nsString(title))
 	objc.Msg(panel, "setCanChooseFiles:", true)
 	objc.Msg(panel, "setCanChooseDirectories:", false)
 	objc.Msg(panel, "setAllowsMultipleSelection:", false)
 
-	if dir != "" {
-		objc.Msg(panel, "setDirectoryURL:", fileURL(dir))
+	if u := fileURL(dir); u != objc.Nil {
+		objc.Msg(panel, "setDirectoryURL:", u)
 	}
 
 	if len(extensions) > 0 {
 		types := make([]objc.ID, 0, len(extensions))
 
 		for _, ext := range extensions {
-			if t := objc.Msg(objc.Cls("UTType"), "typeWithFilenameExtension:", objc.String(ext)); t != objc.Nil {
+			if t := objc.Msg(objc.Cls("UTType"), "typeWithFilenameExtension:", nsString(ext)); t != objc.Nil {
 				types = append(types, t)
 			}
 		}
@@ -484,11 +492,11 @@ func Confirm(message, info string, buttons ...string) int {
 	alert := objc.New("NSAlert")
 	defer objc.Release(alert)
 
-	objc.Msg(alert, "setMessageText:", objc.String(message))
-	objc.Msg(alert, "setInformativeText:", objc.String(info))
+	objc.Msg(alert, "setMessageText:", nsString(message))
+	objc.Msg(alert, "setInformativeText:", nsString(info))
 
 	for _, b := range buttons {
-		objc.Msg(alert, "addButtonWithTitle:", objc.String(b))
+		objc.Msg(alert, "addButtonWithTitle:", nsString(b))
 	}
 
 	return int(objc.Send[int64](alert, "runModal"))
@@ -496,8 +504,13 @@ func Confirm(message, info string, buttons ...string) int {
 
 // RevealInFinder selects a file in a Finder window.
 func RevealInFinder(path string) {
+	u := fileURL(path)
+	if u == objc.Nil {
+		return
+	}
+
 	ws := objc.Msg(objc.Cls("NSWorkspace"), "sharedWorkspace")
-	objc.Msg(ws, "activateFileViewerSelectingURLs:", objc.Array(fileURL(path)))
+	objc.Msg(ws, "activateFileViewerSelectingURLs:", objc.Array(u))
 }
 
 // SetWindowDocument sets the window title and subtitle and the edited dot
@@ -511,8 +524,8 @@ func RevealInFinder(path string) {
 // Mini: a key change or a resize keeps it). So the font is set after each
 // call and once more on the next turn of the run loop.
 func SetWindowDocument(window objc.ID, title, subtitle string, edited, italic bool) {
-	objc.Msg(window, "setTitle:", objc.String(title))
-	objc.Msg(window, "setSubtitle:", objc.String(subtitle))
+	objc.Msg(window, "setTitle:", nsString(title))
+	objc.Msg(window, "setSubtitle:", nsString(subtitle))
 	objc.Msg(window, "setDocumentEdited:", edited)
 
 	setTitleItalic(window, title, italic)
@@ -635,15 +648,15 @@ func runPrompt(message, info, value string, inspect func(window, field objc.ID))
 	alert := objc.New("NSAlert")
 	defer objc.Release(alert)
 
-	objc.Msg(alert, "setMessageText:", objc.String(message))
-	objc.Msg(alert, "setInformativeText:", objc.String(info))
+	objc.Msg(alert, "setMessageText:", nsString(message))
+	objc.Msg(alert, "setInformativeText:", nsString(info))
 	objc.Msg(alert, "addButtonWithTitle:", objc.String("OK"))
 	objc.Msg(alert, "addButtonWithTitle:", objc.String("Cancel"))
 
 	field := objc.Msg(objc.Msg(objc.Cls("NSTextField"), "alloc"), "initWithFrame:", MakeRect(0, 0, promptFieldWidth, 24))
 	defer objc.Release(field)
 
-	objc.Msg(field, "setStringValue:", objc.String(value))
+	objc.Msg(field, "setStringValue:", nsString(value))
 	objc.Msg(alert, "setAccessoryView:", field)
 
 	// NSAlert lays itself out in runModal and then focuses its default
@@ -696,8 +709,13 @@ type textRange struct {
 
 // Trash moves a file or folder to the Trash (recoverable, unlike delete).
 func Trash(path string) error {
+	u := fileURL(path)
+	if u == objc.Nil {
+		return fmt.Errorf("could not move %s to the Trash", path)
+	}
+
 	fm := objc.Msg(objc.Cls("NSFileManager"), "defaultManager")
-	if !objc.Send[bool](fm, "trashItemAtURL:resultingItemURL:error:", fileURL(path), objc.Nil, objc.Nil) {
+	if !objc.Send[bool](fm, "trashItemAtURL:resultingItemURL:error:", u, objc.Nil, objc.Nil) {
 		return fmt.Errorf("could not move %s to the Trash", path)
 	}
 

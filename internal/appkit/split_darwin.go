@@ -56,7 +56,7 @@ func SplitViewController(vertical bool, autosave string, items []SplitItem) objc
 	objc.Msg(sv, "setVertical:", vertical)
 
 	if autosave != "" {
-		objc.Msg(sv, "setAutosaveName:", objc.String(autosave))
+		objc.Msg(sv, "setAutosaveName:", nsString(autosave))
 	}
 
 	for _, it := range items {
@@ -108,7 +108,7 @@ func SplitViewController(vertical bool, autosave string, items []SplitItem) objc
 func RestoreSplit(splitView objc.ID, name string) bool {
 	defaults := objc.Msg(objc.Cls("NSUserDefaults"), "standardUserDefaults")
 
-	saved := objc.Msg(defaults, "arrayForKey:", objc.String(SplitAutosaveKey(name)))
+	saved := objc.Msg(defaults, "arrayForKey:", nsString(SplitAutosaveKey(name)))
 	if saved == objc.Nil {
 		return false
 	}
@@ -139,7 +139,7 @@ func RestoreSplit(splitView objc.ID, name string) bool {
 func SplitAutosaveFolded(name string) []bool {
 	defaults := objc.Msg(objc.Cls("NSUserDefaults"), "standardUserDefaults")
 
-	saved := objc.Msg(defaults, "arrayForKey:", objc.String(SplitAutosaveKey(name)))
+	saved := objc.Msg(defaults, "arrayForKey:", nsString(SplitAutosaveKey(name)))
 	if saved == objc.Nil {
 		return nil
 	}
@@ -164,7 +164,7 @@ func SplitAutosaveFolded(name string) []bool {
 func DefaultString(key string) string {
 	defaults := objc.Msg(objc.Cls("NSUserDefaults"), "standardUserDefaults")
 
-	return objc.GoString(objc.Msg(defaults, "stringForKey:", objc.String(key)))
+	return objc.GoString(objc.Msg(defaults, "stringForKey:", nsString(key)))
 }
 
 // DividerPositions turns NSSplitView autosave frames ("x, y, w, h,

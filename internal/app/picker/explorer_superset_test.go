@@ -323,11 +323,11 @@ func TestTelescopeSupersetOfExplorerLoadedTree(t *testing.T) {
 			mustExclude: []string{"proj-staging.core.orders"},
 		},
 		{
-			// Negation follows Explorer semantics: -staging drops staging_orders
-			// but keeps proj-staging.core.orders (project is not a default field).
+			// Negated bare terms exclude matches in name, detail, dataset, or project
+			// (matching bqlang/catalog SearchPredicate.Any.MustNot).
 			prompt:      "orders -staging",
-			mustInclude: []string{"proj-alpha.sales.daily_orders", "proj-staging.core.orders"},
-			mustExclude: []string{"proj-alpha.sales.staging_orders"},
+			mustInclude: []string{"proj-alpha.sales.daily_orders"},
+			mustExclude: []string{"proj-alpha.sales.staging_orders", "proj-staging.core.orders"},
 		},
 		{
 			prompt:      "sales daily",

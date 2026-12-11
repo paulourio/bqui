@@ -308,3 +308,69 @@ func TestLibraryDuplicateCopiesSidecar(t *testing.T) {
 		t.Errorf("trash files without a sidecar = %v", files)
 	}
 }
+
+func TestMoveDirCleansNestedOrphanedSidecarsAndLongLegacyProbe(t *testing.T) {
+	libDir := t.TempDir()
+	l, err := OpenFolder(libDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+
+	// Create reports/sub/stale.sql with a sidecar, then delete reports on disk only.
+	if _, cerr := l.CreateDir("dst/reports/sub"); cerr != nil {
+		t.Fatal(cerr)
+	}
+	stale, err := l.CreateNamedQuery("dst/reports/sub", "stale", "SELECT 1;\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSidecarT(t, stale.Path, Sidecar{Chart: json.RawMessage(`{"type":"pie"}`)})
+	if rerr := os.RemoveAll(filepath.Join(libDir, "dst", "reports")); rerr != nil {
+		t.Fatal(rerr)
+	}
+
+	// Leave an extra empty subdir and hidden file inside orphaned sidecar dst to exercise mergeSidecarDir.
+	orphanSidecarDir := filepath.Join(libDir, BquiMetaSubdir, QueriesMetaSubdir, "dst", "reports")
+	if merr := os.MkdirAll(filepath.Join(orphanSidecarDir, "empty"), 0o755); merr != nil {
+		t.Fatal(merr)
+	}
+	if werr := os.WriteFile(filepath.Join(orphanSidecarDir, ".keep"), []byte("x"), 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+
+	// Create src/reports/sub/active.sql with a sidecar and MoveDir src/reports -> dst.
+	if _, cerr := l.CreateDir("src/reports/sub"); cerr != nil {
+		t.Fatal(cerr)
+	}
+	active, err := l.CreateNamedQuery("src/reports/sub", "active", "SELECT 2;\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeSidecarT(t, active.Path, Sidecar{Styles: json.RawMessage(`{"v":2}`)})
+
+	wb, err := l.MoveDir("src/reports", "dst")
+	if err != nil {
+		t.Fatalf("MoveDir: %v", err)
+	}
+
+	movedActive := filepath.Join(wb.Path, "sub", "active.sql")
+	if sc, ok, rerr := ReadSidecar(movedActive); rerr != nil || !ok || string(sc.Styles) != `{"v":2}` {
+		t.Fatalf("moved active sidecar: ok=%v err=%v styles=%s", ok, rerr, sc.Styles)
+	}
+
+	// Stale orphaned sidecar must be removed so it cannot attach to a new stale.sql.
+	movedStale := filepath.Join(wb.Path, "sub", "stale.sql")
+	if sc, ok, rerr := ReadSidecar(movedStale); rerr != nil || ok {
+		t.Fatalf("orphaned stale sidecar survived MoveDir: ok=%v err=%v sc=%+v", ok, rerr, sc)
+	}
+
+	// ReadSidecar on a 250-byte stem whose LegacySidecarPath exceeds 255 bytes must not fail with ENAMETOOLONG.
+	longPath := filepath.Join(wb.Path, strings.Repeat("b", 250)+".sql")
+	if err := os.WriteFile(longPath, []byte("SELECT 1;\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists, rerr := ReadSidecar(longPath); rerr != nil || exists {
+		t.Fatalf("ReadSidecar(250-byte stem) = exists:%v err:%v, want false, nil", exists, rerr)
+	}
+}

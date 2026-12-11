@@ -24,7 +24,7 @@ func FontTextWidth(text string, font objc.ID) float64 {
 	objc.WithPool(func() {
 		fontKey, _ := attributeKeys()
 		attrs := objc.Msg(objc.Cls("NSDictionary"), "dictionaryWithObject:forKey:", font, fontKey)
-		w = objc.Send[Size](objc.String(text), "sizeWithAttributes:", attrs).Width
+		w = objc.Send[Size](nsString(text), "sizeWithAttributes:", attrs).Width
 	})
 
 	return w
@@ -44,7 +44,7 @@ func textWidthAt(family string, size float64, text string, font TextFont) float6
 	var w float64
 
 	objc.WithPool(func() {
-		w = objc.Send[Size](objc.String(text), "sizeWithAttributes:", headerAttrsAt(titleSizeFor(size))).Width
+		w = objc.Send[Size](nsString(text), "sizeWithAttributes:", headerAttrsAt(titleSizeFor(size))).Width
 	})
 
 	return w
@@ -83,7 +83,7 @@ func TextSize(text string, font objc.ID) Size {
 			measureFonts[objc.Retain(font)] = attrs
 		}
 
-		sz = objc.Send[Size](objc.String(text), "sizeWithAttributes:", attrs)
+		sz = objc.Send[Size](nsString(text), "sizeWithAttributes:", attrs)
 	})
 
 	return sz

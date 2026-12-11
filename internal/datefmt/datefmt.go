@@ -275,11 +275,18 @@ func appendField(dst []byte, f field, t time.Time, n *Names) []byte {
 		}
 
 		return append(dst, "AD"...)
-	case 'y', 'u':
-		if f.n == 2 {
-			return pad(dst, t.Year()%100, 2)
+	case 'y':
+		y := t.Year()
+		if y <= 0 {
+			y = 1 - y
 		}
 
+		if f.n == 2 {
+			return pad(dst, y%100, 2)
+		}
+
+		return pad(dst, y, f.n)
+	case 'u':
 		return pad(dst, t.Year(), f.n)
 	case 'M', 'L':
 		return appendName(dst, f.n, int(t.Month()), n.ShortMonths[t.Month()-1], n.Months[t.Month()-1])

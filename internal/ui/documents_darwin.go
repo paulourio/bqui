@@ -21,9 +21,18 @@ func (s *Shell) showDocument() {
 	view := s.layout.ViewState(key) // a draft's new key has none
 
 	prevRun := s.editorRun
+	if s.docPath != "" {
+		s.hadDocPath = true
+	}
+
 	s.docPath = s.Workspace.DocPath()
+	s.lastScratchURI = ""
+	if s.docPath != "" {
+		s.hadDocPath = true
+	}
 	s.resetCostWatch()
 	s.clearEditorRun()
+	s.renderEditorNote()
 	s.Editor.SetDocument(Document{
 		Key: key, Text: t.SQL, View: view, Path: s.docPath,
 		Line: t.CursorLine, Character: t.CursorCol,

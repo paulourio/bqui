@@ -420,6 +420,14 @@ func (s *Shell) uriMatchesOpenDoc(uri string) bool {
 		}
 	}
 
+	if s.lastScratchURI != "" {
+		return strings.EqualFold(uri, s.lastScratchURI)
+	}
+
+	if s.hadDocPath {
+		return false
+	}
+
 	_, ok := editor.URIPath(uri)
 
 	return ok

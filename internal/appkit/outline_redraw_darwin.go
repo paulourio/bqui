@@ -101,6 +101,7 @@ func textCellContent(c CellText) string {
 		appendLenStr(&b, sp.Text)
 		appendUint64(&b, uint64(sp.Color))
 		appendUint64(&b, uint64(sp.Background))
+		appendBool(&b, sp.Bold)
 		appendLenStr(&b, sp.ToolTip)
 		appendLenStr(&b, sp.Link)
 	}
@@ -279,6 +280,16 @@ func (o *Outline) updateBodyCellInPlace(row int64, c shownColumn, ct CellText) b
 	b, ok := o.bodies[cell]
 	if !ok {
 		return false
+	}
+
+	font := cellFont(ct, o.dataFamily)
+	if b.mono != ct.Mono || b.data != ct.Data || b.italic != ct.Italic || b.charWrap != ct.CharWrap || b.font != font {
+		return false
+	}
+
+	if ct.ToolTip != b.toolTip {
+		b.toolTip = ct.ToolTip
+		objc.Msg(cell, "setToolTip:", stringOrNil(ct.ToolTip))
 	}
 
 	spans := ct.Spans

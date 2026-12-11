@@ -81,12 +81,11 @@ func tableNames(g *lineage.Graph, project string) [numNames][]string {
 		switch {
 		case n.Kind == lineage.KindTable:
 		case n.Kind == lineage.KindBox && n.Flags&lineage.FlagTargetLabel != 0:
-			cut := strings.LastIndexByte(name, ' ')
-			if cut < 0 {
+			var ok bool
+			prefix[i], name, ok = boxTargetParts(g, i, name)
+			if !ok {
 				continue
 			}
-
-			prefix[i], name = name[:cut+1], name[cut+1:]
 		default:
 			continue
 		}
@@ -183,4 +182,50 @@ func lastParts(name string, n int) string {
 	}
 
 	return name[end+1:]
+}
+
+func boxTargetParts(g *lineage.Graph, box int, name string) (prefix, target string, ok bool) {
+	if t, found := targetTableName(g, box); found {
+		if pfx, suf := strings.CutSuffix(name, t); suf && strings.HasSuffix(pfx, " ") {
+			return pfx, t, true
+		}
+	}
+
+	cut := strings.LastIndexByte(name, ' ')
+	if cut < 0 {
+		return "", "", false
+	}
+
+	return name[:cut+1], name[cut+1:], true
+}
+
+func targetTableName(g *lineage.Graph, box int) (string, bool) {
+	if name, ok := writtenTargetEdge(g, box); ok {
+		return name, true
+	}
+
+	for j := range g.Nodes {
+		if int(g.Nodes[j].Parent) == box && g.Nodes[j].Kind == lineage.KindFinal {
+			if name, ok := writtenTargetEdge(g, j); ok {
+				return name, true
+			}
+		}
+	}
+
+	return "", false
+}
+
+func writtenTargetEdge(g *lineage.Graph, node int) (string, bool) {
+	for _, dst := range g.Edges(node) {
+		if dst < 0 || int(dst) >= len(g.Nodes) {
+			continue
+		}
+
+		dn := &g.Nodes[dst]
+		if dn.Kind == lineage.KindTable && dn.Flags&lineage.FlagWritten != 0 && int(dn.Name) < len(g.Strings) {
+			return g.Strings[dn.Name], true
+		}
+	}
+
+	return "", false
 }

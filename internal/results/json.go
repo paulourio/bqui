@@ -280,27 +280,39 @@ func appendCompactJSONLimit(dst []byte, s string, maxBytes int) ([]byte, bool) {
 		case c == '"':
 			inStr = true
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
-			if start < i {
-				if maxBytes > 0 && len(dst)+(i-start) > maxBytes {
-					return dst, false
-				}
-
-				dst = append(dst, s[start:i]...)
+			var ok bool
+			if dst, ok = appendCompactSpanLimit(dst, s[start:i], maxBytes); !ok {
+				return dst, false
 			}
 
 			start = i + 1
+
+			continue
+		}
+
+		if maxBytes > 0 && len(dst)+(i-start) >= maxBytes {
+			return dst, false
 		}
 	}
 
-	if start < len(s) {
-		if maxBytes > 0 && len(dst)+(len(s)-start) > maxBytes {
-			return dst, false
-		}
-
-		dst = append(dst, s[start:]...)
+	var ok bool
+	if dst, ok = appendCompactSpanLimit(dst, s[start:], maxBytes); !ok {
+		return dst, false
 	}
 
 	return dst, maxBytes <= 0 || len(dst) <= maxBytes
+}
+
+func appendCompactSpanLimit(dst []byte, span string, maxBytes int) ([]byte, bool) {
+	if len(span) == 0 {
+		return dst, true
+	}
+
+	if maxBytes > 0 && len(dst)+len(span) > maxBytes {
+		return dst, false
+	}
+
+	return append(dst, span...), true
 }
 
 func appendString(dst []byte, s string) []byte {

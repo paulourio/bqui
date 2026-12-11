@@ -577,17 +577,25 @@ func (p *JSONPane) copyAll() {
 	}
 
 	rows := p.rows
+	reqGrid := p.grid
 
-	p.startCopy(copyJob{done: func(res app.CopyResult) { p.sample.follow("Copy All copied", res.Sample) }, req: app.CopyRequest{
-		Kind: app.CopyNDJSON, Grid: p.grid, All: true, Coverage: cov,
-		Lines: rowLines(p.grid, func(yield func(int64) bool) {
-			for r := range rows {
-				if !yield(r) {
-					return
-				}
+	p.startCopy(copyJob{
+		done: func(res app.CopyResult) {
+			if p.grid != nil && p.grid == reqGrid {
+				p.sample.follow("Copy All copied", res.Sample)
 			}
-		}),
-	}})
+		},
+		req: app.CopyRequest{
+			Kind: app.CopyNDJSON, Grid: reqGrid, All: true, Coverage: cov,
+			Lines: rowLines(reqGrid, func(yield func(int64) bool) {
+				for r := range rows {
+					if !yield(r) {
+						return
+					}
+				}
+			}),
+		},
+	})
 }
 
 // SampleNote is the sample strip's text ("" when hidden; smoke checks).

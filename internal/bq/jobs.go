@@ -68,11 +68,11 @@ func (c *Client) ListJobs(ctx context.Context, f JobFilter) (*JobPage, error) {
 	}
 
 	if !f.MinCreation.IsZero() {
-		call = call.MinCreationTime(uint64(f.MinCreation.UnixMilli()))
+		call = call.MinCreationTime(nonNegativeUnixMilli(f.MinCreation))
 	}
 
 	if !f.MaxCreation.IsZero() {
-		call = call.MaxCreationTime(uint64(f.MaxCreation.UnixMilli()))
+		call = call.MaxCreationTime(nonNegativeUnixMilli(f.MaxCreation))
 	}
 
 	if f.ParentJobID != "" {
@@ -132,4 +132,12 @@ func firstNonEmpty(ss ...string) string {
 	}
 
 	return ""
+}
+
+func nonNegativeUnixMilli(t time.Time) uint64 {
+	if !t.After(time.Unix(0, 0)) {
+		return 0
+	}
+
+	return uint64(t.UnixMilli())
 }

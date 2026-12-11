@@ -30,7 +30,7 @@ import (
 type composeHost struct {
 	p            *EditorPane
 	cfg          *bqconfig.Loader
-	ws           *app.Workspace
+	ws           func() *app.Workspace
 	idx          *composeDocIndex
 	stores       *editor.SharedStores
 	loadedTables func() []app.ObjectInfo
@@ -119,9 +119,11 @@ func (h composeHost) PrintOptions(uri string) *formatter.PrintOptions {
 		path = u.Path
 	}
 
-	if doc := h.idx.docFor(path); doc != "" {
-		if live, _, ok := resolveLibraryDoc(h.ws, doc); ok && live != "" {
-			path = live
+	if h.ws != nil {
+		if doc := h.idx.docFor(path); doc != "" {
+			if live, _, ok := resolveLibraryDoc(h.ws(), doc); ok && live != "" {
+				path = live
+			}
 		}
 	}
 
@@ -166,9 +168,11 @@ func (h composeHost) dryRunTarget(uri string) (project, dataset string, apiEnabl
 			path = u.Path
 		}
 
-		if doc := h.idx.docFor(path); doc != "" {
-			if live, _, ok := resolveLibraryDoc(h.ws, doc); ok && live != "" {
-				path = live
+		if h.ws != nil {
+			if doc := h.idx.docFor(path); doc != "" {
+				if live, _, ok := resolveLibraryDoc(h.ws(), doc); ok && live != "" {
+					path = live
+				}
 			}
 		}
 
@@ -359,7 +363,7 @@ func (s *Shell) newCompose(cfg *bqconfig.Loader) {
 	s.composeIdx = &composeDocIndex{}
 
 	host := composeHost{
-		p: s.Editor, cfg: cfg, ws: s.Workspace, idx: s.composeIdx,
+		p: s.Editor, cfg: cfg, ws: s.workspace, idx: s.composeIdx,
 		stores: s.stores, queries: s.opts.Queries, fake: !s.opts.Live,
 		loadedTables: func() []app.ObjectInfo {
 			if s.Explorer == nil {

@@ -11,9 +11,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/apache/arrow-go/v18/arrow"
+	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/bitutil"
+	"github.com/apache/arrow-go/v18/arrow/memory"
 	"github.com/apache/arrow-go/v18/parquet"
 	"github.com/apache/arrow-go/v18/parquet/compress"
 	"github.com/apache/arrow-go/v18/parquet/pqarrow"
@@ -299,14 +303,14 @@ func (c *csvWriter) writeJSONCells(row []any) error {
 		}
 
 		switch {
+		case !f.Repeated && v == nil:
+			c.rec[i] = ""
 		case f.Repeated || results.IsStructType(f.Type):
 			// Encode the field as a one-field object and keep only its value.
 			c.jsonBuf = results.AppendRowJSON(c.jsonBuf[:0], []results.Field{f}, []any{v})
 			key, _ := json.Marshal(f.Name)
 			obj := string(c.jsonBuf)
 			c.rec[i] = strings.TrimSuffix(strings.TrimPrefix(obj, "{"+string(key)+":"), "}")
-		case v == nil:
-			c.rec[i] = ""
 		default:
 			c.rec[i] = results.FormatValue(f.Type, v)
 		}
@@ -337,9 +341,20 @@ func NewRecordWriter(w io.Writer, f Format, schema *arrow.Schema) (RecordWriter,
 	case Parquet:
 		props := parquet.NewWriterProperties(parquet.WithCompression(compress.Codecs.Zstd), parquet.WithDictionaryDefault(true))
 
-		fw, err := pqarrow.NewFileWriter(schema, w, props, pqarrow.NewArrowWriterProperties(pqarrow.WithStoreSchema()))
+		target := schema
+		rewrite := schemaHasInterval(schema)
+
+		if rewrite {
+			target = rewriteIntervalSchema(schema)
+		}
+
+		fw, err := pqarrow.NewFileWriter(target, w, props, pqarrow.NewArrowWriterProperties(pqarrow.WithStoreSchema()))
 		if err != nil {
 			return nil, fmt.Errorf("export: parquet: %w", err)
+		}
+
+		if rewrite {
+			return &parquetIntervalWriter{fw: fw, schema: target, mem: memory.NewGoAllocator()}, nil
 		}
 
 		return fw, nil
@@ -347,4 +362,202 @@ func NewRecordWriter(w io.Writer, f Format, schema *arrow.Schema) (RecordWriter,
 	}
 
 	return nil, fmt.Errorf("export: %s is a row format", f)
+}
+
+type parquetIntervalWriter struct {
+	fw     *pqarrow.FileWriter
+	schema *arrow.Schema
+	mem    memory.Allocator
+}
+
+func (p *parquetIntervalWriter) Write(rec arrow.RecordBatch) error {
+	cols := make([]arrow.Array, rec.NumCols())
+	for i := range cols {
+		arr, err := rewriteIntervalArray(p.mem, rec.Column(i), p.schema.Field(i).Type)
+		if err != nil {
+			for j := range i {
+				cols[j].Release()
+			}
+
+			return fmt.Errorf("export: parquet: %w", err)
+		}
+
+		cols[i] = arr
+	}
+
+	out := array.NewRecordBatch(p.schema, cols, rec.NumRows())
+	for _, c := range cols {
+		c.Release()
+	}
+
+	defer out.Release()
+
+	return p.fw.Write(out)
+}
+
+func (p *parquetIntervalWriter) Close() error { return p.fw.Close() }
+
+func schemaHasInterval(s *arrow.Schema) bool {
+	return slices.ContainsFunc(s.Fields(), func(f arrow.Field) bool { return hasIntervalType(f.Type) })
+}
+
+func hasIntervalType(dt arrow.DataType) bool {
+	switch t := dt.(type) {
+	case *arrow.MonthDayNanoIntervalType:
+		return true
+	case *arrow.StructType:
+		return slices.ContainsFunc(t.Fields(), func(f arrow.Field) bool { return hasIntervalType(f.Type) })
+	case arrow.ListLikeType:
+		return hasIntervalType(t.Elem())
+	default:
+		return false
+	}
+}
+
+func rewriteIntervalSchema(s *arrow.Schema) *arrow.Schema {
+	fields := make([]arrow.Field, len(s.Fields()))
+	for i, f := range s.Fields() {
+		fields[i] = rewriteIntervalField(f)
+	}
+
+	md := s.Metadata()
+
+	return arrow.NewSchema(fields, &md)
+}
+
+func rewriteIntervalField(f arrow.Field) arrow.Field {
+	if !hasIntervalType(f.Type) {
+		return f
+	}
+
+	f.Type = rewriteIntervalType(f.Type)
+
+	return f
+}
+
+func rewriteIntervalType(dt arrow.DataType) arrow.DataType {
+	switch t := dt.(type) {
+	case *arrow.MonthDayNanoIntervalType:
+		return arrow.BinaryTypes.String
+	case *arrow.StructType:
+		fs := make([]arrow.Field, t.NumFields())
+		for i, f := range t.Fields() {
+			fs[i] = rewriteIntervalField(f)
+		}
+
+		return arrow.StructOf(fs...)
+	case *arrow.ListType:
+		return arrow.ListOfField(rewriteIntervalField(t.ElemField()))
+	case *arrow.LargeListType:
+		return arrow.LargeListOfField(rewriteIntervalField(t.ElemField()))
+	case *arrow.FixedSizeListType:
+		return arrow.FixedSizeListOfField(t.Len(), rewriteIntervalField(t.ElemField()))
+	case *arrow.MapType:
+		m := arrow.MapOfFields(rewriteIntervalField(t.KeyField()), rewriteIntervalField(t.ItemField()))
+		m.KeysSorted = t.KeysSorted
+
+		return m
+	default:
+		return dt
+	}
+}
+
+func rewriteIntervalArray(mem memory.Allocator, arr arrow.Array, target arrow.DataType) (arrow.Array, error) {
+	if !hasIntervalType(arr.DataType()) {
+		arr.Retain()
+
+		return arr, nil
+	}
+
+	switch a := arr.(type) {
+	case *array.MonthDayNanoInterval:
+		sb := array.NewStringBuilder(mem)
+		defer sb.Release()
+
+		sb.Reserve(a.Len())
+
+		for i := range a.Len() {
+			if a.IsNull(i) {
+				sb.AppendNull()
+			} else {
+				sb.Append(results.FormatInterval(a.Value(i)))
+			}
+		}
+
+		return sb.NewArray(), nil
+	case *array.Struct:
+		st, ok := target.(*arrow.StructType)
+		if !ok {
+			return nil, fmt.Errorf("unexpected struct target %s", target)
+		}
+
+		return rewriteIntervalStruct(mem, a, st)
+	case array.ListLike:
+		lt, ok := target.(arrow.ListLikeType)
+		if !ok {
+			return nil, fmt.Errorf("unexpected list target %s", target)
+		}
+
+		return rewriteIntervalList(mem, a, lt)
+	default:
+		return nil, fmt.Errorf("unsupported interval container %s", arr.DataType())
+	}
+}
+
+func rewriteIntervalStruct(mem memory.Allocator, a *array.Struct, target *arrow.StructType) (arrow.Array, error) {
+	children := make([]arrow.ArrayData, a.NumField())
+	owned := make([]arrow.Array, 0, a.NumField())
+
+	defer func() {
+		for _, c := range owned {
+			c.Release()
+		}
+	}()
+
+	for i := range a.NumField() {
+		child, err := rewriteIntervalArray(mem, a.Field(i), target.Field(i).Type)
+		if err != nil {
+			return nil, err
+		}
+
+		owned = append(owned, child)
+		children[i] = child.Data()
+	}
+
+	nullBuf := a.Data().Buffers()[0]
+
+	var ownNull *memory.Buffer
+	if a.Data().Offset() > 0 {
+		nullBuf = nil
+		if a.NullN() != 0 {
+			ownNull = memory.NewResizableBuffer(mem)
+			ownNull.Resize(int(bitutil.BytesForBits(int64(a.Len()))))
+			defer ownNull.Release()
+
+			buf := ownNull.Bytes()
+			for i := range a.Len() {
+				bitutil.SetBitTo(buf, i, a.IsValid(i))
+			}
+
+			nullBuf = ownNull
+		}
+	}
+
+	data := array.NewData(target, a.Len(), []*memory.Buffer{nullBuf}, children, a.NullN(), 0)
+	defer data.Release()
+
+	return array.NewStructData(data), nil
+}
+
+func rewriteIntervalList(mem memory.Allocator, a array.ListLike, target arrow.ListLikeType) (arrow.Array, error) {
+	vals, err := rewriteIntervalArray(mem, a.ListValues(), target.Elem())
+	if err != nil {
+		return nil, err
+	}
+	defer vals.Release()
+
+	data := array.NewData(target, a.Len(), a.Data().Buffers(), []arrow.ArrayData{vals.Data()}, a.NullN(), a.Data().Offset())
+	defer data.Release()
+
+	return array.MakeFromData(data), nil
 }

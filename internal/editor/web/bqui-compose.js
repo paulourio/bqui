@@ -881,7 +881,16 @@
     function applyChanges(b, changes) {
       var lineBefore = anchorLine(b);
       var model = ed.getModel();
-      var edits = changes.map(function (ch) {
+      var eol = typeof model.getEOL === 'function' ? model.getEOL() : (model.getValue().indexOf('\r\n') >= 0 ? '\r\n' : '\n');
+      var normChanges = changes.map(function (ch) {
+        return {
+          line: ch.line,
+          oldLines: ch.oldLines,
+          old: ch.old,
+          text: (ch.text || '').replace(/\r\n|\r|\n/g, eol),
+        };
+      });
+      var edits = normChanges.map(function (ch) {
         return { range: lineRange(model, ch.line, ch.oldLines), text: ch.text, forceMoveMarkers: true };
       });
       applying = true;
@@ -892,7 +901,7 @@
 
       var entries = [];
       var delta = 0;
-      changes.forEach(function (ch) {
+      normChanges.forEach(function (ch) {
         var startLine = ch.line + delta;
         var startOff = model.getOffsetAt(lineRange(model, startLine, 0).getStartPosition());
         var range = monaco.Range.fromPositions(model.getPositionAt(startOff), model.getPositionAt(startOff + ch.text.length));
@@ -920,7 +929,7 @@
       ed.changeViewZones(function (acc) {
         entries.forEach(function (en) {
           if (!en.old) return;
-          var lines = en.old.replace(/\n$/, '').split('\n');
+          var lines = en.old.replace(/\r?\n$/, '').split(/\r?\n/);
           var shown = lines.slice(0, REMOVED_MAX_LINES);
           var dom = el('div', 'bqui-compose-removed');
           var fi = ed.getOption(monaco.editor.EditorOption.fontInfo);
@@ -933,7 +942,7 @@
         });
       });
 
-      setAnchor(b, boxLineAfter(lineBefore, changes));
+      setAnchor(b, boxLineAfter(lineBefore, normChanges));
       b.review = { entries: entries, lineBefore: lineBefore, lineAfter: b.line };
     }
 
@@ -1133,6 +1142,22 @@
       unmount(b);
     }
 
+    // beforeSetPath is called before setPath flushes pending reports and swaps
+    // the model to a new file URI: an active review is discarded on the old
+    // model so unreviewed edits are never saved, and the box is unmounted
+    // before showModel replaces the model.
+    function beforeSetPath() {
+      var b = box;
+      if (!b || b.doc !== state.doc) return;
+      if (b.review) {
+        discard(b);
+        b.phase = 'stopped';
+        b.error = { text: 'The review was discarded when the file was renamed', kind: 'request' };
+      }
+      if (b.phase === 'typing' && b.input) setDraft(b.doc, b.input.value);
+      unmount(b);
+    }
+
     // shown is called after a document is shown: the box of that document
     // comes back, and a waiting answer is merged now.
     function shown() {
@@ -1142,6 +1167,10 @@
       mount(b);
       b.node.addEventListener('keydown', onBoxKey);
       render(b);
+      if (b.phase === 'typing' && b.input && !b.input.value) {
+        var d = getDraft(b.doc);
+        if (d) setInput(b, d);
+      }
       if (b.phase === 'waiting' || b.phase === 'receiving') tick(b);
       if (b.pendingMerge) { b.pendingMerge = false; send({ op: 'merge', id: b.id, text: ed.getModel().getValue() }); }
     }
@@ -1218,7 +1247,7 @@
           return range && range.containsPosition(position);
         });
       },
-      open: open, recv: recv, leaving: leaving, shown: shown, runGuard: runGuard,
+      open: open, recv: recv, beforeSetPath: beforeSetPath, leaving: leaving, shown: shown, runGuard: runGuard,
       probe: probe, typeAndSend: typeAndSend,
       // openTables opens the box with tables picked from a table's menu.
       openTables: function (tables) { open('', tables); },

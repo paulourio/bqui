@@ -33,15 +33,23 @@ type bodyCell struct {
 	height    objc.ID // the text view's height constraint (the cell holds it)
 	col       objc.ID // the column it was last shown in (the outline holds it)
 	width     float64 // the text width height was measured at (0: none)
+	font      objc.ID
+	mono      bool
+	data      bool
+	italic    bool
+	charWrap  bool
+	toolTip   string
 	plainText string
 	spans     []bodySpan
 }
 
 type bodySpan struct {
-	text  string
-	color objc.ID
-	bg    objc.ID
-	rng   objc.Range
+	text    string
+	color   objc.ID
+	bg      objc.ID
+	toolTip string
+	link    string
+	rng     objc.Range
 }
 
 // bodyDelegates maps each outline's text view delegate to its outline.
@@ -158,12 +166,9 @@ func (o *Outline) restyleBodyCell(b *bodyCell, spans []Span) bool {
 	}
 
 	objc.Msg(storage, "removeAttribute:range:", backgroundKey(), all)
-
-	for _, x := range extras {
-		if x.background != objc.Nil {
-			objc.Msg(storage, "addAttribute:value:range:", backgroundKey(), x.background, x.rng)
-		}
-	}
+	objc.Msg(storage, "removeAttribute:range:", toolTipKey(), all)
+	objc.Msg(storage, "removeAttribute:range:", linkKey(), all)
+	applyBodyExtras(storage, extras)
 
 	objc.Msg(storage, "endEditing")
 	b.plainText = plain
@@ -184,7 +189,10 @@ func (b *bodyCell) restyleDiff(spans []Span) bool {
 			return false
 		}
 
-		if b.spans[i].rng.Length > 0 && (spans[i].Color != b.spans[i].color || spans[i].Background != b.spans[i].bg) {
+		if b.spans[i].rng.Length > 0 && (spans[i].Color != b.spans[i].color ||
+			spans[i].Background != b.spans[i].bg ||
+			spans[i].ToolTip != b.spans[i].toolTip ||
+			spans[i].Link != b.spans[i].link) {
 			changed = true
 		}
 	}
@@ -199,7 +207,7 @@ func (b *bodyCell) restyleDiff(spans []Span) bool {
 func (b *bodyCell) applySpanDiff(spans []Span) {
 	storage := objc.Msg(b.tv, "textStorage")
 	_, colorKey := attributeKeys()
-	bgKey := backgroundKey()
+	bgKey, tipKey, lnkKey := backgroundKey(), toolTipKey(), linkKey()
 	labelCol := textColor(false)
 
 	objc.Msg(storage, "beginEditing")
@@ -210,28 +218,54 @@ func (b *bodyCell) applySpanDiff(spans []Span) {
 			continue
 		}
 
-		if spans[i].Color != bs.color {
-			col := spans[i].Color
+		sp := spans[i]
+		if sp.Color != bs.color {
+			col := sp.Color
 			if col == objc.Nil {
 				col = labelCol
 			}
 
 			objc.Msg(storage, "addAttribute:value:range:", colorKey, col, bs.rng)
-			bs.color = spans[i].Color
+			bs.color = sp.Color
 		}
 
-		if spans[i].Background != bs.bg {
-			if spans[i].Background == objc.Nil {
-				objc.Msg(storage, "removeAttribute:range:", bgKey, bs.rng)
-			} else {
-				objc.Msg(storage, "addAttribute:value:range:", bgKey, spans[i].Background, bs.rng)
-			}
+		if sp.Background != bs.bg {
+			setOptionalObjAttr(storage, bgKey, sp.Background, bs.rng)
+			bs.bg = sp.Background
+		}
 
-			bs.bg = spans[i].Background
+		if sp.ToolTip != bs.toolTip {
+			setOptionalStrAttr(storage, tipKey, sp.ToolTip, bs.rng)
+			bs.toolTip = sp.ToolTip
+		}
+
+		if sp.Link != bs.link {
+			setOptionalStrAttr(storage, lnkKey, sp.Link, bs.rng)
+			bs.link = sp.Link
 		}
 	}
 
 	objc.Msg(storage, "endEditing")
+}
+
+func setOptionalObjAttr(storage, key, val objc.ID, rng objc.Range) {
+	if val == objc.Nil {
+		objc.Msg(storage, "removeAttribute:range:", key, rng)
+
+		return
+	}
+
+	objc.Msg(storage, "addAttribute:value:range:", key, val, rng)
+}
+
+func setOptionalStrAttr(storage, key objc.ID, val string, rng objc.Range) {
+	if val == "" {
+		objc.Msg(storage, "removeAttribute:range:", key, rng)
+
+		return
+	}
+
+	objc.Msg(storage, "addAttribute:value:range:", key, nsString(val), rng)
 }
 
 // ClickBodyLink sends the text view of item's body cell in column the
@@ -302,11 +336,11 @@ func addSpanAttrs(text objc.ID, spans []Span, all bool) {
 		}
 
 		if x.toolTip != "" {
-			objc.Msg(text, "addAttribute:value:range:", tip, objc.String(x.toolTip), x.rng)
+			objc.Msg(text, "addAttribute:value:range:", tip, nsString(x.toolTip), x.rng)
 		}
 
 		if x.link != "" {
-			objc.Msg(text, "addAttribute:value:range:", link, objc.String(x.link), x.rng)
+			objc.Msg(text, "addAttribute:value:range:", link, nsString(x.link), x.rng)
 		}
 	}
 }
@@ -365,6 +399,7 @@ func (o *Outline) showBody(ov, col objc.ID, c CellText) objc.ID {
 	b.col = col
 	b.setText(c, cellFont(c, o.dataFamily))
 	b.measure(bodyWidth(col))
+	b.toolTip = c.ToolTip
 	objc.Msg(cell, "setToolTip:", stringOrNil(c.ToolTip))
 
 	return cell
@@ -466,6 +501,11 @@ func (b *bodyCell) setText(c CellText, font objc.ID) {
 	})
 
 	b.width = 0
+	b.font = font
+	b.mono = c.Mono
+	b.data = c.Data
+	b.italic = c.Italic
+	b.charWrap = c.CharWrap
 }
 
 func bodyAttributed(spans []Span, font objc.ID, mode uint64) (attr objc.ID, plain string, cached []bodySpan) {
@@ -516,13 +556,13 @@ func compileBodySpans(spans []Span) (plain string, runs []colorRun, extras []spa
 	for i, sp := range spans {
 		t, n := cleanSpanText(sp.Text)
 		if n == 0 {
-			cached[i] = bodySpan{text: sp.Text, color: sp.Color, bg: sp.Background}
+			cached[i] = bodySpan{text: sp.Text, color: sp.Color, bg: sp.Background, toolTip: sp.ToolTip, link: sp.Link}
 
 			continue
 		}
 
 		rng := nsRange{Location: length, Length: n}
-		cached[i] = bodySpan{text: sp.Text, color: sp.Color, bg: sp.Background, rng: rng}
+		cached[i] = bodySpan{text: sp.Text, color: sp.Color, bg: sp.Background, toolTip: sp.ToolTip, link: sp.Link, rng: rng}
 		b.WriteString(t)
 
 		if sp.Color != objc.Nil {
@@ -555,7 +595,7 @@ func applyBodyExtras(text objc.ID, extras []spanExtra) {
 			return id
 		}
 
-		id := objc.String(s)
+		id := nsString(s)
 		nsStrings[s] = id
 
 		return id

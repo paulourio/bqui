@@ -35,10 +35,14 @@ func RegistryStats() []RegistryStat {
 		stat("windowDelegates", &windowDelegates),
 		stat("popoverDelegates", &popoverDelegates),
 		stat("popUps", &popUps),
+		stat("popUpMenus", &popUpMenus),
 		stat("viewLists", &viewLists),
 		stat("bodyDelegates", &bodyDelegates),
 		stat("boxOverlays", &boxOverlays),
 		stat("textScrollViews", &textScrollViews),
+		stat("textFieldEntries", &textFieldEntries),
+		stat("appDelegates", &appDelegates),
+		stat("tintBoxes", &tintBoxes),
 	}
 }
 

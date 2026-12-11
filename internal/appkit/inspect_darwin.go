@@ -112,7 +112,7 @@ func measureStringWithFont(text string, font objc.ID) Size {
 
 	fontKey, _ := attributeKeys()
 	attrs := objc.Msg(objc.Cls("NSDictionary"), "dictionaryWithObjects:forKeys:", objc.Array(font), objc.Array(fontKey))
-	attrStr := objc.Msg(objc.Msg(objc.Cls("NSAttributedString"), "alloc"), "initWithString:attributes:", objc.String(text), attrs)
+	attrStr := objc.Msg(objc.Msg(objc.Cls("NSAttributedString"), "alloc"), "initWithString:attributes:", nsString(text), attrs)
 	defer objc.Release(attrStr)
 
 	return measureAttrString(attrStr, 0)

@@ -39,13 +39,35 @@ func (b *Bridge) DocumentTables(ctx context.Context, uri string, extraRefs []str
 
 // URIPath returns the file path of a file:// document URI as the page
 // builds it (lowercased, percent-decoded), and false for other URIs.
+// Monaco's Uri.toString(true) (skipEncoding) escapes only # and ? while
+// leaving literal % characters unencoded, so we fall back to decoding
+// skipEncoding file:// URIs when url.Parse rejects raw %.
 func URIPath(uri string) (string, bool) {
-	u, err := url.Parse(uri)
-	if err != nil || !strings.EqualFold(u.Scheme, "file") || u.Path == "" {
+	if u, err := url.Parse(uri); err == nil {
+		if !strings.EqualFold(u.Scheme, "file") || u.Path == "" {
+			return "", false
+		}
+
+		return u.Path, true
+	}
+
+	return skipEncodingURIPath(uri)
+}
+
+var skipEncodingReplacer = strings.NewReplacer("%23", "#", "%3f", "?", "%3F", "?")
+
+func skipEncodingURIPath(uri string) (string, bool) {
+	const prefix = "file://"
+	if len(uri) <= len(prefix) || !strings.EqualFold(uri[:len(prefix)], prefix) {
 		return "", false
 	}
 
-	return u.Path, true
+	rest := uri[len(prefix):]
+	if !strings.HasPrefix(rest, "/") || len(rest) <= 1 {
+		return "", false
+	}
+
+	return skipEncodingReplacer.Replace(rest), true
 }
 
 // SamePath reports whether a document URI names path, the way the page
@@ -53,10 +75,19 @@ func URIPath(uri string) (string, bool) {
 // JavaScript's lowercasing differ for a few code points, so a case-folded
 // comparison backs up the exact one.
 func SamePath(uri, path string) bool {
-	p, ok := URIPath(uri)
-	if !ok || path == "" {
+	if path == "" {
 		return false
 	}
 
-	return p == strings.ToLower(path) || strings.EqualFold(p, path)
+	lower := strings.ToLower(path)
+
+	if p, ok := URIPath(uri); ok && (p == lower || strings.EqualFold(p, path)) {
+		return true
+	}
+
+	if raw, ok := skipEncodingURIPath(uri); ok && (raw == lower || strings.EqualFold(raw, path)) {
+		return true
+	}
+
+	return false
 }

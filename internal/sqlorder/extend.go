@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/goccy/go-googlesql"
 	"github.com/paulourio/bqlang"
@@ -258,7 +257,7 @@ func InferOrderBy(sql string, cols []string) string {
 }
 
 func (lq *lastQuery) inferredKeyText(k keyNode, cols []string) (string, bool) {
-	if k.odd {
+	if k.odd || k.rangeUnprojected {
 		return "", false
 	}
 
@@ -279,6 +278,10 @@ func (lq *lastQuery) inferredKeyText(k keyNode, cols []string) (string, bool) {
 
 		path = k.Path
 	default:
+		if k.end <= k.start {
+			return "", false
+		}
+
 		// Arbitrary expression: keep its exact source text (no unprojection check possible).
 		return strings.TrimSpace(lq.sql[k.start:k.end]), true
 	}
@@ -721,8 +724,12 @@ func PlanExtendAt(sql, indent string, spec ExtendSpec) ([]Edit, error) {
 }
 
 func (lq *lastQuery) isValueTable() bool {
-	sel, ok := lq.expr.(*googlesql.ASTSelect)
-	if !ok {
+	if len(lq.pipes) > 0 {
+		return false
+	}
+
+	sel := firstSelect(lq.expr)
+	if sel == nil {
 		return false
 	}
 
@@ -868,7 +875,7 @@ func (lq *lastQuery) sameOrder(existing []keyNode, want []OrderItem) bool {
 }
 
 func (lq *lastQuery) sameOrderKey(k keyNode, w OrderItem) bool {
-	if k.odd || k.Ordinal > 0 {
+	if k.odd || k.Ordinal > 0 || k.rangeUnprojected {
 		return false
 	}
 
@@ -897,24 +904,11 @@ func (lq *lastQuery) sameOrderKey(k keyNode, w OrderItem) bool {
 }
 
 func (lq *lastQuery) keyExprText(k keyNode) string {
-	// Fallback: strip trailing modifiers if needed; exact expressions are compared
-	// from the span before any modifiers.
-	s := lq.sql[k.start:k.end]
-	if k.collate != "" {
-		if idx := strings.Index(strings.ToUpper(s), "COLLATE"); idx >= 0 {
-			s = s[:idx]
-		}
+	if k.exprEnd > k.exprStart {
+		return strings.TrimSpace(lq.sql[k.exprStart:k.exprEnd])
 	}
 
-	s = strings.TrimSpace(s)
-
-	for _, suf := range []string{"NULLS FIRST", "NULLS LAST", "ASC", "DESC"} {
-		if len(s) > len(suf) && strings.EqualFold(s[len(s)-len(suf):], suf) && unicode.IsSpace(rune(s[len(s)-len(suf)-1])) {
-			s = strings.TrimSpace(s[:len(s)-len(suf)])
-		}
-	}
-
-	return s
+	return ""
 }
 
 func effectiveNulls(desc bool, nulls int) int {

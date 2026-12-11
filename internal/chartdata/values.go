@@ -341,7 +341,7 @@ func (a *acc) average(k yKind) out {
 	switch {
 	case k == yDec && !a.approx:
 		q, r := a.i/a.n, a.i%a.n
-		if 2*abs(r) >= a.n { // never overflows: |r| < n ≤ 2^62
+		if 2*abs(r) >= uint64(a.n) { //nolint:gosec // a.n >= 1 here; never overflows: |r| < n <= 2^62
 			q += sign(a.i)
 		}
 
@@ -363,12 +363,13 @@ func (a *acc) average(k yKind) out {
 	}
 }
 
-func abs(v int64) int64 {
+func abs(v int64) uint64 {
+	u := uint64(v) //nolint:gosec // two's complement magnitude below
 	if v < 0 {
-		return -v
+		u = -u
 	}
 
-	return v
+	return u
 }
 
 func sign(v int64) int64 {

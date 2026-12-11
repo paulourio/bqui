@@ -24,9 +24,10 @@ type laneFinals struct {
 
 // undo restores cur[key] when a lane rolls back.
 type undo struct {
-	key  nameKey
-	prev int32
-	had  bool
+	key   nameKey
+	prev  int32
+	had   bool
+	local bool
 }
 
 // loopCtx is what one open loop reads and writes, by name. Units are
@@ -108,6 +109,9 @@ func (l *linker) leave() {
 		l.merge(top)
 	case top.loop != nil:
 		l.closeLoop(top.loop)
+		if top.fact.loopVar != "" {
+			l.exitVar(varKey(top.fact.loopVar))
+		}
 	}
 }
 
@@ -119,7 +123,7 @@ func (l *linker) leaveLane(lane openFrame) {
 	seen := map[nameKey]bool{}
 
 	for _, u := range l.journal[lane.mark:] {
-		if seen[u.key] {
+		if u.local || seen[u.key] {
 			continue
 		}
 
@@ -141,6 +145,10 @@ func (l *linker) leaveLane(lane openFrame) {
 
 	for i := len(l.journal) - 1; i >= lane.mark; i-- {
 		u := l.journal[i]
+		if u.local {
+			continue
+		}
+
 		if u.had {
 			l.cur[u.key] = u.prev
 		} else {

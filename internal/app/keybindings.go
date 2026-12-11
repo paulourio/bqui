@@ -63,7 +63,7 @@ var Commands = []Command{
 	{"bqui.copyReference", "Copy SQL Reference"},
 	{"bqui.toggleContent", "Show/Hide Editor and Results"},
 	{"bqui.showExplorer", "Explorer"},
-	{"bqui.showWorkbooks", "Queries"},
+	{"bqui.showWorkbooks", "Folders"},
 	{"bqui.showResults", "Results"},
 	{"bqui.showJSON", "JSON"},
 	{"bqui.showChart", "Chart"},
@@ -533,7 +533,7 @@ func (km Keymap) Lookup(cands []Shortcut, ctx Context) (cmd string, editor, ok b
 		}
 
 		if b.editor {
-			if ctx&CtxEditor == 0 {
+			if ctx&CtxEditor == 0 || b.cond {
 				continue
 			}
 

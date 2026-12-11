@@ -24,6 +24,7 @@ func TestFind(t *testing.T) {
 		want      []string
 	}{
 		{"plain", "CREATE TEMP TABLE a AS SELECT 1 x", []string{"a"}},
+		{"pipe session", "FROM src |> CREATE TABLE _SESSION.tmp_pipe_sess", []string{"tmp_pipe_sess"}},
 		{"temporary or replace", "CREATE OR REPLACE TEMPORARY TABLE b (x INT64)", []string{"b"}},
 		{"quoted", "CREATE TEMP TABLE `my-tbl` AS SELECT 1 x", []string{"my-tbl"}},
 		{"not temp", "CREATE TABLE d.t AS SELECT 1 x", nil},
@@ -109,6 +110,7 @@ func TestTarget(t *testing.T) {
 		{"CREATE TEMP TABLE a AS SELECT 1 x", "a", true},
 		{"CREATE TEMP TABLE Stage (x INT64)", "Stage", true},
 		{"CREATE TEMP TABLE _SESSION.s AS SELECT 1 x", "s", true},
+		{"FROM src |> CREATE TABLE _SESSION.tmp_pipe_sess", "tmp_pipe_sess", true},
 		{"DROP TABLE a", "a", true},
 		{"DROP TABLE IF EXISTS `my-tbl`", "my-tbl", true},
 		{"DROP TABLE _session.s", "s", true},

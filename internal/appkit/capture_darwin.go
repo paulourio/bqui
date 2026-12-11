@@ -323,7 +323,7 @@ func writeRepPNG(rep objc.ID, path string) error {
 		return errPNGEncoding
 	}
 
-	if !objc.Send[bool](data, "writeToFile:atomically:", objc.String(path), true) {
+	if !objc.Send[bool](data, "writeToFile:atomically:", nsString(path), true) {
 		return fmt.Errorf("%w: %s", errWriteFailed, path)
 	}
 

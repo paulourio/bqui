@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -79,7 +80,10 @@ type WebView struct {
 	View objc.ID
 	opts Options
 	// nav is the navigation delegate, which the view holds weakly.
-	nav objc.ID
+	nav         objc.ID
+	activeTasks map[objc.ID]uint64
+	nextTaskGen uint64
+	closed      bool
 }
 
 var (
@@ -94,8 +98,10 @@ var (
 						objc.WithPool(func() { w.serveTask(task) })
 					}
 				}},
-				{Sel: "webView:stopURLSchemeTask:", Fn: func(objc.ID, objc.SEL, objc.ID, objc.ID) {
-					// Responses are written synchronously in start; nothing to cancel.
+				{Sel: "webView:stopURLSchemeTask:", Fn: func(self objc.ID, _ objc.SEL, _, task objc.ID) {
+					if w, ok := schemeOwners.Get(self); ok {
+						delete(w.activeTasks, task)
+					}
 				}},
 			}
 		})
@@ -143,14 +149,14 @@ func New(opts Options) (*WebView, error) {
 	if opts.Scheme != "" && opts.Serve != nil {
 		sh := objc.Msg(objc.Msg(schemeHandlerClass(), "alloc"), "init")
 		schemeOwners.Bind(sh, w)
-		objc.Msg(cfg, "setURLSchemeHandler:forURLScheme:", sh, objc.String(opts.Scheme))
+		objc.Msg(cfg, "setURLSchemeHandler:forURLScheme:", sh, nsString(opts.Scheme))
 		objc.Release(sh) // the configuration keeps it
 	}
 
 	if opts.MessageName != "" {
 		mh := objc.Msg(objc.Msg(messageHandlerClass(), "alloc"), "init")
 		messageOwners.Bind(mh, w)
-		objc.Msg(objc.Msg(cfg, "userContentController"), "addScriptMessageHandler:name:", mh, objc.String(opts.MessageName))
+		objc.Msg(objc.Msg(cfg, "userContentController"), "addScriptMessageHandler:name:", mh, nsString(opts.MessageName))
 		objc.Release(mh) // the content controller keeps it
 	}
 
@@ -179,7 +185,11 @@ func New(opts Options) (*WebView, error) {
 
 // Load navigates to url (e.g. "bqui://editor/index.html").
 func (w *WebView) Load(url string) {
-	u := objc.Msg(objc.Cls("NSURL"), "URLWithString:", objc.String(url))
+	u := objc.Msg(objc.Cls("NSURL"), "URLWithString:", nsString(url))
+	if u == objc.Nil {
+		return
+	}
+
 	objc.Msg(w.View, "loadRequest:", objc.Msg(objc.Cls("NSURLRequest"), "requestWithURL:", u))
 }
 
@@ -201,7 +211,7 @@ func (w *WebView) Eval(js string) {
 		return
 	}
 
-	objc.Msg(w.View, "evaluateJavaScript:completionHandler:", objc.String(js), objc.Nil)
+	objc.Msg(w.View, "evaluateJavaScript:completionHandler:", nsString(js), objc.Nil)
 }
 
 // Close detaches the page from Go: it stops loading, takes the view out of
@@ -222,6 +232,9 @@ func (w *WebView) Close() {
 		return
 	}
 
+	w.closed = true
+	clear(w.activeTasks)
+
 	// A view still in a window (the Settings window's TOML page) is
 	// retained by its superview until it is taken out.
 	objc.Msg(w.View, "stopLoading")
@@ -229,7 +242,7 @@ func (w *WebView) Close() {
 
 	if w.opts.MessageName != "" {
 		ucc := objc.Msg(objc.Msg(w.View, "configuration"), "userContentController")
-		objc.Msg(ucc, "removeScriptMessageHandlerForName:", objc.String(w.opts.MessageName))
+		objc.Msg(ucc, "removeScriptMessageHandlerForName:", nsString(w.opts.MessageName))
 	}
 
 	objc.Msg(w.View, "setNavigationDelegate:", objc.Nil)
@@ -274,7 +287,29 @@ func (w *WebView) Persistent() bool {
 	return objc.Send[bool](store, "isPersistent")
 }
 
+func (w *WebView) taskActive(task objc.ID, gen uint64) bool {
+	return !w.closed && w.activeTasks[task] == gen
+}
+
 func (w *WebView) serveTask(task objc.ID) {
+	if w.closed || task == objc.Nil {
+		return
+	}
+
+	if w.activeTasks == nil {
+		w.activeTasks = make(map[objc.ID]uint64)
+	}
+
+	w.nextTaskGen++
+	gen := w.nextTaskGen
+	w.activeTasks[task] = gen
+
+	defer func() {
+		if w.activeTasks[task] == gen {
+			delete(w.activeTasks, task)
+		}
+	}()
+
 	url := objc.Msg(objc.Msg(task, "request"), "URL")
 	host := objc.GoString(objc.Msg(url, "host"))
 	path := objc.GoString(objc.Msg(url, "path"))
@@ -285,12 +320,16 @@ func (w *WebView) serveTask(task objc.ID) {
 		res = w.opts.Serve(host, path)
 	}
 
+	if !w.taskActive(task, gen) {
+		return
+	}
+
 	if res.Status == 0 {
 		res.Status = http.StatusOK
 	}
 
 	headers := objc.Msg(objc.Cls("NSMutableDictionary"), "dictionary")
-	set := func(k, v string) { objc.Msg(headers, "setObject:forKey:", objc.String(v), objc.String(k)) }
+	set := func(k, v string) { objc.Msg(headers, "setObject:forKey:", nsString(v), nsString(k)) }
 
 	if res.ContentType != "" {
 		set("Content-Type", res.ContentType)
@@ -305,10 +344,26 @@ func (w *WebView) serveTask(task objc.ID) {
 
 	objc.Msg(task, "didReceiveResponse:", resp)
 
+	if !w.taskActive(task, gen) {
+		return
+	}
+
 	if len(res.Body) > 0 {
 		data := objc.Msg(objc.Cls("NSData"), "dataWithBytes:length:", unsafe.Pointer(&res.Body[0]), uint64(len(res.Body)))
 		objc.Msg(task, "didReceiveData:", data)
+
+		if !w.taskActive(task, gen) {
+			return
+		}
 	}
 
 	objc.Msg(task, "didFinish")
+}
+
+func nsString(s string) objc.ID {
+	if id := objc.String(s); id != objc.Nil {
+		return id
+	}
+
+	return objc.String(strings.ToValidUTF8(s, "\uFFFD"))
 }

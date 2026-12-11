@@ -359,3 +359,32 @@ func TestRecordRunCapsTextAndPrunesWithFTSIntegrity(t *testing.T) {
 		t.Fatalf("runs_fts integrity-check failed after prune: %v", err)
 	}
 }
+
+func TestDBOpenSpecialCharsAndPickerBusyTimeout(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "q?100%20#hash")
+	dbPath := filepath.Join(dir, "bqui.db")
+
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open(%q): %v", dbPath, err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, serr := os.Stat(dbPath); serr != nil {
+		t.Fatalf("expected db file at %q: %v", dbPath, serr)
+	}
+
+	reader, err := db.OpenPickerReader(t.Context())
+	if err != nil {
+		t.Fatalf("OpenPickerReader: %v", err)
+	}
+	defer func() { _ = reader.Close() }()
+
+	var timeoutMS int
+	if err := reader.db.QueryRowContext(t.Context(), `PRAGMA busy_timeout`).Scan(&timeoutMS); err != nil {
+		t.Fatalf("PRAGMA busy_timeout: %v", err)
+	}
+	if timeoutMS != 5000 {
+		t.Errorf("picker busy_timeout = %d, want 5000", timeoutMS)
+	}
+}
