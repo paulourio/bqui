@@ -6,9 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	bigquery "google.golang.org/api/bigquery/v2"
-
 	"github.com/paulourio/bqlang/formatter"
+	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/bq"
 )
@@ -282,6 +281,7 @@ func TestAddPartitionWhere(t *testing.T) {
 	}
 
 	// A filter bqfmt cannot parse goes in as it is.
+	//nolint:unqueryvet // the statement Query Partitions edits
 	if got, ok := AddPartitionWhere("SELECT * FROM `p.d.t`;", table, "p", "dt = (", nil); !ok ||
 		got != "SELECT * FROM `p.d.t` WHERE dt = (;" {
 		t.Errorf("unformattable: %v %q", ok, got)
@@ -298,6 +298,7 @@ func TestPartitionQuerySQL(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	//nolint:unqueryvet // the query Query Partitions writes
 	want := "SELECT *\n  FROM `p.d.t`\n WHERE DATE(`ts`) BETWEEN '2026-12-09' AND '2026-12-10'\n" +
 		"    OR DATE(`ts`) IN ('2026-12-07', '2026-12-05')\n LIMIT 1000;"
 	if got := PartitionQuerySQL(table, where, nil); got != want {
@@ -308,6 +309,7 @@ func TestPartitionQuerySQL(t *testing.T) {
 	opts := formatter.DefaultPrintOptions()
 	opts.KeywordStyle = formatter.LowerCase
 
+	//nolint:unqueryvet // the query Query Partitions writes
 	if got := PartitionQuerySQL(table, "dt = '2026-12-10'", opts); !strings.HasPrefix(got, "select *\n") ||
 		!strings.Contains(got, " where dt = '2026-12-10'") {
 		t.Errorf("lower-case keywords: %q", got)

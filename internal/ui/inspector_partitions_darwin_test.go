@@ -312,6 +312,7 @@ func TestInspectorQueryPartitions(t *testing.T) {
 		return "SELECT *\nFROM `" + app.FakeProject + ".analytics." + table + "`" + where + "\nLIMIT 1000;" //nolint:unqueryvet // the template
 	}
 	formatted := func(table, where string) string {
+		//nolint:unqueryvet // the template, formatted
 		return "SELECT *\n  FROM `" + app.FakeProject + ".analytics." + table + "`\n WHERE " + where + "\n LIMIT 1000;"
 	}
 

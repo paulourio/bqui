@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/paulourio/bqlang/formatter"
 	bigquery "google.golang.org/api/bigquery/v2"
@@ -416,9 +417,10 @@ func PartitionQuerySQL(table bq.TableRef, where string, opts *formatter.PrintOpt
 // a lone statement. A statement bqfmt cannot format, or one longer than
 // MaxFormatSQLBytes, stays as it is.
 func formatPartitionSQL(stmt string, opts *formatter.PrintOptions) string {
-	body := strings.TrimSpace(stmt)
-	lead := stmt[:strings.Index(stmt, body)]
-	trail := stmt[len(lead)+len(body):]
+	rest := strings.TrimLeftFunc(stmt, unicode.IsSpace)
+	lead := stmt[:len(stmt)-len(rest)]
+	body := strings.TrimRightFunc(rest, unicode.IsSpace)
+	trail := rest[len(body):]
 
 	semi := strings.HasSuffix(body, ";")
 	if semi {

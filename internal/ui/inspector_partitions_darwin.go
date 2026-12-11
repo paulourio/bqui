@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/paulourio/bqlang/bqconfig"
+	"github.com/paulourio/bqlang/formatter"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
@@ -15,6 +16,7 @@ import (
 	"github.com/paulourio/bqui/internal/editor"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/results"
+	"github.com/paulourio/bqui/internal/store"
 )
 
 // The inspector's Partitions tab lists the partitions of a table, or of a
@@ -559,24 +561,15 @@ func (s *Shell) addPartitionQuery(table bq.TableRef, where string) {
 		ctx, cancel := context.WithTimeout(context.Background(), statementTimeout)
 		defer cancel()
 
+		opts := s.printOptions()
+
 		var (
 			cand  editor.Candidate
 			found bool
 		)
 
-		opts := s.printOptions()
-
 		if strings.TrimSpace(tab.SQL) != "" && uri != "" {
-			sts, err := s.Editor.Bridge.Statements(ctx, uri)
-			if st, ok := editor.StatementAt(sts, tab.CursorLine, tab.CursorCol); err == nil && ok {
-				if text, ok := app.AddPartitionWhere(st.Text, table, project, where, opts); ok {
-					cand = editor.Candidate{
-						Range: st.Range, Text: st.Text,
-						Edits: []editor.TextEdit{{Range: st.Range, Text: text}},
-					}
-					found = true
-				}
-			}
+			cand, found = s.partitionEdit(ctx, uri, tab, table, project, where, opts)
 		}
 
 		// Also the fallback when the editor refuses the edit.
@@ -612,4 +605,32 @@ func (s *Shell) addPartitionQuery(table bq.TableRef, where string) {
 			})
 		})
 	}()
+}
+
+// partitionEdit is the edit that puts the filter where on table into the
+// statement at tab's cursor, formatted with opts, when that statement only
+// reads table; found is false otherwise. It waits for the editor's
+// statements, so it runs off the main thread.
+func (s *Shell) partitionEdit(ctx context.Context, uri string, tab store.Tab, table bq.TableRef, project, where string,
+	opts *formatter.PrintOptions,
+) (editor.Candidate, bool) {
+	sts, err := s.Editor.Bridge.Statements(ctx, uri)
+	if err != nil {
+		return editor.Candidate{}, false
+	}
+
+	st, ok := editor.StatementAt(sts, tab.CursorLine, tab.CursorCol)
+	if !ok {
+		return editor.Candidate{}, false
+	}
+
+	text, ok := app.AddPartitionWhere(st.Text, table, project, where, opts)
+	if !ok {
+		return editor.Candidate{}, false
+	}
+
+	return editor.Candidate{
+		Range: st.Range, Text: st.Text,
+		Edits: []editor.TextEdit{{Range: st.Range, Text: text}},
+	}, true
 }
