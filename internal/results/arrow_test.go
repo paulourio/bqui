@@ -1,6 +1,7 @@
 package results
 
 import (
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -312,5 +313,75 @@ func TestRowsFromRecordParameterizedDecimalsAndSlicedBatch(t *testing.T) {
 
 	if !reflect.DeepEqual(rows, want) {
 		t.Fatalf("rows mismatch:\n got: %#v\nwant: %#v", rows, want)
+	}
+}
+
+// boolRecord is a record of 10 BOOL columns without nulls.
+func boolRecord(t *testing.T, rows int) ([]Field, arrow.RecordBatch) {
+	t.Helper()
+
+	const cols = 10
+
+	fields := make([]Field, cols)
+	afs := make([]arrow.Field, cols)
+
+	for c := range cols {
+		name := fmt.Sprintf("b%d", c)
+		fields[c] = Field{Name: name, Type: TypeBool}
+		afs[c] = arrow.Field{Name: name, Type: arrow.FixedWidthTypes.Boolean, Nullable: true}
+	}
+
+	bld := array.NewRecordBuilder(memory.DefaultAllocator, arrow.NewSchema(afs, nil))
+	defer bld.Release()
+
+	for r := range rows {
+		for c := range cols {
+			bld.Field(c).(*array.BooleanBuilder).Append((r+c)&1 == 0)
+		}
+	}
+
+	rec := bld.NewRecordBatch()
+	t.Cleanup(rec.Release)
+
+	return fields, rec
+}
+
+// Building rows allocates per block, not per row: boxing a bool never
+// allocates, so a BOOL table shows any per-row allocation directly.
+func TestRowsFromRecordAllocsPerRowConstant(t *testing.T) {
+	allocs := func(rows int) float64 {
+		fields, rec := boolRecord(t, rows)
+
+		return testing.AllocsPerRun(20, func() {
+			if got, err := RowsFromRecord(fields, rec); err != nil || len(got) != rows {
+				t.Fatalf("%d rows, %v", len(got), err)
+			}
+		})
+	}
+
+	if small, large := allocs(64), allocs(1024); large != small {
+		t.Errorf("RowsFromRecord allocs: %.0f for 64 rows, %.0f for 1024", small, large)
+	}
+
+	fields, rec := boolRecord(t, maxBlockRows)
+
+	get, err := recordGetters(fields, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if a := testing.AllocsPerRun(20, func() { buildRows(get, 0, maxBlockRows) }); a > 2 {
+		t.Errorf("buildRows of one %d-row block: %.0f allocs, want at most 2", maxBlockRows, a)
+	}
+
+	rows := buildRows(get, 0, maxBlockRows)
+	for _, row := range rows {
+		if len(row) != len(fields) || cap(row) != len(fields) {
+			t.Fatalf("row len %d cap %d, want %d (rowsBytes charges cap)", len(row), cap(row), len(fields))
+		}
+	}
+
+	if empty := buildRows(nil, 0, 3); len(empty) != 3 || empty[0] == nil || len(empty[0]) != 0 {
+		t.Errorf("rows without columns = %#v, want non-nil empty rows", empty)
 	}
 }

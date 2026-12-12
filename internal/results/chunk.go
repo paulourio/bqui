@@ -204,12 +204,16 @@ func (c *chunk) release() {
 	}
 }
 
-// buildRows converts rows [lo, hi) of a record through its getters.
+// buildRows converts rows [lo, hi) of a record through its getters. The
+// rows share one slab; each is capped at its columns, so cap(row) stays
+// what rowsBytes charges, and a row of no columns is non-nil and empty.
 func buildRows(get []getter, lo, hi int) [][]any {
+	cols := len(get)
 	rows := make([][]any, hi-lo)
+	slab := make([]any, len(rows)*cols)
 
 	for r := range rows {
-		row := make([]any, len(get))
+		row := slab[r*cols : (r+1)*cols : (r+1)*cols]
 		for c, g := range get {
 			row[c] = g(lo + r)
 		}
