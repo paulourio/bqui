@@ -410,11 +410,14 @@ func TestMainTimeSlicingPreservesFIFOAndReleasesBackingArray(t *testing.T) {
 	}
 }
 
-// capQueue shrinks the main queue to max closures (reserve more for the
+// testCap and testReserve are the queue bounds the capQueue tests use.
+const testCap, testReserve = 6, 2
+
+// capQueue shrinks the main queue to testCap closures (testReserve more for the
 // main thread), makes callers count as on the main thread or not, and
 // detaches the queue from the run loop, so only the test's drainMain calls
 // run closures. It returns the drop warnings written meanwhile.
-func capQueue(t *testing.T, limit, reserve int, onMain bool, stall time.Duration) *syncBuffer {
+func capQueue(t *testing.T, onMain bool, stall time.Duration) *syncBuffer {
 	t.Helper()
 
 	out := &syncBuffer{}
@@ -422,7 +425,7 @@ func capQueue(t *testing.T, limit, reserve int, onMain bool, stall time.Duration
 	pendingMu.Lock()
 	origMax, origWarn, origReserve, origStall := maxPending, warnPending, mainReserve, stallDrop
 	origOnMain, origOut, origSource, origRunLoop := onMainThread, dispatchWarnOut, mainSource, mainRunLoop
-	maxPending, warnPending, mainReserve, stallDrop = limit, limit+reserve+1, reserve, stall
+	maxPending, warnPending, mainReserve, stallDrop = testCap, testCap+testReserve+1, testReserve, stall
 	onMainThread = func() bool { return onMain }
 	dispatchWarnOut, mainSource, mainRunLoop = out, 0, 0
 	pending, pendingDropped, pendingSpace = nil, 0, nil
@@ -481,7 +484,7 @@ func queueN(t *testing.T, n int, got *[]int, mu *sync.Mutex) {
 }
 
 func TestMainWaitsForSpaceOffMain(t *testing.T) {
-	capQueue(t, 6, 2, false, 10*time.Second)
+	capQueue(t, false, 10*time.Second)
 
 	var (
 		mu  sync.Mutex
@@ -525,7 +528,7 @@ func TestMainWaitsForSpaceOffMain(t *testing.T) {
 }
 
 func TestMainDropsWhenMainStalls(t *testing.T) {
-	out := capQueue(t, 6, 2, false, 50*time.Millisecond)
+	out := capQueue(t, false, 50*time.Millisecond)
 
 	var (
 		mu  sync.Mutex
@@ -562,7 +565,7 @@ func TestMainDropsWhenMainStalls(t *testing.T) {
 }
 
 func TestMainOnMainThreadUsesReserve(t *testing.T) {
-	out := capQueue(t, 6, 2, true, 10*time.Second)
+	out := capQueue(t, true, 10*time.Second)
 
 	var (
 		mu  sync.Mutex
@@ -599,7 +602,7 @@ func TestMainOnMainThreadUsesReserve(t *testing.T) {
 }
 
 func TestTryMainNeverWaitsOffMain(t *testing.T) {
-	out := capQueue(t, 6, 2, false, 10*time.Second)
+	out := capQueue(t, false, 10*time.Second)
 
 	var (
 		mu  sync.Mutex
