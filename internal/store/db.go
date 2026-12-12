@@ -12,7 +12,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	_ "modernc.org/sqlite" // pure-Go SQLite driver ("sqlite")
+	sqlite "modernc.org/sqlite" // pure-Go SQLite driver ("sqlite")
+	sqlite3 "modernc.org/sqlite/lib"
 )
 
 const (
@@ -215,7 +216,7 @@ func Open(path string) (*DB, error) {
 	uri := url.URL{
 		Scheme:   "file",
 		Path:     filepath.ToSlash(path),
-		RawQuery: "_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)",
+		RawQuery: "_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_txlock=immediate",
 	}
 
 	db, err := sql.Open("sqlite", uri.String())
@@ -225,7 +226,7 @@ func Open(path string) (*DB, error) {
 
 	db.SetMaxOpenConns(1) // one writer; reads are cheap and serialized
 
-	if err := migrate(db); err != nil {
+	if err := migrateRetry(db); err != nil {
 		_ = db.Close()
 
 		return nil, err
@@ -234,38 +235,89 @@ func Open(path string) (*DB, error) {
 	return &DB{db: db}, nil
 }
 
+// openBusyWait bounds the retries of a first connection that another
+// process holds off while it creates the file or switches it to WAL.
+const openBusyWait = 5 * time.Second
+
+// migrateRetry runs migrate, retrying while SQLite reports the database
+// busy. SQLite answers a second process's first connection with
+// SQLITE_BUSY at once while the first creates the file or switches it
+// to WAL; busy_timeout does not cover that. Each step re-reads the
+// version under the write lock, so a retry is safe.
+func migrateRetry(db *sql.DB) error {
+	deadline := time.Now().Add(openBusyWait)
+	pause := 5 * time.Millisecond
+
+	for {
+		err := migrate(db)
+		if err == nil || !isBusy(err) || time.Now().After(deadline) {
+			return err
+		}
+
+		time.Sleep(pause)
+		pause = min(2*pause, 100*time.Millisecond)
+	}
+}
+
+// isBusy reports whether err is SQLite's SQLITE_BUSY (any extended code).
+func isBusy(err error) bool {
+	var se *sqlite.Error
+
+	return errors.As(err, &se) && se.Code()&0xff == sqlite3.SQLITE_BUSY
+}
+
+// migrate applies the schema steps the database lacks, one write
+// transaction per step.
 func migrate(db *sql.DB) error {
 	ctx := context.Background()
 
-	var version int
-	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
-		return fmt.Errorf("store: version: %w", err)
-	}
-
-	for i := version; i < len(schema); i++ {
-		tx, err := db.BeginTx(ctx, nil)
+	for version := -1; version < len(schema); {
+		next, err := migrateStep(ctx, db)
 		if err != nil {
-			return fmt.Errorf("store: migrate: %w", err)
+			return err
 		}
 
-		if _, err := tx.ExecContext(ctx, schema[i]); err != nil {
-			_ = tx.Rollback()
-
-			return fmt.Errorf("store: migrate %d: %w", i, err)
-		}
-
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, i+1)); err != nil {
-			_ = tx.Rollback()
-
-			return fmt.Errorf("store: migrate %d: %w", i, err)
-		}
-
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("store: migrate %d: %w", i, err)
-		}
+		version = next
 	}
 
 	return nil
+}
+
+// migrateStep applies the next schema step and returns the version it
+// leaves. It reads the version inside the write transaction (the DSN's
+// _txlock=immediate makes it BEGIN IMMEDIATE), so two processes opening
+// the database at once never apply one step twice. A version at or past
+// the last step, a newer bqui's schema included, is returned unchanged.
+func migrateStep(ctx context.Context, db *sql.DB) (int, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("store: migrate: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	var i int
+	if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&i); err != nil {
+		return 0, fmt.Errorf("store: version: %w", err)
+	}
+
+	if i >= len(schema) {
+		return i, nil
+	}
+
+	if _, err := tx.ExecContext(ctx, schema[i]); err != nil {
+		return 0, fmt.Errorf("store: migrate %d: %w", i, err)
+	}
+
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, i+1)); err != nil {
+		return 0, fmt.Errorf("store: migrate %d: %w", i, err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("store: migrate %d: %w", i, err)
+	}
+
+	return i + 1, nil
 }
 
 // Close closes the database.

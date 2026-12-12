@@ -246,6 +246,69 @@ func TestCrashArchiveNothingToDo(t *testing.T) {
 	}
 }
 
+// TestCrashArchiveSameSecondKeepsNewest archives ten reports from one
+// second: each new one survives its own pruning, and the five newest
+// stay. A report of a later second outlives every report of an earlier
+// one, whatever their numbers. TestCrashArchiveKeepsNewest and
+// TestCrashArchiveNothingToDo are the controls.
+func TestCrashArchiveSameSecondKeepsNewest(t *testing.T) {
+	dir := t.TempDir()
+	live := filepath.Join(dir, crashName)
+
+	crash := func(when time.Time) Crash {
+		t.Helper()
+
+		_ = os.WriteFile(live, []byte("panic: x\n"), 0o600)
+		_ = os.Chtimes(live, when, when)
+
+		c, err := archiveCrash(dir)
+		if err != nil || c.File == "" {
+			t.Fatalf("archiveCrash = %+v, %v", c, err)
+		}
+
+		if !exists(c.File) {
+			t.Fatalf("%s was pruned as soon as it was archived", filepath.Base(c.File))
+		}
+
+		return c
+	}
+
+	names := func() []string {
+		entries, _ := os.ReadDir(dir)
+
+		var out []string
+		for _, e := range entries {
+			out = append(out, e.Name())
+		}
+
+		return out
+	}
+
+	a := time.Date(2026, 12, 3, 16, 4, 5, 0, time.Local)
+	for range 10 {
+		crash(a)
+	}
+
+	var want []string
+	for i := 6; i <= 10; i++ {
+		want = append(want, fmt.Sprintf("crash-20261203-160405-%d.log", i))
+	}
+
+	slices.Sort(want)
+
+	if got := names(); !slices.Equal(got, want) {
+		t.Errorf("same second: files = %v\nwant %v", got, want)
+	}
+
+	b := a.Add(time.Second)
+	crash(b)
+
+	got := names()
+	if !slices.Contains(got, "crash-20261203-160406.log") || slices.Contains(got, "crash-20261203-160405-6.log") || len(got) != 5 {
+		t.Errorf("later second: files = %v, want crash-20261203-160406.log kept over -6 of the earlier second", got)
+	}
+}
+
 // TestRecordsStayWhole logs from many goroutines into one sink: every
 // line is a complete record and every block follows its own line.
 func TestRecordsStayWhole(t *testing.T) {
