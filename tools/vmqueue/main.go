@@ -564,8 +564,9 @@ func describeSlots(sp Spool, hosts []string, slots map[string]Slot) string {
 	return strings.Join(parts, "; ")
 }
 
-// runAll takes every slot's lock in order, each lock file once, waiting for each while listening for
-// signals, then runs the command unchanged while it holds them all.
+// runAll takes every slot's lock in order, each lock file once, waiting
+// for each while listening for signals, then runs the command unchanged
+// while it holds them all.
 func (q *queue) runAll(sigs chan os.Signal) int {
 	var files []*os.File
 	closeFiles := func() {

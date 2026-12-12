@@ -24,10 +24,11 @@ VM_DIR    ?= bqui-dev$(if $(filter-out $(GIT_COMMON),$(GIT_DIR_ABS)),-$(notdir $
 # Host-side lock shared by all worktrees: smoke and screen runs take the
 # whole test Mac (timing limits, pkill, full-screen capture), so they run one at a time.
 VM_LOCK   := $(or $(GIT_COMMON),$(CURDIR))/bqui-vm.lock
-# Test Macs (slots) the vm-* jobs may use, as ssh destinations; name the
-# Mini as VM_MINI does, or it gets a second lock file. All jobs,
-# from every worktree, wait in one FIFO queue and each runs on the first
-# free slot that fits it (tools/vmslot.sh, tools/vmqueue), which checks
+# Test Macs (slots) the vm-* jobs may use, as ssh destinations. Name the
+# Mini as VM_MINI does: the queue refuses a slot that probes as bare
+# metal under another name, which would have a second lock file. All
+# jobs, from every worktree, wait in one FIFO queue and each runs on the
+# first free slot that fits it (tools/vmslot.sh, tools/vmqueue), which checks
 # and repairs the slot first. Extra slots are macOS guests on the Mini,
 # set from the environment, for example
 # VM_SLOTS='owl@mac.home.arpa bqui-vm1 bqui-vm26' (bqui-vm1 runs macOS 27,

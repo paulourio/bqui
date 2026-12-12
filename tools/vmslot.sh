@@ -9,10 +9,10 @@
 # for DEFAULT_HOST (the file that Makefiles without slots take for the
 # Mini), LOCK.<host> for the others. DEFAULT_HOST must be the Mini
 # itself (make: VM_MINI): a job stops when a probe finds it to be a
-# guest, or finds another HOST to be bare metal. A job waits in LOCK.queue and runs
-# COMMAND VM_HOST=<host> under the lock of the first free HOST once every
-# older job that some free slot fits has started. It exits with
-# COMMAND's status.
+# guest, or finds another HOST to be bare metal. A job waits in
+# LOCK.queue and runs COMMAND VM_HOST=<host> under the lock of the first
+# free HOST once every older job that some free slot fits has started.
+# It exits with COMMAND's status.
 #
 # NEED (or VM_NEED in the environment) restricts the slots: mini (the
 # Mini itself), macos<N> (a slot on macOS N) or a host. A slot with less
