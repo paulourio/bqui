@@ -216,7 +216,25 @@ func (s *Shell) lastWindowClose() bool {
 		}
 	}
 
-	return s.settingsResolved(func() { objc.Msg(s.Window, "performClose:", objc.Nil) })
+	if !s.settingsResolved(func() { objc.Msg(s.Window, "performClose:", objc.Nil) }) {
+		return false
+	}
+
+	// The window closes: declined edits go, so the tab row keeps the
+	// file's text for the next launch.
+	s.revertDeclined()
+
+	return true
+}
+
+// revertDeclined drops the open file's edits when the user chose Don't
+// Save for exactly this text (confirmFileChanges), for a window going
+// away.
+func (s *Shell) revertDeclined() {
+	if s.Workspace.Unsaved() && s.declined == (declinedEdits{doc: s.Workspace.DocKey(), text: s.Workspace.Tab().SQL}) {
+		s.Workspace.RevertToFile()
+		s.declined = declinedEdits{}
+	}
 }
 
 // willClose answers windowWillClose:. A window that is not the last one is

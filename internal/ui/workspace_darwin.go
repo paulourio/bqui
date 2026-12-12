@@ -84,7 +84,12 @@ func (s *Shell) restoreWorkspace() {
 	s.showDocument()
 	s.updateTitle()
 
-	if err := s.Workspace.RestoreErr(); err != nil {
+	var skipped *app.RestoreSkippedError
+
+	switch err := s.Workspace.RestoreErr(); {
+	case errors.As(err, &skipped):
+		s.warn(err.Error() + ".")
+	case err != nil:
 		s.fail("Could not reopen the query", err)
 	}
 

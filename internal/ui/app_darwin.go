@@ -474,10 +474,27 @@ func (a *App) PrepareQuit(reply func(quit bool)) {
 			if left--; left == 0 {
 				// The alerts are modal: show them on a later main-loop
 				// turn, not inside WebKit's message callback.
-				objc.Main(func() { reply(a.confirmUnsavedFiles()) }) // app-wide: every window
+				objc.Main(func() { reply(a.confirmQuit()) }) // app-wide: every window
 			}
 		})
 	}
+}
+
+// confirmQuit is confirmUnsavedFiles for a quit: when the quit goes on,
+// each window's declined edits go, so the tab rows the quit stores keep
+// the files' text.
+func (a *App) confirmQuit() bool {
+	if !a.confirmUnsavedFiles() {
+		return false
+	}
+
+	for _, s := range a.Windows() {
+		if !s.closed {
+			s.revertDeclined()
+		}
+	}
+
+	return true
 }
 
 // confirmUnsavedFiles asks, window by window, about unsaved edits in a
