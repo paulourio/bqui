@@ -1504,7 +1504,13 @@ func (t *Table) rebuildMenu(menu objc.ID) {
 	}
 }
 
+// cellViewAsks counts the table's requests for cell views, offscreen
+// columns included (tests).
+var cellViewAsks int
+
 func (t *Table) cellView(tv, col objc.ID, row int) objc.ID {
+	cellViewAsks++
+
 	if col == objc.Nil || t.skipOffscreenColumn(col) {
 		return objc.Nil
 	}
@@ -1865,11 +1871,13 @@ func (t *Table) SetFontSize(size float64) {
 
 	t.fit.applying = true
 
-	for id := range t.fit.manual {
-		if w := t.ColumnWidth(id); w > 0 {
-			t.SetColumnWidth(id, w*now/old)
+	t.batchColumnWidths(func() {
+		for id := range t.fit.manual {
+			if w := t.ColumnWidth(id); w > 0 {
+				t.SetColumnWidth(id, w*now/old)
+			}
 		}
-	}
+	})
 
 	t.fit.applying = false
 

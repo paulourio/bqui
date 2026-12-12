@@ -222,16 +222,31 @@ func (t *Table) fitNow() {
 
 	changed := false
 
-	for i, c := range cols {
-		if t.ColumnWidth(c.ID) != widths[i] {
-			t.SetColumnWidth(c.ID, widths[i])
-			changed = true
+	t.batchColumnWidths(func() {
+		for i, c := range cols {
+			if t.ColumnWidth(c.ID) != widths[i] {
+				t.SetColumnWidth(c.ID, widths[i])
+				changed = true
+			}
 		}
-	}
+	})
 
 	if changed {
 		t.syncVisibleColumns(false)
 	}
+}
+
+// batchColumnWidths runs fn, which resizes columns, as one update of the
+// table. Each width change on its own makes AppKit lay out every live row
+// again from the resized column on, re-adding each later column's view
+// (and looking the column up in a list), so resizing every column of a
+// grid with live rows costs rows × columns² view adds: 7.9 s for 449
+// columns on a macOS 26 guest, 145 ms in one update.
+func (t *Table) batchColumnWidths(fn func()) {
+	objc.Msg(t.View, "beginUpdates")
+	defer objc.Msg(t.View, "endUpdates")
+
+	fn()
 }
 
 // ResetColumnWidths forgets the columns the user resized and fits every
