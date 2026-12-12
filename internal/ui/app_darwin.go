@@ -474,7 +474,7 @@ func (a *App) PrepareQuit(reply func(quit bool)) {
 			if left--; left == 0 {
 				// The alerts are modal: show them on a later main-loop
 				// turn, not inside WebKit's message callback.
-				objc.Main(func() { reply(a.confirmUnsavedFiles()) })
+				objc.Main(func() { reply(a.confirmUnsavedFiles()) }) // app-wide: every window
 			}
 		})
 	}
