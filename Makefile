@@ -7,7 +7,13 @@ DIST      := dist
 # Test Mac (Apple M4, arm64, the shipping architecture), reached over SSH.
 # The vm-* targets run here; the names are kept from the old QEMU VM.
 # Override on the command line as needed.
-VM_HOST   ?= owl@mac.home.arpa
+# VM_MINI is the Mini itself and the queue's DEFAULT_HOST: its lock is the
+# plain VM_LOCK file, and the queue never restarts or cleans it, whatever
+# VM_HOST says. VM_HOST is where the direct targets run (vm-run,
+# vm-deploy, vm-screen-locked, vm-profile-locked); queued jobs get theirs
+# from the queue.
+VM_MINI   ?= owl@mac.home.arpa
+VM_HOST   ?= $(VM_MINI)
 VM_PORT   ?= 22
 VM_ARCH   ?= arm64
 # Each linked git worktree deploys to its own VM folder (bqui-dev-<dir>);
@@ -18,7 +24,8 @@ VM_DIR    ?= bqui-dev$(if $(filter-out $(GIT_COMMON),$(GIT_DIR_ABS)),-$(notdir $
 # Host-side lock shared by all worktrees: smoke and screen runs take the
 # whole test Mac (timing limits, pkill, full-screen capture), so they run one at a time.
 VM_LOCK   := $(or $(GIT_COMMON),$(CURDIR))/bqui-vm.lock
-# Test Macs (slots) the vm-* jobs may use, as ssh destinations. All jobs,
+# Test Macs (slots) the vm-* jobs may use, as ssh destinations; name the
+# Mini as VM_MINI does, or it gets a second lock file. All jobs,
 # from every worktree, wait in one FIFO queue and each runs on the first
 # free slot that fits it (tools/vmslot.sh, tools/vmqueue), which checks
 # and repairs the slot first. Extra slots are macOS guests on the Mini,
@@ -157,12 +164,12 @@ vm-deploy: bundle-$(VM_ARCH)
 VM_SLOT_DISK   ?= 1024
 VM_JOB_TIMEOUT ?= 1h
 VM_QUEUE_FLAGS = --remote-dir '$(VM_DIR)' --timeout '$(VM_JOB_TIMEOUT)' $(if $(VM_NEED),--need '$(VM_NEED)')
-VM_SLOT_RUN = tools/vmslot.sh $(VM_QUEUE_FLAGS) --disk $(VM_SLOT_DISK) '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS) -- $(MAKE) --no-print-directory $(1)
+VM_SLOT_RUN = tools/vmslot.sh $(VM_QUEUE_FLAGS) --disk $(VM_SLOT_DISK) '$(VM_LOCK)' '$(VM_MINI)' $(VM_SLOTS) -- $(MAKE) --no-print-directory $(1)
 
 # Print what runs on each test Mac, the queue and its last automatic
 # actions (restarts, clean-ups, stuck jobs ended).
 vm-queue:
-	@tools/vmslot.sh --status '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS)
+	@tools/vmslot.sh --status '$(VM_LOCK)' '$(VM_MINI)' $(VM_SLOTS)
 
 # Launch the app in the VM's GUI session.
 vm-run: vm-deploy
@@ -295,7 +302,7 @@ PROFILE_ONLY ?=
 PROFILE_CORPUS ?=
 VM_PROFILE_ENV ?=
 vm-profile: bundle-$(VM_ARCH)
-	tools/vmslot.sh --all '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS) -- $(MAKE) --no-print-directory vm-profile-locked
+	tools/vmslot.sh --all '$(VM_LOCK)' '$(VM_MINI)' $(VM_SLOTS) -- $(MAKE) --no-print-directory vm-profile-locked
 
 vm-profile-locked:
 	$(VM_COPY)
@@ -376,7 +383,7 @@ VMTEST_NONE = { [ -z "$$(find '$(VMTEST)' -name '*.test' -print -quit)" ] && ech
 # its binary from the slot when it ends.
 vm-test: puregomod
 	$(call VMTEST_BUILD,$(DARWIN_TEST_PKGS))
-	$(VMTEST_NONE) || tools/vmtests.sh '$(VMTEST)' -- tools/vmslot.sh $(VM_QUEUE_FLAGS) '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS)
+	$(VMTEST_NONE) || tools/vmtests.sh '$(VMTEST)' -- tools/vmslot.sh $(VM_QUEUE_FLAGS) '$(VM_LOCK)' '$(VM_MINI)' $(VM_SLOTS)
 
 # vm-test-one is vm-test, kept for scripts that call it.
 vm-test-one: vm-test
@@ -386,7 +393,7 @@ vm-test-one: vm-test
 # macOS version) sees every package.
 vm-test-all: puregomod
 	$(call VMTEST_BUILD,$(ALL_TEST_PKGS))
-	$(VMTEST_NONE) || tools/vmtests.sh '$(VMTEST)' -- tools/vmslot.sh $(VM_QUEUE_FLAGS) '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS)
+	$(VMTEST_NONE) || tools/vmtests.sh '$(VMTEST)' -- tools/vmslot.sh $(VM_QUEUE_FLAGS) '$(VM_LOCK)' '$(VM_MINI)' $(VM_SLOTS)
 
 # vm-test-bin runs test binary VMTEST_BIN on VM_HOST (a queued job of
 # vm-test): the appkit binary also with the objc bridge's safety valve
@@ -416,7 +423,7 @@ vm-test-bin:
 # queue also removes guests' copies untouched for 12 hours when a guest
 # runs low on disk.)
 vm-clean:
-	tools/vmslot.sh --all '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS) -- $(MAKE) --no-print-directory vm-clean-locked
+	tools/vmslot.sh --all '$(VM_LOCK)' '$(VM_MINI)' $(VM_SLOTS) -- $(MAKE) --no-print-directory vm-clean-locked
 
 vm-clean-locked:
 	for h in $(VM_SLOTS); do \
@@ -428,7 +435,7 @@ vm-clean-locked:
 # permission for /usr/libexec/sshd-session on the test Mac (one-time, GUI).
 # Runs the smoke flow (fixture data) and captures the state it leaves behind.
 vm-screen: bundle-$(VM_ARCH)
-	tools/vmslot.sh --all '$(VM_LOCK)' '$(VM_HOST)' $(VM_SLOTS) -- $(MAKE) --no-print-directory vm-screen-locked
+	tools/vmslot.sh --all '$(VM_LOCK)' '$(VM_MINI)' $(VM_SLOTS) -- $(MAKE) --no-print-directory vm-screen-locked
 
 vm-screen-locked:
 	$(VM_COPY)

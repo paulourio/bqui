@@ -7,7 +7,9 @@
 #
 # Each HOST is an ssh destination with its own host-side lock file: LOCK
 # for DEFAULT_HOST (the file that Makefiles without slots take for the
-# Mini), LOCK.<host> for the others. A job waits in LOCK.queue and runs
+# Mini), LOCK.<host> for the others. DEFAULT_HOST must be the Mini
+# itself (make: VM_MINI): a job stops when a probe finds it to be a
+# guest, or finds another HOST to be bare metal. A job waits in LOCK.queue and runs
 # COMMAND VM_HOST=<host> under the lock of the first free HOST once every
 # older job that some free slot fits has started. It exits with
 # COMMAND's status.

@@ -94,6 +94,14 @@ func (h *harness) cmd(flags []string, args ...string) *exec.Cmd {
 	return c
 }
 
+// cmdDefault is h.cmd with default host deflt.
+func (h *harness) cmdDefault(deflt string, args ...string) *exec.Cmd {
+	c := exec.Command(h.bin, append([]string{h.lock, deflt}, args...)...)
+	c.Env = append(os.Environ(), "VMQUEUE_FAST=1", "VMQUEUE_REMOTE="+filepath.Join(filepath.Dir(h.fake), "remote.sh"), "FAKE="+h.fake)
+
+	return c
+}
+
 func (h *harness) status() string {
 	out, _ := h.cmd([]string{"--status"}, "vm1", "vm26").CombinedOutput()
 
@@ -374,39 +382,152 @@ func TestQueuePreWSCachedHostInfo(t *testing.T) {
 	}
 }
 
-// TestQueueBareMetalMiniViaAlias verifies that addressing the bare-metal Mini
-// (vm=0) via an SSH alias other than DEFAULT_HOST never restarts or cleans it.
+// TestQueueBareMetalMiniViaAlias: a slot that is bare metal but not the
+// default host is the Mini under a second lock file. The job stops with
+// the reason and never runs, restarts or cleans there, also when the
+// alias stops answering after a good probe; a guest that stops answering
+// is still restarted.
 func TestQueueBareMetalMiniViaAlias(t *testing.T) {
+	const mini = "owl@mac.home.arpa"
+
 	h := newHarness(t)
-	h.file("mac.health", strings.Replace(noWS, "vm=1", "vm=0", 1))
+	h.file("mac.health", strings.Replace(healthy, "vm=1", "vm=0", 1))
 	h.file("vm1.health", healthy)
 
-	c := exec.Command(h.bin, h.lock, "owl@mac.home.arpa", "mac", "vm1", "--", "echo", "ran")
-	c.Env = append(os.Environ(), "VMQUEUE_FAST=1", "VMQUEUE_REMOTE="+filepath.Join(filepath.Dir(h.fake), "remote.sh"), "FAKE="+h.fake)
-
-	out, err := c.CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "ran VM_HOST=vm1") {
-		t.Fatalf("%v\n%s", err, out)
+	out, err := h.cmdDefault(mini, "mac", "vm1", "--", "echo", "ran").CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "mac is a bare-metal Mac") || strings.Contains(string(out), "ran VM_HOST") {
+		t.Errorf("healthy alias: %v\n%s", err, out)
 	}
 
-	if strings.Contains(h.read("calls"), "restart mac") {
-		t.Errorf("bare-metal Mini restarted via alias:\n%s", h.read("calls"))
+	// The good probe is cached; ssh now fails. Refused from the cache,
+	// without a probe or a restart.
+	h.file("mac.down", "")
+	before := h.read("calls")
+
+	out, err = h.cmdDefault(mini, "mac", "vm1", "--", "echo", "ran").CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "mac is a bare-metal Mac") {
+		t.Errorf("alias after an ssh failure: %v\n%s", err, out)
+	}
+
+	if calls := strings.TrimPrefix(h.read("calls"), before); strings.Contains(calls, "mac") {
+		t.Errorf("alias probed or restarted:\n%s", calls)
+	}
+
+	// Control: a guest whose good probe is cached and that stops
+	// answering is restarted and used.
+	h2 := newHarness(t)
+	h2.file("vm1.health", healthy)
+
+	out, err = h2.cmdDefault(mini, "vm1", "--", "true").CombinedOutput()
+	if err != nil {
+		t.Fatalf("warm-up: %v\n%s", err, out)
+	}
+
+	h2.file("vm1.down", "")
+	h2.file("vm1.health-after", healthy)
+	h2.file("vm1.restart-ok", "")
+
+	out, err = h2.cmdDefault(mini, "vm1", "--", "echo", "ran").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "ran VM_HOST=vm1") || !strings.Contains(h2.read("calls"), "restart vm1 "+mini) {
+		t.Errorf("guest after an ssh failure: %v\n%s\ncalls:\n%s", err, out, h2.read("calls"))
+	}
+}
+
+// TestQueueDefaultHostIsTheMini: a default host whose probe finds a guest
+// would take the Mini's lock file; the job stops with the reason, before
+// any restart, mark or run. The real Mini as default runs.
+func TestQueueDefaultHostIsTheMini(t *testing.T) {
+	h := newHarness(t)
+	h.file("vm1.health", noGUI)
+	h.file("vm26.health", healthy)
+
+	out, err := h.cmdDefault("vm1", "vm1", "vm26", "--", "echo", "ran").CombinedOutput()
+	if err == nil || !strings.Contains(string(out), "DEFAULT_HOST vm1 is a macOS guest") || strings.Contains(string(out), "ran VM_HOST") {
+		t.Errorf("guest as default host: %v\n%s", err, out)
+	}
+
+	if calls := h.read("calls"); strings.Contains(calls, "restart") || strings.Contains(h.status(), "MARKED DOWN") {
+		t.Errorf("restart or mark-down:\n%s", calls)
 	}
 
 	h2 := newHarness(t)
-	h2.file("mac.health", strings.Replace(lowDisk, "vm=1", "vm=0", 1))
-	h2.file("vm1.health", healthy)
+	h2.file("mini.health", strings.Replace(healthy, "vm=1", "vm=0", 1))
 
-	c2 := exec.Command(h2.bin, "-disk", "1024", h2.lock, "owl@mac.home.arpa", "mac", "vm1", "--", "echo", "ran")
-	c2.Env = append(os.Environ(), "VMQUEUE_FAST=1", "VMQUEUE_REMOTE="+filepath.Join(filepath.Dir(h2.fake), "remote.sh"), "FAKE="+h2.fake)
+	if out, err := h2.cmd(nil, "mini", "--", "echo", "ran").CombinedOutput(); err != nil || !strings.Contains(string(out), "ran VM_HOST=mini") {
+		t.Errorf("the Mini as default host: %v\n%s", err, out)
+	}
+}
 
-	out2, err2 := c2.CombinedOutput()
-	if err2 != nil || !strings.Contains(string(out2), "ran VM_HOST=vm1") {
-		t.Fatalf("%v\n%s", err2, out2)
+// makeIn runs make with args in the repository root, without the
+// caller's VM_* and MAKE* settings. Dry runs only of targets without
+// $(MAKE) in their recipes: make runs those lines even under -n.
+func makeIn(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip("no make")
 	}
 
-	if strings.Contains(h2.read("calls"), "clean mac") {
-		t.Errorf("bare-metal Mini cleaned via alias:\n%s", h2.read("calls"))
+	if _, err := os.Stat("../../Makefile"); err != nil {
+		t.Skip("needs the repository's Makefile")
+	}
+
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	env := []string{"MAKEFLAGS=", "MAKELEVEL="}
+
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "VM_") && !strings.HasPrefix(kv, "MAKE") {
+			env = append(env, kv)
+		}
+	}
+
+	c := exec.Command("make", append([]string{"-s", "--no-print-directory"}, args...)...)
+	c.Dir = root
+	c.Env = env
+	out, err := c.CombinedOutput()
+
+	return string(out), err
+}
+
+// TestMakeQueueDefaultIsVMMini: the queue's default host, whose lock is
+// the plain lock file, is VM_MINI whatever VM_HOST says, in every
+// vmslot.sh call of the Makefile.
+func TestMakeQueueDefaultIsVMMini(t *testing.T) {
+	if out, err := makeIn(t, "-n", "vm-queue", "VM_HOST=bqui-vm26", "VM_SLOTS=h1 h2"); err != nil || !strings.Contains(out, "'owl@mac.home.arpa' h1 h2") {
+		t.Errorf("vm-queue with VM_HOST=bqui-vm26: %v\n%s", err, out)
+	}
+
+	if out, err := makeIn(t, "-n", "vm-queue", "VM_MINI=other", "VM_SLOTS=h1 h2"); err != nil || !strings.Contains(out, "'other' h1 h2") {
+		t.Errorf("vm-queue with VM_MINI=other: %v\n%s", err, out)
+	}
+
+	// The other targets would queue real jobs under make -n, so their
+	// recipes are checked as text.
+	mk, err := os.ReadFile("../../Makefile")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	calls := 0
+
+	for line := range strings.SplitSeq(string(mk), "\n") {
+		if !strings.Contains(line, "tools/vmslot.sh ") || strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+
+		calls++
+
+		if !strings.Contains(line, "'$(VM_MINI)' $(VM_SLOTS)") || strings.Contains(line, "'$(VM_HOST)'") {
+			t.Errorf("vmslot.sh call without DEFAULT_HOST $(VM_MINI): %s", line)
+		}
+	}
+
+	if calls < 7 {
+		t.Errorf("found %d vmslot.sh calls in the Makefile, want at least 7", calls)
 	}
 }
 

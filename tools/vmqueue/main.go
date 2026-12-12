@@ -9,7 +9,10 @@
 // A job writes a ticket in LOCK.queue and starts when it is the oldest
 // ticket that some free slot fits; COMMAND then runs with VM_HOST=<host>
 // appended, holding that slot's lock file (LOCK for DEFAULT_HOST, the
-// Mini; LOCK.<host> for the others). -need restricts the slots: "mini",
+// Mini; LOCK.<host> for the others). DEFAULT_HOST must be the Mini
+// itself: a job stops with an error when a probe finds DEFAULT_HOST to
+// be a guest, or another HOST to be bare metal (the Mini under a second
+// name). -need restricts the slots: "mini",
 // macos<N> or a host; without it any HOST will do.
 //
 // Before a slot takes a job, the job checks the slot's health (cached for
@@ -325,7 +328,13 @@ func (q *queue) take(host string, w *waiting, unlock func()) (*os.File, bool, er
 		return nil, false, err
 	}
 
-	why, use := q.ready(host)
+	why, use, err := q.ready(host)
+	if err != nil {
+		_ = f.Close()
+
+		return nil, false, err
+	}
+
 	if use {
 		return f, true, nil
 	}
@@ -400,22 +409,34 @@ func (q *queue) slots(hosts []string) map[string]Slot {
 	return out
 }
 
-// ready checks host, whose lock the job holds, and repairs what it can:
-// it returns whether the job may use the slot, and why not.
 func needsHealthProbe(hi *HostInfo, force bool, ttl time.Duration) bool {
 	return force || hi == nil || hi.Err != "" || (hi.GUI && !hi.WSChecked) || time.Since(hi.At) > ttl
 }
 
-func (q *queue) ready(host string) (string, bool) {
+// ready checks host, whose lock the job holds, and repairs what it can:
+// it returns whether the job may use the slot, and why not. It fails
+// when a good probe of host contradicts its lock file (Misnamed).
+func (q *queue) ready(host string) (string, bool, error) {
 	defaultMini := host == q.sp.Default
 	force := false
 
 	for {
 		hi := q.sp.Info(host)
+		// The cached probe first: a new one that fails would replace it.
+		if hi != nil {
+			if err := Misnamed(host, q.sp.Default, *hi); err != nil {
+				return "", false, err
+			}
+		}
+
 		if needsHealthProbe(hi, force, q.tm.healthTTL) {
 			p := q.rem.Health(host)
 			q.sp.SetInfo(host, p)
 			hi = &p
+		}
+
+		if err := Misnamed(host, q.sp.Default, *hi); err != nil {
+			return "", false, err
 		}
 
 		force = true
@@ -425,7 +446,7 @@ func (q *queue) ready(host string) (string, bool) {
 
 		why, use, done, keepFresh := q.applyDecision(host, d, st, mini)
 		if done {
-			return why, use
+			return why, use, nil
 		}
 
 		if keepFresh {
