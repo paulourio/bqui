@@ -286,13 +286,19 @@ func (b *Bridge) setState(state ServerState, detail string) {
 	}
 }
 
-// Close stops the server. It is safe to call more than once.
+// Close stops the server. It is safe to call more than once. It runs on
+// the main thread, so it never waits for readServer: that goroutine may be
+// waiting for the main thread itself (a dispatch at objc's queue bound).
+// Closing fromServer first makes bqls's remaining writes fail at once, so
+// waiting for Serve stays short.
 func (b *Bridge) Close() error {
 	if b.closed.Swap(true) {
 		return nil
 	}
 
 	b.setState(ServerStopped, "Closed")
+
+	_ = b.fromServer.Close()
 
 	b.wake()
 
@@ -313,8 +319,6 @@ func (b *Bridge) Close() error {
 	if !serveExited {
 		err = <-b.serveDone
 	}
-
-	_ = b.fromServer.Close()
 
 	if cerr := b.srv.Close(); err == nil {
 		err = cerr
@@ -647,7 +651,11 @@ func (b *Bridge) readServer() {
 			return
 		}
 
-		b.route(body)
+		// After Close, drop what the reader still holds: routing it could
+		// dispatch to the main thread for a closed editor.
+		if !b.closed.Load() {
+			b.route(body)
+		}
 	}
 }
 

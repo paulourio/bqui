@@ -900,4 +900,81 @@ func TestBridgeRetriesFlushAfterDroppedSchedule(t *testing.T) {
 	}
 }
 
+// closeTime closes a Bridge while bqls still writes diagnostics
+// frames and returns how long Close took. sched and onDiag model the
+// main-thread dispatches readServer makes for each frame.
+func closeTime(t *testing.T, frames int, sched func(func()) bool, onDiag func(string, int)) time.Duration {
+	t.Helper()
+
+	srv, err := lsp.NewServer(lsp.ServerOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	pr, pw := io.Pipe()
+	tr, tw := io.Pipe()
+
+	b := &Bridge{
+		opts:       Options{Schedule: sched, Eval: func(string) {}, OnDiagnostics: onDiag},
+		log:        slogDiscard(),
+		srv:        srv,
+		fromServer: pr,
+		toServer:   tw,
+		serveDone:  make(chan error, 1),
+		sendWake:   make(chan struct{}, 1),
+		sendDone:   make(chan struct{}),
+		pending:    make(map[string]chan rpcMessage),
+		diags:      newDiagStore(),
+		ready:      true,
+	}
+
+	go b.writeLoop()
+	go b.readServer()
+	go func() { _, _ = io.Copy(io.Discard, tr) }()
+
+	// Serve: on its way out it still writes the diagnostics it queued,
+	// and returns only when they are written.
+	go func() {
+		for i := range frames {
+			body := fmt.Sprintf(`{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///q%d.sql","diagnostics":[]}}`, i)
+			_, _ = fmt.Fprintf(pw, "Content-Length: %d\r\n\r\n%s", len(body), body)
+		}
+
+		b.serveDone <- nil
+	}()
+
+	t0 := time.Now()
+	_ = b.Close()
+	d := time.Since(t0)
+
+	_ = pw.Close()
+
+	return d
+}
+
+// TestBridgeCloseDoesNotWaitForStalledDispatch closes a Bridge whose
+// readServer dispatches each frame to a main thread that does not answer,
+// as objc.MainQueued waits at its queue bound while the main thread is in
+// Close. Close used to wait for Serve, which waited for readServer to take
+// each frame, so it took about frames x stall.
+func TestBridgeCloseDoesNotWaitForStalledDispatch(t *testing.T) {
+	const (
+		stall  = 200 * time.Millisecond
+		frames = 8
+	)
+
+	refuse := func(func()) bool { time.Sleep(stall); return false }
+	accept := func(func()) bool { return true }
+	post := func(string, int) { time.Sleep(stall) }
+
+	if d := closeTime(t, frames, accept, nil); d > stall {
+		t.Fatalf("control: Close took %v with a responsive main thread", d)
+	}
+
+	if d := closeTime(t, frames, refuse, post); d > 2*stall {
+		t.Fatalf("Close took %v with dispatches stalled %v each (%d frames), want at most %v", d, stall, frames, 2*stall)
+	}
+}
+
 func slogDiscard() *slog.Logger { return slog.New(slog.DiscardHandler) }
