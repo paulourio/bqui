@@ -77,7 +77,7 @@ func TestJobAnswerOverCapSkipsRows(t *testing.T) {
 
 	read := func(body io.Reader, skipJobRows bool) (*readResult, bool) {
 		cut := false
-		resp, raw, skipped, err := readQueryResponse(newBoundedReader(body, limit), 10, skipJobRows,
+		resp, raw, skipped, err := readQueryResponse(newBoundedReader(body, limit), 10, skipJobRows, nil,
 			func() { cut = true })
 
 		return &readResult{resp != nil, raw, skipped, err}, cut

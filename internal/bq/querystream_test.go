@@ -3,10 +3,12 @@ package bq
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -324,7 +326,7 @@ func TestReadQueryResponseCutsWhenTotalExceedsMaxRows(t *testing.T) {
 	body := `{"jobReference":{"projectId":"p","jobId":"j"},"totalRows":"5000","rows":[{"f":[{"v":"1"}]}]}`
 	cutCalled := false
 
-	_, raw, skipped, err := readQueryResponse(strings.NewReader(body), 1000, true, func() { cutCalled = true })
+	_, raw, skipped, err := readQueryResponse(strings.NewReader(body), 1000, true, nil, func() { cutCalled = true })
 	if err != nil || !skipped || raw != nil || !cutCalled {
 		t.Fatalf("skipped=%v raw=%v cut=%v err=%v; want skipped=true cut=true", skipped, raw, cutCalled, err)
 	}
@@ -472,4 +474,287 @@ func TestQuerySkippedRowsKeepSchema(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A query stopped before its request went out created no job: nothing is
+// sent.
+func TestQueryCancelledBeforeSendAsksNothing(t *testing.T) {
+	var posts atomic.Int32
+
+	c, _ := handlerClient(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		posts.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"jobReference":{"projectId":"p","jobId":"j"},"jobComplete":false}`)
+	}))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	called := false
+
+	_, err := c.Query(ctx, QueryRequest{SQL: "SELECT n", OnJob: func(JobRef) { called = true }})
+	if !errors.Is(err, context.Canceled) || called || posts.Load() != 0 {
+		t.Fatalf("err = %v, OnJob called = %v, requests = %d", err, called, posts.Load())
+	}
+}
+
+func withAbandonedQueryWait(t *testing.T, d time.Duration) {
+	t.Helper()
+
+	old := abandonedQueryWait
+	abandonedQueryWait = d
+
+	t.Cleanup(func() { abandonedQueryWait = old })
+}
+
+// waitNoAbandonedQuery fails unless every goroutine startQuery started has
+// ended within d.
+func waitNoAbandonedQuery(t *testing.T, d time.Duration) {
+	t.Helper()
+
+	deadline := time.Now().Add(d)
+
+	for {
+		buf := make([]byte, 1<<20)
+		if !strings.Contains(string(buf[:runtime.Stack(buf, true)]), "(*Client).startQuery") {
+			return
+		}
+
+		if time.Now().After(deadline) {
+			t.Fatalf("a startQuery goroutine outlived its bound by %v", d)
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// Stop while jobs.query still waits (up to firstWait) returns at once, but
+// the request goes on: BigQuery names the job in its answer, OnJob gets it
+// after Query returned, and the rows after the job reference are not read.
+// The query is sent once (read-only queries may ignore requestId).
+func TestQueryStoppedDuringFirstWaitReportsJob(t *testing.T) {
+	var posts atomic.Int32
+
+	arrived, release, cut := make(chan struct{}), make(chan struct{}), make(chan struct{})
+
+	c, _ := handlerClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // so the server notices the client going away
+		posts.Add(1)
+		close(arrived)
+		<-release
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"schema":{"fields":[{"name":"n","type":"INTEGER"}]},`+
+			`"jobReference":{"projectId":"p","jobId":"job-1","location":"US"},"totalRows":"3","rows":[{"f":[{"v":"1"}]}`)
+		w.(http.Flusher).Flush()
+
+		select {
+		case <-r.Context().Done():
+			close(cut)
+		case <-time.After(5 * time.Second):
+		}
+	}))
+
+	ctx, cancel := context.WithCancel(t.Context())
+	jobs := make(chan JobRef, 2)
+
+	go func() {
+		<-arrived
+		cancel()
+	}()
+
+	_, err := c.Query(ctx, QueryRequest{SQL: "SELECT n", OnJob: func(j JobRef) { jobs <- j }})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+
+	select {
+	case j := <-jobs:
+		t.Fatalf("OnJob(%v) before BigQuery answered", j)
+	default:
+	}
+
+	close(release)
+
+	select {
+	case j := <-jobs:
+		if j.JobID != "job-1" {
+			t.Fatalf("OnJob(%v), want job-1", j)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("OnJob never got the job of the stopped query")
+	}
+
+	select {
+	case <-cut:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the rows after the job reference were read")
+	}
+
+	if n := posts.Load(); n != 1 {
+		t.Fatalf("jobs.query sent %d times, want once", n)
+	}
+
+	waitNoAbandonedQuery(t, 2*time.Second)
+}
+
+// A stopped query's request is kept abandonedQueryWait at most: an answer
+// just under the bound still names the job; one past it is never read,
+// and the request's goroutine ends at the bound.
+func TestQueryStoppedRequestBound(t *testing.T) {
+	const bound = 400 * time.Millisecond
+
+	cases := []struct {
+		name  string
+		delay time.Duration
+		job   bool
+	}{
+		{"under", bound / 4, true},
+		{"over", 3 * bound, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			withAbandonedQueryWait(t, bound)
+
+			arrived, gone := make(chan struct{}), make(chan struct{})
+
+			c, _ := handlerClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body) // so the server notices the client going away
+				close(arrived)
+
+				select {
+				case <-r.Context().Done():
+					close(gone)
+
+					return
+				case <-time.After(tc.delay):
+				}
+
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"jobReference":{"projectId":"p","jobId":"j"},"jobComplete":false}`)
+			}))
+
+			ctx, cancel := context.WithCancel(t.Context())
+			jobs := make(chan JobRef, 1)
+
+			go func() {
+				<-arrived
+				cancel()
+			}()
+
+			start := time.Now()
+
+			if _, err := c.Query(ctx, QueryRequest{SQL: "SELECT n", OnJob: func(j JobRef) { jobs <- j }}); !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v", err)
+			}
+
+			if d := time.Since(start); d > bound/2 {
+				t.Fatalf("Query took %v to return after Stop", d)
+			}
+
+			if tc.job {
+				select {
+				case <-jobs:
+				case <-time.After(5 * time.Second):
+					t.Fatal("OnJob not called for an answer under the bound")
+				}
+			} else {
+				select {
+				case <-gone:
+				case <-time.After(5 * time.Second):
+					t.Fatal("the request outlived its bound")
+				}
+			}
+
+			waitNoAbandonedQuery(t, bound)
+
+			select {
+			case j := <-jobs:
+				if !tc.job {
+					t.Fatalf("OnJob(%v) for an answer past the bound", j)
+				}
+			default:
+			}
+		})
+	}
+}
+
+// The bound starts at Stop: a query nobody stopped waits for its answer
+// however long past abandonedQueryWait it comes.
+func TestQueryNotStoppedOutlivesAbandonedBound(t *testing.T) {
+	withAbandonedQueryWait(t, 50*time.Millisecond)
+
+	c, _ := handlerClient(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"jobComplete":true,"totalRows":"0","schema":{"fields":[{"name":"n","type":"INTEGER"}]}}`)
+	}))
+
+	if _, err := c.Query(t.Context(), QueryRequest{SQL: "SELECT n"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Stop while an answer's rows are streaming stops reading them: only the
+// job named before the rows was still wanted.
+func TestQueryStoppedDuringRowsStopsReading(t *testing.T) {
+	withAbandonedQueryWait(t, 5*time.Second)
+
+	started, gone := make(chan struct{}), make(chan struct{})
+
+	c, _ := handlerClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // so the server notices the client going away
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"schema":{"fields":[{"name":"n","type":"INTEGER"}]},`+
+			`"jobReference":{"projectId":"p","jobId":"j"},"totalRows":"3","jobComplete":true,"rows":[{"f":[{"v":"1"}]}`)
+		w.(http.Flusher).Flush()
+		close(started)
+
+		for range 400 { // a slow rows stream, 4 s
+			select {
+			case <-r.Context().Done():
+				close(gone)
+
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+
+			_, _ = io.WriteString(w, `,{"f":[{"v":"2"}]}`)
+			w.(http.Flusher).Flush()
+		}
+
+		_, _ = io.WriteString(w, `]}`)
+	}))
+
+	ctx, cancel := context.WithCancel(t.Context())
+
+	go func() {
+		<-started
+		time.Sleep(50 * time.Millisecond)
+		cancel()
+	}()
+
+	jobs := make(chan JobRef, 1)
+
+	if _, err := c.Query(ctx, QueryRequest{SQL: "SELECT n", OnJob: func(j JobRef) { jobs <- j }}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v", err)
+	}
+
+	select {
+	case <-gone:
+	case <-time.After(time.Second):
+		t.Fatal("rows still read a second after Stop")
+	}
+
+	select {
+	case j := <-jobs:
+		if j.JobID != "j" {
+			t.Fatalf("OnJob(%v), want j", j)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("OnJob never got the job named before the rows")
+	}
+
+	waitNoAbandonedQuery(t, time.Second)
 }
