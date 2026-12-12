@@ -812,10 +812,11 @@ func TestRunCancelSendsJobCancelOnce(t *testing.T) {
 	wantNone := func(t *testing.T, be *cancelBackend) {
 		t.Helper()
 
+		// The cancel goes out on a goroutine: give a wrong one time to arrive.
 		select {
 		case got := <-be.cancels:
-			t.Fatalf("CancelJob(%+v) sent again", got)
-		default:
+			t.Fatalf("CancelJob(%+v) sent unasked", got)
+		case <-time.After(100 * time.Millisecond):
 		}
 	}
 
@@ -864,6 +865,58 @@ func TestRunCancelSendsJobCancelOnce(t *testing.T) {
 		}
 
 		run.Close()
+		wantNone(t, be)
+	})
+
+	// After Stop, bq.Client.Query returns at once and reports the job
+	// BigQuery names later, after the run ended and even after Close.
+	t.Run("job named after the run ended", func(t *testing.T) {
+		inQuery := make(chan struct{})
+
+		var late func(bq.JobRef)
+
+		run, be := start(t, func(ctx context.Context, req bq.QueryRequest) (*bq.QueryResult, error) {
+			late = req.OnJob
+			close(inQuery)
+			<-ctx.Done()
+
+			return nil, ctx.Err()
+		})
+
+		<-inQuery
+		run.Cancel()
+		<-run.Done()
+		run.Close()
+		wantNone(t, be)
+
+		late(ref)
+		wantOne(t, be)
+
+		if job := run.Snapshot().Job; job != nil {
+			t.Errorf("the ended run recorded the late job %+v", job)
+		}
+
+		late(ref)
+		wantNone(t, be)
+	})
+
+	t.Run("never stopped, job named after the run ended", func(t *testing.T) {
+		var late func(bq.JobRef)
+
+		run, be := start(t, func(ctx context.Context, req bq.QueryRequest) (*bq.QueryResult, error) {
+			late = req.OnJob
+
+			return (&FakeBackend{}).Query(ctx, req)
+		})
+
+		<-run.Done()
+
+		if s := run.Snapshot(); s.State != RunDone {
+			t.Fatalf("state %v, err %v", s.State, s.Err)
+		}
+
+		run.Close()
+		late(ref)
 		wantNone(t, be)
 	})
 }

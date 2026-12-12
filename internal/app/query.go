@@ -210,8 +210,10 @@ type Run struct {
 	spill *results.SpillStore
 	done  chan struct{}
 	pager *pager
-	// jobCancelSent, under mu: CancelJob was sent for snap.Job.
-	jobCancelSent bool
+	// Under mu: stopped, Cancel came while the query ran, so its job is
+	// cancelled whenever BigQuery names it; jobCancelSent, that cancel
+	// was sent.
+	stopped, jobCancelSent bool
 	// maxRows caps a preview's rows ([ui.preview] rows when it started;
 	// 0 for other runs): its grid stops there (Grid.SetMaxRows).
 	maxRows int64
@@ -255,20 +257,53 @@ func (r *Run) Snapshot() RunSnapshot {
 func (r *Run) Done() <-chan struct{} { return r.done }
 
 // Cancel stops local work and asks BigQuery to cancel the job, now or,
-// when BigQuery names the job later, as soon as it does.
+// when BigQuery names the job later, as soon as it does: also after the
+// run ended or was closed.
 func (r *Run) Cancel() {
+	// stopped is set before the context is cancelled: once it is, the run
+	// may end at once and leave RunRunning.
+	r.mu.Lock()
+	if r.snap.State == RunRunning {
+		r.stopped = true
+	}
+
+	job := r.snap.Job
+	r.mu.Unlock()
+
 	r.cancel()
-	r.cancelJob()
+
+	if job != nil {
+		r.cancelJob(*job)
+	}
 }
 
-// cancelJob asks BigQuery, once, to cancel the run's job while it runs.
-// Cancel calls it, and noteJob does for a job reported after Cancel: Cancel
-// cancels the context before it reads the job, and noteJob records the job
-// before it reads the context, so whichever runs second sends the cancel.
-func (r *Run) cancelJob() {
+// noteJob records the job BigQuery named for the run and cancels it when
+// the run was stopped. A job named after the run ended (bq.Client.Query
+// reports a late job after Stop) is not recorded, since the run's
+// results may be gone, but it is still cancelled.
+func (r *Run) noteJob(ref bq.JobRef) {
 	r.mu.Lock()
-	job := r.snap.Job
-	send := job != nil && r.snap.State == RunRunning && !r.jobCancelSent
+	live := r.snap.State == RunRunning || r.snap.State == RunFetching
+	if live {
+		r.snap.Job = &ref
+	}
+	r.mu.Unlock()
+
+	if live {
+		r.runner.notify(r)
+	}
+
+	r.cancelJob(ref)
+}
+
+// cancelJob asks BigQuery, once, to cancel job when the run was stopped
+// while it ran. Cancel calls it with the job known then, and noteJob with
+// a job named later; both read and write stopped and the job under mu, so
+// whichever runs second sends the cancel. The call runs on its own
+// bounded context and needs only the runner, which outlives Close.
+func (r *Run) cancelJob(job bq.JobRef) {
+	r.mu.Lock()
+	send := r.stopped && !r.jobCancelSent
 
 	if send {
 		r.jobCancelSent = true
@@ -279,24 +314,16 @@ func (r *Run) cancelJob() {
 		return
 	}
 
+	backend, log := r.runner.opts.Backend, r.runner.log
+
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), cancelTimeout)
 		defer cancel()
 
-		if err := r.runner.opts.Backend.CancelJob(ctx, *job); err != nil {
-			r.runner.log.Warn("cancel job", slog.String("job", job.JobID), slog.Any("error", err))
+		if err := backend.CancelJob(ctx, job); err != nil {
+			log.Warn("cancel job", slog.String("job", job.JobID), slog.Any("error", err))
 		}
 	}()
-}
-
-// noteJob records the job BigQuery named for the run, and cancels it when
-// the run was cancelled (ctx) before BigQuery named it.
-func (r *Run) noteJob(ctx context.Context, ref bq.JobRef) {
-	r.update(func(s *RunSnapshot) { s.Job = &ref })
-
-	if ctx.Err() != nil {
-		r.cancelJob()
-	}
 }
 
 // Close discards the run's results: it cancels the run and, once no
@@ -625,7 +652,7 @@ func (r *Run) finish(ctx context.Context, err error) {
 }
 
 func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) error {
-	req.OnJob = func(ref bq.JobRef) { r.noteJob(ctx, ref) }
+	req.OnJob = r.noteJob
 	req.OnProgress = func(j *bigquery.Job) {
 		r.update(func(s *RunSnapshot) { s.progress(j) })
 	}
