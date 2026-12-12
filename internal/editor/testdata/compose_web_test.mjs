@@ -179,6 +179,12 @@ class TextModel {
       this.text = this.text.slice(0, op.startOff) + op.ins + this.text.slice(op.endOff);
       const delta = op.ins.length - (op.endOff - op.startOff);
       for (const d of this.decos.values()) {
+        // GrowsOnlyWhenTypingBefore: both edges stick to the character
+        // before them, as in Monaco, so text typed at an edge goes after it.
+        if (d.options && d.options.stickiness === 2 && op.startOff === op.endOff && op.startOff >= d.startOff) {
+          if (op.startOff < d.endOff) d.endOff += delta;
+          continue;
+        }
         if (op.endOff <= d.startOff) {
           d.startOff += delta;
           d.endOff += delta;
@@ -239,7 +245,7 @@ const monaco = {
   },
   lsp: { MonacoLspClient: class {}, createTransportToWorker: () => ({}) },
   editor: {
-    TrackedRangeStickiness: { NeverGrowsWhenTypingAtEdges: 1 },
+    TrackedRangeStickiness: { AlwaysGrowsWhenTypingAtEdges: 0, NeverGrowsWhenTypingAtEdges: 1, GrowsOnlyWhenTypingBefore: 2, GrowsOnlyWhenTypingAfter: 3 },
     EditorOption: { readOnly: 'readOnly', fontInfo: 'fontInfo' },
     createModel(text, lang, uri) { const m = new TextModel(text, lang, uri); models.set(uri.toString(), m); return m; },
     getModel(uri) { return models.get(uri.toString()) || null; },
@@ -570,4 +576,16 @@ const typeAt = (line, col, text) => activeEditor.getModel().applyEdits([{ range:
     discardReview();
   }
   activeEditor.getSelection = sel;
+}
+
+// --- A change that only deletes keeps its place before text typed there ---
+{
+  openReview('delete-only', 'A\nDEL\nB\n', [{ line: 1, oldLines: 1, old: 'DEL\n', text: '' }]);
+  assert.equal(activeEditor.getModel().getValue(), 'A\nB\n');
+  typeAt(2, 1, 'u');
+  flush(60);
+  assert.ok(reviewOpen(), 'a deletion stays under review when the user types at its place');
+  assert.equal(syncTexts().at(-1), 'A\nDEL\nuB\n', 'the deleted lines go back before the typing');
+  discardReview();
+  assert.equal(activeEditor.getModel().getValue(), 'A\nDEL\nuB\n', 'Discard puts the deleted lines back before the typing');
 }

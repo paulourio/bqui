@@ -930,7 +930,11 @@
         if (paint.endColumn === 1 && paint.endLineNumber > paint.startLineNumber) {
           paint = new monaco.Range(paint.startLineNumber, 1, paint.endLineNumber - 1, model.getLineMaxColumn(paint.endLineNumber - 1));
         }
-        var sticky = monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges;
+        // A change that only deletes has an empty range; it keeps its
+        // place before text typed there, so Discard puts the lines back
+        // where they were.
+        var sticky = en.range.isEmpty() ? monaco.editor.TrackedRangeStickiness.GrowsOnlyWhenTypingBefore
+          : monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges;
         decos.push({ range: en.range, options: { stickiness: sticky } });
         decos.push({ range: paint, options: { className: 'bqui-compose-added', isWholeLine: !en.range.isEmpty(), stickiness: sticky } });
       });
