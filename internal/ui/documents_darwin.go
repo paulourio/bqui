@@ -79,7 +79,7 @@ func (s *Shell) afterEditorReports(fn func()) {
 	done := func() { once.Do(fn) }
 
 	s.Editor.Flush(done)
-	appkit.After(quitFlushTimeout, done)
+	appkit.After(quitFlushTimeout, done) // the guard: callers check closed (quit is app-wide)
 }
 
 // SaveNow saves the open query with the text the editor shows, including

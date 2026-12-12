@@ -72,7 +72,7 @@ func (s *Shell) StopComposeAgents() {
 		s.status("Compose agents stopped.")
 	}
 
-	appkit.After(agentsStatusDelay.Seconds(), func() {
+	appkit.After(agentsStatusDelay.Seconds(), func() { // app-wide: the open windows
 		s.refreshAgentsStatus()
 
 		for _, w := range s.windows {

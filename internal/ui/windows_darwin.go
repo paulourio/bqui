@@ -234,6 +234,7 @@ func (s *Shell) Close() {
 		s.exportCancel = nil
 	}
 
+	s.stopRunAgain()
 	s.pick.drop(nil)
 	s.closePanes()
 	s.closeParked()

@@ -2279,7 +2279,12 @@ func (s *Shell) CopyQueryContents(path string) {
 		return
 	}
 
-	s.afterEditorReports(copyText)
+	// The window may close while the editor's reports are awaited.
+	s.afterEditorReports(func() {
+		if !s.closed {
+			copyText()
+		}
+	})
 }
 
 // QueryMenu returns a library query's context menu (smoke checks).
