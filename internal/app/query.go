@@ -279,18 +279,26 @@ func (r *Run) Cancel() {
 
 // noteJob records the job BigQuery named for the run and cancels it when
 // the run was stopped. A job named after the run ended (bq.Client.Query
-// reports a late job after Stop) is not recorded, since the run's
-// results may be gone, but it is still cancelled.
+// reports a late job after Stop) is recorded in the snapshot too, but
+// reaches the UI only through OnLateJob, which touches no results (they
+// may be gone), and it is still cancelled.
 func (r *Run) noteJob(ref bq.JobRef) {
 	r.mu.Lock()
 	live := r.snap.State == RunRunning || r.snap.State == RunFetching
-	if live {
+	late := !live && r.snap.Job == nil
+	if live || late {
 		r.snap.Job = &ref
 	}
+
+	snap := r.snap
 	r.mu.Unlock()
 
-	if live {
+	switch {
+	case live:
 		r.runner.notify(r)
+	case late && r.runner.opts.OnLateJob != nil:
+		post, hear := r.runner.opts.Post, r.runner.opts.OnLateJob
+		post(func() { hear(snap) })
 	}
 
 	r.cancelJob(ref)
@@ -387,7 +395,11 @@ type RunnerOptions struct {
 	// Post runs fn on the UI thread; OnUpdate is called there.
 	Post     func(fn func())
 	OnUpdate func(*Run)
-	SpillDir string
+	// OnLateJob, if set, hears (through Post) the snapshot of a stopped
+	// run whose job BigQuery named only after the run ended; the run gets
+	// no other update for it.
+	OnLateJob func(RunSnapshot)
+	SpillDir  string
 	// FetchWindow is how many rows load before pausing for demand
 	// (0 = DefaultFetchWindow), FetchWindowBytes how many fetched bytes
 	// (0 = DefaultFetchWindowBytes); whichever comes first.

@@ -445,6 +445,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		PreviewStorage: opts.PreviewStorage,
 		Post:           s.main,
 		OnUpdate:       s.onRunUpdate,
+		OnLateJob:      s.onLateJob,
 		SpillDir:       opts.SpillDir,
 	})
 	s.Runner.SetPreviewBase(func(bq.TableRef) (bq.QueryRequest, error) { return s.previewRequest("") })

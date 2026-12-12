@@ -437,6 +437,56 @@ func (d *DB) RecordRun(ctx context.Context, r Run) error {
 	return nil
 }
 
+// SetRunJob gives a recorded run without a job the job BigQuery named for
+// it later (a query stopped before its job was known): r's JobID,
+// Location and Project go to the newest run with r's start and SQL and no
+// job. It changes no other field and adds no run; a run it does not find
+// is not an error.
+func (d *DB) SetRunJob(ctx context.Context, r Run) error {
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: set run job: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	var (
+		id      int64
+		sqlText string
+	)
+
+	err = tx.QueryRowContext(ctx, `
+		SELECT id, sql FROM runs WHERE started = ? AND sql = ? AND job_id = '' ORDER BY id DESC LIMIT 1`,
+		r.Started.UnixMilli(), truncateUTF8Bytes(r.SQL, MaxRunTextBytes)).Scan(&id, &sqlText)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("store: set run job: %w", err)
+	}
+
+	// runs_fts is an external-content index: replace the run's entry.
+	for _, stmt := range []struct {
+		q    string
+		args []any
+	}{
+		{`INSERT INTO runs_fts(runs_fts, rowid, sql, job_id) VALUES('delete', ?, ?, '')`, []any{id, sqlText}},
+		{`UPDATE runs SET job_id = ?, location = ?, project = ? WHERE id = ?`, []any{r.JobID, r.Location, r.Project, id}},
+		{`INSERT INTO runs_fts(rowid, sql, job_id) VALUES (?, ?, ?)`, []any{id, sqlText, r.JobID}},
+	} {
+		if _, err := tx.ExecContext(ctx, stmt.q, stmt.args...); err != nil {
+			return fmt.Errorf("store: set run job: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: set run job: %w", err)
+	}
+
+	return nil
+}
+
 // truncateUTF8Bytes returns s cut to at most maxBytes bytes on a UTF-8 rune
 // boundary.
 func truncateUTF8Bytes(s string, maxBytes int) string {

@@ -1069,7 +1069,21 @@ func (w *Workspace) Finished(snap RunSnapshot, project, fileID string) {
 		r.Error = snap.Err.Error()
 	}
 
-	w.runs.enqueue(r)
+	w.runs.enqueue(runOp{run: r})
+}
+
+// LateJob records in history the job BigQuery named for a run after it
+// ended (Run.Cancel; RunnerOptions.OnLateJob): the run's entry, recorded
+// by Finished without a job, gets the job's ID; no entry is added.
+func (w *Workspace) LateJob(snap RunSnapshot) {
+	if w.runs == nil || snap.Job == nil || snap.Kind != RunKindQuery || snap.LoadsRows {
+		return
+	}
+
+	w.runs.enqueue(runOp{setJob: true, run: store.Run{
+		Started: snap.Started, SQL: snap.SQL,
+		JobID: snap.Job.JobID, Location: snap.Job.Location, Project: snap.Job.Project,
+	}})
 }
 
 // FinishRuns waits up to d for queued run history writes at quit and logs
@@ -1107,8 +1121,15 @@ type runWriter struct {
 	log *slog.Logger
 
 	mu    sync.Mutex
-	queue []store.Run
+	queue []runOp
 	done  chan struct{}
+}
+
+// runOp is one queued history write: a run to record, or (setJob) the
+// late job of a run recorded before it (store.DB.SetRunJob).
+type runOp struct {
+	run    store.Run
+	setJob bool
 }
 
 func newRunWriter(db *store.DB, log *slog.Logger) *runWriter {
@@ -1119,14 +1140,14 @@ func newRunWriter(db *store.DB, log *slog.Logger) *runWriter {
 	return &runWriter{db: db, log: log}
 }
 
-func (rw *runWriter) enqueue(r store.Run) {
+func (rw *runWriter) enqueue(op runOp) {
 	rw.mu.Lock()
 	if len(rw.queue) >= maxPendingRuns {
 		rw.queue = rw.queue[1:]
 		rw.log.Warn("run history backlog full; dropping oldest record", "limit", maxPendingRuns)
 	}
 
-	rw.queue = append(rw.queue, r)
+	rw.queue = append(rw.queue, op)
 	if rw.done == nil {
 		rw.done = make(chan struct{})
 		go rw.drain(rw.done)
@@ -1145,12 +1166,18 @@ func (rw *runWriter) drain(done chan struct{}) {
 			return
 		}
 
-		r := rw.queue[0]
+		op := rw.queue[0]
 		rw.queue = rw.queue[1:]
 		rw.mu.Unlock()
 
 		ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
-		if err := rw.db.RecordRun(ctx, r); err != nil {
+
+		write := rw.db.RecordRun
+		if op.setJob {
+			write = rw.db.SetRunJob
+		}
+
+		if err := write(ctx, op.run); err != nil {
 			rw.log.Warn("recording run failed", "err", err)
 		}
 		cancel()

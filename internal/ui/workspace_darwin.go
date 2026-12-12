@@ -377,6 +377,14 @@ func (s *Shell) markRecorded(id int) bool {
 	return true
 }
 
+// onLateJob gives the history entry of a stopped run the job BigQuery
+// named after the run ended, and refreshes the Runs tab once written.
+func (s *Shell) onLateJob(snap app.RunSnapshot) {
+	s.Workspace.LateJob(snap)
+
+	time.AfterFunc(runsRefreshDelay, func() { s.main(s.Runs.Reload) })
+}
+
 // recordFinished stores a finished run once (session ID, history, and the
 // query file it ran from).
 func (s *Shell) recordFinished(snap app.RunSnapshot) {

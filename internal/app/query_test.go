@@ -892,8 +892,8 @@ func TestRunCancelSendsJobCancelOnce(t *testing.T) {
 		late(ref)
 		wantOne(t, be)
 
-		if job := run.Snapshot().Job; job != nil {
-			t.Errorf("the ended run recorded the late job %+v", job)
+		if job := run.Snapshot().Job; job == nil || *job != ref {
+			t.Errorf("the ended run's job is %+v, want the late %+v", job, ref)
 		}
 
 		late(ref)
@@ -919,4 +919,44 @@ func TestRunCancelSendsJobCancelOnce(t *testing.T) {
 		late(ref)
 		wantNone(t, be)
 	})
+}
+
+// TestLateJobUpdatesHistory stops a run before BigQuery names its job:
+// the history entry recorded when the run ended gets the job's ID once
+// BigQuery names it, and stays the only entry.
+func TestLateJobUpdatesHistory(t *testing.T) {
+	w, _, db := picksWorkspace(t)
+	ctx := context.Background()
+	ref := bq.JobRef{Project: "proj", Location: "US", JobID: "job_late"}
+	inQuery := make(chan struct{})
+
+	var late func(bq.JobRef)
+
+	be := &cancelBackend{FakeBackend: &FakeBackend{}, cancels: make(chan bq.JobRef, 4)}
+	be.query = func(ctx context.Context, req bq.QueryRequest) (*bq.QueryResult, error) {
+		late = req.OnJob
+		close(inQuery)
+		<-ctx.Done()
+
+		return nil, ctx.Err()
+	}
+
+	rn := NewRunner(RunnerOptions{
+		Backend: be, Post: func(fn func()) { fn() }, SpillDir: t.TempDir(),
+		OnLateJob: w.LateJob,
+	})
+
+	run := rn.Start(bq.QueryRequest{Project: "proj", SQL: "SELECT stopped"})
+	<-inQuery
+	run.Cancel()
+	w.Finished(wait(t, run), "billing", w.FileID())
+	run.Close()
+
+	late(ref)
+	w.FinishRuns(5 * time.Second)
+
+	runs, err := db.FileRuns(ctx, w.FileID(), "", 10)
+	if err != nil || len(runs) != 1 || runs[0].JobID != "job_late" || runs[0].State != "cancelled" {
+		t.Fatalf("history = %+v, %v; want one cancelled run with job_late", runs, err)
+	}
 }
