@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -379,4 +380,96 @@ func TestQueryLargeSchemaCutsWithoutWaitingOnRows(t *testing.T) {
 			t.Fatalf("schema fields = %d, want %d", len(res.Schema.Fields), cols)
 		}
 	})
+}
+
+// A jobReference that names no job (null, or without a jobId) is a
+// jobless answer: its rows are the only copy and are kept even when
+// totalRows is past the first page. An absent reference is the control.
+func TestQueryJoblessReferenceKeepsRows(t *testing.T) {
+	refs := map[string]string{
+		"absent": ``,
+		"null":   `"jobReference":null,`,
+		"empty":  `"jobReference":{"projectId":"p","jobId":""},`,
+	}
+
+	for name, ref := range refs {
+		t.Run(name, func(t *testing.T) {
+			c, _ := handlerClient(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"schema":{"fields":[{"name":"n","type":"INTEGER"}]},%s"totalRows":"15000",`+
+					`"rows":[{"f":[{"v":"1"}]},{"f":[{"v":"2"}]}],"jobComplete":true}`, ref)
+			}))
+
+			res, err := c.Query(t.Context(), QueryRequest{SQL: "SELECT n", SkipJobRows: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if res.Job != nil || res.RowsSkipped || len(firstPage(t, res)) != 2 {
+				t.Fatalf("job = %v, skipped = %v, rows = %d", res.Job, res.RowsSkipped, len(firstPage(t, res)))
+			}
+		})
+	}
+}
+
+// Skipped rows end the read, so a schema sent after them is lost: Query
+// polls once without rows to get it back. With the schema first (the
+// control) it does not poll.
+func TestQuerySkippedRowsKeepSchema(t *testing.T) {
+	const (
+		ref    = `"jobReference":{"projectId":"p","jobId":"j","location":"US"}`
+		schema = `"schema":{"fields":[{"name":"n","type":"INTEGER"}]}`
+		rows   = `"rows":[{"f":[{"v":"1"}]}]`
+	)
+
+	cases := []struct {
+		name  string
+		body  string
+		polls int32
+	}{
+		{"schema first", `{` + schema + `,` + ref + `,"totalRows":"5000",` + rows + `,"jobComplete":true}`, 0},
+		{"rows first", `{` + ref + `,"totalRows":"5000",` + rows + `,` + schema + `,"jobComplete":true}`, 1},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var (
+				polls   atomic.Int32
+				pollMax atomic.Value
+			)
+
+			c, _ := handlerClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+
+				switch path := strings.TrimPrefix(r.URL.Path, "/bigquery/v2"); {
+				case r.Method == http.MethodPost && path == "/projects/p/queries":
+					_, _ = io.WriteString(w, tc.body)
+				case r.Method == http.MethodGet && path == "/projects/p/queries/j":
+					polls.Add(1)
+					pollMax.Store(r.URL.Query().Get("maxResults"))
+					_, _ = io.WriteString(w, `{`+schema+`,`+ref+`,"totalRows":"5000","jobComplete":true}`)
+				case r.Method == http.MethodGet && path == "/projects/p/jobs/j":
+					_, _ = io.WriteString(w, `{`+ref+`,"status":{"state":"DONE"},"configuration":{"query":{`+
+						`"destinationTable":{"projectId":"p","datasetId":"_anon","tableId":"anon_j"}}},`+
+						`"statistics":{"query":{"statementType":"SELECT"}}}`)
+				default:
+					http.Error(w, `{"error":{"code":404,"message":"not found"}}`, http.StatusNotFound)
+				}
+			}))
+
+			res, err := c.Query(t.Context(), QueryRequest{SQL: "SELECT n", SkipJobRows: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if res.Schema == nil || !res.RowsSkipped || res.Destination == nil || res.TotalRows != 5000 {
+				t.Fatalf("schema = %v, skipped = %v, destination = %v, total = %d",
+					res.Schema, res.RowsSkipped, res.Destination, res.TotalRows)
+			}
+
+			if got := polls.Load(); got != tc.polls || got > 0 && pollMax.Load() != "0" {
+				t.Fatalf("polls = %d (maxResults %v), want %d without rows", got, pollMax.Load(), tc.polls)
+			}
+		})
+	}
 }

@@ -107,7 +107,10 @@ func (c *Client) Query(ctx context.Context, req QueryRequest) (*QueryResult, err
 		return res, err
 	}
 
-	if !res.DryRun && !resp.JobComplete {
+	// Skipped rows end the read, so metadata sent after them (the
+	// schema, when a response puts it last) is lost: a poll without rows
+	// brings it back.
+	if !res.DryRun && (!resp.JobComplete || res.RowsSkipped && res.Schema == nil) {
 		if err := c.waitForResults(ctx, req, res); err != nil {
 			return res, err
 		}

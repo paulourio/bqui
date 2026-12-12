@@ -33,7 +33,8 @@ const maxErrorBodyBytes = 1 << 20
 // decodes the response as it streams in. With skipJobRows, the rows of a
 // response that names a job are dropped when they cannot be the whole
 // result (totalRows beyond maxRows) or take longer than inlineRowsWait;
-// skipped reports that. Jobless responses are always read in full: their
+// skipped reports that. A response names a job when its jobReference has
+// a jobId (namesJob); jobless responses are always read in full: their
 // rows exist nowhere else. The rows come back raw (rawRows, the "rows"
 // array as sent, nil when absent or skipped), never in resp.Rows. The
 // answer is read within MaxResponseBytes.
@@ -129,7 +130,7 @@ func readQueryResponse(body io.Reader, maxRows int64, skipJobRows bool, cut cont
 	for !skipped && dec.More() {
 		var err error
 		if skipped, err = readQueryField(dec, gr, meta, &rows, maxRows, skipJobRows, cut); err != nil {
-			if _, job := meta["jobReference"]; !skipJobRows || !job || !isTooLarge(err) {
+			if !skipJobRows || !namesJob(meta) || !isTooLarge(err) {
 				return nil, nil, false, err
 			}
 
@@ -209,7 +210,7 @@ func readQueryField(dec *json.Decoder, gr *greedyReader, meta map[string]json.Ra
 func readRows(dec *json.Decoder, gr *greedyReader, meta map[string]json.RawMessage, rows *json.RawMessage,
 	maxRows int64, skipJobRows bool, cut context.CancelFunc,
 ) (skipped bool, err error) {
-	if _, job := meta["jobReference"]; !skipJobRows || !job {
+	if !skipJobRows || !namesJob(meta) {
 		gr.greedy = true
 		defer func() { gr.greedy = false }()
 
@@ -251,6 +252,18 @@ func decodeRowsWithin(dec *json.Decoder, gr *greedyReader, rows *json.RawMessage
 	}
 
 	return false, err
+}
+
+// namesJob reports whether decoded metadata names a job, by the rule
+// fromQueryResponse applies (jobRefFrom): a null jobReference or one
+// without a jobId is a jobless answer, whose rows exist nowhere else.
+func namesJob(meta map[string]json.RawMessage) bool {
+	var ref *bigquery.JobReference
+	if err := json.Unmarshal(meta["jobReference"], &ref); err != nil {
+		return false
+	}
+
+	return jobRefFrom(ref) != nil
 }
 
 // totalRowsOf reads totalRows (a decimal string) from decoded metadata.
