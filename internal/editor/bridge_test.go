@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -156,10 +157,12 @@ func newRunLoop(t *testing.T) *runLoop {
 	return l
 }
 
-func (l *runLoop) schedule(fn func()) {
+func (l *runLoop) schedule(fn func()) bool {
 	l.mu.Lock()
 	l.fns = append(l.fns, fn)
 	l.mu.Unlock()
+
+	return true
 }
 
 type harness struct {
@@ -565,7 +568,7 @@ func TestBridgeQueueBounds(t *testing.T) {
 	b := &Bridge{
 		log:      slogDiscard(),
 		sendWake: make(chan struct{}, 1),
-		opts:     Options{Schedule: func(func()) {}},
+		opts:     Options{Schedule: func(func()) bool { return true }},
 	}
 
 	// sendQ frame cap: maxQueueFrames fits, next fails with errQueueFull.
@@ -784,6 +787,116 @@ func TestBridgeCloseDuringRepliesDoesNotPanic(t *testing.T) {
 				t.Fatal("a Call did not return after Close")
 			}
 		}
+	}
+}
+
+// TestBridgeRetriesFlushAfterDroppedSchedule refuses one scheduled flush,
+// as objc.MainQueued does at its stall limit. The bridge used to keep its
+// scheduled latch set, so nothing reached the page again; now the next
+// message schedules a flush that delivers the stranded one too.
+func TestBridgeRetriesFlushAfterDroppedSchedule(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		queue    []func()
+		dropNext bool
+		evals    []string
+	)
+
+	schedule := func(fn func()) bool {
+		mu.Lock()
+		defer mu.Unlock()
+
+		if dropNext {
+			dropNext = false
+
+			return false
+		}
+
+		queue = append(queue, fn)
+
+		return true
+	}
+
+	drain := func() {
+		for {
+			mu.Lock()
+			if len(queue) == 0 {
+				mu.Unlock()
+
+				return
+			}
+
+			fn := queue[0]
+			queue = queue[1:]
+			mu.Unlock()
+			fn()
+		}
+	}
+
+	b, err := New(Options{
+		Logger:   slogDiscard(),
+		Schedule: schedule,
+		Eval: func(js string) {
+			mu.Lock()
+			evals = append(evals, js)
+			mu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = b.Close() }()
+
+	b.Receive(appMsg("ready", nil))
+	drain()
+
+	send := func(seq int) {
+		t.Helper()
+
+		if err := b.SendApp("tick", map[string]int{"seq": seq}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Control: a message before the drop is delivered.
+	send(1)
+	drain()
+
+	mu.Lock()
+	before := len(evals)
+	dropNext = true
+	mu.Unlock()
+
+	if before != 1 {
+		t.Fatalf("evals before the drop = %d, want 1", before)
+	}
+
+	send(2) // its flush is refused
+	drain()
+
+	for seq := 3; seq <= 7; seq++ {
+		send(seq)
+	}
+
+	drain()
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	var got []int
+
+	for _, js := range evals[before:] {
+		for _, part := range strings.Split(js, `"seq":`)[1:] {
+			var n int
+			if _, err := fmt.Sscanf(part, "%d", &n); err == nil {
+				got = append(got, n)
+			}
+		}
+	}
+
+	if want := []int{2, 3, 4, 5, 6, 7}; !slices.Equal(got, want) {
+		t.Fatalf("seq delivered after the drop = %v, want %v", got, want)
 	}
 }
 

@@ -292,7 +292,7 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 	bridge, err := editor.New(editor.Options{
 		LSP:      lsp.ServerOptions{DefaultLSPOptions: lspOpts, Loader: opts.Config, Logger: opts.Logger},
 		Eval:     web.Eval,
-		Schedule: opts.Post,
+		Schedule: objc.MainQueued, // app-wide: flush checks Bridge.closed
 		Stores:   opts.Stores,
 		OnApp:    p.onApp,
 		OnDiagnostics: func(uri string, _ int) {

@@ -3,7 +3,9 @@
 package objc
 
 import (
+	"bytes"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -60,6 +62,7 @@ func resetPending(t *testing.T) {
 		pendingMu.Lock()
 		pending = nil
 		pendingDropped = 0
+		pendingSpace = nil
 		pendingMu.Unlock()
 	}
 
@@ -407,45 +410,190 @@ func TestMainTimeSlicingPreservesFIFOAndReleasesBackingArray(t *testing.T) {
 	}
 }
 
-func TestMainPendingCapDropsOverflow(t *testing.T) {
+// capQueue shrinks the main queue to max closures (reserve more for the
+// main thread), makes callers count as on the main thread or not, and
+// detaches the queue from the run loop, so only the test's drainMain calls
+// run closures. It returns the drop warnings written meanwhile.
+func capQueue(t *testing.T, limit, reserve int, onMain bool, stall time.Duration) *syncBuffer {
+	t.Helper()
+
+	out := &syncBuffer{}
+
 	pendingMu.Lock()
-	origMax, origWarn := maxPending, warnPending
-	maxPending, warnPending = 6, 4
-	pending = nil
-	pendingDropped = 0
-	pendingWarned = false
-	pendingDropWarned = false
+	origMax, origWarn, origReserve, origStall := maxPending, warnPending, mainReserve, stallDrop
+	origOnMain, origOut, origSource, origRunLoop := onMainThread, dispatchWarnOut, mainSource, mainRunLoop
+	maxPending, warnPending, mainReserve, stallDrop = limit, limit+reserve+1, reserve, stall
+	onMainThread = func() bool { return onMain }
+	dispatchWarnOut, mainSource, mainRunLoop = out, 0, 0
+	pending, pendingDropped, pendingSpace = nil, 0, nil
+	pendingWarned, pendingDropWarned, pendingSignaled = false, false, false
 	pendingMu.Unlock()
 
-	defer func() {
+	t.Cleanup(func() {
 		pendingMu.Lock()
-		maxPending, warnPending = origMax, origWarn
-		pending = nil
-		pendingDropped = 0
-		pendingWarned = false
-		pendingDropWarned = false
+		maxPending, warnPending, mainReserve, stallDrop = origMax, origWarn, origReserve, origStall
+		onMainThread, dispatchWarnOut, mainSource, mainRunLoop = origOnMain, origOut, origSource, origRunLoop
+		pending, pendingDropped, pendingSpace = nil, 0, nil
+		pendingWarned, pendingDropWarned, pendingSignaled = false, false, false
 		pendingMu.Unlock()
-	}()
+	})
 
-	var got []int
+	return out
+}
 
-	for i := range 10 {
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (w *syncBuffer) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return w.b.Write(p)
+}
+
+func (w *syncBuffer) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return w.b.String()
+}
+
+func droppedCount() uint64 {
+	pendingMu.Lock()
+	defer pendingMu.Unlock()
+
+	return pendingDropped
+}
+
+// queueN queues closures appending 1..n to *got and fails unless each is
+// queued at once.
+func queueN(t *testing.T, n int, got *[]int, mu *sync.Mutex) {
+	t.Helper()
+
+	for i := 1; i <= n; i++ {
 		v := i
-		Main(func() { got = append(got, v) })
+		if !MainQueued(func() { mu.Lock(); *got = append(*got, v); mu.Unlock() }) {
+			t.Fatalf("closure %d under the cap was not queued", v)
+		}
+	}
+}
+
+func TestMainWaitsForSpaceOffMain(t *testing.T) {
+	capQueue(t, 6, 2, false, 10*time.Second)
+
+	var (
+		mu  sync.Mutex
+		got []int
+	)
+
+	queueN(t, 6, &got, &mu) // control: under the cap, no wait
+
+	done := make(chan bool, 1)
+	go func() { done <- MainQueued(func() { mu.Lock(); got = append(got, 7); mu.Unlock() }) }()
+
+	select {
+	case <-done:
+		t.Fatal("the seventh closure did not wait at the cap")
+	case <-time.After(100 * time.Millisecond):
 	}
 
-	pendingMu.Lock()
-	qlen, dropped := len(pending), pendingDropped
-	pendingMu.Unlock()
-
-	if qlen != 6 || dropped != 4 {
-		t.Fatalf("pending len=%d dropped=%d, want 6 and 4", qlen, dropped)
+	if n := droppedCount(); n != 0 {
+		t.Fatalf("dropped = %d while waiting, want 0", n)
 	}
 
 	drainMain(0)
 
-	want := []int{0, 1, 2, 3, 4, 5}
-	if !slices.Equal(got, want) {
-		t.Fatalf("drained order = %v, want %v", got, want)
+	select {
+	case ok := <-done:
+		if !ok {
+			t.Fatal("the waiting closure was dropped after the queue drained")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the waiting closure did not get room after a drain")
+	}
+
+	drainMain(0)
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if want := []int{1, 2, 3, 4, 5, 6, 7}; !slices.Equal(got, want) {
+		t.Fatalf("ran %v, want %v", got, want)
+	}
+}
+
+func TestMainDropsWhenMainStalls(t *testing.T) {
+	out := capQueue(t, 6, 2, false, 50*time.Millisecond)
+
+	var (
+		mu  sync.Mutex
+		got []int
+	)
+
+	queueN(t, 6, &got, &mu)
+
+	t0 := time.Now()
+	if MainQueued(func() { mu.Lock(); got = append(got, 7); mu.Unlock() }) {
+		t.Fatal("the seventh closure was queued with the main thread stalled")
+	}
+
+	if waited := time.Since(t0); waited < 50*time.Millisecond {
+		t.Fatalf("dropped after %v, want at least the 50ms stall limit", waited)
+	}
+
+	if n := droppedCount(); n != 1 {
+		t.Fatalf("dropped = %d, want 1", n)
+	}
+
+	if w := out.String(); !strings.Contains(w, "started no closure") || !strings.Contains(w, "limit=6") {
+		t.Fatalf("warning = %q, want the stall drop with limit=6", w)
+	}
+
+	drainMain(0)
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if want := []int{1, 2, 3, 4, 5, 6}; !slices.Equal(got, want) {
+		t.Fatalf("ran %v, want %v", got, want)
+	}
+}
+
+func TestMainOnMainThreadUsesReserve(t *testing.T) {
+	out := capQueue(t, 6, 2, true, 10*time.Second)
+
+	var (
+		mu  sync.Mutex
+		got []int
+	)
+
+	queueN(t, 8, &got, &mu) // 6 under the cap, 2 in the reserve, no wait
+
+	t0 := time.Now()
+	if MainQueued(func() { mu.Lock(); got = append(got, 9); mu.Unlock() }) {
+		t.Fatal("a closure past the reserve was queued")
+	}
+
+	if waited := time.Since(t0); waited >= 50*time.Millisecond {
+		t.Fatalf("a main-thread caller waited %v at the bound", waited)
+	}
+
+	if n := droppedCount(); n != 1 {
+		t.Fatalf("dropped = %d, want 1", n)
+	}
+
+	if w := out.String(); !strings.Contains(w, "reserve full") || !strings.Contains(w, "limit=6+2") {
+		t.Fatalf("warning = %q, want the reserve drop with limit=6+2", w)
+	}
+
+	drainMain(0)
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if want := []int{1, 2, 3, 4, 5, 6, 7, 8}; !slices.Equal(got, want) {
+		t.Fatalf("ran %v, want %v", got, want)
 	}
 }

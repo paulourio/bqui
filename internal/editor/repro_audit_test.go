@@ -13,7 +13,7 @@ import (
 func TestReproBridgeCloseDeadlockOnServerExit(t *testing.T) {
 	b, err := New(Options{
 		Eval:     func(string) {},
-		Schedule: func(fn func()) { fn() },
+		Schedule: func(fn func()) bool { fn(); return true },
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)

@@ -15,7 +15,7 @@ func newSharedBridge(t *testing.T, ss *SharedStores, opts *bqconfig.LSPOptions) 
 	b, err := New(Options{
 		LSP:      lsp.ServerOptions{DefaultLSPOptions: opts},
 		Eval:     func(string) {},
-		Schedule: func(fn func()) { fn() },
+		Schedule: func(fn func()) bool { fn(); return true },
 		Stores:   ss,
 	})
 	if err != nil {

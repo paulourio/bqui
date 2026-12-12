@@ -26,7 +26,7 @@ func newTestLayoutPane(t *testing.T, layoutOpts func() *formatter.PrintOptions) 
 	replies := make(chan editor.LayoutReply, 8)
 	bridge, err := editor.New(editor.Options{
 		LSP:      lsp.ServerOptions{DefaultLSPOptions: bqconfig.DefaultLSPOptions()},
-		Schedule: func(fn func()) { fn() },
+		Schedule: func(fn func()) bool { fn(); return true },
 		Eval: func(js string) {
 			const prefix, suffix = "window.bqui&&window.bqui.recv(", ");"
 			if !strings.HasPrefix(js, prefix) || !strings.HasSuffix(js, suffix) {

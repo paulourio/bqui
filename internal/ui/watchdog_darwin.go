@@ -32,38 +32,60 @@ func Stalls() int64 { return stalls.Load() }
 // what the main thread waits on inside AppKit.
 func WatchStalls(log *slog.Logger, onStall func()) {
 	go func() {
-		dumps := 0
+		w := stallWatch{log: log, onStall: onStall}
 
 		for {
 			time.Sleep(stallPing)
-
-			var answered atomic.Bool
-
-			sent := time.Now()
-			objc.Main(func() { answered.Store(true) }) // app-wide
-
-			dumped := false
-
-			for !answered.Load() {
-				time.Sleep(stallPing / 10)
-
-				if waited := time.Since(sent); waited > stallThreshold && !dumped {
-					dumped = true
-					stalls.Add(1)
-
-					if dumps < maxStallDumps {
-						dumps++
-
-						reportStall(log, waited, onStall)
-					}
-				}
-			}
-
-			if dumped {
-				log.Warn("main thread resumed", "after", time.Since(sent).Round(time.Millisecond))
-			}
+			w.ping()
 		}
 	}()
+}
+
+// stallWatch is the watchdog goroutine's state.
+type stallWatch struct {
+	log     *slog.Logger
+	onStall func()
+	dumps   int
+}
+
+// ping queues a closure on the main thread and waits until it runs,
+// reporting a stall once the wait passes stallThreshold.
+func (w *stallWatch) ping() {
+	var answered atomic.Bool
+
+	sent := time.Now()
+	if !objc.MainQueued(func() { answered.Store(true) }) { // app-wide
+		// The main thread started nothing for objc's stall limit.
+		w.stalled(time.Since(sent))
+
+		return
+	}
+
+	dumped := false
+
+	for !answered.Load() {
+		time.Sleep(stallPing / 10)
+
+		if waited := time.Since(sent); waited > stallThreshold && !dumped {
+			dumped = true
+			w.stalled(waited)
+		}
+	}
+
+	if dumped {
+		w.log.Warn("main thread resumed", "after", time.Since(sent).Round(time.Millisecond))
+	}
+}
+
+// stalled counts a stall and dumps stacks for the first few.
+func (w *stallWatch) stalled(waited time.Duration) {
+	stalls.Add(1)
+
+	if w.dumps < maxStallDumps {
+		w.dumps++
+
+		reportStall(w.log, waited, w.onStall)
+	}
 }
 
 // reportStall runs onStall, then logs every goroutine's stack.

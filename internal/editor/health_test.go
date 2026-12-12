@@ -49,7 +49,7 @@ func TestBridgeHealthLifecycle(t *testing.T) {
 
 	b, err := New(Options{
 		LSP:      lsp.ServerOptions{},
-		Schedule: func(fn func()) { fn() },
+		Schedule: func(fn func()) bool { fn(); return true },
 		OnState: func(st ServerState, _ string) {
 			mu.Lock()
 			states = append(states, st)

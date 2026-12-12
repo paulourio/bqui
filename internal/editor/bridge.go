@@ -49,8 +49,10 @@ type Options struct {
 	// Eval delivers a JavaScript snippet to the page. It is only called from
 	// functions passed to Schedule.
 	Eval func(js string)
-	// Schedule runs fn on the UI thread (objc.Main on macOS).
-	Schedule func(fn func())
+	// Schedule runs fn on the UI thread (objc.MainQueued on macOS) and
+	// reports whether fn was queued. On false the bridge keeps the outbox
+	// and schedules again with its next message.
+	Schedule func(fn func()) bool
 	// OnApp receives app-level messages from the page ("ready", "run", ...).
 	// It is called on the caller of Receive (the UI thread).
 	OnApp func(method string, params json.RawMessage)
@@ -797,7 +799,7 @@ func (b *Bridge) push(q queued) {
 	}
 
 	if schedule {
-		b.opts.Schedule(b.flush)
+		b.schedule()
 	}
 }
 
@@ -809,8 +811,23 @@ func (b *Bridge) markReady() {
 	b.outMu.Unlock()
 
 	if schedule {
-		b.opts.Schedule(b.flush)
+		b.schedule()
 	}
+}
+
+// schedule queues a flush on the UI thread. When the UI thread refuses it,
+// the scheduled latch is cleared so the next message schedules again
+// instead of leaving the outbox stranded.
+func (b *Bridge) schedule() {
+	if b.opts.Schedule(b.flush) {
+		return
+	}
+
+	b.outMu.Lock()
+	b.scheduled = false
+	b.outMu.Unlock()
+
+	b.log.Warn("editor: UI thread refused the outbox flush; retrying with the next message")
 }
 
 // flush runs on the UI thread and delivers the outbox in one
