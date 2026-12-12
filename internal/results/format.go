@@ -176,12 +176,14 @@ func FormatFloat(f float64) string {
 // FormatTimestamp renders a TIMESTAMP like the console:
 // "2024-01-02 03:04:05.123456 UTC", omitting a zero fraction.
 func FormatTimestamp(t time.Time) string {
+	var buf [32]byte
+
 	t = t.UTC()
 	if t.Nanosecond() == 0 {
-		return t.Format("2006-01-02 15:04:05") + " UTC"
+		return string(t.AppendFormat(buf[:0], "2006-01-02 15:04:05 UTC"))
 	}
 
-	return t.Format("2006-01-02 15:04:05.000000") + " UTC"
+	return string(t.AppendFormat(buf[:0], "2006-01-02 15:04:05.000000 UTC"))
 }
 
 // MaxCivilBytes caps the DATE, DATETIME and TIME text ParseCivil reads

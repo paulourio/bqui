@@ -244,56 +244,82 @@ func trimDecimal(s string) string {
 	return strings.TrimSuffix(s, ".")
 }
 
-func fraction(micros int) string {
+func appendMicros(dst []byte, micros int) []byte {
 	if micros == 0 {
-		return ""
+		return dst
 	}
 
-	return fmt.Sprintf(".%06d", micros)
+	dst = append(dst, '.')
+	var d [6]byte
+	for k := 5; k >= 0; k-- {
+		d[k] = byte('0' + micros%10)
+		micros /= 10
+	}
+
+	return append(dst, d[:]...)
 }
 
 // FormatTimeOfDay renders TIME like BigQuery: "03:04:05" or "03:04:05.500000".
 func FormatTimeOfDay(t time.Time) string {
-	return t.Format("15:04:05") + fraction(t.Nanosecond()/int(time.Microsecond))
+	var buf [24]byte
+	b := t.AppendFormat(buf[:0], "15:04:05")
+	b = appendMicros(b, t.Nanosecond()/int(time.Microsecond))
+
+	return string(b)
 }
 
 // FormatDatetime renders DATETIME like BigQuery: "2024-01-02T03:04:05[.ffffff]".
 func FormatDatetime(t time.Time) string {
-	return t.Format("2006-01-02T15:04:05") + fraction(t.Nanosecond()/int(time.Microsecond))
+	var buf [32]byte
+	b := t.AppendFormat(buf[:0], "2006-01-02T15:04:05")
+	b = appendMicros(b, t.Nanosecond()/int(time.Microsecond))
+
+	return string(b)
 }
 
 // FormatInterval renders INTERVAL like BigQuery's canonical form
 // "Y-M D H:M:S[.fff|.ffffff]", e.g. "1-2 3 4:5:6.000001", "-1-2 0 0:0:0",
 // "0-0 0 -26:1:1", "0-0 0 0:0:0.500".
 func FormatInterval(v arrow.MonthDayNanoInterval) string {
-	ym := ""
+	var buf [64]byte
+	b := buf[:0]
 
 	months := int64(v.Months)
 	if months < 0 {
-		ym, months = "-", -months
+		b = append(b, '-')
+		months = -months
 	}
 
-	ym += strconv.FormatInt(months/12, 10) + "-" + strconv.FormatInt(months%12, 10)
+	b = strconv.AppendInt(b, months/12, 10)
+	b = append(b, '-')
+	b = strconv.AppendInt(b, months%12, 10)
+	b = append(b, ' ')
+	b = strconv.AppendInt(b, int64(v.Days), 10)
+	b = append(b, ' ')
 
 	micros := v.Nanoseconds / int64(time.Microsecond)
-
-	sign := ""
 	if micros < 0 {
-		sign, micros = "-", -micros
+		b = append(b, '-')
+		micros = -micros
 	}
 
 	secs := micros / 1_000_000
 	frac := micros % 1_000_000
 
-	hms := fmt.Sprintf("%s%d:%d:%d", sign, secs/3600, secs%3600/60, secs%60)
+	b = strconv.AppendInt(b, secs/3600, 10)
+	b = append(b, ':')
+	b = strconv.AppendInt(b, secs%3600/60, 10)
+	b = append(b, ':')
+	b = strconv.AppendInt(b, secs%60, 10)
 
 	switch {
 	case frac == 0:
 	case frac%microsPerMilli == 0:
-		hms += fmt.Sprintf(".%03d", frac/microsPerMilli)
+		ms := frac / microsPerMilli
+		b = append(b, '.', byte('0'+ms/100), byte('0'+ms/10%10), byte('0'+ms%10))
 	default:
-		hms += fmt.Sprintf(".%06d", frac)
+		b = appendMicros(b, int(frac))
 	}
 
-	return ym + " " + strconv.FormatInt(int64(v.Days), 10) + " " + hms
+	return string(b)
 }
