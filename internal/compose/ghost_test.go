@@ -134,16 +134,26 @@ func TestGhostOtherAgentBrief(t *testing.T) {
 	}
 }
 
+// TestGhostEmptyReplies: an empty tag and an empty turn are nothing to
+// suggest; a reply without the tag says so, with no pause after it.
 func TestGhostEmptyReplies(t *testing.T) {
 	svc, _ := fakeService(t, "fake", fakeacp.Script{Turns: []fakeacp.Turn{
-		ghostReply(""), {Chunks: []string{"no tag here"}}, {StopReason: "end_turn"},
+		ghostReply(""), {StopReason: "end_turn"}, {Chunks: []string{"no tag here"}}, ghostReply("x"),
 	}}, "")
 	g := NewGhost(svc)
 
-	for i := range 3 {
+	for i := range 2 {
 		if got := g.Complete(t.Context(), GhostRequest{Before: strconv.Itoa(i)}, false); !empty(got) {
 			t.Errorf("reply %d: %+v", i, got)
 		}
+	}
+
+	if got := g.Complete(t.Context(), GhostRequest{Before: "2"}, false); len(got.Texts) != 0 || got.Problem != errGhostNoTag.Error() || got.Blocked {
+		t.Errorf("reply without a tag: %+v", got)
+	}
+
+	if got := g.Complete(t.Context(), GhostRequest{Before: "3"}, false); first(got) != "x" {
+		t.Errorf("the next automatic request was paused: %+v", got)
 	}
 }
 

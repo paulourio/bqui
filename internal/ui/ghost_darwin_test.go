@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/complete"
 	"github.com/paulourio/bqui/internal/compose"
 	"github.com/paulourio/bqui/internal/editor"
 	"github.com/paulourio/bqui/internal/kiroapi"
@@ -171,21 +172,21 @@ func TestGhostEditor(t *testing.T) {
 		s.applyGhostOptions(settings)
 		s.Editor.SetOptions(settings)
 		s.ghost.unavailable = ""
-		s.ghost.complete = func(ctx context.Context, q kiroapi.Request, _ bool) ([]kiroapi.Suggestion, string) {
+		s.ghost.complete = func(ctx context.Context, q kiroapi.Request, _ bool) complete.Result {
 			var out kiroapi.Suggestion
 			r, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, strings.NewReader(q.Before))
 			if err != nil {
-				return nil, err.Error()
+				return complete.Result{Problem: err.Error()}
 			}
 			resp, err := srv.Client().Do(r)
 			if err != nil {
-				return nil, err.Error()
+				return complete.Result{Problem: err.Error()}
 			}
 			defer resp.Body.Close()
 			if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
-				return nil, err.Error()
+				return complete.Result{Problem: err.Error()}
 			}
-			return []kiroapi.Suggestion{out}, ""
+			return complete.Result{Suggestions: []kiroapi.Suggestion{out}}
 		}
 		objc.Msg(s.NSApp, "activateIgnoringOtherApps:", true)
 		objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)
@@ -209,9 +210,9 @@ func TestGhostEditor(t *testing.T) {
 	if calls.Load() != 0 {
 		t.Fatal("local result contacted AI")
 	}
-	// The first request goes through the bqui.askGhostText command (⌃\),
-	// which says so while AI ghost text is off; later ones call what its
-	// runAction message calls.
+	// The bqui.askGhostText command (⌃\) says so while ghost text is off;
+	// the requests call what its runAction message calls, with no notice
+	// to click first.
 	const ask = `window.bqui.action('bqui.askGhostText');`
 	if got := eval(`reset('SELECT '); return 'ready'`); got != "ready" {
 		t.Fatal(got)
@@ -222,24 +223,10 @@ func TestGhostEditor(t *testing.T) {
 			t.Errorf("ask while off: status %q, want %q", s.Bar.Message().Text, ghostOffText)
 		}
 		s.ghost.mode = compose.GhostOnRequest
-		if !s.RunCommand("bqui.askGhostText") {
-			t.Error("bqui.askGhostText did not run with the editor focused")
-		}
 	})
-	if !waitFor(4*time.Second, func() bool {
-		var shown bool
-		onMain(t, func() { shown = s.Bar.Message().Text == ghostNotice })
-		return shown
-	}) {
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		defer cancel()
-		stats, _ := s.Editor.Bridge.PageStats(ctx)
-		t.Fatalf("no notice: AI requests %d, active URI %q, editor %s", stats.PostsByKind["app:ghostAI"].N, s.Editor.ActiveURI(), eval(`return JSON.stringify([ed.hasTextFocus(),m.uri.toString(true),ed.getPosition(),ed.getAction('bqui.askGhostText').isSupported()])`))
-	}
 	if calls.Load() != 0 {
-		t.Fatal("sent before consent")
+		t.Fatal("sent while off")
 	}
-	onMain(t, s.Bar.Click)
 	if got := eval(`ed.updateOptions({inlineSuggest:{showToolbar:'always'}});` + ask + `
 		await waitFor(visible);
 		await waitFor(()=>Array.from(document.querySelectorAll('.warningMessage')).some(n=>n.textContent==='License: MIT'));
@@ -420,7 +407,6 @@ func TestGhostAgentEditor(t *testing.T) {
 		settings, _ := app.EditorOptions(map[string]any{"completion": map[string]any{"ai": "on_request", "ai_source": "compose"}})
 		s.applyGhostOptions(settings)
 		s.Editor.SetOptions(settings)
-		s.ghost.consent = map[string]bool{ghostSourceAgent: true}
 		s.ghost.agent = func(ctx context.Context, r compose.GhostRequest, explicit bool) compose.GhostResult {
 			calls <- call{r, explicit}
 

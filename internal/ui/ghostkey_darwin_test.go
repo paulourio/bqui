@@ -84,7 +84,6 @@ func TestGhostAskKey(t *testing.T) {
 		settings, _ := app.EditorOptions(map[string]any{"completion": map[string]any{"ai": "on_request", "ai_source": "compose"}})
 		s.applyGhostOptions(settings)
 		s.Editor.SetOptions(settings)
-		s.ghost.consent = map[string]bool{ghostSourceAgent: true}
 		s.ghost.agent = func(_ context.Context, r compose.GhostRequest, _ bool) compose.GhostResult {
 			calls.Add(1)
 			alternatives.Store(int32(r.Alternatives))

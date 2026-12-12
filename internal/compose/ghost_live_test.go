@@ -35,8 +35,14 @@ func TestLiveGhost(t *testing.T) {
 		set.Agents = map[string]AgentSettings{agent: {Effort: e}}
 	}
 
-	dir := filepath.Join(t.TempDir(), "compose")
-	svc := NewService(ServiceOptions{Dir: dir, Logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))})
+	// BQUI_LIVE_DIR reuses a folder that holds the agent's login, such as
+	// the app's own ~/Library/Caches/bqui/compose.
+	dir := os.Getenv("BQUI_LIVE_DIR")
+	if dir == "" {
+		dir = filepath.Join(t.TempDir(), "compose")
+	}
+	// Debug logs each raw reply ("compose: ghost reply").
+	svc := NewService(ServiceOptions{Dir: dir, Logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelDebug}))})
 	svc.Configure(set, "")
 	t.Cleanup(svc.Stop)
 
@@ -95,16 +101,24 @@ func TestLiveGhost(t *testing.T) {
 			limit = 90 * time.Second // the CLI starts cold
 		}
 
+		// As ⌃\ asks: for alternatives.
+		c.r.Alternatives = GhostAlternatives
+
 		ctx, cancel := context.WithTimeout(t.Context(), limit)
 		start := time.Now()
 		got := g.Complete(ctx, c.r, true)
 
 		cancel()
 
-		t.Logf("%s: %s, problem %q, suggestion:\n%s", c.name, time.Since(start).Round(time.Millisecond), got.Problem, first(got))
+		t.Logf("%s: %s, problem %q, %d suggestions:\n%s", c.name, time.Since(start).Round(time.Millisecond), got.Problem,
+			len(got.Texts), strings.Join(got.Texts, "\n-----\n"))
 
 		if got.Problem != "" {
 			t.Errorf("%s: %s", c.name, got.Problem)
+		}
+
+		if len(got.Texts) == 0 {
+			t.Errorf("%s: no suggestions", c.name)
 		}
 	}
 

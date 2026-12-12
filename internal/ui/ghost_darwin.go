@@ -12,21 +12,21 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/complete"
 	"github.com/paulourio/bqui/internal/compose"
 	"github.com/paulourio/bqui/internal/editor"
 	"github.com/paulourio/bqui/internal/kiroapi"
 )
 
 // ghostSession is shared by every editor in a launch. Only the main thread
-// changes the notice, mode, source and active request. The sources run
-// off-thread.
+// changes the mode, source and active request. The sources run
+// off-thread. Choosing On Request or Automatic is the user's go-ahead to
+// send text to the source in use: no further notice asks.
 type ghostSession struct {
 	// complete asks Kiro's autocomplete API (source kiro_api).
-	complete func(context.Context, kiroapi.Request, bool) ([]kiroapi.Suggestion, string)
+	complete func(context.Context, kiroapi.Request, bool) complete.Result
 	// agent asks the Compose agent (source compose).
-	agent func(context.Context, compose.GhostRequest, bool) compose.GhostResult
-	// consent holds the sources the user allowed for this launch.
-	consent      map[string]bool
+	agent        func(context.Context, compose.GhostRequest, bool) compose.GhostResult
 	mode, source string
 	// unavailable says why the autocomplete API is off for the launch,
 	// agentUnavailable why the Compose agent is blocked until its
@@ -60,13 +60,6 @@ func (s *Shell) stopGhost() {
 		g.owner, g.cancel = nil, nil
 	}
 }
-
-// The first-use notices, one per source, in the status bar's message area.
-const (
-	ghostNotice      = "Send nearby SQL, the filename and table schemas to AWS (Kiro)? Click to allow for this launch."
-	ghostAgentNotice = "Send the SQL around the cursor and table schemas to the Compose agent? " +
-		"Each request spends agent credits. Click to allow for this launch."
-)
 
 // ghostLimits are the page's context windows, in code points, and how
 // long it waits for an answer, per source.
@@ -149,11 +142,6 @@ func (s *Shell) onGhost(method string, q ghostRequest) {
 		reply(nil)
 		return
 	}
-	if !g.consent[g.source] {
-		s.showGhostNotice()
-		reply(nil)
-		return
-	}
 	if g.owner != nil {
 		g.owner.stopGhost()
 	}
@@ -213,17 +201,17 @@ func (s *Shell) askGhostAPI(ctx context.Context, cancel context.CancelFunc, q gh
 	defer cancel()
 	g := &s.ghost
 	req := kiroapi.Request{Before: q.Before, After: q.After, Filename: filepath.Base(q.Filename), Language: "sql", Tables: s.Editor.ghostTables(ctx, q)}
-	answer, reason := g.complete(ctx, req, q.Explicit)
+	res := g.complete(ctx, req, q.Explicit)
 	s.main(func() {
-		if reason != "" {
-			g.unavailable = reason
+		if res.Blocked {
+			g.unavailable = res.Problem
 			s.refreshGhostMenus()
 		}
 		if q.Explicit && g.owner == s && g.id == q.ID {
-			s.explainGhost(len(answer) > 0, reason)
+			s.explainGhost(len(res.Suggestions) > 0, res.Problem)
 		}
-		items := make([]ghostItem, len(answer))
-		for i, a := range answer {
+		items := make([]ghostItem, len(res.Suggestions))
+		for i, a := range res.Suggestions {
 			items[i] = ghostItem{Text: a.Text, Licenses: a.Licenses}
 		}
 		finish(items)
@@ -330,26 +318,6 @@ func (p *EditorPane) ghostContext(ctx context.Context, q ghostRequest, finder *a
 
 func (g *ghostSession) enabled(explicit bool) bool {
 	return g.mode == "automatic" || (g.mode == "on_request" && explicit)
-}
-
-func (s *Shell) showGhostNotice() {
-	source, notice := s.ghost.source, ghostNotice
-	if source != ghostSourceAPI {
-		notice = ghostAgentNotice
-	}
-	if s.Bar.Message().Text == notice {
-		return
-	}
-	s.Bar.PostAction(app.NewStatus(app.StatusProgress, notice), func() {
-		if s.ghost.consent == nil {
-			s.ghost.consent = map[string]bool{}
-		}
-		s.ghost.consent[source] = true
-		for _, w := range s.windows {
-			w.Bar.Retract(notice)
-		}
-		s.status("AI ghost text enabled for this launch.")
-	})
 }
 
 func (s *Shell) applyGhostOptions(opts map[string]any) {
