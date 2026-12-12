@@ -202,8 +202,13 @@ func NewApp(opts Options) (*App, error) {
 		a.retainLibrary(opts.Workspace.Library())
 	}
 
-	if _, err := a.newWindow(opts.Workspace, firstID); err != nil {
+	first, err := a.newWindow(opts.Workspace, firstID)
+	if err != nil {
 		return nil, err
+	}
+
+	if opts.MissingLibrary != "" {
+		first.keepMissingLibrary(opts.MissingLibrary, os.ErrNotExist)
 	}
 
 	if opts.RestoreWindows {
