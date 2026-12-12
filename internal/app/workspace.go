@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -109,6 +110,9 @@ type Workspace struct {
 	// afterWrite runs between a write's file write and its relink (tests
 	// switch documents there, as the main thread can).
 	afterWrite func()
+	// restoreErr kept the window from reopening its query at launch
+	// (RestoreErr); set once by OpenWorkspace.
+	restoreErr error
 }
 
 // SetOnWrite makes fn run after every successful write of the open
@@ -164,30 +168,66 @@ func OpenWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
 	defer cancel()
 
-	tabs, err := opts.DB.Tabs(ctx)
-	if err != nil {
+	if t, ok, err := restoredTab(ctx, opts.DB, opts.TabID); err != nil {
 		return nil, err
+	} else if ok {
+		w.tab = t
 	}
 
-	active, _ := opts.DB.Meta(ctx, activeTabKey)
-
-	for i, t := range tabs {
-		if opts.TabID != "" && t.ID == opts.TabID || opts.TabID == "" && (i == 0 || t.ID == active) {
-			w.tab = t
-		}
+	if w.tab.SQLDropped {
+		opts.Logger.Warn("restore: the saved editor text is over the query limit and was left out",
+			"tab", w.tab.ID, "limit_mib", store.MaxQueryBytes>>20)
 	}
 
 	if w.tab.File != "" {
-		if _, body, err := store.ReadQuery(w.tab.File); err == nil {
+		_, body, err := store.ReadQuery(w.tab.File)
+
+		switch {
+		case err == nil:
 			w.fileText = body
-		} else {
+		case errors.Is(err, fs.ErrNotExist):
 			// The file went away: keep the text, drop the link.
 			w.tab.File = ""
+		default:
+			// The file is there but cannot be read (too large, no
+			// permission): leave it alone and start on an empty
+			// buffer, so the stale cached text never replaces it.
+			w.restoreErr = err // names the file
+			opts.Logger.Warn("restore: cannot reopen the query", "file", w.tab.File, "err", err)
+			w.tab.File, w.tab.SQL = "", ""
 		}
 	}
 
 	return w, w.adopt()
 }
+
+// restoredTab is the tab row a window reopens: the row tabID, or with
+// no tabID the row last marked active, else the first (false: none, a
+// new tab).
+func restoredTab(ctx context.Context, db *store.DB, tabID string) (store.Tab, bool, error) {
+	if tabID != "" {
+		return db.Tab(ctx, tabID)
+	}
+
+	active, _ := db.Meta(ctx, activeTabKey)
+
+	t, ok, err := db.Tab(ctx, active)
+	if ok || err != nil {
+		return t, ok, err
+	}
+
+	first, err := db.FirstTabID(ctx)
+	if err != nil {
+		return store.Tab{}, false, err
+	}
+
+	return db.Tab(ctx, first)
+}
+
+// RestoreErr is the error that kept the window from reopening its query
+// at launch (the file is over the size limit or cannot be read), nil
+// otherwise.
+func (w *Workspace) RestoreErr() error { return w.restoreErr }
 
 // adopt makes the restored tab a library query: an existing library file is
 // reopened; otherwise its text becomes a new query (the first launch
@@ -196,6 +236,12 @@ func (w *Workspace) adopt() error {
 	l := w.opts.Library
 	if l == nil {
 		return nil
+	}
+
+	if w.restoreErr != nil {
+		w.New() // an empty unlinked buffer; no query is created
+
+		return nil //nolint:nilerr // RestoreErr reports it; the window still opens.
 	}
 
 	if reopened, err := w.reopenRestoredTab(l); reopened || err != nil {

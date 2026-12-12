@@ -4,6 +4,7 @@ package ui
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/compose"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/store"
 )
 
 // Closing a window whose query cannot be saved keeps the window, with the
@@ -248,6 +250,68 @@ func TestLastWindowClosesComposeWindow(t *testing.T) {
 			if w := objc.Msg(wins, "objectAtIndex:", i); w == cw && objc.Send[bool](w, "isVisible") {
 				t.Error("the Compose window is still on screen: the app would not quit")
 			}
+		}
+	})
+}
+
+// A window whose saved query is over the size limit at launch opens on
+// an empty buffer and says it could not reopen the file, in the status
+// bar and the results banner.
+func TestRestoreNamesUnreadableQuery(t *testing.T) {
+	tmp := t.TempDir()
+
+	lib, err := store.OpenLibrary(filepath.Join(tmp, "libraries"), store.DefaultLibrary)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wb, err := lib.CreateWorkbook("wb", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	q, err := lib.CreateNamedQuery(wb.Name, "report", "SELECT 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := store.Open(filepath.Join(tmp, "bqui.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	if err = db.SaveTab(t.Context(), store.Tab{ID: app.DefaultTabID, File: q.Path, SQL: "SELECT 'stale'"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err = os.Truncate(q.Path, store.MaxQueryBytes+1); err != nil {
+		t.Fatal(err)
+	}
+
+	w, err := app.OpenWorkspace(app.WorkspaceOptions{DB: db, Library: lib, Delay: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fake := &app.FakeBackend{}
+
+	onMain(t, func() {
+		s, err := NewShell(Options{
+			Deterministic: true, Backend: fake, Queries: fake, Jobs: fake, Workspace: w,
+			SpillDir: t.TempDir(), Settings: &store.Settings{BillingProject: "bqui-test"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if m := s.Message(); m.Level != app.StatusError || !strings.HasPrefix(m.Text, "Could not reopen") || !s.Results.Banner.Visible() {
+			t.Errorf("bar %+v, banner %v: want the reopen error", m, s.Results.Banner.Visible())
+		}
+
+		if tab := s.Workspace.Tab(); tab.File != "" || tab.SQL != "" {
+			t.Errorf("tab %q, %d bytes: want an empty unlinked buffer", tab.File, len(tab.SQL))
 		}
 	})
 }

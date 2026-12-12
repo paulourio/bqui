@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/paulourio/bqui/internal/fsbound"
 )
 
 func openTest(t *testing.T) (*DB, string) {
@@ -634,5 +637,49 @@ func TestTwoHandlesWriteWithoutBusy(t *testing.T) {
 		if len(fails) > 0 {
 			t.Errorf("%s: %d failures, first: %v", w.name, len(fails), fails[0])
 		}
+	}
+}
+
+// TestTabTextLimit crosses the tab text bound: a stored text over
+// MaxQueryBytes (written by an older bqui) reads back empty and marked
+// dropped, and SaveTab refuses one. Text at exactly the limit is the
+// control.
+func TestTabTextLimit(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openTest(t)
+
+	at := strings.Repeat("A", MaxQueryBytes)
+	if _, err := db.db.ExecContext(ctx, `INSERT INTO tabs (id, position, title, sql, file, updated) VALUES ('over', 0, 'Over', ?, '', 0), ('at', 1, 'At', ?, '', 0)`, at+"B", at); err != nil {
+		t.Fatal(err)
+	}
+
+	if tab, ok, err := db.Tab(ctx, "over"); err != nil || !ok || tab.SQL != "" || !tab.SQLDropped || tab.Title != "Over" {
+		t.Errorf("over the limit: ok %v, %d bytes, dropped %v, %v", ok, len(tab.SQL), tab.SQLDropped, err)
+	}
+
+	if tab, ok, err := db.Tab(ctx, "at"); err != nil || !ok || len(tab.SQL) != MaxQueryBytes || tab.SQLDropped {
+		t.Errorf("at the limit: ok %v, %d bytes, dropped %v, %v", ok, len(tab.SQL), tab.SQLDropped, err)
+	}
+
+	if tabs, err := db.Tabs(ctx); err != nil || len(tabs) != 2 || tabs[0].SQL != "" || !tabs[0].SQLDropped || len(tabs[1].SQL) != MaxQueryBytes {
+		t.Errorf("Tabs: %d tabs, %v", len(tabs), err)
+	}
+
+	if id, err := db.FirstTabID(ctx); err != nil || id != "over" {
+		t.Errorf("FirstTabID = %q, %v", id, err)
+	}
+
+	for _, id := range []string{"", "missing"} {
+		if _, ok, err := db.Tab(ctx, id); ok || err != nil {
+			t.Errorf("Tab(%q) = %v, %v; want none", id, ok, err)
+		}
+	}
+
+	if err := db.SaveTab(ctx, Tab{ID: "big", SQL: at + "B"}); !errors.Is(err, fsbound.ErrTooLarge) {
+		t.Errorf("SaveTab over the limit = %v, want ErrTooLarge", err)
+	}
+
+	if err := db.SaveTab(ctx, Tab{ID: "big", SQL: at}); err != nil {
+		t.Errorf("SaveTab at the limit = %v", err)
 	}
 }

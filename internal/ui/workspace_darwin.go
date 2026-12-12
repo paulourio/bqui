@@ -84,6 +84,10 @@ func (s *Shell) restoreWorkspace() {
 	s.showDocument()
 	s.updateTitle()
 
+	if err := s.Workspace.RestoreErr(); err != nil {
+		s.fail("Could not reopen the query", err)
+	}
+
 	if on, id := s.Workspace.SessionMode(); on && id != "" {
 		s.status("BigQuery session restored: " + id)
 	}

@@ -14,6 +14,8 @@ import (
 
 	sqlite "modernc.org/sqlite" // pure-Go SQLite driver ("sqlite")
 	sqlite3 "modernc.org/sqlite/lib"
+
+	"github.com/paulourio/bqui/internal/fsbound"
 )
 
 const (
@@ -335,10 +337,18 @@ type Tab struct {
 	SessionMode bool   // run queries in a BigQuery session
 	SessionID   string // active BigQuery session
 	LastJob     string // project:location.job of the last run
+	// SQLDropped is set on a read when the stored text was over
+	// MaxQueryBytes and was left out (SQL is "").
+	SQLDropped bool
 }
 
-// SaveTab inserts or updates a tab (autosave).
+// SaveTab inserts or updates a tab (autosave). Text over MaxQueryBytes
+// fails with fsbound.ErrTooLarge, as a query file would.
 func (d *DB) SaveTab(ctx context.Context, t Tab) error {
+	if len(t.SQL) > MaxQueryBytes {
+		return fmt.Errorf("store: save tab: the text is over the %d MiB limit: %w", MaxQueryBytes>>20, fsbound.ErrTooLarge)
+	}
+
 	_, err := d.db.ExecContext(ctx, `
 		INSERT INTO tabs (id, position, title, sql, file, cursor_line, cursor_col, session_mode, session_id, last_job, updated)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -382,11 +392,23 @@ func (d *DB) DeleteTab(ctx context.Context, id string) error {
 	return nil
 }
 
+// tabColumns reads a tab row. The text is left out when it is over
+// ?1 (MaxQueryBytes): octet_length reads the size from the record
+// header, so an oversized text never reaches Go.
+const tabColumns = `id, position, title, CASE WHEN octet_length(sql) > ?1 THEN '' ELSE sql END, file,
+	cursor_line, cursor_col, session_mode, session_id, last_job, octet_length(sql) > ?1`
+
+func scanTab(row interface{ Scan(dest ...any) error }) (Tab, error) {
+	var t Tab
+
+	err := row.Scan(&t.ID, &t.Position, &t.Title, &t.SQL, &t.File, &t.CursorLine, &t.CursorCol, &t.SessionMode, &t.SessionID, &t.LastJob, &t.SQLDropped)
+
+	return t, err
+}
+
 // Tabs returns all tabs in position order.
 func (d *DB) Tabs(ctx context.Context) ([]Tab, error) {
-	rows, err := d.db.QueryContext(ctx, `
-		SELECT id, position, title, sql, file, cursor_line, cursor_col, session_mode, session_id, last_job
-		FROM tabs ORDER BY position, updated`)
+	rows, err := d.db.QueryContext(ctx, `SELECT `+tabColumns+` FROM tabs ORDER BY position, updated`, MaxQueryBytes)
 	if err != nil {
 		return nil, fmt.Errorf("store: tabs: %w", err)
 	}
@@ -395,8 +417,8 @@ func (d *DB) Tabs(ctx context.Context) ([]Tab, error) {
 	var out []Tab
 
 	for rows.Next() {
-		var t Tab
-		if err := rows.Scan(&t.ID, &t.Position, &t.Title, &t.SQL, &t.File, &t.CursorLine, &t.CursorCol, &t.SessionMode, &t.SessionID, &t.LastJob); err != nil {
+		t, err := scanTab(rows)
+		if err != nil {
 			return nil, fmt.Errorf("store: tabs: %w", err)
 		}
 
@@ -404,6 +426,40 @@ func (d *DB) Tabs(ctx context.Context) ([]Tab, error) {
 	}
 
 	return out, rows.Err()
+}
+
+// Tab returns the tab with id (false when there is none, or id is "").
+func (d *DB) Tab(ctx context.Context, id string) (Tab, bool, error) {
+	if id == "" {
+		return Tab{}, false, nil
+	}
+
+	t, err := scanTab(d.db.QueryRowContext(ctx, `SELECT `+tabColumns+` FROM tabs WHERE id = ?2`, MaxQueryBytes, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Tab{}, false, nil
+	}
+
+	if err != nil {
+		return Tab{}, false, fmt.Errorf("store: tab: %w", err)
+	}
+
+	return t, true, nil
+}
+
+// FirstTabID is the ID of the first tab in position order ("" for none).
+func (d *DB) FirstTabID(ctx context.Context) (string, error) {
+	var id string
+
+	err := d.db.QueryRowContext(ctx, `SELECT id FROM tabs ORDER BY position, updated LIMIT 1`).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+
+	if err != nil {
+		return "", fmt.Errorf("store: first tab: %w", err)
+	}
+
+	return id, nil
 }
 
 // SetMeta stores a small key/value (e.g. the active tab).
