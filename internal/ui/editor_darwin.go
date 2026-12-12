@@ -505,7 +505,7 @@ func (p *EditorPane) askResync(doc string) {
 
 	_ = p.Bridge.SendApp("resendText", map[string]string{"doc": doc})
 
-	appkit.After(editor.ResyncRetryAfter.Seconds(), func() {
+	appkit.After(editor.ResyncRetryAfter.Seconds(), func() { // the guard: p.closed below
 		if p.closed {
 			return
 		}

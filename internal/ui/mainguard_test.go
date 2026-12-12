@@ -10,11 +10,15 @@ import (
 	"testing"
 )
 
-// mainExempt are the comments that let a line call objc.Main directly:
-// work for the whole app, the editor without a window, and Shell.main
-// itself. Everything else in a window goes through Shell.main (or the post
+// mainExempt are the comments that let a line call objc.Main or
+// appkit.After directly: work for the whole app, the editor without a
+// window, and Shell.main itself or a callback with its own closed check.
+// Everything else in a window goes through Shell.main (or the post
 // function a pane was given), which drops work for a closed window.
 var mainExempt = []string{"// app-wide", "// no window:", "// the guard"}
+
+// mainDispatch are the calls that schedule work on the main thread.
+var mainDispatch = []string{"objc.Main", "appkit.After"}
 
 // TestWindowWorkGoesThroughShellMain fails when a file in this package
 // dispatches to the main thread without the closed-window guard.
@@ -41,13 +45,12 @@ func TestWindowWorkGoesThroughShellMain(t *testing.T) {
 
 		for n, line := range readLines(t, f) {
 			code, _, _ := strings.Cut(line, "//")
-			if !strings.Contains(code, "objc.Main") {
-				continue
-			}
 
-			if !exempt(line) {
-				t.Errorf("%s:%d calls objc.Main directly; use Shell.main or the pane's post: %s",
-					f, n+1, strings.TrimSpace(line))
+			for _, call := range mainDispatch {
+				if strings.Contains(code, call) && !exempt(line) {
+					t.Errorf("%s:%d schedules main-thread work without the closed-window guard (%s); "+
+						"use Shell.main or the pane's post: %s", f, n+1, call, strings.TrimSpace(line))
+				}
 			}
 		}
 	}

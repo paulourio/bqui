@@ -10,6 +10,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/objc"
 )
 
 const sqlRowView = "select user_id, max(event_ts) as last_seen from `p.d.events` group by user_id"
@@ -360,5 +361,56 @@ func TestSQLRowMenuStaleAfterReload(t *testing.T) {
 
 	if n := len(mustQueries(t, lib, qs[0].Workbook)); n != base+1 {
 		t.Errorf("%d queries, want %d", n, base+1)
+	}
+}
+
+// A Format SQL still running when a results window closes is dropped:
+// the Job tab's pane posts through the window's guarded dispatch, and
+// Close makes the pending result stale. The control, with the window
+// open, redraws the row once.
+func TestJobPaneFormatSQLDroppedAfterWindowCloses(t *testing.T) {
+	for _, closeIt := range []bool{false, true} {
+		closed := false
+		post := func(fn func()) { // ResultsWindow.main
+			objc.Main(func() {
+				if !closed {
+					fn()
+				}
+			})
+		}
+
+		var (
+			p       *JobPane
+			redraws int
+		)
+
+		onMain(t, func() {
+			p = newJobPane(&app.FakeBackend{}, post)
+			keepView(p.View)
+			p.src.set([]app.Section{{Title: "Query", Rows: []app.Detail{sqlTestDetail("Query", sqlRowView, "job")}}})
+			p.src.formatSQL(p.src.itemOf("Query"), p.shell, func(uint64) { redraws++ })
+
+			if closeIt { // ResultsWindow.Close: closed, then closePanes
+				closed = true
+				p.Close()
+			}
+		})
+
+		var n int
+
+		for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			onMain(t, func() { n = redraws })
+
+			if n > 0 {
+				break
+			}
+		}
+
+		switch {
+		case closeIt && n != 0:
+			t.Errorf("Format SQL redrew the Job tab of a closed window (%d redraws)", n)
+		case !closeIt && n != 1:
+			t.Errorf("open window: %d redraws, want 1", n)
+		}
 	}
 }

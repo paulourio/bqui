@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/compose"
 	"github.com/paulourio/bqui/internal/objc"
 )
@@ -248,6 +250,64 @@ func TestLastWindowClosesComposeWindow(t *testing.T) {
 			if w := objc.Msg(wins, "objectAtIndex:", i); w == cw && objc.Send[bool](w, "isVisible") {
 				t.Error("the Compose window is still on screen: the app would not quit")
 			}
+		}
+	})
+}
+
+// Copy Contents of the open query waits for the editor's reports; when the
+// window closes meanwhile, the copy is dropped. The control, with the
+// window open, copies the query after the same wait.
+func TestClosedWindowIgnoresCopyContentsTimer(t *testing.T) {
+	for _, closeIt := range []bool{false, true} {
+		s, _, qs := newLibraryShell(t, "SELECT 'copy_contents_marker'")
+
+		onMain(t, func() {
+			appkit.CopyToPasteboard("copy contents sentinel")
+			s.CopyQueryContents(qs[0].Path)
+
+			if closeIt {
+				s.Close()
+			}
+		})
+
+		time.Sleep(time.Duration(quitFlushTimeout*float64(time.Second)) + time.Second)
+
+		var text string
+
+		onMain(t, func() { text = appkit.PasteboardString() })
+
+		copied := strings.Contains(text, "copy_contents_marker")
+
+		switch {
+		case closeIt && copied:
+			t.Error("Copy Contents wrote to the pasteboard after its window closed")
+		case !closeIt && !copied:
+			t.Errorf("open window: pasteboard %q, want the query", text)
+		}
+	}
+}
+
+// Run Again waits for the editor's flush; when the window closes
+// meanwhile, its timer does nothing (it used to touch the closed window's
+// status bar). The TestRunAgain… tests cover the open window.
+func TestClosedWindowIgnoresRunAgainTimer(t *testing.T) {
+	s, _, _ := newLibraryShell(t, "SELECT 'open query'")
+	ref := bq.JobRef{Project: app.FakeProject, Location: "US", JobID: "job_closed"}
+
+	var before int
+
+	onMain(t, func() {
+		before = s.BlockedRuns()
+		s.RunJobAgain(ref, "SELECT 'job sql elsewhere'")
+		s.Close()
+	})
+
+	time.Sleep(time.Duration(runAgainFlushWait*float64(time.Second)) + 700*time.Millisecond)
+
+	onMain(t, func() {
+		if s.runAgain.cancel != nil || s.BlockedRuns() != before {
+			t.Errorf("Run Again went on in a closed window: search %v, blocked runs %d → %d",
+				s.runAgain.cancel != nil, before, s.BlockedRuns())
 		}
 	})
 }

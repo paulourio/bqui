@@ -37,7 +37,7 @@ type JobPane struct {
 }
 
 func newJobPane(be app.JobsBackend, post func(func())) *JobPane {
-	p := &JobPane{be: be, src: &detailsSource{}, post: post}
+	p := &JobPane{be: be, src: &detailsSource{post: post}, post: post}
 	p.Outline = appkit.NewOutline(p.src, appkit.OutlineOptions{
 		Columns: []appkit.Column{
 			{ID: "key", Title: "Property", Width: 140, MinWidth: 70},
@@ -111,9 +111,11 @@ func (p *JobPane) cancelFetch() {
 }
 
 // Close cancels any in-flight GetJob fetch when the owning window closes.
+// A Format SQL result that lands later is dropped too (src.gen).
 func (p *JobPane) Close() {
 	p.cancelFetch()
 	p.gen++
+	p.src.gen++
 }
 
 func (p *JobPane) loading() int {

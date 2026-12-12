@@ -133,6 +133,13 @@ type Options struct {
 	ChildPath func() string
 	// RestoreWindows reopens additional windows saved in State.LaunchWindows().
 	RestoreWindows bool
+	// DefaultLibrary opens the default library for a restored window saved
+	// on it, or on a folder that is gone (nil, or nil returned: unavailable).
+	// The App owns and closes what it returns.
+	DefaultLibrary func() *store.Library
+	// MissingLibrary is the folder the first window was saved with but that
+	// could not be opened at launch ("": none).
+	MissingLibrary string
 }
 
 // Shell is one bqui window and its panes. It embeds the App its windows

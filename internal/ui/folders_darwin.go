@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -19,11 +20,17 @@ type openLibrary struct {
 }
 
 func libraryLayoutPath(lib *store.Library) string {
-	if lib == nil || (lib.Managed && lib.Name == store.DefaultLibrary) {
+	if lib == nil || isDefaultLibrary(lib) {
 		return ""
 	}
 
 	return lib.Root
+}
+
+// isDefaultLibrary reports whether lib is the default managed library,
+// which the layout saves as "".
+func isDefaultLibrary(lib *store.Library) bool {
+	return lib != nil && lib.Managed && lib.Name == store.DefaultLibrary
 }
 
 func (a *App) primaryLaunchWindowID(ws *app.Workspace) string {
@@ -219,15 +226,48 @@ func (a *App) openWorkspaceForLibrary(tabID string, lib *store.Library) (*app.Wo
 	})
 }
 
+// acquireDefaultLibrary returns the default library with one more
+// reference: the open one, or one opened through Options.DefaultLibrary.
+// It returns nil when the default library cannot be opened.
+func (a *App) acquireDefaultLibrary() *store.Library {
+	for _, entry := range a.libraries {
+		if isDefaultLibrary(entry.lib) {
+			entry.refs++
+
+			return entry.lib
+		}
+	}
+
+	if a.opts.DefaultLibrary == nil {
+		return nil
+	}
+
+	lib := a.opts.DefaultLibrary()
+	if lib == nil {
+		return nil
+	}
+
+	// Its folder may be open already as a plain folder: share that one.
+	if entry, ok := a.libraries[store.CanonicalPath(lib.Root)]; ok {
+		lib.Close()
+
+		entry.refs++
+
+		return entry.lib
+	}
+
+	a.retainLibrary(lib)
+
+	return lib
+}
+
+// restoreAdditionalWindows reopens the saved windows other than the first,
+// each in its own saved library: a window saved on the default library
+// ("") or on a folder that is gone opens the default library.
 func (a *App) restoreAdditionalWindows(primaryID string) {
 	launchWins := a.State.LaunchWindows()
 	if len(launchWins) <= 1 {
 		return
-	}
-
-	var defaultLib *store.Library
-	if m := a.Main(); m != nil {
-		defaultLib = m.Workspace.Library()
 	}
 
 	// Open saved non-primary windows; restore key window frontmost at the end.
@@ -236,16 +276,21 @@ func (a *App) restoreAdditionalWindows(primaryID string) {
 			continue
 		}
 
-		var lib *store.Library
+		var (
+			lib     *store.Library
+			missing error
+		)
+
 		if lw.Library != "" {
-			if opened, err := a.acquireFolder(lw.Library); err == nil {
-				lib = opened
-			}
+			lib, missing = a.acquireFolder(lw.Library)
 		}
 
-		if lib == nil && defaultLib != nil {
-			a.retainLibrary(defaultLib)
-			lib = defaultLib
+		if lib == nil {
+			if lib = a.acquireDefaultLibrary(); lib == nil {
+				slog.Default().Warn("restoring a window: the default library is unavailable", "window", lw.ID)
+
+				continue
+			}
 		}
 
 		tabID := lw.Tab
@@ -260,12 +305,39 @@ func (a *App) restoreAdditionalWindows(primaryID string) {
 			continue
 		}
 
-		if _, err := a.newWindow(ws, lw.ID); err != nil {
+		s, err := a.newWindow(ws, lw.ID)
+		if err != nil {
 			a.releaseLibrary(lib)
+
+			continue
+		}
+
+		if missing != nil {
+			s.keepMissingLibrary(lw.Library, missing)
 		}
 	}
 
 	a.refreshWindowTitles()
+}
+
+// keepMissingLibrary keeps dir, the folder the window was saved with but
+// that could not be opened, in its saved layout, and says so in its status
+// line. The window shows the default library meanwhile, or no library when
+// that could not open either.
+func (s *Shell) keepMissingLibrary(dir string, err error) {
+	s.layout.SetLibrary(dir)
+	slog.Default().Warn("saved folder unavailable", "path", dir, "err", err)
+	s.warn(missingLibraryText(dir, s.Workspace.Library() != nil))
+}
+
+// missingLibraryText is the status line for a window whose saved folder
+// dir could not open; hasLibrary says whether it shows the default library.
+func missingLibraryText(dir string, hasLibrary bool) string {
+	if hasLibrary {
+		return "Could not open folder " + dir + "; this window shows the default library."
+	}
+
+	return "Could not open folder " + dir + "; no library is open."
 }
 
 func (a *App) noteRecentFolder(canonDir string) {

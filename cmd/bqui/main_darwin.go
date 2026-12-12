@@ -163,7 +163,7 @@ func main() {
 	// The loader comes first: the launch library lists the user file's
 	// query extensions from its first read.
 	config := configLoader(*smokeDir)
-	workspace := openPrimaryWorkspace(db, queriesDir, librariesDir, *library, explicitLib, !*fake && *smokeDir == "", state, userQueryExts(config))
+	workspace, missingLib := openPrimaryWorkspace(db, queriesDir, librariesDir, *library, explicitLib, !*fake && *smokeDir == "", state, userQueryExts(config))
 	step("local state open")
 
 	// Result column styles: queries' in their sidecars, previews' in the
@@ -224,6 +224,10 @@ func main() {
 			Usage:          usage,
 			ChildPath:      childPath,
 			RestoreWindows: *smokeDir == "" || keepState,
+			DefaultLibrary: func() *store.Library {
+				return openLibrary(librariesDir, store.DefaultLibrary, queriesDir, false)
+			},
+			MissingLibrary: missingLib,
 		})
 		if err != nil {
 			fatal(err)
@@ -765,10 +769,10 @@ func userQueryExts(config *bqconfig.Loader) []string {
 
 func openPrimaryWorkspace(
 	db *store.DB, queries, libraries, librarySpec string, explicitLib, importOld bool, state *app.State, exts []string,
-) *app.Workspace {
+) (w *app.Workspace, missing string) {
 	tabID, targetSpec := store.FirstWindow, librarySpec
 	if !explicitLib {
-		tabID, targetSpec = savedPrimaryLaunch(state, librarySpec)
+		tabID, targetSpec, missing = savedPrimaryLaunch(state, librarySpec)
 	}
 
 	lib := openLibrary(libraries, targetSpec, queries, importOld && targetSpec == store.DefaultLibrary)
@@ -789,18 +793,21 @@ func openPrimaryWorkspace(
 		w, _ = app.OpenWorkspace(opts)
 	}
 
-	return w
+	return w, missing
 }
 
-func savedPrimaryLaunch(state *app.State, fallbackSpec string) (tabID, targetSpec string) {
+// savedPrimaryLaunch returns the first saved window's tab and library spec;
+// missing is its saved folder when that folder is gone (it then opens
+// fallbackSpec).
+func savedPrimaryLaunch(state *app.State, fallbackSpec string) (tabID, targetSpec, missing string) {
 	tabID, targetSpec = store.FirstWindow, fallbackSpec
 	if state == nil {
-		return tabID, targetSpec
+		return tabID, targetSpec, ""
 	}
 
 	wins := state.LaunchWindows()
 	if len(wins) == 0 {
-		return tabID, targetSpec
+		return tabID, targetSpec, ""
 	}
 
 	if wins[0].ID != "" {
@@ -809,11 +816,15 @@ func savedPrimaryLaunch(state *app.State, fallbackSpec string) (tabID, targetSpe
 	if wins[0].Tab != "" {
 		tabID = wins[0].Tab
 	}
-	if wins[0].Library != "" && dirExists(wins[0].Library) {
-		targetSpec = wins[0].Library
+	if lib := wins[0].Library; lib != "" {
+		if dirExists(lib) {
+			targetSpec = lib
+		} else {
+			missing = lib
+		}
 	}
 
-	return tabID, targetSpec
+	return tabID, targetSpec, missing
 }
 
 // themesDir is the user themes folder (a fresh one for smoke runs, which
