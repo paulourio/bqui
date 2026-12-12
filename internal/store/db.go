@@ -269,11 +269,17 @@ func isBusy(err error) bool {
 }
 
 // migrate applies the schema steps the database lacks, one write
-// transaction per step.
+// transaction per step. A current database (the usual launch) is only
+// read: no write lock, so another process's write does not hold it up.
 func migrate(db *sql.DB) error {
 	ctx := context.Background()
 
-	for version := -1; version < len(schema); {
+	var version int
+	if err := db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil {
+		return fmt.Errorf("store: version: %w", err)
+	}
+
+	for version < len(schema) {
 		next, err := migrateStep(ctx, db)
 		if err != nil {
 			return err

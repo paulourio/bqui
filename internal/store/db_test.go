@@ -561,6 +561,47 @@ func TestOpenConcurrentMigrations(t *testing.T) {
 	}
 }
 
+// TestOpenCurrentWhileAnotherWrites opens a database whose schema is
+// current while another process holds the write lock: Open only reads,
+// so it neither waits for the lock nor fails. Opening a fresh database
+// (TestOpenConcurrentMigrations) is the control that takes the lock.
+func TestOpenCurrentWhileAnotherWrites(t *testing.T) {
+	_, path := openTest(t)
+
+	other, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = other.Close() })
+
+	ctx := context.Background()
+
+	conn, err := other.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer conn.Close()
+
+	if _, err = conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _, _ = conn.ExecContext(ctx, `ROLLBACK`) }()
+
+	start := time.Now()
+
+	d, err := Open(path)
+	if err != nil || time.Since(start) > time.Second {
+		t.Errorf("Open beside a writer took %v: %v", time.Since(start), err)
+	}
+
+	if d != nil {
+		_ = d.Close()
+	}
+}
+
 // TestTwoHandlesWriteWithoutBusy writes from two handles on one file,
 // as two bqui processes do. Writes that read first (FileIdentity,
 // AddSnapshot, SaveViewStates) wait for the other writer instead of
