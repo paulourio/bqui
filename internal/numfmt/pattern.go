@@ -67,6 +67,16 @@ func (l Locale) currencyNeg() Affixes {
 // layout writes a currency amount: body is the formatted number. An ISO
 // code ("USD") right next to the number gets a space, as en-US writes it.
 func (a Affixes) layout(symbol, body string) string {
+	var buf [MaxOutputBytes + 32]byte
+	if b, ok := a.appendPrefix(buf[:0], symbol); ok {
+		if len(b)+len(body)+len(a.Suffix)+len(symbol)+1 <= cap(buf) {
+			b = append(b, body...)
+			if b, ok = a.appendSuffix(b, symbol); ok {
+				return string(b)
+			}
+		}
+	}
+
 	sym := symbol
 	if IsCode(sym) && strings.HasSuffix(a.Prefix, currencySign) {
 		sym += " "
@@ -80,6 +90,54 @@ func (a Affixes) layout(symbol, body string) string {
 	}
 
 	return pre + body + strings.Replace(a.Suffix, currencySign, sym, 1)
+}
+
+func (a Affixes) appendPrefix(dst []byte, symbol string) ([]byte, bool) {
+	before, after, found := strings.Cut(a.Prefix, currencySign)
+	need := len(before) + len(after)
+	if found {
+		need += len(symbol) + 1
+	}
+
+	if len(dst)+need > cap(dst) {
+		return dst, false
+	}
+
+	dst = append(dst, before...)
+	if found {
+		dst = append(dst, symbol...)
+		if after == "" && IsCode(symbol) {
+			dst = append(dst, ' ')
+		}
+
+		dst = append(dst, after...)
+	}
+
+	return dst, true
+}
+
+func (a Affixes) appendSuffix(dst []byte, symbol string) ([]byte, bool) {
+	before, after, found := strings.Cut(a.Suffix, currencySign)
+	need := len(before) + len(after)
+	if found {
+		need += len(symbol) + 1
+	}
+
+	if len(dst)+need > cap(dst) {
+		return dst, false
+	}
+
+	dst = append(dst, before...)
+	if found {
+		if before == "" && IsCode(symbol) {
+			dst = append(dst, ' ')
+		}
+
+		dst = append(dst, symbol...)
+		dst = append(dst, after...)
+	}
+
+	return dst, true
 }
 
 // ParseLocale builds a Locale from the decimal and grouping separators
