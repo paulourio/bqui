@@ -75,11 +75,11 @@ func (t *Table) recordRowView(rv objc.ID, rs RecordSource, row int) {
 	if band := rs.RecordBand(row); band != rec.band {
 		rec.band = band
 		if zebraRows {
-			objc.Msg(rv, "setBackgroundColor:", objc.Msg(t.View, "backgroundColor")) // the override picks the band
+			objc.MsgIDs(rv, "setBackgroundColor:", objc.Msg(t.View, "backgroundColor")) // the override picks the band
 		}
 	}
 
-	objc.Msg(rec.rules, "setNeedsDisplay:", true)
+	objc.MsgBool(rec.rules, "setNeedsDisplay:", true)
 }
 
 // recordBackground is the colour a grid row view takes when AppKit asks
@@ -96,7 +96,7 @@ func recordBackground(rv, color objc.ID) objc.ID {
 		return color
 	}
 
-	return objc.Msg(colors, "objectAtIndex:", uint64(rec.band)) //nolint:gosec // checked above
+	return objc.MsgUint(colors, "objectAtIndex:", uint64(rec.band)) //nolint:gosec // checked above
 }
 
 // drawCellRules draws the rules of the row whose rules view is self, in
@@ -117,7 +117,7 @@ func drawCellRules(self objc.ID) {
 		return
 	}
 
-	row := objc.Send[int64](tv, "rowForView:", rv)
+	row := objc.SendIntID(tv, "rowForView:", rv)
 	if row < 0 {
 		return
 	}
@@ -133,7 +133,7 @@ func drawCellRules(self objc.ID) {
 	filled := false
 
 	for i := start; i < end; i++ {
-		col := objc.Msg(cols, "objectAtIndex:", uint64(i))
+		col := objc.MsgUint(cols, "objectAtIndex:", uint64(i))
 		if objc.Send[bool](col, "isHidden") || !rs.CellRule(int(row), t.columnID(col)) {
 			continue
 		}

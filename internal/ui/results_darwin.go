@@ -961,7 +961,7 @@ func (s *gridSource) CellText(row int, column string) appkit.CellText {
 		s.p.nearEnd(row)
 	}
 
-	return s.FitText(row, column)
+	return s.fitTextAt(g, row, i)
 }
 
 // FitText is CellText without the drawing side effect (asking for more
@@ -977,6 +977,10 @@ func (s *gridSource) FitText(row int, column string) appkit.CellText {
 		return appkit.CellText{}
 	}
 
+	return s.fitTextAt(g, row, i)
+}
+
+func (s *gridSource) fitTextAt(g *results.Grid, row, i int) appkit.CellText {
 	cells, ok := s.lineCells(g, s.p.gridLine(int64(row)))
 	if !ok || i >= len(cells) {
 		return appkit.CellText{}

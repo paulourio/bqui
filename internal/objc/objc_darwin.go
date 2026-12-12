@@ -445,3 +445,41 @@ func superFunc[T any]() func(*objcSuper, SEL, ...any) T {
 
 	return fn
 }
+
+// MsgBool sends sel with one BOOL argument without boxing or escaping.
+func MsgBool(id ID, sel string, v bool) ID {
+	var a [maxFastArgs]uintptr
+	if v {
+		a[0] = 1
+	}
+
+	return ID(msgSend(id, Sel(sel), &a))
+}
+
+// MsgInt sends sel with one signed 64-bit integer argument (NSInteger) without boxing.
+func MsgInt(id ID, sel string, v int64) ID {
+	a := [maxFastArgs]uintptr{signExtend(v)}
+
+	return ID(msgSend(id, Sel(sel), &a))
+}
+
+// MsgUint sends sel with one unsigned 64-bit integer argument (NSUInteger) without boxing.
+func MsgUint(id ID, sel string, v uint64) ID {
+	a := [maxFastArgs]uintptr{uintptr(v)}
+
+	return ID(msgSend(id, Sel(sel), &a))
+}
+
+// SendBoolInt sends sel with one NSInteger argument and returns a BOOL without boxing.
+func SendBoolInt(id ID, sel string, v int64) bool {
+	a := [maxFastArgs]uintptr{signExtend(v)}
+
+	return fromReg[bool](msgSend(id, Sel(sel), &a), resBool)
+}
+
+// SendIntID sends sel with one object argument and returns an NSInteger without boxing.
+func SendIntID(id ID, sel string, arg ID) int64 {
+	a := [maxFastArgs]uintptr{uintptr(arg)}
+
+	return fromReg[int64](msgSend(id, Sel(sel), &a), resInt)
+}
