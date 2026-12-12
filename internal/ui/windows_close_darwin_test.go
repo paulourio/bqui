@@ -476,8 +476,8 @@ func TestOutsideFileLastWindowAsks(t *testing.T) {
 	waitMain(t, "the close after Don't Save", func() bool { return asked > 1 && !objc.Send[bool](s.Window, "isVisible") })
 
 	onMain(t, func() {
-		if s.fileAsked || !s.Workspace.Unsaved() {
-			t.Errorf("Don't Save: asked flag %v, unsaved %v; want the edits kept in the closed window, unwritten", s.fileAsked, s.Workspace.Unsaved())
+		if s.fileAsked || s.Workspace.Unsaved() || s.Workspace.Tab().SQL != orig {
+			t.Errorf("Don't Save: asked flag %v, unsaved %v, text %q; want the file's text, for the tab row the quit stores", s.fileAsked, s.Workspace.Unsaved(), s.Workspace.Tab().SQL)
 		}
 	})
 
