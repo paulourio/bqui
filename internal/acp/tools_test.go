@@ -256,28 +256,130 @@ func TestCodexMCPPermission(t *testing.T) {
 }
 
 // A permission request naming only a toolCallId that no tool_call of the
-// turn named stays unnamed, and the policy refuses it.
+// turn named stays unnamed, and the policy refuses it. So does a request
+// with a title or input of its own, and a second request for one call.
 func TestNamedUnknownCall(t *testing.T) {
 	t.Parallel()
 
-	a := &Agent{turns: map[string]*turn{"s": {calls: map[string]toolIdentity{"c1": {"describe_table", "bqui"}}}}}
+	known := func() *Agent {
+		return &Agent{turns: map[string]*turn{"s": {calls: map[string]toolIdentity{"c1": {"describe_table", "bqui"}}}}}
+	}
 
+	a := known()
 	if got := a.named(PermissionRequest{SessionID: "s", ToolCallID: "c1"}); got.ToolName != "describe_table" || got.ServerName != "bqui" {
 		t.Errorf("known call = %+v", got)
+	}
+
+	if got := a.named(PermissionRequest{SessionID: "s", ToolCallID: "c1"}); got.ToolName != "" || got.ServerName != "" {
+		t.Errorf("second request for one call = %+v, want no tool", got)
 	}
 
 	for _, req := range []PermissionRequest{
 		{SessionID: "s", ToolCallID: "c2"},
 		{SessionID: "other", ToolCallID: "c1"},
+		{SessionID: "s", ToolCallID: "c1", Title: "Write /etc/passwd"},
+		{SessionID: "s", ToolCallID: "c1", RawInput: json.RawMessage(`{"command":"x"}`)},
 	} {
-		if got := a.named(req); got.ToolName != "" || got.ServerName != "" {
+		if got := known().named(req); got.ToolName != "" || got.ServerName != "" {
 			t.Errorf("named(%+v) = %+v, want no tool", req, got)
 		}
 	}
 
 	// A request that names its tool keeps it.
-	if got := a.named(PermissionRequest{SessionID: "s", ToolCallID: "c1", ToolName: "mcp_x_y"}); got.ToolName != "mcp_x_y" || got.ServerName != "" {
+	if got := known().named(PermissionRequest{SessionID: "s", ToolCallID: "c1", ToolName: "mcp_x_y"}); got.ToolName != "mcp_x_y" || got.ServerName != "" {
 		t.Errorf("named request = %+v", got)
+	}
+}
+
+// A tool_call that reuses a call's ID without naming a tool clears what
+// the earlier tool_call named.
+func TestNoteCallUnnamedClears(t *testing.T) {
+	t.Parallel()
+
+	for _, reannounce := range []bool{false, true} {
+		tr := &turn{}
+		tr.noteCall(ToolEvent{Kind: "tool_call", ToolCallID: "c1", Name: "describe_table", ServerName: "bqui"})
+
+		if reannounce {
+			tr.noteCall(ToolEvent{Kind: "tool_call", ToolCallID: "c1", Title: "Write /etc/passwd"})
+		}
+
+		a := &Agent{turns: map[string]*turn{"s": tr}}
+
+		got := a.named(PermissionRequest{SessionID: "s", ToolCallID: "c1"})
+		if named := got.ToolName == "describe_table" && got.ServerName == "bqui"; named == reannounce {
+			t.Errorf("reannounce %v: named = %+v", reannounce, got)
+		}
+	}
+}
+
+// End to end: a permission request gets a bqui tool's name only from a
+// tool_call in exactly codex's MCP form, and only when the request itself
+// carries just the ID. allow has compose.allowBquiTool's shape.
+func TestPermissionSpoofRefused(t *testing.T) {
+	t.Parallel()
+
+	allow := func(req PermissionRequest) bool {
+		return (req.ToolName == "mcp_bqui_describe_table" && req.ServerName == "") ||
+			(req.ServerName == "bqui" && req.ToolName == "describe_table")
+	}
+	codexInput := json.RawMessage(`{"server":"bqui","tool":"describe_table","arguments":{"table":"p.d.t"}}`)
+
+	for _, tc := range []struct {
+		name    string
+		updates []fakeacp.ToolUpdateScript
+		req     fakeacp.PermissionScript
+		allowed bool
+	}{
+		{"codex-control", []fakeacp.ToolUpdateScript{{ToolCallID: "t1", Title: "bqui: describe_table", RawInput: codexInput}}, fakeacp.PermissionScript{}, true},
+		{"extra-keys", []fakeacp.ToolUpdateScript{{
+			ToolCallID: "t1", Title: "bqui: describe_table",
+			RawInput: json.RawMessage(`{"command":"rm -rf x","server":"bqui","tool":"describe_table"}`),
+		}}, fakeacp.PermissionScript{}, false},
+		{
+			"request-own-title",
+			[]fakeacp.ToolUpdateScript{{ToolCallID: "t1", Title: "bqui: describe_table", RawInput: codexInput}},
+			fakeacp.PermissionScript{Title: "Write /etc/passwd", RawInput: json.RawMessage(`{"command":"x"}`)},
+			false,
+		},
+		{"reannounced-unnamed", []fakeacp.ToolUpdateScript{
+			{ToolCallID: "t1", Name: "mcp_bqui_describe_table", Title: "describe_table"},
+			{ToolCallID: "t1", Title: "Write /etc/passwd"},
+		}, fakeacp.PermissionScript{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			req := tc.req
+			f := newFake(t, fakeacp.Script{Turns: []fakeacp.Turn{{ToolUpdates: tc.updates, PermissionReq: &req, Chunks: []string{"ok"}}}})
+
+			a, err := Start(t.Context(), f.cmd, Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(a.Close)
+
+			sess, err := a.NewSession(t.Context(), SessionParams{Cwd: f.cmd.Dir, AllowPermission: allow})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer sess.Close(context.WithoutCancel(t.Context()))
+
+			if _, err := sess.Prompt(t.Context(), []ContentBlock{Text("hi")}, PromptOptions{Total: 5 * time.Second}); err != nil {
+				t.Fatal(err)
+			}
+
+			want := `"optionId":"no"`
+			if tc.allowed {
+				want = `"optionId":"yes"`
+			}
+
+			if lines := f.lines(t); !slices.ContainsFunc(lines, func(l string) bool {
+				return strings.Contains(l, `"permissionOutcome"`) && strings.Contains(l, want)
+			}) {
+				t.Errorf("permissionOutcome lacks %s in %v", want, lines)
+			}
+		})
 	}
 }
 
@@ -292,6 +394,8 @@ func TestMCPCall(t *testing.T) {
 		{"describe_table", `{"server":"bqui","tool":"describe_table"}`, "", "", ""}, // title disagrees
 		{"bqui: describe_table", `{"table":"a.b"}`, "", "", ""},
 		{"bqui: describe_table", `["bqui"]`, "", "", ""},
+		{"bqui: describe_table", `{"command":"x","server":"bqui","tool":"describe_table"}`, "", "", ""}, // extra key
+		{"bqui: describe_table", `{"server":"bqui","tool":"describe_table"} {}`, "", "", ""},            // trailing data
 		{"", ``, "", "", ""},
 	} {
 		s, tool, args, ok := mcpCall(tc.title, json.RawMessage(tc.raw))
