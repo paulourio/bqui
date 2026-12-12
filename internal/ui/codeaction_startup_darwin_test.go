@@ -13,8 +13,9 @@ import (
 )
 
 // TestStartupCodeActionLogsNoConsoleError delays the main-thread delivery of
-// the initial outbox flush briefly, as a busy UI thread does, so Monaco
-// instantiates its idle CodeActionController before InitializeResult arrives.
+// the initial outbox flush and the editor's other posts briefly, as a busy
+// UI thread does, so Monaco instantiates its idle CodeActionController
+// before InitializeResult arrives.
 // Without ordering textDocument/didOpen ahead of early requests,
 // setServerCapabilities triggers provideCodeActions before didOpen and logs
 // bqpls's "document not open" console error.
@@ -29,6 +30,9 @@ func TestStartupCodeActionLogsNoConsoleError(t *testing.T) {
 
 		onMain(t, func() {
 			ed, err := NewEditorPane(EditorOptions{
+				Post: func(fn func()) {
+					objc.Main(func() { appkit.After(0.08, fn) })
+				},
 				Schedule: func(fn func()) bool {
 					delayed.Add(1)
 
