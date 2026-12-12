@@ -171,6 +171,11 @@ type Table struct {
 	// titleSize is the column-title size rescaleHeader last applied (0:
 	// none yet).
 	titleSize float64
+
+	// lines draws the vertical grid lines (gridlines_darwin.go); linesKey
+	// is what it last drew for.
+	lines    objc.ID
+	linesKey gridLinesKey
 }
 
 // gridCellState is what a grid cell's text field was last given. Nil
@@ -195,7 +200,7 @@ const (
 	defaultRowHeight   = 22.0
 	defaultMaxColWidth = 100_000.0
 	tableStylePlain    = int64(4)
-	gridVerticalLines  = uint64(1)
+	gridStyleNone      = uint64(0)
 	boxCustom          = uint64(4)
 	noTitle            = uint64(0)
 	autoresizeWidth    = uint64(1 << 1)
@@ -796,6 +801,7 @@ func tableMethods() []objc.Method {
 				t.rebuildDisplayIndex()
 				t.syncVisibleColumns(true)
 				t.redrawRecordRows(false)
+				t.redrawGridLines()
 			}
 		}},
 		{Sel: "tableViewSelectionDidChange:", Fn: func(self objc.ID, _ objc.SEL, _ objc.ID) {
@@ -853,7 +859,7 @@ func NewTable(src TableSource, opts TableOptions) *Table {
 
 	objc.Msg(t.View, "setStyle:", tableStylePlain)
 	objc.Msg(t.View, "setRowHeight:", h)
-	objc.Msg(t.View, "setGridStyleMask:", gridVerticalLines)
+	objc.Msg(t.View, "setGridStyleMask:", gridStyleNone) // the lines view draws them
 	objc.Msg(t.View, "setUsesAlternatingRowBackgroundColors:", zebraRows)
 	objc.Msg(t.View, "setAllowsMultipleSelection:", true)
 	objc.Msg(t.View, "setAllowsColumnReordering:", true)
@@ -890,14 +896,17 @@ func NewTable(src TableSource, opts TableOptions) *Table {
 
 	// The scroll view keeps the table view; the caller's view tree keeps
 	// the scroll view (see NewView).
-	t.Scroll = objc.Msg(objc.New("NSScrollView"), "autorelease")
+	t.Scroll, t.lines = newGridScroll()
 	objc.Msg(t.Scroll, "setDocumentView:", t.View)
 	objc.Release(t.View)
 	objc.Msg(t.Scroll, "setHasVerticalScroller:", true)
 	objc.Msg(t.Scroll, "setHasHorizontalScroller:", true)
 	objc.Msg(t.Scroll, "setAutohidesScrollers:", true)
 	keepScrollersOutOfKeyLoop(t.Scroll)
-	OnScrollChange(t.Scroll, func() { t.syncVisibleColumns(false) })
+	OnScrollChange(t.Scroll, func() {
+		t.syncVisibleColumns(false)
+		t.syncGridLines()
+	})
 
 	return t
 }
@@ -975,6 +984,8 @@ func (t *Table) SetColumns(cols []TableColumn) {
 	if hadRows && len(cols) > 0 && t.src.NumberOfRows() > 0 {
 		objc.Msg(t.View, "noteNumberOfRowsChanged")
 	}
+
+	t.redrawGridLines()
 }
 
 // setFillColumns lets the Fill columns, and only them, take the table's
@@ -1505,6 +1516,7 @@ func (t *Table) cellView(tv, col objc.ID, row int) objc.ID {
 func (t *Table) handleColumnResize(notif objc.ID) {
 	t.onColumnDidResize(notif)
 	t.redrawRecordRows(false)
+	t.redrawGridLines()
 
 	if !t.fit.applying {
 		t.syncVisibleColumns(false)
