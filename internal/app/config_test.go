@@ -292,7 +292,7 @@ func TestApplyConfigDirectives(t *testing.T) {
 		{"statement directive, whole script", strings.TrimSpace(scoped), ConfigScope{}, 10e9, ""},
 		{"server job, file-wide directive", "", ConfigScope{Doc: header}, 100e6, ""},
 		{"server job, statement directive", "", ConfigScope{Doc: scoped}, 10e9, ""},
-		{"directive raises the configured cap", raise, ConfigScope{}, 50e9, ""},
+		{"directive cannot raise the configured cap", raise, ConfigScope{}, 10e9, ""},
 		{"no directive", "SELECT 1;", ConfigScope{}, 10e9, ""},
 	}
 
@@ -305,6 +305,49 @@ func TestApplyConfigDirectives(t *testing.T) {
 
 			if req.MaxBytesBilled != c.limit || req.Labels["team"] != c.team {
 				t.Fatalf("limit %d, team %q; want %d, %q", req.MaxBytesBilled, req.Labels["team"], c.limit, c.team)
+			}
+		})
+	}
+}
+
+// A directive may only lower the configured byte limit: 0, an empty or an
+// unreadable value never lifts it, and with no cap configured a positive
+// value sets one.
+func TestDirectiveCannotLiftByteLimit(t *testing.T) {
+	capped := loadConfig(t, "[cost]\nmax_bytes_billed = \"10 GB\"\n", "")
+	uncapped := loadConfig(t, "", "")
+
+	doc := func(v string) string {
+		return "-- bqlang: cost.max_bytes_billed = " + v + "\n\nSELECT 1;\n\nSELECT 2;\n"
+	}
+
+	cases := []struct {
+		name  string
+		cfg   *bqconfig.LoadedConfig
+		value string
+		want  int64
+	}{
+		{"zero string", capped, `"0"`, 10e9},
+		{"bare zero", capped, `0`, 10e9},
+		{"empty string", capped, `""`, 10e9},
+		{"zero bytes", capped, `"0 B"`, 10e9},
+		{"unreadable", capped, `"abc"`, 10e9},
+		{"larger", capped, `"1 PB"`, 10e9},
+		{"smaller", capped, `"1 MB"`, 1e6},
+		{"no cap configured", uncapped, `"1 MB"`, 1e6},
+		{"no cap configured, zero", uncapped, `"0"`, 0},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			req := bq.QueryRequest{Project: "acme-prod", SQL: "SELECT 2;"}
+
+			if err := ApplyConfig(c.cfg, &req, ConfigScope{Doc: doc(c.value), Origin: RunOrigin{Line: 4}}); err != nil {
+				t.Fatal(err)
+			}
+
+			if req.MaxBytesBilled != c.want {
+				t.Fatalf("limit %d, want %d", req.MaxBytesBilled, c.want)
 			}
 		})
 	}

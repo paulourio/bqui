@@ -26,7 +26,7 @@ type ConfigScope struct {
 // automatic is off. scope says where the SQL comes from and its workbook.
 // Labels come from the user file, the billing project, the folder chain
 // and the directives; the byte limit is the strictest of the request's and
-// the configuration's, where a directive's replaces the configured one
+// the configuration's, where a directive may only lower the configured one
 // (directiveLimit). A label the request already holds keeps its value.
 func ApplyConfig(cfg *bqconfig.LoadedConfig, req *bq.QueryRequest, scope ConfigScope) error {
 	var ui map[string]any
@@ -85,19 +85,15 @@ func directiveConfig(cfg *bqconfig.LoadedConfig, sql string, scope ConfigScope) 
 	return ov.File
 }
 
-// directivesRaiseLimit lets a -- bqlang: directive raise the configured
-// byte limit, not only lower it: bqlang documents that the directive
-// overrides the resolved cap (docs/config.md §9).
-const directivesRaiseLimit = true
-
 // directiveLimit is the byte limit a run gets from its configuration:
 // configured is the configuration files' cap and withDirectives that cap
-// after the -- bqlang: directives.
+// after the -- bqlang: directives. A directive may only lower the cap: a
+// positive value below it wins, and with no cap configured a positive
+// value sets one; 0, an empty or an unreadable value changes nothing.
+// bqlang documents a directive as overriding the cap (docs/config.md §9),
+// raising it too; to follow that, return withDirectives when it is
+// positive.
 func directiveLimit(configured, withDirectives int64) int64 {
-	if directivesRaiseLimit {
-		return withDirectives
-	}
-
 	return strictestLimit(configured, withDirectives)
 }
 
