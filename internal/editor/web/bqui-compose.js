@@ -918,7 +918,7 @@
         var range = monaco.Range.fromPositions(model.getPositionAt(startOff), model.getPositionAt(startOff + ch.text.length));
         var added = addedLines(ch.text);
         delta += added - ch.oldLines;
-        entries.push({ old: ch.old, range: range, paintFrom: model.getPositionAt(startOff + spans[i].skip), startLine: startLine });
+        entries.push({ old: ch.old, text: ch.text, range: range, paintFrom: model.getPositionAt(startOff + spans[i].skip), startLine: startLine });
       });
 
       // Two decorations per change: one tracks the exact text, newline
@@ -1038,22 +1038,20 @@
     }
 
     // Typing inside a change under review keeps that change: it counts as
-    // accepted, with the typing.
-    ed.onDidChangeModelContent(function (e) {
+    // accepted, with the typing. The tracked range never grows at its
+    // edges, so an edit that only touches a change (typing on the line
+    // below it, deleting the lines above it, Go appending after it)
+    // leaves its text as it was and the change still under review.
+    ed.onDidChangeModelContent(function () {
       var b = box;
       if (applying || !b || !b.review) return;
       var model = ed.getModel();
       b.review.entries.forEach(function (en) {
         if (en.kept) return;
         var r = model.getDecorationRange(en.deco);
-        if (!r) return;
-        for (var i = 0; i < e.changes.length; i++) {
-          if (monaco.Range.areIntersectingOrTouching(r, e.changes[i].range)) {
-            en.kept = true;
-            clearMarks(b, [en]);
-            return;
-          }
-        }
+        if (!r || model.getValueInRange(r) === en.text) return;
+        en.kept = true;
+        clearMarks(b, [en]);
       });
       if (b.review.entries.every(function (en) { return en.kept; })) accept(b);
     });

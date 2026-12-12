@@ -292,6 +292,7 @@ const monaco = {
         getScrollTop: () => 0,
         getScrollHeight: () => 100,
         setScrollTop() {},
+        revealRangeInCenterIfOutsideViewport() {},
         pushUndoStop() {},
         executeEdits(_src, edits) { curModel.applyEdits(edits); },
         getOption: opt => opt === 'fontInfo' ? { fontFamily: 'mono', fontSize: 13, lineHeight: 18 } : false,
@@ -496,4 +497,56 @@ const dropSQL = 'DROP TABLE prod.critical_ledger;\n';
   discardReview();
   assert.equal(reported, 'SELECT 1;\nL2\nL3\n-- mine L4\n', 'P1-03: the user\'s typing during a review is reported');
   assert.equal(reported, activeEditor.getModel().getValue(), 'P1-03: the reported text is what Discard leaves');
+}
+
+// --- CC4: an edit that only touches a change keeps it under review ---
+const reviewOpen = () => {
+  sandbox.window.bqui.recv([{ t: 'app', m: 'composeProbe', p: {} }]);
+  return postedEnvs.findLast(e => e.t === 'app' && e.m === 'composeProbe').p.review > 0;
+};
+const typeAt = (line, col, text) => activeEditor.getModel().applyEdits([{ range: new Range(line, col, line, col), text }]);
+
+// Typing at column 1 of the line below the change.
+{
+  openReview('edge-below', 'SELECT 1;\nL2\n', [{ line: 0, oldLines: 1, old: 'SELECT 1;\n', text: dropSQL }]);
+  typeAt(2, 1, 'x');
+  flush(50);
+  assert.ok(reviewOpen(), 'CC4: typing below a change keeps the review open');
+  syncTexts().forEach(t => assert.equal(t, 'SELECT 1;\nxL2\n', 'CC4: typing below a change reports only the typing'));
+  discardReview();
+  assert.equal(activeEditor.getModel().getValue(), 'SELECT 1;\nxL2\n');
+}
+
+// Deleting the lines above the change.
+{
+  openReview('edge-above', 'L1\nL2\nSELECT 1;\n', [{ line: 2, oldLines: 1, old: 'SELECT 1;\n', text: dropSQL }]);
+  activeEditor.getModel().applyEdits([{ range: new Range(1, 1, 3, 1), text: '' }]);
+  flush(51);
+  assert.ok(reviewOpen(), 'CC4: deleting the lines above a change keeps the review open');
+  syncTexts().forEach(t => assert.equal(t, 'SELECT 1;\n', 'CC4: deleting above a change reports only the deletion'));
+  discardReview();
+}
+
+// Go appends a statement (Insert SQL into Editor) after a change at the
+// end of the text.
+{
+  openReview('edge-append', 'SELECT 1;\n', [{ line: 1, oldLines: 0, old: '', text: dropSQL }]);
+  sandbox.window.bqui.recv([{ t: 'app', m: 'appendText', p: { text: 'SELECT 2;\n' } }]);
+  flush(52);
+  assert.ok(reviewOpen(), 'CC4: an append after a change keeps the review open');
+  const texts = syncTexts();
+  assert.ok(texts.length >= 1);
+  texts.forEach(t => assert.ok(!t.includes('DROP'), 'CC4: an append after a change must not report it: ' + JSON.stringify(t)));
+  assert.equal(texts.at(-1), 'SELECT 1;\n\nSELECT 2;\n');
+  discardReview();
+  assert.equal(activeEditor.getModel().getValue(), 'SELECT 1;\n\nSELECT 2;\n');
+}
+
+// Control: typing inside the change still accepts it.
+{
+  openReview('edge-inside', 'SELECT 1;\nL2\n', [{ line: 0, oldLines: 1, old: 'SELECT 1;\n', text: dropSQL }]);
+  typeAt(1, 5, 'x');
+  flush(53);
+  assert.ok(!reviewOpen(), 'CC4 control: typing inside the only change accepts it');
+  assert.equal(syncTexts().at(-1), 'DROPx TABLE prod.critical_ledger;\nL2\n');
 }

@@ -363,6 +363,7 @@ At Send, bqui keeps a snapshot of the query, the target range, and a tracked dec
 | moves the cursor (insert scope) | inserts at the original spot, which moves with edits |
 | edits anywhere, on a whole-query answer | edits that do not overlap survive; overlaps become a conflict |
 | types inside a highlighted change during review | that change counts as accepted, with the typing kept; the rest stays under review |
+| types or deletes next to a highlighted change, or bqui appends a statement after it | the change stays under review; the edit is the user's own |
 
 ### Parse check
 
