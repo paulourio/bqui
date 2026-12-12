@@ -307,6 +307,16 @@ func (r *renderer) set(col, line int, c Cell) {
 		return
 	}
 
+	// A column with cells and no lines is dense (cells[i] is line i): the
+	// line-0 slab of a one-line row, or a leaf run that fills the row. A
+	// second set of one of its lines overwrites the cell; appending would
+	// leave more cells than lines.
+	if sc.lines == nil && line < len(sc.cells) {
+		sc.cells[line] = c
+
+		return
+	}
+
 	l := int32(line) //nolint:gosec // line < lines ≤ MaxLinesPerRow
 
 	if n := len(sc.lines); n == 0 || sc.lines[n-1] < l {

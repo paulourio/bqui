@@ -380,6 +380,33 @@ func TestFieldsFromRESTNilElements(t *testing.T) {
 	}
 }
 
+// TestRendererSetOverwritesDenseLine sets the same line of a column twice:
+// the second value replaces the first. A one-line row keeps its column
+// dense (cells without lines), where an append once left two cells for
+// one line. The two-line row is the control: it records line numbers and
+// always overwrote.
+func TestRendererSetOverwritesDenseLine(t *testing.T) {
+	first, second := Cell{Kind: Value, V: int64(1)}, Cell{Kind: Value, V: int64(2)}
+	for _, lines := range []int{1, 2} {
+		r := renderer{sparse: make([]column, 1), lines: lines}
+		r.set(0, 0, first)
+		r.set(0, 0, second)
+
+		c := &r.sparse[0]
+		if len(c.cells) != 1 {
+			t.Fatalf("lines=%d: %d cells after two sets of line 0, want 1", lines, len(c.cells))
+		}
+
+		if c.lines != nil && len(c.lines) != len(c.cells) {
+			t.Fatalf("lines=%d: %d line numbers for %d cells", lines, len(c.lines), len(c.cells))
+		}
+
+		if got := c.at(0); got != second {
+			t.Fatalf("lines=%d: line 0 = %+v, want %+v", lines, got, second)
+		}
+	}
+}
+
 // TestRenderRowAllocs pins the allocations of a row cache miss: the
 // rendered row, its columns and the line-0 slab, plus a cells slice per
 // array of two or more elements (and a lines slice when it does not fill
