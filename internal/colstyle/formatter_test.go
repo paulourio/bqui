@@ -298,7 +298,7 @@ func BenchmarkFormatterText(b *testing.B) {
 		{"seconds", Format{Kind: FormatSeconds, Zone: ZoneSaoPaulo}, results.TypeTimestamp, ts},
 		{"macstyle", Format{Kind: FormatMacStyle}, results.TypeTimestamp, ts},
 		{"brextended", Format{Kind: FormatBRExtended}, results.TypeDatetime, "2024-03-05T14:07:09.250000"},
-		{"brdate", Format{Kind: FormatBRDate}, results.TypeDate, "2024-03-05"},
+		{"brdate", Format{Kind: FormatBRDate}, results.TypeDatetime, "2024-03-05T14:07:09"},
 		{"relative", Format{Kind: FormatRelative}, results.TypeTimestamp, ts},
 	}
 
