@@ -30,11 +30,12 @@ type RawPage struct {
 // rawPageJSON mirrors the GetQueryResultsResponse fields bqui reads; the
 // tags are the generated struct's.
 type rawPageJSON struct {
-	Schema      *bigquery.TableSchema `json:"schema,omitempty"`
-	Rows        json.RawMessage       `json:"rows,omitempty"`
-	PageToken   string                `json:"pageToken,omitempty"`
-	TotalRows   uint64                `json:"totalRows,omitempty,string"`
-	JobComplete bool                  `json:"jobComplete,omitempty"`
+	Schema      *bigquery.TableSchema  `json:"schema,omitempty"`
+	Rows        json.RawMessage        `json:"rows,omitempty"`
+	PageToken   string                 `json:"pageToken,omitempty"`
+	TotalRows   uint64                 `json:"totalRows,omitempty,string"`
+	JobComplete bool                   `json:"jobComplete,omitempty"`
+	Errors      []*bigquery.ErrorProto `json:"errors,omitempty"`
 }
 
 // ParseRawPage parses a getQueryResults response body. encoding/json
@@ -43,6 +44,10 @@ func ParseRawPage(body []byte) (*RawPage, error) {
 	var p rawPageJSON
 	if err := json.Unmarshal(body, &p); err != nil {
 		return nil, fmt.Errorf("bq: parse result page: %w", err)
+	}
+
+	if err := queryErrorFromProtos(p.Errors); err != nil && p.JobComplete {
+		return nil, err
 	}
 
 	rows := []byte(p.Rows)
@@ -102,7 +107,7 @@ func newRawHTTPClient(ctx context.Context, opts []option.ClientOption) (*http.Cl
 func (c *Client) ResultPageRaw(ctx context.Context, job JobRef, pageToken string, maxRows int64) (*RawPage, error) {
 	body, err := c.getQueryResultsBody(ctx, job, pageToken, maxRows)
 	if err != nil {
-		return nil, fmt.Errorf("bq: result page %s: %w", job.JobID, err)
+		return nil, pageError(job, err)
 	}
 
 	page, err := ParseRawPage(body)

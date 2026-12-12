@@ -84,7 +84,13 @@ func fieldGetter(f Field, arr arrow.Array) (getter, error) {
 
 //nolint:gocyclo,cyclop,funlen // one case per BigQuery type
 func valueGetter(f Field, arr arrow.Array) (getter, error) {
+	// A column without nulls reads its values directly: one closure per
+	// value instead of two.
 	nullable := func(g getter) getter {
+		if arr.NullN() == 0 {
+			return g
+		}
+
 		return func(i int) any {
 			if arr.IsNull(i) {
 				return nil

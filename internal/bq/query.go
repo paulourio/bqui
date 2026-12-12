@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"net/http/httptrace"
+	"sync/atomic"
 	"time"
 
 	bigquery "google.golang.org/api/bigquery/v2"
@@ -49,7 +51,10 @@ type QueryRequest struct {
 	// OnProgress, if set, receives job snapshots while the query runs.
 	OnProgress func(*bigquery.Job)
 	// OnJob, if set, receives the job reference as soon as it is known (to
-	// allow cancellation while the query runs).
+	// allow cancellation while the query runs). When ctx is cancelled while
+	// jobs.query is still waiting, Query returns at once and the request
+	// goes on (for abandonedQueryWait at most) to learn the job: OnJob is
+	// then called after Query returned, on another goroutine.
 	OnJob func(JobRef)
 }
 
@@ -87,7 +92,7 @@ func (c *Client) Query(ctx context.Context, req QueryRequest) (*QueryResult, err
 
 	started := time.Now()
 
-	resp, rawRows, skipped, err := c.postQuery(ctx, project, c.queryRequest(req), req.SkipJobRows)
+	resp, rawRows, skipped, err := c.startQuery(ctx, project, req)
 	if err != nil {
 		if qe, ok := queryErrorOf(err); ok {
 			return nil, qe // already reads "bq: query failed: …"
@@ -107,7 +112,10 @@ func (c *Client) Query(ctx context.Context, req QueryRequest) (*QueryResult, err
 		return res, err
 	}
 
-	if !res.DryRun && !resp.JobComplete {
+	// Skipped rows end the read, so metadata sent after them (the
+	// schema, when a response puts it last) is lost: a poll without rows
+	// brings it back.
+	if !res.DryRun && (!resp.JobComplete || res.RowsSkipped && res.Schema == nil) {
 		if err := c.waitForResults(ctx, req, res); err != nil {
 			return res, err
 		}
@@ -122,6 +130,85 @@ func (c *Client) Query(ctx context.Context, req QueryRequest) (*QueryResult, err
 	res.Elapsed = time.Since(started)
 
 	return res, nil
+}
+
+// abandonedQueryWait bounds how long a jobs.query request goes on after
+// Query's ctx gave up on it (startQuery): long enough for BigQuery to
+// answer after its firstWait.
+// A variable for tests.
+var abandonedQueryWait = firstWait + 5*time.Second
+
+// queryAnswer is the outcome of postQuery.
+type queryAnswer struct {
+	resp    *bigquery.QueryResponse
+	rawRows []byte
+	skipped bool
+	err     error
+}
+
+// startQuery sends jobs.query (postQuery). jobs.query names its job only
+// in its answer, after up to firstWait, so a request cancelled before then
+// would leave the job unknown and running. When ctx is cancelled after the
+// request was written, startQuery returns ctx's error at once and lets the
+// request go on, for abandonedQueryWait at most, reading only the metadata
+// before the rows; a job it names goes to OnJob. A request never written
+// created no job and is dropped.
+func (c *Client) startQuery(ctx context.Context, project string, req QueryRequest) (
+	*bigquery.QueryResponse, []byte, bool, error,
+) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, false, err
+	}
+
+	var (
+		sent      atomic.Bool
+		abandoned queryAbandon
+	)
+
+	rctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	rctx = httptrace.WithClientTrace(rctx, &httptrace.ClientTrace{
+		WroteRequest: func(w httptrace.WroteRequestInfo) {
+			if w.Err == nil {
+				sent.Store(true)
+			}
+		},
+	})
+
+	answers := make(chan queryAnswer)
+	gaveUp := make(chan struct{})
+
+	go func() {
+		defer cancel()
+
+		var a queryAnswer
+		a.resp, a.rawRows, a.skipped, a.err = c.postQuery(rctx, project, c.queryRequest(req), req.SkipJobRows, &abandoned)
+
+		select {
+		case answers <- a:
+		case <-gaveUp:
+			if a.err == nil && req.OnJob != nil {
+				if ref := jobRefFrom(a.resp.JobReference); ref != nil {
+					req.OnJob(*ref)
+				}
+			}
+		}
+	}()
+
+	select {
+	case a := <-answers:
+		return a.resp, a.rawRows, a.skipped, a.err
+	case <-ctx.Done():
+		abandoned.gaveUp.Store(true)
+		close(gaveUp)
+
+		if !sent.Load() || req.OnJob == nil || abandoned.inRows.Load() {
+			cancel()
+		} else {
+			time.AfterFunc(abandonedQueryWait, cancel)
+		}
+
+		return nil, nil, false, ctx.Err()
+	}
 }
 
 func (c *Client) queryRequest(req QueryRequest) *bigquery.QueryRequest {
@@ -360,10 +447,24 @@ func (c *Client) ResultPage(ctx context.Context, job JobRef, pageToken string, m
 
 	resp, err := call.Do()
 	if err != nil {
+		return nil, pageError(job, err)
+	}
+
+	if err := queryErrorFromProtos(resp.Errors); err != nil && resp.JobComplete {
 		return nil, fmt.Errorf("bq: result page %s: %w", job.JobID, err)
 	}
 
 	return resp, nil
+}
+
+// pageError wraps a failed page request, as a *QueryError when BigQuery
+// answered with an HTTP error.
+func pageError(job JobRef, err error) error {
+	if qe, ok := queryErrorOf(err); ok {
+		err = qe
+	}
+
+	return fmt.Errorf("bq: result page %s: %w", job.JobID, err)
 }
 
 // rowsOrDefault is a page size, defaultInlineRows when not positive.
