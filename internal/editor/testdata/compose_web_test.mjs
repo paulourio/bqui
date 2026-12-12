@@ -410,3 +410,37 @@ assert.match(probeAfterSetPath.error?.text || '', /renamed/);
 
 sandbox.window.bqui.recv([{ t: 'app', m: 'composeProbe', p: { do: 'discard' } }]);
 assert.equal(activeEditor.getModel().getValue(), origLF, 'P1-01: discard after setPath keeps original SQL');
+
+// --- P1-04: a change after a last line without a line break ---
+// openReview shows text in a new document and puts changes under review.
+function openReview(doc, text, changes) {
+  sandbox.window.bqui.recv([{ t: 'app', m: 'setText', p: { doc, path: '/tmp/' + doc + '.sql', text } }]);
+  sandbox.window.bqui.recv([{ t: 'app', m: 'composeProbe', p: { do: 'open', agent: 'kiro' } }]);
+  const id = postedEnvs.findLast(e => e.t === 'app' && e.m === 'composeProbe').p.id;
+  postedEnvs.length = 0;
+  sandbox.window.bqui.recv([{ t: 'app', m: 'compose', p: { op: 'review', id, label: 'Replacing statement', changes } }]);
+}
+const discardReview = () => sandbox.window.bqui.recv([{ t: 'app', m: 'composeProbe', p: { do: 'discard' } }]);
+
+// The change compose.Merge gives for base "SELECT 1\nFROM t\n", answer
+// "SELECT 1\nFROM t\nWHERE x = 1\n" and current "SELECT 1\nFROM u"
+// (TestMergeUnterminatedLastLine).
+openReview('eof-unterminated', 'SELECT 1\nFROM u', [{ line: 2, oldLines: 0, old: '', text: '\nWHERE x = 1\n' }]);
+assert.equal(activeEditor.getModel().getValue(), 'SELECT 1\nFROM u\nWHERE x = 1\n', 'P1-04: text under review');
+discardReview();
+assert.equal(activeEditor.getModel().getValue(), 'SELECT 1\nFROM u', 'P1-04: Discard removes exactly the inserted text');
+
+// Controls: the insertion after a terminated last line, and two changes
+// where the first grows the text.
+openReview('eof-terminated', 'SELECT 1\nFROM u\n', [{ line: 2, oldLines: 0, old: '', text: 'WHERE x = 1\n' }]);
+assert.equal(activeEditor.getModel().getValue(), 'SELECT 1\nFROM u\nWHERE x = 1\n');
+discardReview();
+assert.equal(activeEditor.getModel().getValue(), 'SELECT 1\nFROM u\n', 'P1-04 control: terminated EOF Discard');
+
+openReview('two-changes', 'A\nB\nC\nD\n', [
+  { line: 0, oldLines: 1, old: 'A\n', text: 'A1\nA2\nA3\n' },
+  { line: 3, oldLines: 1, old: 'D\n', text: 'D1\n' },
+]);
+assert.equal(activeEditor.getModel().getValue(), 'A1\nA2\nA3\nB\nC\nD1\n');
+discardReview();
+assert.equal(activeEditor.getModel().getValue(), 'A\nB\nC\nD\n', 'P1-04 control: two changes Discard');

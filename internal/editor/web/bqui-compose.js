@@ -893,6 +893,16 @@
       var edits = normChanges.map(function (ch) {
         return { range: lineRange(model, ch.line, ch.oldLines), text: ch.text, forceMoveMarkers: true };
       });
+      // Where each change starts and how much it replaces, before the
+      // edits: its text is then found by offset, not by line, which also
+      // holds after a last line without a line break. Go starts a change
+      // after such a line with one; it is painted from the line it adds.
+      var lineCount = model.getLineCount();
+      var spans = edits.map(function (e, i) {
+        var s = model.getOffsetAt(e.range.getStartPosition());
+        var afterLast = normChanges[i].oldLines === 0 && normChanges[i].line >= lineCount && normChanges[i].text.indexOf(eol) === 0;
+        return { start: s, len: model.getOffsetAt(e.range.getEndPosition()) - s, skip: afterLast ? eol.length : 0 };
+      });
       applying = true;
       ed.pushUndoStop();
       ed.executeEdits('bqui-compose', edits);
@@ -900,14 +910,15 @@
       applying = false;
 
       var entries = [];
-      var delta = 0;
-      normChanges.forEach(function (ch) {
+      var delta = 0, shift = 0;
+      normChanges.forEach(function (ch, i) {
         var startLine = ch.line + delta;
-        var startOff = model.getOffsetAt(lineRange(model, startLine, 0).getStartPosition());
+        var startOff = spans[i].start + shift;
+        shift += ch.text.length - spans[i].len;
         var range = monaco.Range.fromPositions(model.getPositionAt(startOff), model.getPositionAt(startOff + ch.text.length));
         var added = addedLines(ch.text);
         delta += added - ch.oldLines;
-        entries.push({ old: ch.old, range: range, startLine: startLine });
+        entries.push({ old: ch.old, range: range, paintFrom: model.getPositionAt(startOff + spans[i].skip), startLine: startLine });
       });
 
       // Two decorations per change: one tracks the exact text, newline
@@ -915,7 +926,7 @@
       // line after a final newline.
       var decos = [];
       entries.forEach(function (en) {
-        var paint = en.range;
+        var paint = monaco.Range.fromPositions(en.paintFrom, en.range.getEndPosition());
         if (paint.endColumn === 1 && paint.endLineNumber > paint.startLineNumber) {
           paint = new monaco.Range(paint.startLineNumber, 1, paint.endLineNumber - 1, model.getLineMaxColumn(paint.endLineNumber - 1));
         }
