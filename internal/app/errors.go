@@ -221,7 +221,7 @@ var queryTitles = map[string]Problem{
 
 var internalProblem = Problem{Title: "BigQuery internal error", Hint: "Try again in a moment."}
 
-const bytesLimitHint = "Raise the limit (Settings or maximum_bytes_billed in .bqlang/config.toml), or make the query read less."
+const bytesLimitHint = "Raise [cost] max_bytes_billed (in Settings, .bqlang/config.toml or a -- bqlang: directive), or make the query read less."
 
 // explainQuery titles an error BigQuery reported for a query by its
 // reason, keeps the server's message as the detail, and pulls out the
