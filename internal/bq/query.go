@@ -434,7 +434,9 @@ func applyJobStatistics(res *QueryResult, st *bigquery.JobStatistics) {
 	}
 }
 
-// ResultPage fetches a further page of a job's results.
+// ResultPage fetches a further page of a job's results. It fails only on
+// an HTTP error (a failed job's pages come back as one), as a *QueryError
+// when BigQuery sent one; the page's errors list may hold warnings only.
 func (c *Client) ResultPage(ctx context.Context, job JobRef, pageToken string, maxRows int64) (*bigquery.GetQueryResultsResponse, error) {
 	call := c.svc.Jobs.GetQueryResults(job.Project, job.JobID).
 		PageToken(pageToken).
@@ -448,10 +450,6 @@ func (c *Client) ResultPage(ctx context.Context, job JobRef, pageToken string, m
 	resp, err := call.Do()
 	if err != nil {
 		return nil, pageError(job, err)
-	}
-
-	if err := queryErrorFromProtos(resp.Errors); err != nil && resp.JobComplete {
-		return nil, fmt.Errorf("bq: result page %s: %w", job.JobID, err)
 	}
 
 	return resp, nil

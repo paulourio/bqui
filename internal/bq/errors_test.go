@@ -204,9 +204,11 @@ func TestQueryTransportErrorIsNotQueryError(t *testing.T) {
 	}
 }
 
-// A further result page fails as a QueryError, like the query itself: on
-// an HTTP error, and on a complete page that lists errors. A page with
-// rows, and an incomplete page with errors (the Query rule), do not fail.
+// A further result page fails, as a QueryError, only when BigQuery answers
+// with an HTTP error, which is how a failed job's pages come back. Entries
+// in a page's errors list do not mean the job failed (BigQuery's docs): a
+// complete page with warnings opens with its rows, as the official client
+// reads it.
 func TestResultPageErrors(t *testing.T) {
 	fetchers := map[string]func(*Client) error{
 		"ResultPage": func(c *Client) error {
@@ -229,9 +231,16 @@ func TestResultPageErrors(t *testing.T) {
 		notFound bool
 	}{
 		{
-			"errors in a complete page", 200,
-			`{"jobComplete":true,"errors":[{"reason":"resourcesExceeded","message":"Query exceeded resource limits"}]}`,
+			"failed job", 400,
+			`{"error":{"code":400,"message":"Query exceeded resource limits",` +
+				`"errors":[{"reason":"resourcesExceeded","message":"Query exceeded resource limits"}]}}`,
 			"resourcesExceeded", false,
+		},
+		{
+			"warnings in a complete page", 200,
+			`{"jobComplete":true,"totalRows":"1","schema":{"fields":[{"name":"n","type":"INTEGER"}]},"rows":[{"f":[{"v":"1"}]}],` +
+				`"errors":[{"reason":"invalid","message":"Cannot parse row 7; skipped"}]}`,
+			"", false,
 		},
 		{
 			"bad page token", 400,
