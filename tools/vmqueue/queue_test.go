@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -549,4 +550,50 @@ func TestQueueLeftoverSurvivesRestartBounded(t *testing.T) {
 	if got := strings.Count(h.read("calls"), "restart vm1"); got != maxRestarts {
 		t.Errorf("restart vm1 count = %d, want %d\ncalls:\n%s", got, maxRestarts, h.read("calls"))
 	}
+}
+
+// TestQueueAllDuplicateHosts: --all holds each lock file once, so a host
+// named twice, or two names with one lock file, never make the job wait
+// on itself; distinct hosts are all held.
+func TestQueueAllDuplicateHosts(t *testing.T) {
+	for _, hosts := range [][]string{{"vm1", "vm1"}, {"vm/1", "vm_1"}} {
+		h := newHarness(t)
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+
+		c := h.cmd([]string{"--all"}, append(hosts, "--", "echo", "ran")...)
+		cc := exec.CommandContext(ctx, c.Path, c.Args[1:]...)
+		cc.Env = c.Env
+
+		out, err := cc.CombinedOutput()
+
+		cancel()
+
+		if err != nil || !strings.Contains(string(out), "ran") {
+			t.Errorf("--all %v: %v\n%s", hosts, err, out)
+		}
+	}
+
+	h := newHarness(t)
+	sp := Spool{Dir: h.lock + ".queue", Lock: h.lock, Default: "mini"}
+	held := filepath.Join(h.fake, "held")
+
+	c := h.cmd([]string{"--all"}, "vm1", "vm2", "--", "sh", "-c", "touch "+held+"; sleep 1")
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(held); err == nil {
+			break
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if !sp.Busy("vm1") || !sp.Busy("vm2") {
+		t.Errorf("--all vm1 vm2 does not hold both: vm1 %v, vm2 %v", sp.Busy("vm1"), sp.Busy("vm2"))
+	}
+
+	_ = c.Wait()
 }

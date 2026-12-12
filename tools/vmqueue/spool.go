@@ -34,6 +34,24 @@ func (sp Spool) Lockfile(host string) string {
 	return sp.Lock + "." + sanitize(host)
 }
 
+// lockOrder is hosts with each lock file once, in order: a job that
+// holds several slots (--all) would wait forever on its own lock when
+// two names share one file (a repeated host, or names that sanitize
+// alike), since flock(2) locks of one process conflict across opens.
+func (sp Spool) lockOrder(hosts []string) []string {
+	seen := make(map[string]bool, len(hosts))
+	out := make([]string, 0, len(hosts))
+
+	for _, h := range hosts {
+		if p := sp.Lockfile(h); !seen[p] {
+			seen[p] = true
+			out = append(out, h)
+		}
+	}
+
+	return out
+}
+
 func sanitize(s string) string {
 	return strings.Map(func(r rune) rune {
 		if r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '.' || r == '_' || r == '-' {
