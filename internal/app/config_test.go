@@ -293,6 +293,9 @@ func TestApplyConfigDirectives(t *testing.T) {
 		{"server job, file-wide directive", "", ConfigScope{Doc: header}, 100e6, ""},
 		{"server job, statement directive", "", ConfigScope{Doc: scoped}, 10e9, ""},
 		{"directive cannot raise the configured cap", raise, ConfigScope{}, 10e9, ""},
+		{"statement directive, run from its comment", strings.TrimSpace(strings.TrimPrefix(scoped, "SELECT 1;\n")), ConfigScope{Doc: scoped, Origin: RunOrigin{Line: 1}}, 200e6, "x"},
+		{"stale origin keeps file-wide", "SELECT 2;", ConfigScope{Doc: header, Origin: RunOrigin{Line: 3}}, 100e6, ""},
+		{"SQL not from the document keeps file-wide", "CALL BQ.ABORT_SESSION();", ConfigScope{Doc: header}, 100e6, ""},
 		{"no directive", "SELECT 1;", ConfigScope{}, 10e9, ""},
 	}
 

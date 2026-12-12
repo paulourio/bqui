@@ -66,23 +66,62 @@ func ApplyConfig(cfg *bqconfig.LoadedConfig, req *bq.QueryRequest, scope ConfigS
 
 // directiveConfig is cfg under the -- bqlang: directives that govern sql:
 // the document's file-wide ones, and a statement's own when sql is one
-// statement (bqlang docs/config.md §9). Directive problems are left to
-// bqls, which reports them as BQL004.
+// statement (bqlang docs/config.md §9). SQL that starts with a
+// statement's leading comments, its directive block included, counts as
+// that statement. When Origin does not place sql in Doc (a stale
+// position, or SQL that is not Doc's, such as a session's end), Doc's
+// file-wide directives still apply, under sql's own. Directive problems
+// are left to bqls, which reports them as BQL004.
 func directiveConfig(cfg *bqconfig.LoadedConfig, sql string, scope ConfigScope) *bqconfig.LoadedConfig {
 	src, start := sql, 0
 
 	if scope.Doc != "" {
 		if off, ok := OffsetAt(scope.Doc, scope.Origin.Line, scope.Origin.Character); ok && strings.HasPrefix(scope.Doc[off:], sql) {
 			src, start = scope.Doc, off
+		} else {
+			cfg = cfg.ResolveDirectives(scope.Doc).File
 		}
 	}
 
 	ov := cfg.ResolveDirectives(src)
-	if i := ov.StatementAtOffset(start); sql != "" && i >= 0 && i == ov.StatementAtOffset(start+len(sql)-1) {
+	first := start + leadingComments(sql)
+
+	if i := ov.StatementAtOffset(first); sql != "" && i >= 0 && i == ov.StatementAtOffset(start+len(sql)-1) {
 		return ov.ForStatement(i)
 	}
 
 	return ov.File
+}
+
+// leadingComments is the length of the blanks and comments (--, # and
+// /* */) sql starts with; len(sql) when it holds nothing else.
+func leadingComments(sql string) int {
+	i := 0
+
+	for i < len(sql) {
+		switch {
+		case strings.ContainsRune(" \t\r\n", rune(sql[i])):
+			i++
+		case strings.HasPrefix(sql[i:], "--") || sql[i] == '#':
+			end := strings.IndexByte(sql[i:], '\n')
+			if end < 0 {
+				return len(sql)
+			}
+
+			i += end + 1
+		case strings.HasPrefix(sql[i:], "/*"):
+			end := strings.Index(sql[i+2:], "*/")
+			if end < 0 {
+				return len(sql)
+			}
+
+			i += 2 + end + 2
+		default:
+			return i
+		}
+	}
+
+	return i
 }
 
 // directiveLimit is the byte limit a run gets from its configuration:
