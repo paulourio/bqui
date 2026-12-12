@@ -966,14 +966,46 @@
       });
     }
 
-    // discard reverts the changes still under review, located through
-    // their tracked decorations, so edits made around them survive.
+    // reviewEdits are the edits that revert the changes still under
+    // review, located through their tracked decorations.
+    function reviewEdits(b, model) {
+      return b.review.entries.filter(function (en) { return !en.kept; })
+        .map(function (en) { return { range: model.getDecorationRange(en.deco), text: en.old }; })
+        .filter(function (e) { return e.range; });
+    }
+
+    // textWithoutReview is the shown text as Discard would leave it, or
+    // null when no review is open on it. While a review is open the page
+    // reports this text to Go, so a change still under review is never
+    // saved.
+    function textWithoutReview() {
+      var b = box;
+      if (!b || !b.review || b.doc !== state.doc) return null;
+      var model = ed.getModel(), text = model.getValue(), eol = model.getEOL();
+      reviewEdits(b, model).map(function (e) {
+        return {
+          start: model.getOffsetAt(e.range.getStartPosition()),
+          end: model.getOffsetAt(e.range.getEndPosition()),
+          text: (e.text || '').replace(/\r\n|\r|\n/g, eol),
+        };
+      }).sort(function (x, y) { return y.start - x.start; }).forEach(function (e) {
+        text = text.slice(0, e.start) + e.text + text.slice(e.end);
+      });
+      return text;
+    }
+
+    // reviewEnded reports the text once a review ends: Go holds the text
+    // without the review's changes, and Accept changes no text itself.
+    function reviewEnded() {
+      if (state.reportChange) state.reportChange();
+    }
+
+    // discard reverts the changes still under review, so edits made
+    // around them survive.
     function discard(b) {
       if (!b.review) return;
       var model = ed.getModel();
-      var live = b.review.entries.filter(function (en) { return !en.kept; });
-      var edits = live.map(function (en) { return { range: model.getDecorationRange(en.deco), text: en.old }; })
-        .filter(function (e) { return e.range; });
+      var edits = reviewEdits(b, model);
       applying = true;
       if (edits.length) {
         ed.pushUndoStop();
@@ -984,6 +1016,7 @@
       clearMarks(b, b.review.entries);
       if (b.node && anchorLine(b) === b.review.lineAfter) setAnchor(b, b.review.lineBefore);
       b.review = null;
+      reviewEnded();
       send({ op: 'done', id: b.id });
     }
 
@@ -991,6 +1024,7 @@
       if (!b.review) return;
       clearMarks(b, b.review.entries);
       b.review = null;
+      reviewEnded();
       ed.pushUndoStop();
       send({ op: 'done', id: b.id });
       close(b, false);
@@ -1259,6 +1293,7 @@
         });
       },
       open: open, recv: recv, beforeSetPath: beforeSetPath, leaving: leaving, shown: shown, runGuard: runGuard,
+      textWithoutReview: textWithoutReview,
       probe: probe, typeAndSend: typeAndSend,
       // openTables opens the box with tables picked from a table's menu.
       openTables: function (tables) { open('', tables); },

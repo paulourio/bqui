@@ -57,6 +57,8 @@ The instruction field takes several lines: ⏎ sends and ⇧⏎ starts a new lin
 
 Run never executes an unreviewed change. The change under review sits in the document, so running the query would run SQL the user has not accepted, which for DML or DDL costs money or changes data. While a review is open, Run from any source (⌘⏎ in the query, the menu, the toolbar) does not start the job; the box shows "Accept (⌘⏎) or discard (Esc) the Compose change first" and takes the focus. While a follow-up is being typed, the change is still under review, and Run is held the same way.
 
+Saving never writes an unreviewed change either. While a review is open, the editor reports the query to bqui as Discard would leave it: the user's own typing, without the AI lines still waiting for Accept. A change counts as accepted once the user types inside it, and it is then reported like any other edit. Autosave, the title's edited marker and a draft's promotion to a query all follow that text, so an AI change alone does not make a draft a query. ⌘S during a review saves that text and leaves the review open. Accept reports the change, which marks the query edited and autosaves it. Quitting with a review open saves the text without the pending AI lines; the review is not restored at the next launch, as when the user switches queries or the file is renamed.
+
 ### When the agent asks
 
 An instruction such as "keep the active customers" can mean several queries, and a guess the user then has to undo costs more than a question. The agent may therefore answer with questions instead of an edit (the `<questions>` tag, see "Reply contract"). bqui then moves the conversation out of the box into the **Compose window**, a native window with one form per round of questions:

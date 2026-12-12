@@ -444,3 +444,56 @@ openReview('two-changes', 'A\nB\nC\nD\n', [
 assert.equal(activeEditor.getModel().getValue(), 'A1\nA2\nA3\nB\nC\nD1\n');
 discardReview();
 assert.equal(activeEditor.getModel().getValue(), 'A\nB\nC\nD\n', 'P1-04 control: two changes Discard');
+
+// --- P1-03: a change under review is never reported to Go (autosave) ---
+// Only full reports are read: during and after a review every report is
+// whole, and a delta (the bug) carries no text, so it fails too.
+const syncTexts = () => postedEnvs.filter(e => e.t === 'app' && e.m === 'changed' && e.p && e.p.sync).map(e => e.p.sync.text);
+const accept = () => sandbox.window.bqui.recv([{ t: 'app', m: 'composeProbe', p: { do: 'accept' } }]);
+const flush = id => sandbox.window.bqui.recv([{ t: 'app', m: 'flush', p: { id } }]);
+const dropSQL = 'DROP TABLE prod.critical_ledger;\n';
+
+// The debounce during a review reports the text without the change;
+// Accept then reports the change.
+{
+  const orig = 'SELECT 1;\n';
+  openReview('held-timer', orig, [{ line: 0, oldLines: 1, old: orig, text: dropSQL }]);
+  await new Promise(r => setTimeout(r, 340));
+  const texts = syncTexts();
+  assert.ok(texts.length >= 1, 'P1-03: the debounce sends a report during the review');
+  texts.forEach(t => assert.equal(t, orig, 'P1-03: the debounce must not report the change under review'));
+  postedEnvs.length = 0;
+  accept();
+  flush(7);
+  assert.deepEqual(syncTexts(), [dropSQL], 'P1-03: Accept reports the change');
+}
+
+// flush (⌘S, quit) right after the review arrives; Discard then reports
+// the original text.
+{
+  const orig = 'SELECT 1;\n';
+  openReview('held-flush', orig, [{ line: 0, oldLines: 1, old: orig, text: dropSQL }]);
+  flush(42);
+  assert.equal(postedEnvs.findLast(e => e.t === 'app' && e.m === 'flushed')?.p?.id, 42);
+  const texts = syncTexts();
+  assert.ok(texts.length >= 1, 'P1-03: flush sends a report during the review');
+  texts.forEach(t => assert.equal(t, orig, 'P1-03: flush must not report the change under review'));
+  postedEnvs.length = 0;
+  discardReview();
+  flush(43);
+  const after = syncTexts();
+  assert.ok(after.length >= 1, 'P1-03: Discard reports the text');
+  after.forEach(t => assert.equal(t, orig));
+}
+
+// The user's typing away from the change is reported, and the reported
+// text equals what Discard leaves.
+{
+  openReview('held-typing', 'SELECT 1;\nL2\nL3\nL4\n', [{ line: 0, oldLines: 1, old: 'SELECT 1;\n', text: dropSQL }]);
+  activeEditor.getModel().applyEdits([{ range: new Range(4, 1, 4, 1), text: '-- mine ' }]);
+  flush(44);
+  const reported = syncTexts().at(-1);
+  discardReview();
+  assert.equal(reported, 'SELECT 1;\nL2\nL3\n-- mine L4\n', 'P1-03: the user\'s typing during a review is reported');
+  assert.equal(reported, activeEditor.getModel().getValue(), 'P1-03: the reported text is what Discard leaves');
+}
