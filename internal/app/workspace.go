@@ -50,7 +50,7 @@ type WorkspaceOptions struct {
 	DB         *store.DB // nil: nothing persists (fake/smoke runs)
 	QueriesDir string
 	// Library holds workbooks and queries (M15). With a library every
-	// editor tab is a query file, autosaved.
+	// editor tab is a query file; its own queries autosave (Autosaves).
 	Library *store.Library
 	// InitialSQL fills a brand-new workspace.
 	InitialSQL string
@@ -403,9 +403,10 @@ func (w *Workspace) FileID() string {
 	return w.fileID
 }
 
-// Switch saves the open query if edited and opens another.
+// Switch saves the open query if edited and it saves itself, and opens
+// another. The caller asks about any other file's edits first.
 func (w *Workspace) Switch(path string) (string, error) {
-	if w.Tab().File != "" && w.Dirty() {
+	if w.Autosaves() && w.Dirty() {
 		if err := w.Save(); err != nil {
 			return "", err
 		}
@@ -616,7 +617,9 @@ func (w *Workspace) DocPath() string {
 // document is an edit or a move. A late edit of the previous document (the
 // last keystrokes before a switch, flushed by the page as it switches) is
 // written to that library query. Anything else is stale and dropped.
-func (w *Workspace) EditedDoc(doc string, text *string, line, col int) {
+// lost names the previous document's file when its late edit was not
+// written because only Save writes that file ("" otherwise).
+func (w *Workspace) EditedDoc(doc string, text *string, line, col int) (lost string) {
 	w.mu.Lock()
 	current, prev := w.docKeyLocked(), w.prev
 	w.mu.Unlock()
@@ -627,26 +630,35 @@ func (w *Workspace) EditedDoc(doc string, text *string, line, col int) {
 	case doc == current:
 		w.Moved(line, col)
 	case doc != "" && doc == prev.key && text != nil:
-		w.lateEdit(prev.path, *text)
+		return w.lateEdit(prev.path, *text)
 	}
+
+	return ""
 }
 
-// lateEdit saves text to a library query that is no longer open, if it
-// differs from the file.
-func (w *Workspace) lateEdit(path, text string) {
-	if _, ok := w.libraryQuery(path); !ok {
-		return
+// lateEdit saves text to a query that is no longer open, if it differs
+// from the file and the file saves itself. Otherwise it returns path
+// (lost) and writes nothing.
+func (w *Workspace) lateEdit(path, text string) (lost string) {
+	if path == "" {
+		return ""
 	}
 
 	meta, body, err := store.ReadQuery(path)
 	if err != nil || strings.TrimRight(body, "\n") == strings.TrimRight(text, "\n") {
-		return
+		return ""
+	}
+
+	if !w.savesItself(path) {
+		return path
 	}
 
 	meta.Path = path
 	if err := store.WriteQuery(meta, text); err != nil {
 		w.opts.Logger.Warn("saving the last edits failed", "path", path, "err", err)
 	}
+
+	return ""
 }
 
 // leaveLocked remembers the shown document before another replaces it. A
@@ -726,7 +738,7 @@ func (w *Workspace) Forget() error {
 func (w *Workspace) Flush() error {
 	// Library queries autosave to their files.
 	var saveErr error
-	if w.autosaves() && w.Dirty() {
+	if w.Autosaves() && w.Dirty() {
 		if saveErr = w.Save(); saveErr != nil {
 			w.opts.Logger.Warn("query autosave failed", "err", saveErr)
 		}
@@ -821,10 +833,42 @@ const editedMarker = " — Edited"
 // it yet (the window's edited dot). Unlinked text has no file to save.
 func (w *Workspace) Unsaved() bool { return w.Dirty() && w.Tab().File != "" }
 
-// autosaves reports whether the open file saves itself after edits
-// (Flush): any linked file, in or out of the library, once the app has
-// a library. Without one, only ⌘S saves.
-func (w *Workspace) autosaves() bool { return w.opts.Library != nil && w.Tab().File != "" }
+// Autosaves reports whether the open file saves itself after edits
+// (Flush, Switch, a late edit). Only Save writes any other file.
+func (w *Workspace) Autosaves() bool { return w.savesItself(w.Tab().File) }
+
+// savesItself is the one rule for which files bqui writes on its own: a
+// query of the open library, reached without a symbolic link, that is
+// not read-only. A file opened from elsewhere (the command line, Finder,
+// Open…), through a link, or read-only saves only with Save; so does
+// every file without a library.
+func (w *Workspace) savesItself(path string) bool {
+	if w.opts.Library == nil || path == "" {
+		return false
+	}
+
+	if _, ok := w.opts.Library.Holds(path); !ok {
+		return false
+	}
+
+	return !store.ReadOnly(path)
+}
+
+// DiscardEdits drops the open file's unsaved edits: the user chose
+// Don't Save, and the caller replaces the document or closes the
+// window. Unsaved is false afterwards, so the switch, the last window's
+// close and the quit do not ask again.
+func (w *Workspace) DiscardEdits() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.tab.File == "" {
+		return
+	}
+
+	w.tab.SQL = w.fileText
+	w.scheduleLocked()
+}
 
 // DocTitle is how a window names its document.
 type DocTitle struct {
@@ -851,7 +895,7 @@ func (w *Workspace) DocTitle() DocTitle {
 	_, draft := w.Draft()
 	d := DocTitle{Title: name, Subtitle: group, Edited: w.Unsaved(), Draft: draft}
 
-	if d.Edited && !w.autosaves() {
+	if d.Edited && !w.Autosaves() {
 		d.Title += editedMarker
 	}
 

@@ -32,8 +32,7 @@ func sortedIDs(s IDScan) []string { return slices.Sorted(maps.Keys(s.IDs)) }
 
 // TestQueryIDsLooksWhereTheTreeDoes reads the IDs of exactly the queries
 // Library.Queries lists: hidden workbooks and files, other extensions,
-// subfolders and linked workbooks are skipped; a linked query file is
-// read through its link.
+// subfolders, linked workbooks and linked query files are skipped.
 func TestQueryIDsLooksWhereTheTreeDoes(t *testing.T) {
 	l := findLib(t, map[string]string{
 		"root.sql":             header("root"),
@@ -59,11 +58,11 @@ func TestQueryIDsLooksWhereTheTreeDoes(t *testing.T) {
 	}
 
 	scan := queryIDs(t, l, DefaultFindLimits)
-	if got, want := sortedIDs(scan), []string{"a", "b", "c", "deep", "linked-file", "root"}; !slices.Equal(got, want) {
+	if got, want := sortedIDs(scan), []string{"a", "b", "c", "deep", "root"}; !slices.Equal(got, want) {
 		t.Fatalf("ids = %q, want %q", got, want)
 	}
 
-	if scan.Truncated || scan.Read != 7 || scan.Skipped != 1 {
+	if scan.Truncated || scan.Read != 6 || scan.Skipped != 1 {
 		t.Fatalf("scan = %+v", scan)
 	}
 
@@ -170,9 +169,9 @@ func TestQueryIDsMissingRoot(t *testing.T) {
 
 // TestQueryIDsUnsure makes the scan incomplete for each query it cannot
 // read, since that query may hold an ID: an unreadable workbook or file,
-// a bad header, a broken link. The control is the same library readable,
-// and a file without a header, which has no ID and keeps the scan
-// complete.
+// a bad header. The control is the same library readable, and a file
+// without a header, which has no ID and keeps the scan complete. (A
+// broken link is not a query: links are not listed.)
 func TestQueryIDsUnsure(t *testing.T) {
 	files := map[string]string{"wb/a.sql": header("a"), "wb/plain.sql": "SELECT 1\n", "wb2/b.sql": header("b")}
 
@@ -187,13 +186,6 @@ func TestQueryIDsUnsure(t *testing.T) {
 		{"bad header", func(t *testing.T, root string) {
 			t.Helper()
 			write(t, filepath.Join(root, "wb", "bad.sql"), headerOpen+"id = \n"+headerClose+"SELECT 1\n")
-		}},
-		{"broken link", func(t *testing.T, root string) {
-			t.Helper()
-
-			if err := os.Symlink(filepath.Join(root, "nowhere.sql"), filepath.Join(root, "wb", "link.sql")); err != nil {
-				t.Fatal(err)
-			}
 		}},
 		{"unreadable file", func(t *testing.T, root string) {
 			t.Helper()
@@ -247,8 +239,8 @@ func unreadable(t *testing.T, path string) {
 }
 
 // TestQueryIDsSkipsSpecialFiles names a FIFO and a link to it *.sql:
-// the scan skips both without opening them (opening a FIFO blocks until
-// a writer comes) and stays complete.
+// neither is a listed query, so the scan skips both without opening them
+// (opening a FIFO blocks until a writer comes) and stays complete.
 func TestQueryIDsSkipsSpecialFiles(t *testing.T) {
 	l := findLib(t, map[string]string{"wb/a.sql": header("a")})
 	fifo := filepath.Join(l.Root, "wb", "pipe.sql")
@@ -270,7 +262,7 @@ func TestQueryIDsSkipsSpecialFiles(t *testing.T) {
 
 	select {
 	case scan := <-done:
-		if scan.Truncated || !scan.IDs["a"] || scan.Skipped != 2 {
+		if scan.Truncated || !scan.IDs["a"] || scan.Skipped != 0 {
 			t.Fatalf("scan %+v", scan)
 		}
 	case <-time.After(5 * time.Second):

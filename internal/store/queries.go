@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/BurntSushi/toml"
+	"golang.org/x/sys/unix"
 
 	"github.com/paulourio/bqui/internal/fsbound"
 )
@@ -264,18 +266,70 @@ func encodeQuery(q SavedQuery, sqlText string) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// writeQueryFile writes b to path atomically, making its folder.
+// writeQueryFile writes b to path atomically, making its folder. A
+// symbolic link keeps pointing at its file, which gets the text; an
+// existing file keeps its permissions; a read-only file is refused.
 func writeQueryFile(path string, b []byte) error {
-	if err := os.MkdirAll(filepath.Dir(path), dirPerm); err != nil {
+	target, perm, err := queryWriteTarget(path)
+	if err != nil {
+		return err
+	}
+
+	if err := os.MkdirAll(filepath.Dir(target), dirPerm); err != nil {
 		return fmt.Errorf("store: %w", err)
 	}
 
-	return atomicWrite(path, b, ".query-*.sql")
+	return atomicWrite(target, b, ".query-*.sql", perm)
+}
+
+// queryWriteTarget is the file a write of path replaces (the file a
+// symbolic link points at) and the permissions it keeps (0 for a new
+// file). A file bqui may not write fails with fs.ErrPermission.
+func queryWriteTarget(path string) (target string, perm fs.FileMode, err error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return path, 0, nil
+	}
+
+	if err != nil {
+		return "", 0, fmt.Errorf("store: %w", err)
+	}
+
+	target = path
+
+	if info.Mode()&fs.ModeSymlink != 0 {
+		if target, err = filepath.EvalSymlinks(path); err != nil {
+			return "", 0, fmt.Errorf("store: %s links to a missing file: %w", filepath.Base(path), err)
+		}
+
+		if info, err = os.Stat(target); err != nil {
+			return "", 0, fmt.Errorf("store: %w", err)
+		}
+	}
+
+	if !info.Mode().IsRegular() {
+		return "", 0, fmt.Errorf("store: %s is not a regular file", filepath.Base(path))
+	}
+
+	if unix.Access(target, unix.W_OK) != nil {
+		return "", 0, fmt.Errorf("store: %s is read-only: %w", filepath.Base(path), fs.ErrPermission)
+	}
+
+	return target, info.Mode().Perm(), nil
+}
+
+// ReadOnly reports whether the file at path exists and bqui may not
+// write it. A folder or a missing file is not read-only.
+func ReadOnly(path string) bool {
+	info, err := os.Stat(path)
+
+	return err == nil && info.Mode().IsRegular() && unix.Access(path, unix.W_OK) != nil
 }
 
 // atomicWrite writes b to path through a temporary file named by pattern
-// in the same folder, which must exist.
-func atomicWrite(path string, b []byte, pattern string) error {
+// in the same folder, which must exist. perm, when not 0, is the
+// replaced file's permissions, kept (the temporary file is 0600).
+func atomicWrite(path string, b []byte, pattern string, perm fs.FileMode) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), pattern)
 	if err != nil {
 		return fmt.Errorf("store: %w", err)
@@ -287,6 +341,14 @@ func atomicWrite(path string, b []byte, pattern string) error {
 		_ = tmp.Close()
 
 		return fmt.Errorf("store: %w", err)
+	}
+
+	if perm != 0 {
+		if err := tmp.Chmod(perm); err != nil {
+			_ = tmp.Close()
+
+			return fmt.Errorf("store: %w", err)
+		}
 	}
 
 	if err := tmp.Close(); err != nil {

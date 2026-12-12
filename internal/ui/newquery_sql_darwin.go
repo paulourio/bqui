@@ -27,9 +27,12 @@ func (s *Shell) OpenSQLInNewQuery(owner, sql string) {
 		return
 	}
 
-	if s.createQuery(s.Workbooks.SelectedWorkbook(), app.QueryOfName(owner), sql, "Open in Editor") && openSQLShowsWorkbooks {
-		s.SelectSidebar(SidebarWorkbooks)
+	var then func()
+	if openSQLShowsWorkbooks {
+		then = func() { s.SelectSidebar(SidebarWorkbooks) }
 	}
+
+	s.createQuery(s.Workbooks.SelectedWorkbook(), app.QueryOfName(owner), sql, "Open in Editor", then)
 }
 
 // OpenRowInEditor opens History row i's SQL as a double-click does (smoke

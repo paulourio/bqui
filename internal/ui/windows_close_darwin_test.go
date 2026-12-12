@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/compose"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
@@ -110,7 +111,7 @@ func TestLastWindowKeepsLateTyping(t *testing.T) {
 
 	quit := make(chan struct{})
 
-	onMain(t, func() { s.App.PrepareQuit(func() { close(quit) }) })
+	onMain(t, func() { s.App.PrepareQuit(func(bool) { close(quit) }) })
 
 	select {
 	case <-quit:
@@ -314,4 +315,302 @@ func TestRestoreNamesUnreadableQuery(t *testing.T) {
 			t.Errorf("tab %q, %d bytes: want an empty unlinked buffer", tab.File, len(tab.SQL))
 		}
 	})
+}
+
+// outsideFile writes a query file outside the library and returns its
+// path and text.
+func outsideFile(t *testing.T) (path, text string) {
+	t.Helper()
+
+	path = filepath.Join(t.TempDir(), "report.sql")
+	text = "SELECT 'on disk'\n"
+
+	if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	return path, text
+}
+
+// editOutside opens path in s (from a library query, so at once) and
+// reports an edit of it, as the editor does.
+func editOutside(t *testing.T, s *Shell, path, text string) {
+	t.Helper()
+
+	onMain(t, func() {
+		s.OpenQuery(path)
+
+		if s.Workspace.Tab().File != path {
+			t.Errorf("open file = %q, want %s", s.Workspace.Tab().File, path)
+
+			return
+		}
+
+		s.onEdited(Change{Doc: s.Workspace.DocKey(), Text: &text})
+	})
+}
+
+// answerWith makes s's questions answer button, counting them in asked
+// (main thread).
+func answerWith(s *Shell, asked *int, button int) {
+	s.confirm = func(string, string, ...string) int {
+		*asked++
+
+		return button
+	}
+}
+
+func fileText(t *testing.T, path string) string {
+	t.Helper()
+
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return string(b)
+}
+
+// Closing a window on unsaved edits to a file outside the library asks
+// Save / Cancel / Don't Save, once for a double ⌘W: Cancel keeps the
+// window, Don't Save closes it and leaves the file, Save writes it.
+func TestOutsideFileCloseAsks(t *testing.T) {
+	s, _, _ := newLibraryShell(t, "SELECT 1")
+	path, orig := outsideFile(t)
+
+	newWindow := func() *Shell {
+		var w *Shell
+
+		onMain(t, func() { w = s.NewWindow() })
+
+		if w == nil || !w.Editor.WaitReady(20*time.Second) {
+			t.Fatal("no second window")
+		}
+
+		return w
+	}
+
+	w := newWindow()
+	editOutside(t, w, path, "SELECT 'edited'")
+
+	asked := 0
+
+	onMain(t, func() {
+		answerWith(w, &asked, appkit.AlertSecond) // Cancel
+		objc.Msg(w.Window, "performClose:", objc.Nil)
+		objc.Msg(w.Window, "performClose:", objc.Nil)
+	})
+
+	waitMain(t, "the question", func() bool { return asked > 0 })
+	time.Sleep(500 * time.Millisecond) // a close or a second question would have come
+
+	onMain(t, func() {
+		if asked != 1 || w.Closed() || !objc.Send[bool](w.Window, "isVisible") || !w.Workspace.Unsaved() {
+			t.Errorf("Cancel: asked %d, closed %v, unsaved %v; want one question and the window kept", asked, w.Closed(), w.Workspace.Unsaved())
+		}
+
+		answerWith(w, &asked, appkit.AlertThird) // Don't Save
+		objc.Msg(w.Window, "performClose:", objc.Nil)
+	})
+
+	waitMain(t, "the close after Don't Save", w.Closed)
+
+	if got := fileText(t, path); got != orig {
+		t.Errorf("Don't Save wrote the file: %q", got)
+	}
+
+	w = newWindow()
+	editOutside(t, w, path, "SELECT 'saved'")
+
+	onMain(t, func() {
+		answerWith(w, &asked, appkit.AlertFirst) // Save
+		objc.Msg(w.Window, "performClose:", objc.Nil)
+	})
+
+	waitMain(t, "the close after Save", w.Closed)
+
+	if got := fileText(t, path); !strings.Contains(got, "SELECT 'saved'") {
+		t.Errorf("Save left the file %q", got)
+	}
+}
+
+// Closing the last window on unsaved edits to a file outside the
+// library asks first: Cancel keeps the window and the edits, Don't Save
+// closes it, and the quit that follows asks nothing more.
+func TestOutsideFileLastWindowAsks(t *testing.T) {
+	s, _, _ := newLibraryShell(t, "SELECT 1")
+	path, orig := outsideFile(t)
+
+	if !s.Editor.WaitReady(20 * time.Second) {
+		t.Fatal("editor not ready")
+	}
+
+	editOutside(t, s, path, "SELECT 'edited'")
+
+	asked := 0
+
+	onMain(t, func() {
+		answerWith(s, &asked, appkit.AlertSecond) // Cancel
+
+		if s.shouldClose() {
+			t.Error("the last window closed before asking")
+		}
+	})
+
+	waitMain(t, "the question", func() bool { return asked > 0 })
+
+	onMain(t, func() {
+		if !objc.Send[bool](s.Window, "isVisible") || !s.Workspace.Unsaved() || s.closePending {
+			t.Errorf("Cancel: visible %v, unsaved %v, pending %v", objc.Send[bool](s.Window, "isVisible"), s.Workspace.Unsaved(), s.closePending)
+		}
+
+		answerWith(s, &asked, appkit.AlertThird) // Don't Save
+
+		if s.shouldClose() {
+			t.Error("the last window closed before asking")
+		}
+	})
+
+	// The answer closes the window again (performClose:), which the
+	// second pass lets through.
+	waitMain(t, "the close after Don't Save", func() bool { return asked > 1 && !objc.Send[bool](s.Window, "isVisible") })
+
+	onMain(t, func() {
+		if s.fileAsked || s.Workspace.Unsaved() {
+			t.Errorf("Don't Save: asked flag %v, unsaved %v", s.fileAsked, s.Workspace.Unsaved())
+		}
+	})
+
+	quit := make(chan bool, 1)
+
+	onMain(t, func() { s.App.PrepareQuit(func(ok bool) { quit <- ok }) })
+
+	select {
+	case ok := <-quit:
+		if !ok || asked != 2 {
+			t.Errorf("quit = %v after %d questions; want it to go on, asking nothing more", ok, asked)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the quit never answered")
+	}
+
+	if got := fileText(t, path); got != orig {
+		t.Errorf("the file changed: %q", got)
+	}
+}
+
+// Quitting with unsaved edits to a file outside the library asks:
+// Cancel stops the quit and leaves the file, Save writes it and quits.
+// A library query's edits ask nothing (the control).
+func TestOutsideFileQuitAsks(t *testing.T) {
+	s, _, _ := newLibraryShell(t, "SELECT 1")
+	path, orig := outsideFile(t)
+
+	if !s.Editor.WaitReady(20 * time.Second) {
+		t.Fatal("editor not ready")
+	}
+
+	quit := func() bool {
+		t.Helper()
+
+		done := make(chan bool, 1)
+
+		onMain(t, func() { s.App.PrepareQuit(func(ok bool) { done <- ok }) })
+
+		select {
+		case ok := <-done:
+			return ok
+		case <-time.After(5 * time.Second):
+			t.Fatal("the quit never answered")
+		}
+
+		return false
+	}
+
+	asked := 0
+
+	onMain(t, func() {
+		answerWith(s, &asked, appkit.AlertSecond)
+
+		text := "SELECT 'library edit'"
+		s.onEdited(Change{Doc: s.Workspace.DocKey(), Text: &text})
+	})
+
+	if !quit() || asked != 0 {
+		t.Errorf("library query: asked %d; want the quit to go on unasked", asked)
+	}
+
+	editOutside(t, s, path, "SELECT 'edited'")
+
+	if quit() || asked != 1 || fileText(t, path) != orig {
+		t.Errorf("Cancel: asked %d, file %q; want the quit stopped", asked, fileText(t, path))
+	}
+
+	onMain(t, func() { answerWith(s, &asked, appkit.AlertFirst) })
+
+	if !quit() || !strings.Contains(fileText(t, path), "SELECT 'edited'") {
+		t.Errorf("Save: file %q; want it written and the quit to go on", fileText(t, path))
+	}
+}
+
+// Switching away from a file outside the library asks about its edits,
+// after the editor's last keystrokes arrive: Cancel stays, Don't Save
+// switches and leaves the file, and Save writes exactly what was on
+// screen, typing still in the page's debounce included.
+func TestOutsideFileSwitchAsks(t *testing.T) {
+	s, _, qs := newLibraryShell(t, "SELECT 1")
+	path, orig := outsideFile(t)
+
+	if !s.Editor.WaitReady(20 * time.Second) {
+		t.Fatal("editor not ready")
+	}
+
+	editOutside(t, s, path, "SELECT 'edited'")
+
+	asked := 0
+
+	onMain(t, func() {
+		answerWith(s, &asked, appkit.AlertSecond) // Cancel
+		s.OpenLibraryQuery(qs[0].Path)
+	})
+
+	waitMain(t, "the question", func() bool { return asked > 0 })
+
+	onMain(t, func() {
+		if s.Workspace.Tab().File != path || !s.Workspace.Unsaved() {
+			t.Errorf("Cancel: open %q, unsaved %v; want the edited file kept", s.Workspace.Tab().File, s.Workspace.Unsaved())
+		}
+
+		answerWith(s, &asked, appkit.AlertThird) // Don't Save
+		s.OpenLibraryQuery(qs[0].Path)
+	})
+
+	waitMain(t, "the switch after Don't Save", func() bool { return s.Workspace.Tab().File == qs[0].Path })
+
+	if got := fileText(t, path); got != orig {
+		t.Errorf("Don't Save wrote the file: %q", got)
+	}
+
+	// Typing right before the switch, still in the page's debounce.
+	onMain(t, func() {
+		s.OpenQuery(path)
+		s.Editor.AppendText("\nSELECT 'typed late'")
+	})
+
+	time.Sleep(50 * time.Millisecond) // well inside the page's debounce
+
+	onMain(t, func() {
+		answerWith(s, &asked, appkit.AlertFirst) // Save
+		s.OpenLibraryQuery(qs[0].Path)
+	})
+
+	waitMain(t, "the switch after Save", func() bool { return s.Workspace.Tab().File == qs[0].Path })
+
+	if got := fileText(t, path); !strings.Contains(got, "SELECT 'typed late'") {
+		t.Errorf("Save wrote %q: want the late typing", got)
+	}
+
+	if asked != 3 {
+		t.Errorf("asked %d times, want 3", asked)
+	}
 }

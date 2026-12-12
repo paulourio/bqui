@@ -443,11 +443,15 @@ func pickedTable(info app.ObjectInfo) composeTable {
 // takes the table when a box there waits for an instruction; otherwise a
 // new query opens first, in the selected workbook.
 func (s *Shell) ComposeWithTable(info app.ObjectInfo, newQuery bool) {
-	if newQuery && !s.createQuery(s.Workbooks.SelectedWorkbook(), "", "", "Compose in New Query") {
+	compose := func() { s.Editor.ComposeTables([]composeTable{pickedTable(info)}) }
+
+	if newQuery {
+		s.createQuery(s.Workbooks.SelectedWorkbook(), "", "", "Compose in New Query", compose)
+
 		return
 	}
 
-	s.Editor.ComposeTables([]composeTable{pickedTable(info)})
+	compose()
 }
 
 // ComposeTables focuses the editor and opens the Compose box with tables

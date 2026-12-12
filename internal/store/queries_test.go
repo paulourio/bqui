@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -180,5 +181,92 @@ func TestCRLFHeaderAndBlankLineRoundTrip(t *testing.T) {
 		if err != nil || got != tc.sql {
 			t.Fatalf("%s ReadQuery = %q, %v; want %q", tc.name, got, err, tc.sql)
 		}
+	}
+}
+
+// TestWriteQueryFollowsLinksAndKeepsPermissions: a write through a
+// symbolic link changes the file it points at and keeps the link (so
+// the canonical path and the sidecar stay put); an existing file keeps
+// its permissions; a read-only file and a dangling link are refused and
+// left alone. A new file, written 0600, is the control.
+func TestWriteQueryFollowsLinksAndKeepsPermissions(t *testing.T) {
+	dir := t.TempDir()
+
+	read := func(path string) string {
+		t.Helper()
+
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return string(b)
+	}
+
+	fresh := filepath.Join(dir, "new.sql")
+	if err := WriteQuery(SavedQuery{Path: fresh}, "SELECT 'new'"); err != nil {
+		t.Fatal(err)
+	}
+
+	if info, _ := os.Stat(fresh); info.Mode().Perm() != 0o600 || !strings.Contains(read(fresh), "SELECT 'new'") {
+		t.Errorf("new file: mode %v, %q", info.Mode().Perm(), read(fresh))
+	}
+
+	target := filepath.Join(dir, "target.sql")
+	if err := os.WriteFile(target, []byte("SELECT 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	link := filepath.Join(dir, "link.sql")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	canon, sidecar := CanonicalPath(link), SidecarPath(link)
+
+	if err := WriteQuery(SavedQuery{Path: link}, "SELECT 'through the link'"); err != nil {
+		t.Fatal(err)
+	}
+
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the link was replaced: %v, %v", info, err)
+	}
+
+	if !strings.Contains(read(target), "SELECT 'through the link'") || CanonicalPath(link) != canon || SidecarPath(link) != sidecar {
+		t.Errorf("target %q, canonical %s (was %s), sidecar %s (was %s)", read(target), CanonicalPath(link), canon, SidecarPath(link), sidecar)
+	}
+
+	if info, _ := os.Stat(target); info.Mode().Perm() != 0o644 {
+		t.Errorf("target mode = %v, want 0644 kept", info.Mode().Perm())
+	}
+
+	dangling := filepath.Join(dir, "dangling.sql")
+	if err := os.Symlink(filepath.Join(dir, "gone.sql"), dangling); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := WriteQuery(SavedQuery{Path: dangling}, "SELECT 2"); err == nil {
+		t.Error("a write through a dangling link succeeded")
+	}
+
+	if info, err := os.Lstat(dangling); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the dangling link changed: %v, %v", info, err)
+	}
+
+	if os.Geteuid() == 0 {
+		t.Skip("root writes any file")
+	}
+
+	ro := filepath.Join(dir, "fixed.sql")
+	if err := os.WriteFile(ro, []byte("SELECT 1\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := WriteQuery(SavedQuery{Path: ro}, "SELECT 'overwritten'"); !errors.Is(err, fs.ErrPermission) || read(ro) != "SELECT 1\n" || !ReadOnly(ro) {
+		t.Errorf("read-only file: %v, %q", err, read(ro))
+	}
+
+	if ReadOnly(target) || ReadOnly(dir) || ReadOnly(filepath.Join(dir, "missing.sql")) {
+		t.Error("ReadOnly is true for a writable file, a folder or a missing file")
 	}
 }

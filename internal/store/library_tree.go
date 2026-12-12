@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"slices"
 
@@ -213,7 +212,7 @@ func (s *treeScanner) partitionEntries(dirPath, relDir string, entries []fs.DirE
 		}
 
 		qPath := filepath.Join(dirPath, name)
-		info, ok := regularQueryStat(qPath, e, s.modTimes)
+		info, ok := regularQueryStat(e, s.modTimes)
 		if !ok {
 			continue
 		}
@@ -292,22 +291,13 @@ func (s *treeScanner) scanSubdir(dirPath, relDir, dName string, nextDepth int) (
 	}, true
 }
 
-// regularQueryStat checks that entry at path is a regular file (following file
-// symlinks while rejecting FIFOs, sockets, devices and broken links). When
-// wantInfo is false and entry is already known to be regular from DirEntry.Type,
-// no extra stat syscall is issued.
-func regularQueryStat(path string, entry fs.DirEntry, wantInfo bool) (fs.FileInfo, bool) {
-	typ := entry.Type()
-	if typ&fs.ModeSymlink != 0 {
-		info, err := os.Stat(path)
-		if err != nil || !info.Mode().IsRegular() {
-			return nil, false
-		}
-
-		return info, true
-	}
-
-	if !typ.IsRegular() {
+// regularQueryStat checks that entry is a regular file. Symbolic links
+// are skipped, like fsbound.Walk does for folders: bqui writes the
+// library's queries on its own, and a link may point anywhere. FIFOs,
+// sockets and devices are skipped too. When wantInfo is false no stat
+// syscall is issued.
+func regularQueryStat(entry fs.DirEntry, wantInfo bool) (fs.FileInfo, bool) {
+	if !entry.Type().IsRegular() {
 		return nil, false
 	}
 
