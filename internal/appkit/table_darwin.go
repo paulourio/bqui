@@ -218,10 +218,17 @@ const (
 	// wideColThreshold activates horizontal column virtualization: tables
 	// wider than this materialize only columns in the visible horizontal
 	// window plus colOverscan on each side, avoiding thousands of offscreen
-	// NSTableCellView / NSISEngine instances.
+	// NSTableCellView / NSISEngine instances. The grid scrolls in step with
+	// its events (it overrides scrollWheel:, so AppKit draws nothing ahead)
+	// and syncVisibleColumns runs before each frame draws, so a small
+	// overscan shows no blank cells (TestWideTableNoBlankColumnsWhileScrolling).
+	// Every materialized column costs each row a vertical scroll brings in,
+	// and a window that moves by a column at a time spreads a sideways
+	// scroll's reloads over its frames: 8 and 2 made a 120-column grid
+	// scroll down about a third slower and sideways in 50 ms hitches.
 	wideColThreshold   = 48
-	colOverscan        = 8
-	colHysteresis      = 2
+	colOverscan        = 2
+	colHysteresis      = 1
 	initialVisibleCols = 32
 )
 

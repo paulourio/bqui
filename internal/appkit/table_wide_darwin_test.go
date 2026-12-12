@@ -148,3 +148,73 @@ func TestWideTableVirtualColumnsAndFastReplace(t *testing.T) {
 		}
 	})
 }
+
+// TestWideTableNoBlankColumnsWhileScrolling: a wide table materializes
+// only a few columns past the visible ones, so every sideways scroll
+// step must give each column in view its cells before the frame draws,
+// in either direction and with rows scrolled. The step (13 pt) is
+// smaller than any column, so every column edge is crossed.
+func TestWideTableNoBlankColumnsWhileScrolling(t *testing.T) {
+	onMain(t, func() {
+		const cols = wideColThreshold + 72
+
+		tbl := NewTable(wideGridSrc{rows: 300}, TableOptions{})
+		win := NewWindow("wide-blank", MakeRect(0, 0, 900, 400))
+		defer objc.Msg(win, "close")
+
+		AddFilling(objc.Msg(win, "contentView"), tbl.Scroll, 0)
+
+		tc := make([]TableColumn, cols)
+		for i := range tc {
+			id := fmt.Sprintf("c%d", i)
+			tc[i] = TableColumn{ID: id, Title: id, Width: float64(50 + 9*(i%7))}
+		}
+
+		tbl.SetColumns(tc)
+		tbl.Reload()
+		objc.Msg(win, "orderFront:", objc.Nil)
+
+		frame := func(x, y float64) {
+			ScrollDocumentTo(tbl.Scroll, Point{X: x, Y: y})
+			objc.Msg(objc.Msg(win, "contentView"), "layoutSubtreeIfNeeded")
+			objc.Msg(win, "displayIfNeeded")
+		}
+
+		blank := 0
+		check := func(x, y float64) {
+			vis := objc.Send[Rect](tbl.View, "visibleRect")
+			cr := objc.Send[nsRange](tbl.View, "columnsInRect:", vis)
+			rr := objc.Send[nsRange](tbl.View, "rowsInRect:", vis)
+
+			for _, r := range []uint64{rr.Location, rr.Location + rr.Length/2, rr.Location + rr.Length - 1} {
+				for c := cr.Location; c < cr.Location+cr.Length; c++ {
+					if objc.Msg(tbl.View, "viewAtColumn:row:makeIfNecessary:", int64(c), int64(r), false) == objc.Nil {
+						if blank < 5 {
+							t.Errorf("at (%v, %v): column %d of row %d in view has no cell", x, y, c, r)
+						}
+
+						blank++
+					}
+				}
+			}
+		}
+
+		docW := objc.Send[Rect](tbl.View, "frame").Size.Width
+
+		for _, y := range []float64{0, 1717} {
+			for x := 0.0; x < docW; x += 13 {
+				frame(x, y)
+				check(x, y)
+			}
+
+			for x := docW; x > 0; x -= 13 {
+				frame(x, y)
+				check(x, y)
+			}
+		}
+
+		if blank > 0 {
+			t.Errorf("%d cells in view were blank", blank)
+		}
+	})
+}
