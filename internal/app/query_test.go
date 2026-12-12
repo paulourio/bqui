@@ -759,3 +759,111 @@ func TestStorageHugeBatchReadsOneRecord(t *testing.T) {
 		}
 	}
 }
+
+// cancelBackend reports each CancelJob on cancels. Its Query, when set,
+// replaces the fake's.
+type cancelBackend struct {
+	*FakeBackend
+	query   func(ctx context.Context, req bq.QueryRequest) (*bq.QueryResult, error)
+	cancels chan bq.JobRef
+}
+
+func (b *cancelBackend) Query(ctx context.Context, req bq.QueryRequest) (*bq.QueryResult, error) {
+	if b.query != nil {
+		return b.query(ctx, req)
+	}
+
+	return b.FakeBackend.Query(ctx, req)
+}
+
+func (b *cancelBackend) CancelJob(_ context.Context, job bq.JobRef) error {
+	b.cancels <- job
+
+	return nil
+}
+
+// TestRunCancelSendsJobCancelOnce checks that Stop cancels the BigQuery job
+// exactly once, also when BigQuery names the job only after Stop.
+func TestRunCancelSendsJobCancelOnce(t *testing.T) {
+	ref := bq.JobRef{Project: "proj", Location: "US", JobID: "job_42"}
+
+	start := func(t *testing.T, query func(ctx context.Context, req bq.QueryRequest) (*bq.QueryResult, error)) (*Run, *cancelBackend) {
+		t.Helper()
+
+		be := &cancelBackend{FakeBackend: &FakeBackend{}, query: query, cancels: make(chan bq.JobRef, 4)}
+		rn := NewRunner(RunnerOptions{Backend: be, Post: func(fn func()) { fn() }, SpillDir: t.TempDir()})
+
+		return rn.Start(bq.QueryRequest{Project: "proj", SQL: "SELECT 1"}), be
+	}
+
+	wantOne := func(t *testing.T, be *cancelBackend) {
+		t.Helper()
+
+		select {
+		case got := <-be.cancels:
+			if got != ref {
+				t.Fatalf("CancelJob(%+v), want %+v", got, ref)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("CancelJob was not sent")
+		}
+	}
+
+	wantNone := func(t *testing.T, be *cancelBackend) {
+		t.Helper()
+
+		select {
+		case got := <-be.cancels:
+			t.Fatalf("CancelJob(%+v) sent again", got)
+		default:
+		}
+	}
+
+	t.Run("job named after Cancel", func(t *testing.T) {
+		inQuery, named := make(chan struct{}), make(chan struct{})
+		run, be := start(t, func(ctx context.Context, req bq.QueryRequest) (*bq.QueryResult, error) {
+			close(inQuery)
+			<-named
+			req.OnJob(ref)
+
+			return nil, ctx.Err()
+		})
+
+		<-inQuery
+		run.Cancel()
+		close(named)
+		<-run.Done()
+		wantOne(t, be)
+		run.Close()
+		wantNone(t, be)
+	})
+
+	t.Run("job named before Cancel", func(t *testing.T) {
+		named := make(chan struct{})
+		run, be := start(t, func(ctx context.Context, req bq.QueryRequest) (*bq.QueryResult, error) {
+			req.OnJob(ref)
+			close(named)
+			<-ctx.Done()
+
+			return nil, ctx.Err()
+		})
+
+		<-named
+		run.Cancel()
+		wantOne(t, be)
+		run.Close()
+		wantNone(t, be)
+	})
+
+	t.Run("finished run", func(t *testing.T) {
+		run, be := start(t, nil)
+		<-run.Done()
+
+		if s := run.Snapshot(); s.State != RunDone {
+			t.Fatalf("state %v, err %v", s.State, s.Err)
+		}
+
+		run.Close()
+		wantNone(t, be)
+	})
+}

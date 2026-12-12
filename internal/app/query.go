@@ -210,6 +210,8 @@ type Run struct {
 	spill *results.SpillStore
 	done  chan struct{}
 	pager *pager
+	// jobCancelSent, under mu: CancelJob was sent for snap.Job.
+	jobCancelSent bool
 	// maxRows caps a preview's rows ([ui.preview] rows when it started;
 	// 0 for other runs): its grid stops there (Grid.SetMaxRows).
 	maxRows int64
@@ -252,24 +254,48 @@ func (r *Run) Snapshot() RunSnapshot {
 // Done is closed when the run reaches a final state.
 func (r *Run) Done() <-chan struct{} { return r.done }
 
-// Cancel stops local work and asks BigQuery to cancel the job.
+// Cancel stops local work and asks BigQuery to cancel the job, now or,
+// when BigQuery names the job later, as soon as it does.
 func (r *Run) Cancel() {
 	r.cancel()
+	r.cancelJob()
+}
 
+// cancelJob asks BigQuery, once, to cancel the run's job while it runs.
+// Cancel calls it, and noteJob does for a job reported after Cancel: Cancel
+// cancels the context before it reads the job, and noteJob records the job
+// before it reads the context, so whichever runs second sends the cancel.
+func (r *Run) cancelJob() {
 	r.mu.Lock()
 	job := r.snap.Job
-	running := r.snap.State == RunRunning
+	send := job != nil && r.snap.State == RunRunning && !r.jobCancelSent
+
+	if send {
+		r.jobCancelSent = true
+	}
 	r.mu.Unlock()
 
-	if job != nil && running {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), cancelTimeout)
-			defer cancel()
+	if !send {
+		return
+	}
 
-			if err := r.runner.opts.Backend.CancelJob(ctx, *job); err != nil {
-				r.runner.log.Warn("cancel job", slog.String("job", job.JobID), slog.Any("error", err))
-			}
-		}()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), cancelTimeout)
+		defer cancel()
+
+		if err := r.runner.opts.Backend.CancelJob(ctx, *job); err != nil {
+			r.runner.log.Warn("cancel job", slog.String("job", job.JobID), slog.Any("error", err))
+		}
+	}()
+}
+
+// noteJob records the job BigQuery named for the run, and cancels it when
+// the run was cancelled (ctx) before BigQuery named it.
+func (r *Run) noteJob(ctx context.Context, ref bq.JobRef) {
+	r.update(func(s *RunSnapshot) { s.Job = &ref })
+
+	if ctx.Err() != nil {
+		r.cancelJob()
 	}
 }
 
@@ -599,9 +625,7 @@ func (r *Run) finish(ctx context.Context, err error) {
 }
 
 func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) error {
-	req.OnJob = func(ref bq.JobRef) {
-		r.update(func(s *RunSnapshot) { s.Job = &ref })
-	}
+	req.OnJob = func(ref bq.JobRef) { r.noteJob(ctx, ref) }
 	req.OnProgress = func(j *bigquery.Job) {
 		r.update(func(s *RunSnapshot) { s.progress(j) })
 	}
