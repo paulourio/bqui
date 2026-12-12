@@ -893,7 +893,10 @@
         break;
       }
       case 'flush':
-        // Go is about to quit: send pending reports now.
+        // Go is about to quit or save (⌘S): send pending reports now.
+        // During a Compose review they carry the text without the change
+        // under review, so ⌘S saves the user's own text and the review
+        // stays open.
         state.flushReports();
         app('flushed', { id: p.id });
         break;
@@ -2137,6 +2140,9 @@
     // keymap: the window routes them before the page sees the key.
 
     // Report edits (debounced) so the app can autosave text and cursor.
+    // While a Compose review is open, Go gets the text as Discard would
+    // leave it (compose.textWithoutReview), whole, so a change still under
+    // review is never saved; the review's end reports the shown text.
     // Go keeps its own copy of the text (editor.TextMirror), so a report
     // carries sync only when the text changed since the last one: the
     // whole text after Go set it (textSent) or asked for it (resendText),
@@ -2151,6 +2157,8 @@
     // whole text before using it.
     var changeTimer = null, sentVersion = model.getVersionId();
     var syncEpoch = 0, pending = [], pendingChars = 0, needFull = true;
+    // heldVersion is the version whose text without the review went last.
+    var heldVersion = -1;
     // lastVersion is the version of the last content event seen: Monaco
     // raises it by one per event, so a gap means an event was missed.
     var lastVersion = model.getVersionId();
@@ -2165,7 +2173,18 @@
       var pos = ed.getPosition() || { lineNumber: 1, column: 1 };
       var msg = { doc: state.doc, line: pos.lineNumber - 1, character: pos.column - 1 };
       var v = cur.getVersionId();
-      if (v !== sentVersion) {
+      var held = state.compose && state.compose.textWithoutReview ? state.compose.textWithoutReview() : null;
+      if (held !== null) {
+        if (v !== heldVersion) {
+          msg.sync = { epoch: syncEpoch, version: v, text: held };
+          stats.changeFull++;
+          heldVersion = v;
+        }
+        // Go's copy is not the shown text: the next report sends it whole.
+        wantFull();
+        sentVersion = -1;
+      } else if (v !== sentVersion) {
+        heldVersion = -1;
         if (needFull) {
           msg.sync = { epoch: syncEpoch, version: v, text: cur.getValue() };
           stats.changeFull++;
@@ -2216,13 +2235,14 @@
     state.textSent = function () {
       syncEpoch++;
       wantFull();
+      heldVersion = -1;
       sentVersion = lastVersion = ed.getModel().getVersionId();
     };
     // resendText sends the whole text now: Go's copy is out of step.
     state.resendText = function () {
       if (changeTimer) clearTimeout(changeTimer);
       wantFull();
-      sentVersion = -1;
+      sentVersion = heldVersion = -1;
       sendChange();
     };
 

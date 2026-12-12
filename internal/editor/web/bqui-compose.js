@@ -893,6 +893,16 @@
       var edits = normChanges.map(function (ch) {
         return { range: lineRange(model, ch.line, ch.oldLines), text: ch.text, forceMoveMarkers: true };
       });
+      // Where each change starts and how much it replaces, before the
+      // edits: its text is then found by offset, not by line, which also
+      // holds after a last line without a line break. Go starts a change
+      // after such a line with one; it is painted from the line it adds.
+      var lineCount = model.getLineCount();
+      var spans = edits.map(function (e, i) {
+        var s = model.getOffsetAt(e.range.getStartPosition());
+        var afterLast = normChanges[i].oldLines === 0 && normChanges[i].line >= lineCount && normChanges[i].text.indexOf(eol) === 0;
+        return { start: s, len: model.getOffsetAt(e.range.getEndPosition()) - s, skip: afterLast ? eol.length : 0 };
+      });
       applying = true;
       ed.pushUndoStop();
       ed.executeEdits('bqui-compose', edits);
@@ -900,14 +910,15 @@
       applying = false;
 
       var entries = [];
-      var delta = 0;
-      normChanges.forEach(function (ch) {
+      var delta = 0, shift = 0;
+      normChanges.forEach(function (ch, i) {
         var startLine = ch.line + delta;
-        var startOff = model.getOffsetAt(lineRange(model, startLine, 0).getStartPosition());
+        var startOff = spans[i].start + shift;
+        shift += ch.text.length - spans[i].len;
         var range = monaco.Range.fromPositions(model.getPositionAt(startOff), model.getPositionAt(startOff + ch.text.length));
-        var added = addedLines(ch.text);
+        var added = addedLines(ch.text.slice(spans[i].skip));
         delta += added - ch.oldLines;
-        entries.push({ old: ch.old, range: range, startLine: startLine });
+        entries.push({ old: ch.old, text: ch.text, range: range, paintFrom: model.getPositionAt(startOff + spans[i].skip), startLine: startLine });
       });
 
       // Two decorations per change: one tracks the exact text, newline
@@ -915,11 +926,15 @@
       // line after a final newline.
       var decos = [];
       entries.forEach(function (en) {
-        var paint = en.range;
+        var paint = monaco.Range.fromPositions(en.paintFrom, en.range.getEndPosition());
         if (paint.endColumn === 1 && paint.endLineNumber > paint.startLineNumber) {
           paint = new monaco.Range(paint.startLineNumber, 1, paint.endLineNumber - 1, model.getLineMaxColumn(paint.endLineNumber - 1));
         }
-        var sticky = monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges;
+        // A change that only deletes has an empty range; it keeps its
+        // place before text typed there, so Discard puts the lines back
+        // where they were.
+        var sticky = en.range.isEmpty() ? monaco.editor.TrackedRangeStickiness.GrowsOnlyWhenTypingBefore
+          : monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges;
         decos.push({ range: en.range, options: { stickiness: sticky } });
         decos.push({ range: paint, options: { className: 'bqui-compose-added', isWholeLine: !en.range.isEmpty(), stickiness: sticky } });
       });
@@ -942,7 +957,11 @@
         });
       });
 
-      setAnchor(b, boxLineAfter(lineBefore, normChanges));
+      // The line break a change after an unterminated last line starts
+      // with ends that line; it adds no line of its own.
+      setAnchor(b, boxLineAfter(lineBefore, normChanges.map(function (ch, i) {
+        return { line: ch.line, oldLines: ch.oldLines, text: ch.text.slice(spans[i].skip) };
+      })));
       b.review = { entries: entries, lineBefore: lineBefore, lineAfter: b.line };
     }
 
@@ -955,14 +974,46 @@
       });
     }
 
-    // discard reverts the changes still under review, located through
-    // their tracked decorations, so edits made around them survive.
+    // reviewEdits are the edits that revert the changes still under
+    // review, located through their tracked decorations.
+    function reviewEdits(b, model) {
+      return b.review.entries.filter(function (en) { return !en.kept; })
+        .map(function (en) { return { range: model.getDecorationRange(en.deco), text: en.old }; })
+        .filter(function (e) { return e.range; });
+    }
+
+    // textWithoutReview is the shown text as Discard would leave it, or
+    // null when no review is open on it. While a review is open the page
+    // reports this text to Go, so a change still under review is never
+    // saved.
+    function textWithoutReview() {
+      var b = box;
+      if (!b || !b.review || b.doc !== state.doc) return null;
+      var model = ed.getModel(), text = model.getValue(), eol = model.getEOL();
+      reviewEdits(b, model).map(function (e) {
+        return {
+          start: model.getOffsetAt(e.range.getStartPosition()),
+          end: model.getOffsetAt(e.range.getEndPosition()),
+          text: (e.text || '').replace(/\r\n|\r|\n/g, eol),
+        };
+      }).sort(function (x, y) { return y.start - x.start; }).forEach(function (e) {
+        text = text.slice(0, e.start) + e.text + text.slice(e.end);
+      });
+      return text;
+    }
+
+    // reviewEnded reports the text once a review ends: Go holds the text
+    // without the review's changes, and Accept changes no text itself.
+    function reviewEnded() {
+      if (state.reportChange) state.reportChange();
+    }
+
+    // discard reverts the changes still under review, so edits made
+    // around them survive.
     function discard(b) {
       if (!b.review) return;
       var model = ed.getModel();
-      var live = b.review.entries.filter(function (en) { return !en.kept; });
-      var edits = live.map(function (en) { return { range: model.getDecorationRange(en.deco), text: en.old }; })
-        .filter(function (e) { return e.range; });
+      var edits = reviewEdits(b, model);
       applying = true;
       if (edits.length) {
         ed.pushUndoStop();
@@ -973,6 +1024,7 @@
       clearMarks(b, b.review.entries);
       if (b.node && anchorLine(b) === b.review.lineAfter) setAnchor(b, b.review.lineBefore);
       b.review = null;
+      reviewEnded();
       send({ op: 'done', id: b.id });
     }
 
@@ -980,6 +1032,7 @@
       if (!b.review) return;
       clearMarks(b, b.review.entries);
       b.review = null;
+      reviewEnded();
       ed.pushUndoStop();
       send({ op: 'done', id: b.id });
       close(b, false);
@@ -993,22 +1046,20 @@
     }
 
     // Typing inside a change under review keeps that change: it counts as
-    // accepted, with the typing.
-    ed.onDidChangeModelContent(function (e) {
+    // accepted, with the typing. The tracked range never grows at its
+    // edges, so an edit that only touches a change (typing on the line
+    // below it, deleting the lines above it, Go appending after it)
+    // leaves its text as it was and the change still under review.
+    ed.onDidChangeModelContent(function () {
       var b = box;
       if (applying || !b || !b.review) return;
       var model = ed.getModel();
       b.review.entries.forEach(function (en) {
         if (en.kept) return;
         var r = model.getDecorationRange(en.deco);
-        if (!r) return;
-        for (var i = 0; i < e.changes.length; i++) {
-          if (monaco.Range.areIntersectingOrTouching(r, e.changes[i].range)) {
-            en.kept = true;
-            clearMarks(b, [en]);
-            return;
-          }
-        }
+        if (!r || model.getValueInRange(r) === en.text) return;
+        en.kept = true;
+        clearMarks(b, [en]);
       });
       if (b.review.entries.every(function (en) { return en.kept; })) accept(b);
     });
@@ -1248,6 +1299,7 @@
         });
       },
       open: open, recv: recv, beforeSetPath: beforeSetPath, leaving: leaving, shown: shown, runGuard: runGuard,
+      textWithoutReview: textWithoutReview,
       probe: probe, typeAndSend: typeAndSend,
       // openTables opens the box with tables picked from a table's menu.
       openTables: function (tables) { open('', tables); },

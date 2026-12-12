@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"bytes"
 	"encoding/json"
 	"strconv"
 )
@@ -221,6 +222,11 @@ type PermissionRequest struct {
 	Title      string // toolCall.title (e.g. "@bqui/describe_table")
 	ServerName string // _meta.kiro.serverName
 	RawInput   json.RawMessage
+	// Kind, Content and Locations are toolCall's own: what the request
+	// would do, beyond the call its toolCallId names.
+	Kind      string
+	Content   json.RawMessage
+	Locations json.RawMessage
 }
 
 type sessionNotification struct {
@@ -269,8 +275,10 @@ func (n sessionNotification) toolEvent() ToolEvent {
 
 // mcpCall reads an MCP tool call as codex-acp reports it: rawInput
 // {"server":"bqui","tool":"describe_table","arguments":{...}} under the
-// title "bqui: describe_table". The two must agree. args are the tool's
-// own arguments, as other agents give them in rawInput.
+// title "bqui: describe_table". The two must agree, and rawInput holds
+// only the keys server, tool and arguments: a tool's own input with
+// server and tool added (a shell command's, say) is not an MCP call. args
+// are the tool's own arguments, as other agents give them in rawInput.
 func mcpCall(title string, raw json.RawMessage) (server, tool string, args json.RawMessage, ok bool) {
 	var in struct {
 		Server    string          `json:"server"`
@@ -278,7 +286,10 @@ func mcpCall(title string, raw json.RawMessage) (server, tool string, args json.
 		Arguments json.RawMessage `json:"arguments"`
 	}
 
-	if json.Unmarshal(raw, &in) != nil || in.Server == "" || in.Tool == "" || title != in.Server+": "+in.Tool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+
+	if dec.Decode(&in) != nil || dec.More() || in.Server == "" || in.Tool == "" || title != in.Server+": "+in.Tool {
 		return "", "", nil, false
 	}
 
@@ -319,6 +330,9 @@ type permissionParams struct {
 		Name       string          `json:"name"`
 		Title      string          `json:"title"`
 		RawInput   json.RawMessage `json:"rawInput"`
+		Kind       string          `json:"kind"`
+		Content    json.RawMessage `json:"content"`
+		Locations  json.RawMessage `json:"locations"`
 		Meta       toolMeta        `json:"_meta"`
 	} `json:"toolCall"`
 	Meta    toolMeta `json:"_meta"`
@@ -350,6 +364,9 @@ func (p permissionParams) request() PermissionRequest {
 		Title:      p.ToolCall.Title,
 		ServerName: server,
 		RawInput:   p.ToolCall.RawInput,
+		Kind:       p.ToolCall.Kind,
+		Content:    p.ToolCall.Content,
+		Locations:  p.ToolCall.Locations,
 	}
 }
 

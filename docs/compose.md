@@ -57,6 +57,8 @@ The instruction field takes several lines: ⏎ sends and ⇧⏎ starts a new lin
 
 Run never executes an unreviewed change. The change under review sits in the document, so running the query would run SQL the user has not accepted, which for DML or DDL costs money or changes data. While a review is open, Run from any source (⌘⏎ in the query, the menu, the toolbar) does not start the job; the box shows "Accept (⌘⏎) or discard (Esc) the Compose change first" and takes the focus. While a follow-up is being typed, the change is still under review, and Run is held the same way.
 
+Saving never writes an unreviewed change either. While a review is open, the editor reports the query to bqui as Discard would leave it: the user's own typing, without the AI lines still waiting for Accept. A change counts as accepted once the user types inside it, and it is then reported like any other edit. Autosave, the title's edited marker and a draft's promotion to a query all follow that text, so an AI change alone does not make a draft a query. ⌘S during a review saves that text and leaves the review open. Accept reports the change, which marks the query edited and autosaves it. Quitting with a review open saves the text without the pending AI lines; the review is not restored at the next launch, as when the user switches queries or the file is renamed.
+
 ### When the agent asks
 
 An instruction such as "keep the active customers" can mean several queries, and a guess the user then has to undo costs more than a question. The agent may therefore answer with questions instead of an edit (the `<questions>` tag, see "Reply contract"). bqui then moves the conversation out of the box into the **Compose window**, a native window with one form per round of questions:
@@ -361,6 +363,8 @@ At Send, bqui keeps a snapshot of the query, the target range, and a tracked dec
 | moves the cursor (insert scope) | inserts at the original spot, which moves with edits |
 | edits anywhere, on a whole-query answer | edits that do not overlap survive; overlaps become a conflict |
 | types inside a highlighted change during review | that change counts as accepted, with the typing kept; the rest stays under review |
+| types next to a highlighted change, deletes text next to it that is not its own, or bqui appends a statement after it | the change stays under review; the edit is the user's own |
+| deletes a highlighted change's own line break (Backspace at the start of the line below it; Delete at the end of a last line that had no line break, when the change was added after that line) | the deletion edits the change, so it counts as accepted |
 
 ### Parse check
 
@@ -398,7 +402,7 @@ ACP lets the client name MCP servers in `session/new`, and every CLI starts them
 
 ### Permission rule
 
-bqui allows a `session/request_permission` (with `allow_once`) only for its own server's tools and refuses every other request, as today. agy names the tool in `toolCall.name` (`mcp_bqui_describe_table`). Kiro titles the request `@bqui/describe_table` and adds `_meta.kiro.serverName = "bqui"`. codex-acp first reports the call as a `tool_call` titled `bqui: describe_table` with `rawInput` `{"server": "bqui", "tool": "describe_table", "arguments": {...}}`, then asks with a request that carries only that call's `toolCallId`; bqui names the request from the turn's `tool_call` with that ID, and only when the title and `rawInput` agree. In the live run Codex asked no permission for `search_tables` or `describe_table` and sent no `tool_call` for them, so this path is tested against the fake agent only; the box's tool status still comes from bqui's own server. bqui matches on the name and the server, never on the title alone.
+bqui allows a `session/request_permission` (with `allow_once`) only for its own server's tools and refuses every other request, as today. agy names the tool in `toolCall.name` (`mcp_bqui_describe_table`). Kiro titles the request `@bqui/describe_table` and adds `_meta.kiro.serverName = "bqui"`. codex-acp first reports the call as a `tool_call` titled `bqui: describe_table` with `rawInput` `{"server": "bqui", "tool": "describe_table", "arguments": {...}}`, then asks with a request that carries only that call's `toolCallId`; bqui names the request from the turn's `tool_call` with that ID, and only when that `rawInput` holds exactly `server`, `tool` and `arguments` and the title agrees with it, the request carries no title, input, content or locations of its own and no kind other than `execute`, and no earlier request used that call: each call is approved at most once. A later `tool_call` with that ID replaces the call, and one that names no tool clears it; a `tool_call_update` with its own title or input does the same. In the live run Codex asked no permission for `search_tables` or `describe_table` and sent no `tool_call` for them, so this path is tested against the fake agent only; the box's tool status still comes from bqui's own server. bqui matches on the name and the server, never on the title alone.
 
 ### Tools
 

@@ -179,6 +179,12 @@ class TextModel {
       this.text = this.text.slice(0, op.startOff) + op.ins + this.text.slice(op.endOff);
       const delta = op.ins.length - (op.endOff - op.startOff);
       for (const d of this.decos.values()) {
+        // GrowsOnlyWhenTypingBefore: both edges stick to the character
+        // before them, as in Monaco, so text typed at an edge goes after it.
+        if (d.options && d.options.stickiness === 2 && op.startOff === op.endOff && op.startOff >= d.startOff) {
+          if (op.startOff < d.endOff) d.endOff += delta;
+          continue;
+        }
         if (op.endOff <= d.startOff) {
           d.startOff += delta;
           d.endOff += delta;
@@ -239,7 +245,7 @@ const monaco = {
   },
   lsp: { MonacoLspClient: class {}, createTransportToWorker: () => ({}) },
   editor: {
-    TrackedRangeStickiness: { NeverGrowsWhenTypingAtEdges: 1 },
+    TrackedRangeStickiness: { AlwaysGrowsWhenTypingAtEdges: 0, NeverGrowsWhenTypingAtEdges: 1, GrowsOnlyWhenTypingBefore: 2, GrowsOnlyWhenTypingAfter: 3 },
     EditorOption: { readOnly: 'readOnly', fontInfo: 'fontInfo' },
     createModel(text, lang, uri) { const m = new TextModel(text, lang, uri); models.set(uri.toString(), m); return m; },
     getModel(uri) { return models.get(uri.toString()) || null; },
@@ -292,6 +298,7 @@ const monaco = {
         getScrollTop: () => 0,
         getScrollHeight: () => 100,
         setScrollTop() {},
+        revealRangeInCenterIfOutsideViewport() {},
         pushUndoStop() {},
         executeEdits(_src, edits) { curModel.applyEdits(edits); },
         getOption: opt => opt === 'fontInfo' ? { fontFamily: 'mono', fontSize: 13, lineHeight: 18 } : false,
@@ -410,3 +417,175 @@ assert.match(probeAfterSetPath.error?.text || '', /renamed/);
 
 sandbox.window.bqui.recv([{ t: 'app', m: 'composeProbe', p: { do: 'discard' } }]);
 assert.equal(activeEditor.getModel().getValue(), origLF, 'P1-01: discard after setPath keeps original SQL');
+
+// --- P1-04: a change after a last line without a line break ---
+// openReview shows text in a new document and puts changes under review.
+function openReview(doc, text, changes) {
+  sandbox.window.bqui.recv([{ t: 'app', m: 'setText', p: { doc, path: '/tmp/' + doc + '.sql', text } }]);
+  sandbox.window.bqui.recv([{ t: 'app', m: 'composeProbe', p: { do: 'open', agent: 'kiro' } }]);
+  const id = postedEnvs.findLast(e => e.t === 'app' && e.m === 'composeProbe').p.id;
+  postedEnvs.length = 0;
+  sandbox.window.bqui.recv([{ t: 'app', m: 'compose', p: { op: 'review', id, label: 'Replacing statement', changes } }]);
+}
+const discardReview = () => sandbox.window.bqui.recv([{ t: 'app', m: 'composeProbe', p: { do: 'discard' } }]);
+
+// The change compose.Merge gives for base "SELECT 1\nFROM t\n", answer
+// "SELECT 1\nFROM t\nWHERE x = 1\n" and current "SELECT 1\nFROM u"
+// (TestMergeUnterminatedLastLine).
+openReview('eof-unterminated', 'SELECT 1\nFROM u', [{ line: 2, oldLines: 0, old: '', text: '\nWHERE x = 1\n' }]);
+assert.equal(activeEditor.getModel().getValue(), 'SELECT 1\nFROM u\nWHERE x = 1\n', 'P1-04: text under review');
+discardReview();
+assert.equal(activeEditor.getModel().getValue(), 'SELECT 1\nFROM u', 'P1-04: Discard removes exactly the inserted text');
+
+// Controls: the insertion after a terminated last line, and two changes
+// where the first grows the text.
+openReview('eof-terminated', 'SELECT 1\nFROM u\n', [{ line: 2, oldLines: 0, old: '', text: 'WHERE x = 1\n' }]);
+assert.equal(activeEditor.getModel().getValue(), 'SELECT 1\nFROM u\nWHERE x = 1\n');
+discardReview();
+assert.equal(activeEditor.getModel().getValue(), 'SELECT 1\nFROM u\n', 'P1-04 control: terminated EOF Discard');
+
+openReview('two-changes', 'A\nB\nC\nD\n', [
+  { line: 0, oldLines: 1, old: 'A\n', text: 'A1\nA2\nA3\n' },
+  { line: 3, oldLines: 1, old: 'D\n', text: 'D1\n' },
+]);
+assert.equal(activeEditor.getModel().getValue(), 'A1\nA2\nA3\nB\nC\nD1\n');
+discardReview();
+assert.equal(activeEditor.getModel().getValue(), 'A\nB\nC\nD\n', 'P1-04 control: two changes Discard');
+
+// --- P1-03: a change under review is never reported to Go (autosave) ---
+// Only full reports are read: during and after a review every report is
+// whole, and a delta (the bug) carries no text, so it fails too.
+const syncTexts = () => postedEnvs.filter(e => e.t === 'app' && e.m === 'changed' && e.p && e.p.sync).map(e => e.p.sync.text);
+const accept = () => sandbox.window.bqui.recv([{ t: 'app', m: 'composeProbe', p: { do: 'accept' } }]);
+const flush = id => sandbox.window.bqui.recv([{ t: 'app', m: 'flush', p: { id } }]);
+const dropSQL = 'DROP TABLE prod.critical_ledger;\n';
+
+// The debounce during a review reports the text without the change;
+// Accept then reports the change.
+{
+  const orig = 'SELECT 1;\n';
+  openReview('held-timer', orig, [{ line: 0, oldLines: 1, old: orig, text: dropSQL }]);
+  await new Promise(r => setTimeout(r, 340));
+  const texts = syncTexts();
+  assert.ok(texts.length >= 1, 'P1-03: the debounce sends a report during the review');
+  texts.forEach(t => assert.equal(t, orig, 'P1-03: the debounce must not report the change under review'));
+  postedEnvs.length = 0;
+  accept();
+  flush(7);
+  assert.deepEqual(syncTexts(), [dropSQL], 'P1-03: Accept reports the change');
+}
+
+// flush (⌘S, quit) right after the review arrives; Discard then reports
+// the original text.
+{
+  const orig = 'SELECT 1;\n';
+  openReview('held-flush', orig, [{ line: 0, oldLines: 1, old: orig, text: dropSQL }]);
+  flush(42);
+  assert.equal(postedEnvs.findLast(e => e.t === 'app' && e.m === 'flushed')?.p?.id, 42);
+  const texts = syncTexts();
+  assert.ok(texts.length >= 1, 'P1-03: flush sends a report during the review');
+  texts.forEach(t => assert.equal(t, orig, 'P1-03: flush must not report the change under review'));
+  postedEnvs.length = 0;
+  discardReview();
+  flush(43);
+  const after = syncTexts();
+  assert.ok(after.length >= 1, 'P1-03: Discard reports the text');
+  after.forEach(t => assert.equal(t, orig));
+}
+
+// The user's typing away from the change is reported, and the reported
+// text equals what Discard leaves.
+{
+  openReview('held-typing', 'SELECT 1;\nL2\nL3\nL4\n', [{ line: 0, oldLines: 1, old: 'SELECT 1;\n', text: dropSQL }]);
+  activeEditor.getModel().applyEdits([{ range: new Range(4, 1, 4, 1), text: '-- mine ' }]);
+  flush(44);
+  const reported = syncTexts().at(-1);
+  discardReview();
+  assert.equal(reported, 'SELECT 1;\nL2\nL3\n-- mine L4\n', 'P1-03: the user\'s typing during a review is reported');
+  assert.equal(reported, activeEditor.getModel().getValue(), 'P1-03: the reported text is what Discard leaves');
+}
+
+// --- CC4: an edit that only touches a change keeps it under review ---
+const reviewOpen = () => {
+  sandbox.window.bqui.recv([{ t: 'app', m: 'composeProbe', p: {} }]);
+  return postedEnvs.findLast(e => e.t === 'app' && e.m === 'composeProbe').p.review > 0;
+};
+const typeAt = (line, col, text) => activeEditor.getModel().applyEdits([{ range: new Range(line, col, line, col), text }]);
+
+// Typing at column 1 of the line below the change.
+{
+  openReview('edge-below', 'SELECT 1;\nL2\n', [{ line: 0, oldLines: 1, old: 'SELECT 1;\n', text: dropSQL }]);
+  typeAt(2, 1, 'x');
+  flush(50);
+  assert.ok(reviewOpen(), 'CC4: typing below a change keeps the review open');
+  syncTexts().forEach(t => assert.equal(t, 'SELECT 1;\nxL2\n', 'CC4: typing below a change reports only the typing'));
+  discardReview();
+  assert.equal(activeEditor.getModel().getValue(), 'SELECT 1;\nxL2\n');
+}
+
+// Deleting the lines above the change.
+{
+  openReview('edge-above', 'L1\nL2\nSELECT 1;\n', [{ line: 2, oldLines: 1, old: 'SELECT 1;\n', text: dropSQL }]);
+  activeEditor.getModel().applyEdits([{ range: new Range(1, 1, 3, 1), text: '' }]);
+  flush(51);
+  assert.ok(reviewOpen(), 'CC4: deleting the lines above a change keeps the review open');
+  syncTexts().forEach(t => assert.equal(t, 'SELECT 1;\n', 'CC4: deleting above a change reports only the deletion'));
+  discardReview();
+}
+
+// Go appends a statement (Insert SQL into Editor) after a change at the
+// end of the text.
+{
+  openReview('edge-append', 'SELECT 1;\n', [{ line: 1, oldLines: 0, old: '', text: dropSQL }]);
+  sandbox.window.bqui.recv([{ t: 'app', m: 'appendText', p: { text: 'SELECT 2;\n' } }]);
+  flush(52);
+  assert.ok(reviewOpen(), 'CC4: an append after a change keeps the review open');
+  const texts = syncTexts();
+  assert.ok(texts.length >= 1);
+  texts.forEach(t => assert.ok(!t.includes('DROP'), 'CC4: an append after a change must not report it: ' + JSON.stringify(t)));
+  assert.equal(texts.at(-1), 'SELECT 1;\n\nSELECT 2;\n');
+  discardReview();
+  assert.equal(activeEditor.getModel().getValue(), 'SELECT 1;\n\nSELECT 2;\n');
+}
+
+// Control: typing inside the change still accepts it.
+{
+  openReview('edge-inside', 'SELECT 1;\nL2\n', [{ line: 0, oldLines: 1, old: 'SELECT 1;\n', text: dropSQL }]);
+  typeAt(1, 5, 'x');
+  flush(53);
+  assert.ok(!reviewOpen(), 'CC4 control: typing inside the only change accepts it');
+  assert.equal(syncTexts().at(-1), 'DROPx TABLE prod.critical_ledger;\nL2\n');
+}
+
+// --- The box sits right below an insertion at the end of the text, with
+// or without a line break on the last line ---
+{
+  const boxLine = () => {
+    sandbox.window.bqui.recv([{ t: 'app', m: 'composeProbe', p: {} }]);
+    return postedEnvs.findLast(e => e.t === 'app' && e.m === 'composeProbe').p.line;
+  };
+  const sel = activeEditor.getSelection;
+  activeEditor.getSelection = () => new Range(2, 1, 2, 1);
+  for (const [doc, text, change] of [
+    ['box-terminated', 'SELECT 1\nFROM u\n', { line: 2, oldLines: 0, old: '', text: 'WHERE x = 1\n' }],
+    ['box-unterminated', 'SELECT 1\nFROM u', { line: 2, oldLines: 0, old: '', text: '\nWHERE x = 1\n' }],
+    ['box-unterminated-ai', 'SELECT 1\nFROM u', { line: 2, oldLines: 0, old: '', text: '\nWHERE x = 1' }],
+  ]) {
+    openReview(doc, text, [change]);
+    assert.equal(boxLine(), 3, doc + ': the box sits below the inserted line');
+    discardReview();
+  }
+  activeEditor.getSelection = sel;
+}
+
+// --- A change that only deletes keeps its place before text typed there ---
+{
+  openReview('delete-only', 'A\nDEL\nB\n', [{ line: 1, oldLines: 1, old: 'DEL\n', text: '' }]);
+  assert.equal(activeEditor.getModel().getValue(), 'A\nB\n');
+  typeAt(2, 1, 'u');
+  flush(60);
+  assert.ok(reviewOpen(), 'a deletion stays under review when the user types at its place');
+  assert.equal(syncTexts().at(-1), 'A\nDEL\nuB\n', 'the deleted lines go back before the typing');
+  discardReview();
+  assert.equal(activeEditor.getModel().getValue(), 'A\nDEL\nuB\n', 'Discard puts the deleted lines back before the typing');
+}
