@@ -315,15 +315,24 @@ func queryWriteTarget(path string) (target string, perm fs.FileMode, err error) 
 		return "", 0, fmt.Errorf("store: %s is read-only: %w", filepath.Base(path), fs.ErrPermission)
 	}
 
+	if unix.Access(filepath.Dir(target), unix.W_OK|unix.X_OK) != nil {
+		return "", 0, fmt.Errorf("store: the folder of %s is read-only: %w", filepath.Base(path), fs.ErrPermission)
+	}
+
 	return target, info.Mode().Perm(), nil
 }
 
 // ReadOnly reports whether the file at path exists and bqui may not
-// write it. A folder or a missing file is not read-only.
+// replace it: the file, or its folder (a save writes a temporary file
+// there and renames it over the file), is not writable. A folder or a
+// missing file is not read-only.
 func ReadOnly(path string) bool {
 	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
 
-	return err == nil && info.Mode().IsRegular() && unix.Access(path, unix.W_OK) != nil
+	return unix.Access(path, unix.W_OK) != nil || unix.Access(filepath.Dir(path), unix.W_OK|unix.X_OK) != nil
 }
 
 // atomicWrite writes b to path through a temporary file named by pattern

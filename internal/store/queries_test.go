@@ -269,4 +269,26 @@ func TestWriteQueryFollowsLinksAndKeepsPermissions(t *testing.T) {
 	if ReadOnly(target) || ReadOnly(dir) || ReadOnly(filepath.Join(dir, "missing.sql")) {
 		t.Error("ReadOnly is true for a writable file, a folder or a missing file")
 	}
+
+	// A writable file in a read-only folder cannot be replaced either.
+	lockedDir := filepath.Join(dir, "locked")
+	inLocked := filepath.Join(lockedDir, "q.sql")
+
+	if err := os.Mkdir(lockedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(inLocked, []byte("SELECT 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(lockedDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.Chmod(lockedDir, 0o755) })
+
+	if !ReadOnly(inLocked) {
+		t.Error("ReadOnly is false for a writable file in a read-only folder")
+	}
 }

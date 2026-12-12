@@ -299,3 +299,56 @@ func TestWorkspaceAutosavesOnlyLibraryFiles(t *testing.T) {
 		}
 	})
 }
+
+// TestWorkspaceReadOnlyFolderSavesOnlyOnSave opens a folder whose
+// directory is read-only as the library: its writable query cannot be
+// replaced (a save renames a temporary file over it), so it does not
+// autosave, and Flush neither writes nor fails.
+func TestWorkspaceReadOnlyFolderSavesOnlyOnSave(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes any folder")
+	}
+
+	ro := filepath.Join(t.TempDir(), "ro")
+	q := filepath.Join(ro, "q.sql")
+
+	if err := os.MkdirAll(ro, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(q, []byte("SELECT 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(ro, 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.Chmod(ro, 0o755) })
+
+	lib, err := store.OpenFolder(ro)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(lib.Close)
+
+	w, err := OpenWorkspace(WorkspaceOptions{Library: lib, Delay: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = w.Open(filepath.Join(lib.Root, "q.sql")); err != nil {
+		t.Fatal(err)
+	}
+
+	w.Edited("SELECT 2", 0, 0)
+
+	if err := w.Flush(); err != nil || w.Autosaves() || !w.Unsaved() {
+		t.Errorf("Flush = %v, autosaves %v, unsaved %v; want no autosave", err, w.Autosaves(), w.Unsaved())
+	}
+
+	if err := w.Save(); !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "folder") {
+		t.Errorf("Save = %v, want the read-only folder named", err)
+	}
+}
