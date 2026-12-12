@@ -6,6 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -596,4 +599,90 @@ func TestQueueAllDuplicateHosts(t *testing.T) {
 	}
 
 	_ = c.Wait()
+}
+
+// TestQueueStuckJobSparesUserFolder: a stuck job whose folder is the
+// user's own ~/bqui-dev leaves the Mini's processes alone; on a guest,
+// that folder is only the job's and its processes end.
+func TestQueueStuckJobSparesUserFolder(t *testing.T) {
+	h := newHarness(t)
+	h.file("mini.health", strings.Replace(healthy, "vm=1", "vm=0", 1))
+	h.file("vm1.health", healthy)
+
+	out, _ := h.cmd([]string{"-idle", "300ms", "-remote-dir", userDir}, "mini", "--", "sh", "-c", "echo start; sleep 30").CombinedOutput()
+	if strings.Contains(h.read("calls"), "kill mini") || !strings.Contains(string(out), "left running") {
+		t.Errorf("Mini:\n%s\ncalls:\n%s", out, h.read("calls"))
+	}
+
+	out, _ = h.cmd([]string{"-idle", "300ms", "-remote-dir", userDir}, "vm1", "--", "sh", "-c", "echo start; sleep 30").CombinedOutput()
+	if !strings.Contains(h.read("calls"), "kill vm1 "+userDir) {
+		t.Errorf("guest:\n%s\ncalls:\n%s", out, h.read("calls"))
+	}
+}
+
+// TestKillScriptMatchesOnlyItsFolder runs killScript here against stand-in
+// processes under a temporary HOME: folder "dev" or "qui-dev" ends no app
+// of ~/bqui-dev, and bqui-dev-x ends only its own app, not that of
+// ~/old/bqui-dev-x. Ended processes are judged by the PIDs the script
+// prints: a killed child stays a zombie until reaped and still answers
+// signal 0.
+func TestKillScriptMatchesOnlyItsFolder(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("needs ps, awk and bash")
+	}
+
+	home := t.TempDir()
+	app := func(dir string) string {
+		c := exec.Command("bash", "-c", `exec -a "$0" sleep 30`, filepath.Join(home, dir, "bqui.app/Contents/MacOS/bqui"))
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() { _ = c.Process.Kill(); _ = c.Wait() })
+
+		return strconv.Itoa(c.Process.Pid)
+	}
+
+	user, own, nested := app("bqui-dev"), app("bqui-dev-x"), app("old/bqui-dev-x")
+
+	// Wait until bash has exec'd: the stand-ins then show their app path.
+	deadline := time.Now().Add(5 * time.Second)
+	for _, pid := range []string{user, own, nested} {
+		for {
+			out, _ := exec.Command("ps", "-o", "command=", "-p", pid).Output()
+			if strings.HasPrefix(string(out), home) || time.Now().After(deadline) {
+				break
+			}
+
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+
+	kill := func(dir string) []string {
+		c := exec.Command("bash", "-s", "--", dir)
+		c.Stdin = strings.NewReader(killScript)
+		c.Env = append(os.Environ(), "HOME="+home)
+
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("killScript %s: %v\n%s", dir, err, out)
+		}
+
+		s := strings.TrimSpace(string(out))
+		if !strings.HasPrefix(s, "ended:") {
+			t.Fatalf("killScript %s: %q", dir, s)
+		}
+
+		return strings.Fields(strings.TrimPrefix(s, "ended:"))
+	}
+
+	for _, dir := range []string{"dev", "qui-dev"} {
+		if got := kill(dir); len(got) != 0 {
+			t.Errorf("folder %s ended %v (the ~/bqui-dev app is %s)", dir, got, user)
+		}
+	}
+
+	if got := kill("bqui-dev-x"); !slices.Equal(got, []string{own}) {
+		t.Errorf("folder bqui-dev-x ended %v, want only its own app %s", got, own)
+	}
 }

@@ -788,7 +788,11 @@ func (q *queue) endStuck(host, why string) {
 	for _, h := range hosts {
 		msg := "ended a stuck job: it " + why + "; its local processes ended"
 
-		if q.o.remoteDir != "" {
+		switch {
+		case q.o.remoteDir == "":
+		case q.o.remoteDir == userDir && h == q.sp.Default:
+			msg += "; processes of ~/" + userDir + " on the Mini left running: that folder holds the user's own builds"
+		default:
 			rep, err := q.rem.Kill(h, q.o.remoteDir)
 			if err != nil {
 				rep += " (" + err.Error() + ")"
