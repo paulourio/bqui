@@ -191,7 +191,7 @@ type Shell struct {
 	leaveSeq int
 	leaving  bool
 	// declined are the open document's edits the user chose Don't Save
-	// for (confirmFileChanges); showDocument forgets them.
+	// for (confirmFileChanges); showDocument and any other text forget them.
 	declined declinedEdits
 	// confirm, when set, answers the questions ask shows (tests).
 	confirm func(message, info string, buttons ...string) int

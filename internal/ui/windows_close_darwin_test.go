@@ -777,3 +777,64 @@ func TestOutsideFileSwitchStopsOnClosedWindow(t *testing.T) {
 		}
 	})
 }
+
+// A Don't Save holds only for the text it was given: after the window
+// stays (the switch failed), editing to other text and back asks again
+// at the quit instead of dropping the edits unasked. The same text,
+// unchanged, asks nothing more (control).
+func TestOutsideFileDeclinedEditsAskAgainAfterChange(t *testing.T) {
+	s, _, qs := newLibraryShell(t, "SELECT 1", "SELECT 2")
+	path, _ := outsideFile(t)
+
+	if !s.Editor.WaitReady(20 * time.Second) {
+		t.Fatal("editor not ready")
+	}
+
+	editOutside(t, s, path, "SELECT 'x'")
+
+	if err := os.Remove(qs[1].Path); err != nil {
+		t.Fatal(err)
+	}
+
+	asked := 0
+
+	onMain(t, func() {
+		answerWith(s, &asked, appkit.AlertThird) // Don't Save
+		s.OpenLibraryQuery(qs[1].Path)           // fails: the window stays on the file
+	})
+
+	waitMain(t, "the question", func() bool { return asked > 0 })
+
+	quit := func() bool {
+		t.Helper()
+
+		done := make(chan bool, 1)
+
+		onMain(t, func() { s.App.PrepareQuit(func(ok bool) { done <- ok }) })
+
+		select {
+		case ok := <-done:
+			return ok
+		case <-time.After(5 * time.Second):
+			t.Fatal("the quit never answered")
+		}
+
+		return false
+	}
+
+	onMain(t, func() { answerWith(s, &asked, appkit.AlertSecond) }) // Cancel from now on
+
+	if !quit() || asked != 1 {
+		t.Errorf("unchanged declined edits: asked %d, want the quit to go on unasked", asked)
+	}
+
+	onMain(t, func() {
+		for _, text := range []string{"SELECT 'y'", "SELECT 'x'"} {
+			s.onEdited(Change{Doc: s.Workspace.DocKey(), Text: &text})
+		}
+	})
+
+	if quit() || asked != 2 {
+		t.Errorf("edited to other text and back: asked %d; want the quit to ask again (and Cancel to stop it)", asked)
+	}
+}

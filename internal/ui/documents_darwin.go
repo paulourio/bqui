@@ -45,6 +45,12 @@ func (s *Shell) showDocument() {
 }
 
 func (s *Shell) onEdited(c Change) {
+	// Edits the user declined to save stay declined only while the text
+	// is unchanged: any other text, even one later typed back, asks again.
+	if c.Text != nil && c.Doc == s.declined.doc && *c.Text != s.declined.text {
+		s.declined = declinedEdits{}
+	}
+
 	if lost := s.Workspace.EditedDoc(c.Doc, c.Text, c.Line, c.Character); lost != "" {
 		s.warn("The last edits to " + filepath.Base(lost) + " were not saved: this file saves only with ⌘S.")
 	}
