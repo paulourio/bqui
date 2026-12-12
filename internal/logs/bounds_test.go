@@ -255,7 +255,7 @@ func TestCrashArchiveSameSecondKeepsNewest(t *testing.T) {
 	dir := t.TempDir()
 	live := filepath.Join(dir, crashName)
 
-	crash := func(when time.Time) Crash {
+	crash := func(when time.Time) {
 		t.Helper()
 
 		_ = os.WriteFile(live, []byte("panic: x\n"), 0o600)
@@ -269,8 +269,6 @@ func TestCrashArchiveSameSecondKeepsNewest(t *testing.T) {
 		if !exists(c.File) {
 			t.Fatalf("%s was pruned as soon as it was archived", filepath.Base(c.File))
 		}
-
-		return c
 	}
 
 	names := func() []string {
