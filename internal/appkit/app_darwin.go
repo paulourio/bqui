@@ -22,9 +22,10 @@ const (
 type AppDelegate struct {
 	DidFinishLaunching func()
 	// ShouldTerminate, if set, runs when the app is asked to quit; it must
-	// call reply exactly once (it may do so later, from the main thread)
-	// to let the quit continue. WillTerminate then runs.
-	ShouldTerminate func(reply func())
+	// call reply exactly once (it may do so later, from the main thread):
+	// true lets the quit continue (WillTerminate then runs), false
+	// cancels it.
+	ShouldTerminate func(reply func(quit bool))
 	// CanTerminate, if set, runs first when the app is asked to quit;
 	// false cancels the quit (the user kept unsaved edits, say).
 	CanTerminate  func() bool
@@ -69,7 +70,7 @@ var (
 					return terminateNow
 				}
 
-				d.ShouldTerminate(func() { objc.Msg(app, "replyToApplicationShouldTerminate:", true) })
+				d.ShouldTerminate(func(quit bool) { objc.Msg(app, "replyToApplicationShouldTerminate:", quit) })
 
 				return terminateLater
 			}},

@@ -517,7 +517,7 @@ func WriteTreeMeta(anchor string, m TreeMeta) error {
 		return fmt.Errorf("store: %w", err)
 	}
 
-	return atomicWrite(path, b, ".tree-*.tmp")
+	return atomicWrite(path, b, ".tree-*.tmp", 0)
 }
 
 // pruneBquiMetaDirs removes empty directories under <anchor>/.bqlang/bqui (and

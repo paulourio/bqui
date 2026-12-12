@@ -84,6 +84,10 @@ func (s *Shell) restoreWorkspace() {
 	s.showDocument()
 	s.updateTitle()
 
+	if err := s.Workspace.RestoreErr(); err != nil {
+		s.fail("Could not reopen the query", err)
+	}
+
 	if on, id := s.Workspace.SessionMode(); on && id != "" {
 		s.status("BigQuery session restored: " + id)
 	}
@@ -163,7 +167,7 @@ func (s *Shell) keepChanges() bool {
 	t := s.Workspace.Tab()
 
 	// Library queries autosave: switching away just saves.
-	if _, ok := s.Workspace.CurrentQuery(); ok {
+	if s.Workspace.Autosaves() {
 		return s.saved(t.File, s.Workspace.Save())
 	}
 
@@ -180,14 +184,108 @@ func (s *Shell) keepChanges() bool {
 		return false
 	}
 
-	switch appkit.Confirm("Save changes to “"+t.Title+"”?", "Your changes will be lost if you don't save them.", "Save", "Cancel", "Don't Save") {
+	return s.confirmFileChanges()
+}
+
+// confirmFileChanges asks Save / Cancel / Don't Save about unsaved
+// edits in a file that only Save writes (Workspace.Autosaves is false),
+// and reports whether the caller may go on: Save wrote the file, or
+// the user chose Don't Save. Any other document goes on at once. The
+// caller collects the editor's last reports first (leaveFile, the close
+// and the quit), so the question and Save cover the text on screen.
+//
+// Don't Save leaves the edits in the tab, which still shows them: the
+// switch replaces them only if it succeeds, and a close or quit the user
+// cancels later keeps them. It is remembered for that text (declined),
+// so the next question about the same edits, such as the quit after the
+// last window's close, goes on without asking again.
+func (s *Shell) confirmFileChanges() bool {
+	if !s.Workspace.Unsaved() || s.Workspace.Autosaves() {
+		return true
+	}
+
+	t := s.Workspace.Tab()
+	edits := declinedEdits{doc: s.Workspace.DocKey(), text: t.SQL}
+
+	if s.declined == edits {
+		return true
+	}
+
+	switch s.ask("Save changes to “"+t.Title+"”?", "Your changes will be lost if you don't save them.", "Save", "Cancel", "Don't Save") {
 	case appkit.AlertFirst:
 		return s.SaveQuery()
 	case appkit.AlertThird:
+		s.declined = edits
+
 		return true
 	}
 
 	return false
+}
+
+// declinedEdits are edits the user chose not to save: the document and
+// its text then.
+type declinedEdits struct {
+	doc, text string
+}
+
+// ask shows a modal alert and returns the button chosen (appkit.Confirm).
+// Tests answer through s.confirm; a deterministic run answers the third
+// button (Don't Save), as keepChanges skips its question there.
+func (s *Shell) ask(message, info string, buttons ...string) int {
+	switch {
+	case s.confirm != nil:
+		return s.confirm(message, info, buttons...)
+	case s.opts.Deterministic:
+		return appkit.AlertThird
+	}
+
+	return appkit.Confirm(message, info, buttons...)
+}
+
+// asksBeforeLeaving reports whether replacing the open document must
+// first collect the editor's last reports and maybe ask: it is a file
+// that only Save writes.
+func (s *Shell) asksBeforeLeaving() bool {
+	return s.Workspace.Tab().File != "" && !s.Workspace.Autosaves()
+}
+
+// leaveFile runs proceed, which replaces the open document, once the
+// open file's edits are settled. A library query (it saves itself) or
+// unlinked text goes on at once. A file that only Save writes first
+// collects the editor's last reports (keystrokes still in the page's
+// debounce), then asks Save / Cancel / Don't Save on a later main-loop
+// turn, so nothing typed before the switch is lost unasked. A newer
+// leaveFile, or another document shown meanwhile, drops the older one.
+// Inside proceed, a nested leaveFile goes on at once.
+func (s *Shell) leaveFile(proceed func()) {
+	if s.leaving || !s.asksBeforeLeaving() {
+		proceed()
+
+		return
+	}
+
+	s.leaveSeq++
+	seq, key := s.leaveSeq, s.Workspace.DocKey()
+
+	s.afterEditorReports(func() {
+		s.main(func() {
+			if seq != s.leaveSeq || s.Workspace.DocKey() != key || !s.confirmFileChanges() {
+				return
+			}
+
+			// The question runs a modal loop, in which the window may
+			// have closed (another alert, a quit).
+			if s.closed || seq != s.leaveSeq {
+				return
+			}
+
+			s.leaving = true
+			defer func() { s.leaving = false }()
+
+			proceed()
+		})
+	})
 }
 
 // ChooseQuery shows an open panel in the saved-queries folder.
@@ -199,20 +297,22 @@ func (s *Shell) ChooseQuery() {
 
 // OpenQuery loads a .sql file into the editor.
 func (s *Shell) OpenQuery(path string) {
-	if !s.keepChanges() {
-		return
-	}
+	s.leaveFile(func() {
+		if !s.keepChanges() {
+			return
+		}
 
-	if _, err := s.Workspace.Open(path); err != nil {
-		s.fail("", err)
+		if _, err := s.Workspace.Open(path); err != nil {
+			s.fail("", err)
 
-		return
-	}
+			return
+		}
 
-	s.showDocument()
-	s.updateTitle()
-	s.status("Opened " + filepath.Base(path) + ".")
-	s.Editor.Focus()
+		s.showDocument()
+		s.updateTitle()
+		s.status("Opened " + filepath.Base(path) + ".")
+		s.Editor.Focus()
+	})
 }
 
 // SaveQuery saves to the linked file, or asks for a file; false if the

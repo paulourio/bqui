@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,6 +18,8 @@ const (
 	crashName   = "crash.log"
 	crashPrefix = "crash-"
 	crashSuffix = ".log"
+	// crashStamp formats the second an archived report is named after.
+	crashStamp  = "20060102-150405"
 	keepCrashes = 5
 	// crashHead is how much of a crash report is read for its summary.
 	crashHead = 64 << 10
@@ -57,14 +60,16 @@ func archiveCrash(dir string) (Crash, error) {
 		return Crash{}, nil // only the header: that run did not crash
 	}
 
-	stamp := info.ModTime().Format("20060102-150405")
+	stamp := info.ModTime().Format(crashStamp)
 
-	name := crashPrefix + stamp + crashSuffix
-	for i := 2; exists(filepath.Join(dir, name)); i++ {
-		name = fmt.Sprintf("%s%s-%d%s", crashPrefix, stamp, i, crashSuffix)
+	// The next number after the newest report of this second, so the
+	// new report sorts last and pruning never removes it first.
+	seq := nextCrashSeq(dir, stamp)
+	for exists(filepath.Join(dir, archiveName(stamp, seq))) {
+		seq++
 	}
 
-	archived := filepath.Join(dir, name)
+	archived := filepath.Join(dir, archiveName(stamp, seq))
 	if err := os.Rename(live, archived); err != nil {
 		return Crash{}, fmt.Errorf("logs: %w", err)
 	}
@@ -113,27 +118,107 @@ func crashSummary(report string) string {
 	return ""
 }
 
-// pruneCrashes removes the oldest archived reports beyond keep. Names
-// sort by time.
-func pruneCrashes(dir string, keep int) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
+// crashFile is one archived crash report's name, parsed.
+type crashFile struct {
+	name  string
+	stamp string // its second, as crashStamp formats it
+	seq   int    // 1 for crash-<stamp>.log, N for crash-<stamp>-N.log
+}
+
+// crashSeq parses an archived report's name: crash-<stamp>.log is
+// number 1 of that second, crash-<stamp>-N.log (N ≥ 2) number N. Other
+// names are not ok.
+func crashSeq(name string) (stamp string, seq int, ok bool) {
+	rest, ok := strings.CutPrefix(name, crashPrefix)
+	if !ok {
+		return "", 0, false
 	}
 
-	var names []string
+	rest, ok = strings.CutSuffix(rest, crashSuffix)
+	if !ok || len(rest) < len(crashStamp) {
+		return "", 0, false
+	}
+
+	stamp, tail := rest[:len(crashStamp)], rest[len(crashStamp):]
+	if tail == "" {
+		return stamp, 1, true
+	}
+
+	digits, ok := strings.CutPrefix(tail, "-")
+	if !ok || digits == "" || strings.Trim(digits, "0123456789") != "" {
+		return "", 0, false
+	}
+
+	n, err := strconv.Atoi(digits)
+	if err != nil || n < 2 {
+		return "", 0, false
+	}
+
+	return stamp, n, true
+}
+
+// archiveName is the file name of report seq of the second stamp.
+func archiveName(stamp string, seq int) string {
+	if seq <= 1 {
+		return crashPrefix + stamp + crashSuffix
+	}
+
+	return fmt.Sprintf("%s%s-%d%s", crashPrefix, stamp, seq, crashSuffix)
+}
+
+// archivedCrashes lists the archived reports in dir, oldest first:
+// by second, then by number within the second.
+func archivedCrashes(dir string) []crashFile {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+
+	var list []crashFile
 
 	for _, e := range entries {
-		if n := e.Name(); e.Type().IsRegular() && strings.HasPrefix(n, crashPrefix) && strings.HasSuffix(n, crashSuffix) {
-			names = append(names, n)
+		if !e.Type().IsRegular() {
+			continue
+		}
+
+		if stamp, seq, ok := crashSeq(e.Name()); ok {
+			list = append(list, crashFile{name: e.Name(), stamp: stamp, seq: seq})
 		}
 	}
 
-	slices.Sort(names)
+	slices.SortFunc(list, func(a, b crashFile) int {
+		if c := strings.Compare(a.stamp, b.stamp); c != 0 {
+			return c
+		}
 
-	for len(names) > keep {
-		_ = os.Remove(filepath.Join(dir, names[0]))
-		names = names[1:]
+		return a.seq - b.seq
+	})
+
+	return list
+}
+
+// nextCrashSeq is one past the highest number archived for stamp (1
+// when there is none).
+func nextCrashSeq(dir, stamp string) int {
+	seq := 1
+
+	for _, a := range archivedCrashes(dir) {
+		if a.stamp == stamp {
+			seq = max(seq, a.seq+1)
+		}
+	}
+
+	return seq
+}
+
+// pruneCrashes removes the oldest archived reports beyond keep. Names
+// bqui did not write are left alone.
+func pruneCrashes(dir string, keep int) {
+	list := archivedCrashes(dir)
+
+	for len(list) > keep {
+		_ = os.Remove(filepath.Join(dir, list[0].name))
+		list = list[1:]
 	}
 }
 

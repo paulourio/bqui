@@ -460,14 +460,16 @@ func (a *App) watchAppearance() {
 	objc.Msg(center, "addObserver:selector:name:object:", target, objc.Sel(objc.ActionSelector), objc.String(interfaceThemeChanged), objc.Nil)
 }
 
-// PrepareQuit collects every window's last editor reports, then calls
-// reply once (each window waits at most quitFlushTimeout, all at once).
-func (a *App) PrepareQuit(reply func()) {
+// PrepareQuit collects every window's last editor reports (each window
+// waits at most quitFlushTimeout, all at once), asks about unsaved files
+// that only Save writes (confirmUnsavedFiles), then calls reply once:
+// true quits, false cancels the quit.
+func (a *App) PrepareQuit(reply func(quit bool)) {
 	wins := a.Windows()
 	left := len(wins)
 
 	if left == 0 {
-		reply()
+		reply(true)
 
 		return
 	}
@@ -475,10 +477,31 @@ func (a *App) PrepareQuit(reply func()) {
 	for _, s := range wins {
 		s.afterEditorReports(func() {
 			if left--; left == 0 {
-				reply()
+				// The alerts are modal: show them on a later main-loop
+				// turn, not inside WebKit's message callback.
+				objc.Main(func() { reply(a.confirmUnsavedFiles()) }) // app-wide: every window
 			}
 		})
 	}
+}
+
+// confirmUnsavedFiles asks, window by window, about unsaved edits in a
+// file that only Save writes, bringing that window to the front first.
+// It reports false at the first Cancel or failed save.
+func (a *App) confirmUnsavedFiles() bool {
+	for _, s := range a.Windows() {
+		if s.closed || !s.Workspace.Unsaved() || s.Workspace.Autosaves() {
+			continue
+		}
+
+		objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)
+
+		if !s.confirmFileChanges() {
+			return false
+		}
+	}
+
+	return true
 }
 
 // Flush saves every window's query text and tab now (quit).

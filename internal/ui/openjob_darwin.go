@@ -20,8 +20,13 @@ const (
 // docs/job-copy.md): its SQL as a draft of the query "Copy of <job>" in
 // the workbook ⌘N would use, its results, and its details in the inspector
 // and Job info. Nothing is written until the draft's first edit, Save or
-// Run (keepDraft); leaving it untouched drops it.
+// Run (keepDraft); leaving it untouched drops it. The open document is
+// settled first (leaveFile).
 func (s *Shell) OpenJob(ref bq.JobRef, sql string) {
+	s.leaveFile(func() { s.openJobNow(ref, sql) })
+}
+
+func (s *Shell) openJobNow(ref bq.JobRef, sql string) {
 	if err := s.Workspace.OpenDraft(ref, s.Workbooks.SelectedWorkbook(), sql, time.Now()); err != nil {
 		s.fail(openJobTitle, err)
 

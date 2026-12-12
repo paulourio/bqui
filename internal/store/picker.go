@@ -154,7 +154,7 @@ func (w *pickerTreeWalker) sortedQueryFiles(dirPath string, es []fs.DirEntry) []
 
 func (w *pickerTreeWalker) visitFile(dirPath, relDir string, f fs.DirEntry) {
 	path := filepath.Join(dirPath, f.Name())
-	info, ok := pickerRegular(path, f)
+	info, ok := pickerRegular(f)
 	if !ok {
 		return
 	}
@@ -193,23 +193,16 @@ func (w *pickerTreeWalker) visitSubdir(dirPath, relDir, subName string, depth in
 	return false, w.walkDir(subPath, subRel, depth+1, subEntries)
 }
 
-// pickerRegular reports whether entry at path is a regular file, following
-// a file symlink, and returns its info (the target's for a symlink; nil
-// when a regular entry's info cannot be read).
-func pickerRegular(path string, entry os.DirEntry) (fs.FileInfo, bool) {
-	if entry.Type()&os.ModeSymlink == 0 {
-		if !entry.Type().IsRegular() {
-			return nil, false
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return nil, true
-		}
-		return info, true
-	}
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
+// pickerRegular reports whether entry is a regular file and returns its
+// info (nil when it cannot be read). A symbolic link is skipped, as the
+// library's listings skip it.
+func pickerRegular(entry os.DirEntry) (fs.FileInfo, bool) {
+	if !entry.Type().IsRegular() {
 		return nil, false
+	}
+	info, err := entry.Info()
+	if err != nil {
+		return nil, true
 	}
 	return info, true
 }

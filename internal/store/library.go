@@ -411,7 +411,7 @@ func (l *Library) list(workbook string, modTimes bool) (Listing, error) {
 		}
 
 		qPath := filepath.Join(dir, e.Name())
-		info, reg := regularQueryStat(qPath, e, modTimes)
+		info, reg := regularQueryStat(e, modTimes)
 		if !reg {
 			continue
 		}
@@ -890,6 +890,13 @@ func (l *Library) ForgetMeta(absPath string, isDir bool) {
 func (l *Library) MoveQuery(q Query, workbook, rawTitle string) (Query, error) {
 	defer l.Invalidate()
 
+	// Only the library's own files move: not a file outside Root, nor
+	// one reached through a symbolic link. (The extension is not checked:
+	// a query keeps moving after its extension leaves the list.)
+	if !l.contains(q.Path) {
+		return Query{}, ErrBadName
+	}
+
 	to, title, err := l.resolveMovedQuery(q, workbook, rawTitle)
 	if err != nil {
 		return Query{}, err
@@ -1304,6 +1311,33 @@ func (l *Library) Find(path string) (Query, bool) {
 		Path:     resolved,
 		Workbook: relDir,
 	}, true
+}
+
+// Holds returns the query at path when it is one bqui may write on its
+// own: Find accepts it and no part of it below Root is a symbolic link
+// (the listings skip those; they save only on an explicit Save). A path
+// that does not exist yet passes. It costs one Lstat per path segment
+// below Root.
+func (l *Library) Holds(path string) (Query, bool) {
+	q, ok := l.Find(path)
+	if !ok || !l.contains(q.Path) {
+		return Query{}, false
+	}
+
+	return q, true
+}
+
+// contains reports whether path lies inside Root with no symbolic link
+// below Root, the file itself included, whatever its extension.
+func (l *Library) contains(path string) bool {
+	rel, ok := relWithinRoot(l.Root, path)
+	if !ok || noSymlinksInRel(l.Root, rel) != nil {
+		return false
+	}
+
+	info, err := os.Lstat(path)
+
+	return err != nil || info.Mode()&os.ModeSymlink == 0
 }
 
 func relWithinRoot(root, path string) (string, bool) {

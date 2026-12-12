@@ -168,13 +168,14 @@ func (s *idScanner) headID(path string) (id string, ok bool) {
 	return q.ID, true
 }
 
-// treeQueries keeps the entries Library.Queries lists: a name with one of
-// exts not starting with a dot, not a folder (links included).
+// treeQueries keeps the entries Library.Queries lists: a regular file
+// (not a folder or a symbolic link) whose name has one of exts and does
+// not start with a dot.
 func treeQueries(es []fs.DirEntry, exts []string) []fs.DirEntry {
 	var out []fs.DirEntry
 
 	for _, e := range es {
-		if _, _, ok := cutQueryExt(e.Name(), exts); ok && !e.IsDir() {
+		if _, _, ok := cutQueryExt(e.Name(), exts); ok && e.Type().IsRegular() {
 			out = append(out, e)
 		}
 	}

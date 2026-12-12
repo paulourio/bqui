@@ -1,12 +1,17 @@
 package app
 
 import (
+	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/fsbound"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -151,4 +156,114 @@ func TestWorkspaceDocPath(t *testing.T) {
 	if got := w.DocPath(); got != want {
 		t.Fatalf("draft DocPath = %q, want %q (the file it will be)", got, want)
 	}
+}
+
+// TestWorkspaceRestoreLeavesAnUnreadableQuery relaunches on a linked
+// query that is still there but cannot be read (over the size limit, no
+// permission): the window opens on an empty unlinked buffer, names the
+// file in RestoreErr, and creates no query from the cached text. A file
+// at exactly the limit reopens, and a removed file still turns the
+// cached text into a new query (controls).
+func TestWorkspaceRestoreLeavesAnUnreadableQuery(t *testing.T) {
+	cases := []struct {
+		name    string
+		spoil   func(t *testing.T, path string)
+		wantErr error // nil: reopened linked, or a new query when gone
+		gone    bool  // the file was removed
+	}{
+		{"over the limit", func(t *testing.T, path string) { truncate(t, path, store.MaxQueryBytes+1) }, fsbound.ErrTooLarge, false},
+		{"no permission", func(t *testing.T, path string) {
+			if os.Geteuid() == 0 {
+				t.Skip("root reads any file")
+			}
+
+			if err := os.Chmod(path, 0); err != nil {
+				t.Fatal(err)
+			}
+
+			t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+		}, fs.ErrPermission, false},
+		{"at the limit", func(t *testing.T, path string) { truncate(t, path, store.MaxQueryBytes) }, nil, false},
+		{"removed", func(t *testing.T, path string) {
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+		}, nil, true},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+
+			w, db := openLibraryWorkspace(t, dir)
+			w.Edited("SELECT 'stale cached copy'", 0, 0)
+
+			if err := w.Flush(); err != nil {
+				t.Fatal(err)
+			}
+
+			path := w.Tab().File
+			_ = db.Close()
+
+			c.spoil(t, path)
+
+			before := dirNames(t, filepath.Dir(path))
+			info, _ := os.Stat(path)
+
+			w2, _ := openLibraryWorkspace(t, dir)
+			tab := w2.Tab()
+
+			switch {
+			case c.wantErr != nil:
+				err := w2.RestoreErr()
+				if !errors.Is(err, c.wantErr) || !strings.Contains(err.Error(), filepath.Base(path)) {
+					t.Errorf("RestoreErr = %v, want %v naming %s", err, c.wantErr, filepath.Base(path))
+				}
+
+				if tab.File != "" || tab.SQL != "" {
+					t.Errorf("tab = file %q, %d bytes of text; want an empty unlinked buffer", tab.File, len(tab.SQL))
+				}
+
+				if after := dirNames(t, filepath.Dir(path)); !slices.Equal(after, before) {
+					t.Errorf("workbook = %v, was %v: a query was created", after, before)
+				}
+
+				if now, err := os.Stat(path); err != nil || now.Size() != info.Size() {
+					t.Errorf("%s changed: %v", path, err)
+				}
+			case c.gone:
+				if w2.RestoreErr() != nil || tab.File == "" || strings.TrimSpace(tab.SQL) != "SELECT 'stale cached copy'" {
+					t.Errorf("removed file: tab = %q %q, RestoreErr = %v; want the cached text in a new query", tab.File, tab.SQL, w2.RestoreErr())
+				}
+			default:
+				if w2.RestoreErr() != nil || tab.File != path {
+					t.Errorf("at the limit: tab file %q, RestoreErr %v; want %s reopened", tab.File, w2.RestoreErr(), path)
+				}
+			}
+		})
+	}
+}
+
+func truncate(t *testing.T, path string, size int64) {
+	t.Helper()
+
+	if err := os.Truncate(path, size); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func dirNames(t *testing.T, dir string) []string {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+
+	return names
 }

@@ -148,6 +148,11 @@ func (s *Shell) runFoundAgain(ref bq.JobRef, sql string, res store.FindResult, e
 		return
 	}
 
+	s.leaveFile(func() { s.runFound(ref, sql, res) })
+}
+
+// runFound is runFoundAgain once the open document may go.
+func (s *Shell) runFound(ref bq.JobRef, sql string, res store.FindResult) {
 	cut := ""
 	if res.Truncated {
 		cut = " (searched the first " + res.Limit + " of the library)"

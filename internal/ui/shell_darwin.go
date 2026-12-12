@@ -190,6 +190,18 @@ type Shell struct {
 	// closePending is set while shouldClose waits for the editor and the
 	// save, so a second close does not skip them.
 	closePending bool
+	// fileAsked is set once the last window's close asked about a file
+	// that only Save writes, for the second performClose: it sends.
+	fileAsked bool
+	// leaveSeq numbers leaveFile's waits, so only the newest goes on;
+	// leaving is set while one runs its switch.
+	leaveSeq int
+	leaving  bool
+	// declined are the open document's edits the user chose Don't Save
+	// for (confirmFileChanges); showDocument and any other text forget them.
+	declined declinedEdits
+	// confirm, when set, answers the questions ask shows (tests).
+	confirm func(message, info string, buttons ...string) int
 
 	Window    objc.ID
 	Split     objc.ID // outer NSSplitViewController (sidebar | content | inspector)

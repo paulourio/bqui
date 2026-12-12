@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -135,5 +136,209 @@ func TestWorkspaceOpenNoID(t *testing.T) {
 
 	if !strings.Contains(log.String(), "db identity failed") {
 		t.Errorf("the failure was not logged; log: %q", log.String())
+	}
+}
+
+// TestWorkspaceAutosavesOnlyLibraryFiles: with a library, only its own
+// writable queries save themselves. A file outside it, a query reached
+// through a symbolic link and a read-only query are written only by
+// Save, which follows the link and keeps the file's permissions. A
+// library query that autosaves on Flush is the control.
+func TestWorkspaceAutosavesOnlyLibraryFiles(t *testing.T) {
+	dir := t.TempDir()
+	w, _ := openLibraryWorkspace(t, dir)
+	own := w.Tab().File
+	wb := filepath.Dir(own)
+	outside := t.TempDir()
+
+	write := func(path, text string, perm os.FileMode) {
+		t.Helper()
+
+		if err := os.WriteFile(path, []byte(text), perm); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	read := func(path string) string {
+		t.Helper()
+
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return string(b)
+	}
+
+	open := func(path string) {
+		t.Helper()
+
+		if _, err := w.Open(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	editAndFlush := func(text string) {
+		t.Helper()
+
+		w.Edited(text, 0, 0)
+
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The control: the library's own query saves itself.
+	editAndFlush("SELECT 'own'")
+
+	if got := read(own); !strings.Contains(got, "SELECT 'own'") || !w.Autosaves() {
+		t.Fatalf("library query: autosaves %v, file %q", w.Autosaves(), got)
+	}
+
+	t.Run("outside the library", func(t *testing.T) {
+		ext := filepath.Join(outside, "report.sql")
+		write(ext, "SELECT 1\n", 0o644)
+		open(ext)
+		editAndFlush("SELECT 'edited'")
+
+		if got := read(ext); got != "SELECT 1\n" || w.Autosaves() {
+			t.Errorf("autosaves %v, file %q: want it untouched", w.Autosaves(), got)
+		}
+
+		if d := w.DocTitle(); d.Title != "report — Edited" || !d.Edited {
+			t.Errorf("DocTitle = %+v, want the edited marker", d)
+		}
+
+		if err := w.Save(); err != nil {
+			t.Fatal(err)
+		}
+
+		info, _ := os.Stat(ext)
+		if got := read(ext); !strings.Contains(got, "SELECT 'edited'") || info.Mode().Perm() != 0o644 {
+			t.Errorf("after Save: mode %v, file %q", info.Mode().Perm(), got)
+		}
+	})
+
+	t.Run("symbolic link", func(t *testing.T) {
+		target := filepath.Join(outside, "target.sql")
+		write(target, "SELECT 1\n", 0o644)
+
+		link := filepath.Join(wb, "link.sql")
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+
+		open(link)
+		editAndFlush("SELECT 'through the link'")
+
+		if got := read(target); got != "SELECT 1\n" || w.Autosaves() {
+			t.Errorf("autosaves %v, target %q: want it untouched", w.Autosaves(), got)
+		}
+
+		if err := w.Save(); err != nil {
+			t.Fatal(err)
+		}
+
+		if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("the link was replaced: %v, %v", info, err)
+		}
+
+		if got := read(target); !strings.Contains(got, "SELECT 'through the link'") {
+			t.Errorf("target after Save = %q", got)
+		}
+	})
+
+	t.Run("read-only query", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root writes any file")
+		}
+
+		ro := filepath.Join(wb, "fixed.sql")
+		write(ro, "SELECT 1\n", 0o444)
+		open(ro)
+		editAndFlush("SELECT 'edited'")
+
+		if got := read(ro); got != "SELECT 1\n" || w.Autosaves() {
+			t.Errorf("autosaves %v, file %q: want it untouched", w.Autosaves(), got)
+		}
+
+		if err := w.Save(); !errors.Is(err, fs.ErrPermission) || read(ro) != "SELECT 1\n" {
+			t.Errorf("Save = %v, file %q: want ErrPermission, untouched", err, read(ro))
+		}
+	})
+
+	t.Run("switch and late edit", func(t *testing.T) {
+		ext := filepath.Join(outside, "late.sql")
+		write(ext, "SELECT 1\n", 0o644)
+		open(ext)
+		w.Edited("SELECT 'not saved'", 0, 0)
+
+		key := w.DocKey()
+
+		if _, err := w.Switch(own); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := read(ext); got != "SELECT 1\n" {
+			t.Errorf("Switch wrote the file: %q", got)
+		}
+
+		late := "SELECT 'typed late'"
+		if lost := w.EditedDoc(key, &late, 0, 0); lost != ext || read(ext) != "SELECT 1\n" {
+			t.Errorf("late edit: lost %q, file %q; want %s untouched", lost, read(ext), ext)
+		}
+	})
+}
+
+// TestWorkspaceReadOnlyFolderSavesOnlyOnSave opens a folder whose
+// directory is read-only as the library: its writable query cannot be
+// replaced (a save renames a temporary file over it), so it does not
+// autosave, and Flush neither writes nor fails.
+func TestWorkspaceReadOnlyFolderSavesOnlyOnSave(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes any folder")
+	}
+
+	ro := filepath.Join(t.TempDir(), "ro")
+	q := filepath.Join(ro, "q.sql")
+
+	if err := os.MkdirAll(ro, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(q, []byte("SELECT 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(ro, 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.Chmod(ro, 0o755) })
+
+	lib, err := store.OpenFolder(ro)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(lib.Close)
+
+	w, err := OpenWorkspace(WorkspaceOptions{Library: lib, Delay: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = w.Open(filepath.Join(lib.Root, "q.sql")); err != nil {
+		t.Fatal(err)
+	}
+
+	w.Edited("SELECT 2", 0, 0)
+
+	if err := w.Flush(); err != nil || w.Autosaves() || !w.Unsaved() {
+		t.Errorf("Flush = %v, autosaves %v, unsaved %v; want no autosave", err, w.Autosaves(), w.Unsaved())
+	}
+
+	if err := w.Save(); !errors.Is(err, fs.ErrPermission) || !strings.Contains(err.Error(), "folder") {
+		t.Errorf("Save = %v, want the read-only folder named", err)
 	}
 }

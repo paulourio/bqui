@@ -1396,7 +1396,8 @@ func (s *Shell) queryTip(q store.Query) string {
 // --- Shell actions ---------------------------------------------------------
 
 // OpenLibraryQuery switches the editor to a library query (the current one
-// is saved first). The open query only gets the focus.
+// is saved first, or asked about when only Save writes it: leaveFile).
+// The open query only gets the focus.
 func (s *Shell) OpenLibraryQuery(path string) {
 	if lib := s.Workspace.Library(); lib != nil {
 		if q, ok := lib.Find(path); ok {
@@ -1410,13 +1411,15 @@ func (s *Shell) OpenLibraryQuery(path string) {
 		return
 	}
 
-	if _, err := s.Workspace.Switch(path); err != nil {
-		s.fail("", err)
+	s.leaveFile(func() {
+		if _, err := s.Workspace.Switch(path); err != nil {
+			s.fail("", err)
 
-		return
-	}
+			return
+		}
 
-	s.showLibraryDocument()
+		s.showLibraryDocument()
+	})
 }
 
 func (s *Shell) showLibraryDocument() {
@@ -1433,27 +1436,37 @@ func (s *Shell) NewQuery() { s.NewQueryIn(s.Workbooks.SelectedWorkbook()) }
 // NewQueryIn creates Untitled-N in workbook ("" for the library root), opens it
 // and shows it in the Queries tree.
 func (s *Shell) NewQueryIn(workbook string) {
-	if s.createQuery(workbook, "", "", "") {
-		s.SelectSidebar(SidebarWorkbooks)
-	}
+	s.createQuery(workbook, "", "", "", func() { s.SelectSidebar(SidebarWorkbooks) })
 }
 
 // QueryInNewQuery creates Untitled-N holding the Query template of a table
 // (⌘-click on it) in the selected folder and opens it. The sidebar stays as it
 // is, so the user can ⌘-click one table after another.
 func (s *Shell) QueryInNewQuery(info app.ObjectInfo) {
-	s.createQuery(s.Workbooks.SelectedWorkbook(), "", selectStar(info), "")
+	s.createQuery(s.Workbooks.SelectedWorkbook(), "", selectStar(info), "", nil)
 }
 
 // createQuery creates a query holding text in workbook ("" for the root folder,
-// or a new dated folder when a managed library is completely empty), and opens
-// it with the editor focused; it reports whether it did.
-func (s *Shell) createQuery(workbook, name, text, what string) bool {
+// or a new dated folder when a managed library is completely empty), opens it
+// with the editor focused, and then runs then (when not nil). The open
+// document is settled first (leaveFile), which may ask or wait; nothing
+// runs when the query is not created.
+func (s *Shell) createQuery(workbook, name, text, what string, then func()) {
 	lib := s.Workspace.Library()
 	if lib == nil {
-		return false
+		return
 	}
 
+	s.leaveFile(func() {
+		if s.createQueryNow(lib, workbook, name, text, what) && then != nil {
+			then()
+		}
+	})
+}
+
+// createQueryNow is createQuery's work once the open document may go; it
+// reports whether it created and opened the query.
+func (s *Shell) createQueryNow(lib *store.Library, workbook, name, text, what string) bool {
 	targetWb, ok := s.resolveCreateTargetWorkbook(lib, workbook, what)
 	if !ok {
 		return false
@@ -1706,8 +1719,8 @@ func (s *Shell) flushOpenUnderDir(dirPath string) {
 
 	for _, win := range s.windows {
 		f := filepath.Clean(win.Workspace.Tab().File)
-		if strings.HasPrefix(f, prefix) && win.Workspace.Dirty() {
-			_ = win.Workspace.Save()
+		if strings.HasPrefix(f, prefix) {
+			_ = win.Workspace.AutosaveNow() // a file only Save writes keeps its edits unwritten
 		}
 	}
 }
@@ -1770,8 +1783,8 @@ func (s *Shell) RenameQuery(q store.Query) {
 // MoveQuery renames and/or moves a query, following it if it is open.
 func (s *Shell) MoveQuery(q store.Query, workbook, name string) {
 	for _, win := range s.windows {
-		if win.Workspace.Tab().File == q.Path && win.Workspace.Dirty() {
-			_ = win.Workspace.Save()
+		if win.Workspace.Tab().File == q.Path {
+			_ = win.Workspace.AutosaveNow() // a file only Save writes keeps its edits unwritten
 		}
 	}
 

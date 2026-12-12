@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -49,7 +50,7 @@ type WorkspaceOptions struct {
 	DB         *store.DB // nil: nothing persists (fake/smoke runs)
 	QueriesDir string
 	// Library holds workbooks and queries (M15). With a library every
-	// editor tab is a query file, autosaved.
+	// editor tab is a query file; its own queries autosave (Autosaves).
 	Library *store.Library
 	// InitialSQL fills a brand-new workspace.
 	InitialSQL string
@@ -109,6 +110,9 @@ type Workspace struct {
 	// afterWrite runs between a write's file write and its relink (tests
 	// switch documents there, as the main thread can).
 	afterWrite func()
+	// restoreErr kept the window from reopening its query at launch
+	// (RestoreErr); set once by OpenWorkspace.
+	restoreErr error
 }
 
 // SetOnWrite makes fn run after every successful write of the open
@@ -164,30 +168,66 @@ func OpenWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
 	defer cancel()
 
-	tabs, err := opts.DB.Tabs(ctx)
-	if err != nil {
+	if t, ok, err := restoredTab(ctx, opts.DB, opts.TabID); err != nil {
 		return nil, err
+	} else if ok {
+		w.tab = t
 	}
 
-	active, _ := opts.DB.Meta(ctx, activeTabKey)
-
-	for i, t := range tabs {
-		if opts.TabID != "" && t.ID == opts.TabID || opts.TabID == "" && (i == 0 || t.ID == active) {
-			w.tab = t
-		}
+	if w.tab.SQLDropped {
+		opts.Logger.Warn("restore: the saved editor text is over the query limit and was left out",
+			"tab", w.tab.ID, "limit_mib", store.MaxQueryBytes>>20)
 	}
 
 	if w.tab.File != "" {
-		if _, body, err := store.ReadQuery(w.tab.File); err == nil {
+		_, body, err := store.ReadQuery(w.tab.File)
+
+		switch {
+		case err == nil:
 			w.fileText = body
-		} else {
+		case errors.Is(err, fs.ErrNotExist):
 			// The file went away: keep the text, drop the link.
 			w.tab.File = ""
+		default:
+			// The file is there but cannot be read (too large, no
+			// permission): leave it alone and start on an empty
+			// buffer, so the stale cached text never replaces it.
+			w.restoreErr = err // names the file
+			opts.Logger.Warn("restore: cannot reopen the query", "file", w.tab.File, "err", err)
+			w.tab.File, w.tab.SQL = "", ""
 		}
 	}
 
 	return w, w.adopt()
 }
+
+// restoredTab is the tab row a window reopens: the row tabID, or with
+// no tabID the row last marked active, else the first (false: none, a
+// new tab).
+func restoredTab(ctx context.Context, db *store.DB, tabID string) (store.Tab, bool, error) {
+	if tabID != "" {
+		return db.Tab(ctx, tabID)
+	}
+
+	active, _ := db.Meta(ctx, activeTabKey)
+
+	t, ok, err := db.Tab(ctx, active)
+	if ok || err != nil {
+		return t, ok, err
+	}
+
+	first, err := db.FirstTabID(ctx)
+	if err != nil {
+		return store.Tab{}, false, err
+	}
+
+	return db.Tab(ctx, first)
+}
+
+// RestoreErr is the error that kept the window from reopening its query
+// at launch (the file is over the size limit or cannot be read), nil
+// otherwise.
+func (w *Workspace) RestoreErr() error { return w.restoreErr }
 
 // adopt makes the restored tab a library query: an existing library file is
 // reopened; otherwise its text becomes a new query (the first launch
@@ -196,6 +236,12 @@ func (w *Workspace) adopt() error {
 	l := w.opts.Library
 	if l == nil {
 		return nil
+	}
+
+	if w.restoreErr != nil {
+		w.New() // an empty unlinked buffer; no query is created
+
+		return nil //nolint:nilerr // RestoreErr reports it; the window still opens.
 	}
 
 	if reopened, err := w.reopenRestoredTab(l); reopened || err != nil {
@@ -357,12 +403,11 @@ func (w *Workspace) FileID() string {
 	return w.fileID
 }
 
-// Switch saves the open query if edited and opens another.
+// Switch saves the open query if edited and it saves itself, and opens
+// another. The caller asks about any other file's edits first.
 func (w *Workspace) Switch(path string) (string, error) {
-	if w.Tab().File != "" && w.Dirty() {
-		if err := w.Save(); err != nil {
-			return "", err
-		}
+	if err := w.AutosaveNow(); err != nil {
+		return "", err
 	}
 
 	return w.Open(path)
@@ -570,7 +615,9 @@ func (w *Workspace) DocPath() string {
 // document is an edit or a move. A late edit of the previous document (the
 // last keystrokes before a switch, flushed by the page as it switches) is
 // written to that library query. Anything else is stale and dropped.
-func (w *Workspace) EditedDoc(doc string, text *string, line, col int) {
+// lost names the previous document's file when its late edit was not
+// written because only Save writes that file ("" otherwise).
+func (w *Workspace) EditedDoc(doc string, text *string, line, col int) (lost string) {
 	w.mu.Lock()
 	current, prev := w.docKeyLocked(), w.prev
 	w.mu.Unlock()
@@ -581,26 +628,35 @@ func (w *Workspace) EditedDoc(doc string, text *string, line, col int) {
 	case doc == current:
 		w.Moved(line, col)
 	case doc != "" && doc == prev.key && text != nil:
-		w.lateEdit(prev.path, *text)
+		return w.lateEdit(prev.path, *text)
 	}
+
+	return ""
 }
 
-// lateEdit saves text to a library query that is no longer open, if it
-// differs from the file.
-func (w *Workspace) lateEdit(path, text string) {
-	if _, ok := w.libraryQuery(path); !ok {
-		return
+// lateEdit saves text to a query that is no longer open, if it differs
+// from the file and the file saves itself. Otherwise it returns path
+// (lost) and writes nothing.
+func (w *Workspace) lateEdit(path, text string) (lost string) {
+	if path == "" {
+		return ""
 	}
 
 	meta, body, err := store.ReadQuery(path)
 	if err != nil || strings.TrimRight(body, "\n") == strings.TrimRight(text, "\n") {
-		return
+		return ""
+	}
+
+	if !w.savesItself(path) {
+		return path
 	}
 
 	meta.Path = path
 	if err := store.WriteQuery(meta, text); err != nil {
 		w.opts.Logger.Warn("saving the last edits failed", "path", path, "err", err)
 	}
+
+	return ""
 }
 
 // leaveLocked remembers the shown document before another replaces it. A
@@ -679,11 +735,9 @@ func (w *Workspace) Forget() error {
 // them (both are logged).
 func (w *Workspace) Flush() error {
 	// Library queries autosave to their files.
-	var saveErr error
-	if w.autosaves() && w.Dirty() {
-		if saveErr = w.Save(); saveErr != nil {
-			w.opts.Logger.Warn("query autosave failed", "err", saveErr)
-		}
+	saveErr := w.AutosaveNow()
+	if saveErr != nil {
+		w.opts.Logger.Warn("query autosave failed", "err", saveErr)
 	}
 
 	w.mu.Lock()
@@ -775,10 +829,26 @@ const editedMarker = " — Edited"
 // it yet (the window's edited dot). Unlinked text has no file to save.
 func (w *Workspace) Unsaved() bool { return w.Dirty() && w.Tab().File != "" }
 
-// autosaves reports whether the open file saves itself after edits
-// (Flush): any linked file, in or out of the library, once the app has
-// a library. Without one, only ⌘S saves.
-func (w *Workspace) autosaves() bool { return w.opts.Library != nil && w.Tab().File != "" }
+// Autosaves reports whether the open file saves itself after edits
+// (Flush, Switch, a late edit). Only Save writes any other file.
+func (w *Workspace) Autosaves() bool { return w.savesItself(w.Tab().File) }
+
+// savesItself is the one rule for which files bqui writes on its own: a
+// query of the open library, reached without a symbolic link, that is
+// not read-only. A file opened from elsewhere (the command line, Finder,
+// Open…), through a link, or read-only saves only with Save; so does
+// every file without a library.
+func (w *Workspace) savesItself(path string) bool {
+	if w.opts.Library == nil || path == "" {
+		return false
+	}
+
+	if _, ok := w.opts.Library.Holds(path); !ok {
+		return false
+	}
+
+	return !store.ReadOnly(path)
+}
 
 // DocTitle is how a window names its document.
 type DocTitle struct {
@@ -805,7 +875,7 @@ func (w *Workspace) DocTitle() DocTitle {
 	_, draft := w.Draft()
 	d := DocTitle{Title: name, Subtitle: group, Edited: w.Unsaved(), Draft: draft}
 
-	if d.Edited && !w.autosaves() {
+	if d.Edited && !w.Autosaves() {
 		d.Title += editedMarker
 	}
 
@@ -898,6 +968,27 @@ func (w *Workspace) Save() error {
 		return ErrNoFile
 	}
 
+	return w.saveTab(t)
+}
+
+// AutosaveNow writes the open file now when it saves itself (Autosaves)
+// and has edits; any other file waits for Save. It
+// decides and writes from one snapshot of the tab, so a document shown
+// meanwhile (Flush runs on the timer goroutine) is never written by it.
+func (w *Workspace) AutosaveNow() error {
+	w.mu.Lock()
+	t, onDisk, draft := w.tab, w.fileText, w.draft != nil
+	w.mu.Unlock()
+
+	if draft || t.File == "" || strings.TrimRight(t.SQL, "\n") == strings.TrimRight(onDisk, "\n") || !w.savesItself(t.File) {
+		return nil
+	}
+
+	return w.saveTab(t)
+}
+
+// saveTab writes t's text to t's file, keeping the file's metadata.
+func (w *Workspace) saveTab(t store.Tab) error {
 	meta, _, err := store.ReadQuery(t.File)
 	if err != nil {
 		meta = store.SavedQuery{Title: t.Title}

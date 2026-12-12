@@ -2,14 +2,19 @@ package store
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/paulourio/bqui/internal/fsbound"
 )
 
 func openTest(t *testing.T) (*DB, string) {
@@ -461,5 +466,261 @@ func TestDBOpenSpecialCharsAndPickerBusyTimeout(t *testing.T) {
 	}
 	if timeoutMS != 5000 {
 		t.Errorf("picker busy_timeout = %d, want 5000", timeoutMS)
+	}
+}
+
+// openAtOnce opens path from n goroutines at the same moment, as n bqui
+// processes starting together would, and returns their errors.
+func openAtOnce(path string, n int) []error {
+	var wg sync.WaitGroup
+
+	errs := make([]error, n)
+	start := make(chan struct{})
+
+	for i := range n {
+		wg.Go(func() {
+			<-start
+
+			d, err := Open(path)
+			errs[i] = err
+
+			if d != nil {
+				_ = d.Close()
+			}
+		})
+	}
+
+	close(start)
+	wg.Wait()
+
+	return errs
+}
+
+// TestOpenConcurrentMigrations opens one database from several handles
+// at once: on a fresh file, and one schema step behind (an upgrade).
+// Each step is applied once and no Open fails. The sequential reopen in
+// TestTabsPersistAcrossReopen is the control.
+func TestOpenConcurrentMigrations(t *testing.T) {
+	ctx := context.Background()
+
+	for trial := range 10 {
+		path := filepath.Join(t.TempDir(), fmt.Sprintf("fresh%d.db", trial))
+		for _, err := range openAtOnce(path, 4) {
+			if err != nil {
+				t.Fatalf("fresh trial %d: %v", trial, err)
+			}
+		}
+
+		db, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var version int
+		if err := db.db.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&version); err != nil || version != len(schema) {
+			t.Errorf("fresh trial %d: version %d (%v), want %d", trial, version, err, len(schema))
+		}
+
+		_ = db.Close()
+	}
+
+	full := schema
+
+	t.Cleanup(func() { schema = full })
+
+	for trial := range 10 {
+		path := filepath.Join(t.TempDir(), fmt.Sprintf("behind%d.db", trial))
+
+		schema = full[:len(full)-1]
+
+		db, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		_ = db.Close()
+		schema = full
+
+		for _, err := range openAtOnce(path, 4) {
+			if err != nil {
+				t.Fatalf("one step behind, trial %d: %v", trial, err)
+			}
+		}
+
+		db, err = Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var n int
+		if err := db.db.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('runs') WHERE name = 'script'`).Scan(&n); err != nil || n != 1 {
+			t.Errorf("one step behind, trial %d: runs.script columns = %d (%v)", trial, n, err)
+		}
+
+		_ = db.Close()
+	}
+}
+
+// TestOpenCurrentWhileAnotherWrites opens a database whose schema is
+// current while another process holds the write lock: Open only reads,
+// so it neither waits for the lock nor fails. Opening a fresh database
+// (TestOpenConcurrentMigrations) is the control that takes the lock.
+func TestOpenCurrentWhileAnotherWrites(t *testing.T) {
+	_, path := openTest(t)
+
+	other, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = other.Close() })
+
+	ctx := context.Background()
+
+	conn, err := other.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer conn.Close()
+
+	if _, err = conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _, _ = conn.ExecContext(ctx, `ROLLBACK`) }()
+
+	start := time.Now()
+
+	d, err := Open(path)
+	if err != nil || time.Since(start) > time.Second {
+		t.Errorf("Open beside a writer took %v: %v", time.Since(start), err)
+	}
+
+	if d != nil {
+		_ = d.Close()
+	}
+}
+
+// TestTwoHandlesWriteWithoutBusy writes from two handles on one file,
+// as two bqui processes do. Writes that read first (FileIdentity,
+// AddSnapshot, SaveViewStates) wait for the other writer instead of
+// failing with SQLITE_BUSY. RecordUsage, which writes first, is the
+// control.
+func TestTwoHandlesWriteWithoutBusy(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "shared.db")
+
+	var handles [2]*DB
+
+	for i := range handles {
+		db, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() { _ = db.Close() })
+
+		handles[i] = db
+	}
+
+	dir := t.TempDir()
+	writes := []struct {
+		name string
+		fn   func(db *DB, worker, iter int) error
+	}{
+		{"FileIdentity", func(db *DB, worker, iter int) error {
+			_, err := db.FileIdentity(ctx, filepath.Join(dir, fmt.Sprintf("q-%d-%d.sql", worker, iter)))
+
+			return err
+		}},
+		{"AddSnapshot", func(db *DB, worker, iter int) error {
+			_, err := db.AddSnapshot(ctx, fmt.Sprintf("fid-%d", iter%3), "q.sql", fmt.Sprintf("SELECT %d, %d", worker, iter), time.Now(), DefaultSnapshotLimits)
+
+			return err
+		}},
+		{"SaveViewStates", func(db *DB, worker, iter int) error {
+			return db.SaveViewStates(ctx, map[ViewKey]string{{fmt.Sprintf("w%d", worker), fmt.Sprintf("f%d", iter)}: "{}"}, 50)
+		}},
+		{"RecordUsage", func(db *DB, worker, iter int) error {
+			_, err := db.RecordUsage(ctx, time.Now(), time.UTC, fmt.Sprintf("p:US.j-%d-%d", worker, iter), 100, 200)
+
+			return err
+		}},
+	}
+
+	for _, w := range writes {
+		var (
+			wg    sync.WaitGroup
+			mu    sync.Mutex
+			fails []error
+		)
+
+		start := make(chan struct{})
+
+		for worker, db := range handles {
+			wg.Go(func() {
+				<-start
+
+				for iter := range 40 {
+					if err := w.fn(db, worker, iter); err != nil {
+						mu.Lock()
+						fails = append(fails, err)
+						mu.Unlock()
+					}
+				}
+			})
+		}
+
+		close(start)
+		wg.Wait()
+
+		if len(fails) > 0 {
+			t.Errorf("%s: %d failures, first: %v", w.name, len(fails), fails[0])
+		}
+	}
+}
+
+// TestTabTextLimit crosses the tab text bound: a stored text over
+// MaxQueryBytes (written by an older bqui) reads back empty and marked
+// dropped, and SaveTab refuses one. Text at exactly the limit is the
+// control.
+func TestTabTextLimit(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openTest(t)
+
+	at := strings.Repeat("A", MaxQueryBytes)
+	if _, err := db.db.ExecContext(ctx, `INSERT INTO tabs (id, position, title, sql, file, updated) VALUES ('over', 0, 'Over', ?, '', 0), ('at', 1, 'At', ?, '', 0)`, at+"B", at); err != nil {
+		t.Fatal(err)
+	}
+
+	if tab, ok, err := db.Tab(ctx, "over"); err != nil || !ok || tab.SQL != "" || !tab.SQLDropped || tab.Title != "Over" {
+		t.Errorf("over the limit: ok %v, %d bytes, dropped %v, %v", ok, len(tab.SQL), tab.SQLDropped, err)
+	}
+
+	if tab, ok, err := db.Tab(ctx, "at"); err != nil || !ok || len(tab.SQL) != MaxQueryBytes || tab.SQLDropped {
+		t.Errorf("at the limit: ok %v, %d bytes, dropped %v, %v", ok, len(tab.SQL), tab.SQLDropped, err)
+	}
+
+	if tabs, err := db.Tabs(ctx); err != nil || len(tabs) != 2 || tabs[0].SQL != "" || !tabs[0].SQLDropped || len(tabs[1].SQL) != MaxQueryBytes {
+		t.Errorf("Tabs: %d tabs, %v", len(tabs), err)
+	}
+
+	if id, err := db.FirstTabID(ctx); err != nil || id != "over" {
+		t.Errorf("FirstTabID = %q, %v", id, err)
+	}
+
+	for _, id := range []string{"", "missing"} {
+		if _, ok, err := db.Tab(ctx, id); ok || err != nil {
+			t.Errorf("Tab(%q) = %v, %v; want none", id, ok, err)
+		}
+	}
+
+	if err := db.SaveTab(ctx, Tab{ID: "big", SQL: at + "B"}); !errors.Is(err, fsbound.ErrTooLarge) {
+		t.Errorf("SaveTab over the limit = %v, want ErrTooLarge", err)
+	}
+
+	if err := db.SaveTab(ctx, Tab{ID: "big", SQL: at}); err != nil {
+		t.Errorf("SaveTab at the limit = %v", err)
 	}
 }
