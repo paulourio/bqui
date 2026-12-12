@@ -410,6 +410,12 @@ func (t *Table) revealFocus() {
 // the cell rectangle is kept only while the rows still hold its focus row
 // (any other change selects whole rows).
 func (t *Table) selectionDidChange() {
+	if t.quietSelection {
+		return
+	}
+
+	selectionChanges++
+
 	if t.opts.OnSelect != nil {
 		// Run after AppKit finishes delivering the selection change.
 		t.later(func() { t.opts.OnSelect(t.SelectedRows()) })
@@ -423,6 +429,10 @@ func (t *Table) selectionDidChange() {
 		t.wholeRows()
 	}
 }
+
+// selectionChanges counts the selection changes tables were told of
+// (tests).
+var selectionChanges int
 
 // cellSelected reports whether a cell view's cell is selected: its row is,
 // and in a cell selection its column too.

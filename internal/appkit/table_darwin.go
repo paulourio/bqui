@@ -176,6 +176,12 @@ type Table struct {
 	// is what it last drew for.
 	lines    objc.ID
 	linesKey gridLinesKey
+	// quietSelection mutes selection change notices while a reload clears
+	// the selection, as reloadData does (reloadInPlace).
+	quietSelection bool
+	// reload is an in-place reload waiting for the next layout
+	// (table_reload_darwin.go).
+	reload pendingReload
 }
 
 // gridCellState is what a grid cell's text field was last given. Nil
@@ -280,6 +286,13 @@ var (
 				}
 
 				objc.SendSuperOf[objc.ID](self, objc.Cls("NSTableView"), cmd, sender)
+			}},
+			{Sel: "layout", Fn: func(self objc.ID, cmd objc.SEL) {
+				if t, ok := tableByView.Get(self); ok {
+					t.finishReload()
+				}
+
+				objc.SendSuperOf[objc.ID](self, objc.Cls("NSTableView"), cmd)
 			}},
 			{Sel: "scrollWheel:", Fn: func(self objc.ID, cmd objc.SEL, event objc.ID) {
 				if t, ok := tableByView.Get(self); ok && t.commandScroll(objc.Send[uint64](event, "modifierFlags"),
@@ -935,6 +948,7 @@ func keepScrollersOutOfKeyLoop(scroll objc.ID) {
 func (t *Table) SetColumns(cols []TableColumn) {
 	checkReentrancy("table set columns")
 	t.cellSel = cellRange{}
+	t.reload.pending = false // the rows are dropped or refilled for the new columns
 
 	oldCols := objc.Msg(objc.Msg(t.View, "tableColumns"), "copy")
 	defer objc.Release(oldCols)
@@ -1271,11 +1285,15 @@ func (t *Table) Reload() {
 }
 
 func (t *Table) reloadView() {
+	oldStart, oldEnd := t.visColStart, t.visColEnd
 	if t.virtualCols() {
 		_, _, t.visColStart, t.visColEnd = t.targetVisibleCols()
 	}
 
-	objc.Msg(t.View, "reloadData")
+	if !t.reloadInPlace(oldStart, oldEnd) {
+		t.reload.pending = false
+		objc.Msg(t.View, "reloadData")
+	}
 }
 
 // Redraw reloads every cell after a change in how cells look, not in
@@ -1475,6 +1493,13 @@ func (t *Table) rowView(tv objc.ID, row int) objc.ID {
 		objc.Msg(rv, "autorelease")
 	}
 
+	t.prepareRowView(rv, row)
+
+	return rv
+}
+
+// prepareRowView shows row's separator and record state in rv.
+func (t *Table) prepareRowView(rv objc.ID, row int) {
 	if sep, ok := rowSeparators.Get(rv); ok {
 		objc.Msg(sep, "setHidden:", !t.src.RowSeparator(row))
 	}
@@ -1482,8 +1507,6 @@ func (t *Table) rowView(tv objc.ID, row int) objc.ID {
 	if rs, ok := t.recordSource(); ok {
 		t.recordRowView(rv, rs, row)
 	}
-
-	return rv
 }
 
 // rebuildMenu refills the context menu; removing the old items frees
@@ -1753,7 +1776,12 @@ func symbolCell(tv objc.ID, c CellText) objc.ID {
 
 // newGridCell makes a grid cell for rows of height rowH. Its text field uses
 // frame layout (see layOutGridCell), never constraints.
+// gridCellsMade counts grid cells made (tests).
+var gridCellsMade int
+
 func newGridCell(id objc.ID, rowH float64) objc.ID {
+	gridCellsMade++
+
 	cell := objc.Msg(objc.Msg(objc.Cls("NSTableCellView"), "alloc"), "initWithFrame:", MakeRect(0, 0, 100, rowH))
 	objc.Msg(cell, "setIdentifier:", id)
 
