@@ -212,9 +212,18 @@ func Main(fn func()) { MainQueued(fn) }
 //   - Any other caller waits until the main thread starts a closure and
 //     frees a slot. When it starts none for stallDrop (5 s), fn is dropped.
 //
-// Each kind of drop is counted and the first per drain pass is logged. A
-// nil fn returns false.
-func MainQueued(fn func()) bool {
+// Every drop is counted. The first drop of a drain pass is logged with the
+// limit it hit, and the next drain pass logs how many were dropped. A nil
+// fn returns false.
+func MainQueued(fn func()) bool { return mainQueue(fn, true) }
+
+// TryMain is MainQueued for a caller that must not wait: off the main
+// thread, at the bound it drops fn at once and returns false. Use it where
+// the main thread may be waiting for the caller (Close and termination
+// paths) and for the stall watchdog's ping.
+func TryMain(fn func()) bool { return mainQueue(fn, false) }
+
+func mainQueue(fn func(), wait bool) bool {
 	if fn == nil {
 		return false
 	}
@@ -237,6 +246,13 @@ func MainQueued(fn func()) bool {
 
 			dropMainLocked("bqui: objc: main dispatch queue and its main-thread reserve full (len=%d limit=%d+%d), dropping closure\n",
 				len(pending), maxPending, mainReserve)
+
+			return false
+		}
+
+		if !wait {
+			dropMainLocked("bqui: objc: main dispatch queue full (len=%d limit=%d), dropping closure that cannot wait\n",
+				len(pending), maxPending)
 
 			return false
 		}

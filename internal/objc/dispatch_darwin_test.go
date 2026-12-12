@@ -597,3 +597,44 @@ func TestMainOnMainThreadUsesReserve(t *testing.T) {
 		t.Fatalf("ran %v, want %v", got, want)
 	}
 }
+
+func TestTryMainNeverWaitsOffMain(t *testing.T) {
+	out := capQueue(t, 6, 2, false, 10*time.Second)
+
+	var (
+		mu  sync.Mutex
+		got []int
+	)
+
+	queueN(t, 5, &got, &mu)
+
+	if !TryMain(func() { mu.Lock(); got = append(got, 6); mu.Unlock() }) {
+		t.Fatal("control: TryMain under the cap was refused")
+	}
+
+	t0 := time.Now()
+	if TryMain(func() { mu.Lock(); got = append(got, 7); mu.Unlock() }) {
+		t.Fatal("TryMain queued past the cap")
+	}
+
+	if waited := time.Since(t0); waited >= 50*time.Millisecond {
+		t.Fatalf("TryMain waited %v at the cap", waited)
+	}
+
+	if n := droppedCount(); n != 1 {
+		t.Fatalf("dropped = %d, want 1", n)
+	}
+
+	if w := out.String(); !strings.Contains(w, "cannot wait") || !strings.Contains(w, "limit=6") {
+		t.Fatalf("warning = %q, want the no-wait drop with limit=6", w)
+	}
+
+	drainMain(0)
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if want := []int{1, 2, 3, 4, 5, 6}; !slices.Equal(got, want) {
+		t.Fatalf("ran %v, want %v", got, want)
+	}
+}
