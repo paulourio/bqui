@@ -24,7 +24,10 @@ func TestEditorInsertReferenceForms(t *testing.T) {
 		t.Fatal("editor page not ready")
 	}
 
-	const id = "p.d.t"
+	const (
+		id    = "p.d.t"
+		oddID = "p.d.t`x\\"
+	)
 
 	type want struct {
 		text         string
@@ -49,6 +52,11 @@ func TestEditorInsertReferenceForms(t *testing.T) {
 		{"after a closing quote", ReferenceCase{Text: "SELECT 'a'", Line: 1, Column: 11, ID: id, Table: true}, want{"SELECT 'a'`p.d.t`", 1, 18}},
 		{"elsewhere", ReferenceCase{Text: "SELECT 1\n", Line: 2, Column: 1, ID: id, Table: true}, want{"SELECT 1\n`p.d.t`", 2, 8}},
 		{"over a selection", ReferenceCase{Text: "SELECT * FROM old", Line: 1, Column: 15, EndLine: 1, EndColumn: 18, ID: id, Table: true}, want{"SELECT * FROM `p.d.t`", 1, 22}},
+		// A name holding a backtick and a backslash is escaped for the quote it goes in.
+		{"odd name, empty document", ReferenceCase{Text: "", Line: 1, Column: 1, ID: oddID, Table: true}, want{"SELECT *\n  FROM `p.d.t\\`x\\\\`", 2, 20}},
+		{"odd name, elsewhere", ReferenceCase{Text: "SELECT 1\n", Line: 2, Column: 1, ID: oddID, Table: true}, want{"SELECT 1\n`p.d.t\\`x\\\\`", 2, 13}},
+		{"odd name, after a backtick", ReferenceCase{Text: "SELECT * FROM `", Line: 1, Column: 16, ID: oddID, Table: true}, want{"SELECT * FROM `p.d.t\\`x\\\\`", 1, 27}},
+		{"odd name, after a single quote", ReferenceCase{Text: "SELECT '", Line: 1, Column: 9, ID: oddID, Table: true}, want{"SELECT 'p.d.t`x\\\\'", 1, 19}},
 	}
 
 	in := make([]ReferenceCase, len(cases))

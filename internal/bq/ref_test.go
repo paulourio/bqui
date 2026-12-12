@@ -55,6 +55,10 @@ func TestParseTableRef(t *testing.T) {
 		t.Errorf("SQL() = %s", got)
 	}
 
+	if got := (TableRef{"p", "d", "t`x\\"}).SQL(); got != "`p.d.t\\`x\\\\`" {
+		t.Errorf("SQL() of a name with a backtick and a backslash = %s", got)
+	}
+
 	dom := TableRef{"example.com:proj", "d", "t"}
 	for _, raw := range []string{dom.String(), dom.SQL()} {
 		got, err := ParseTableRef(raw, "")

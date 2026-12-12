@@ -1160,7 +1160,20 @@ func (w *Workspace) Finished(snap RunSnapshot, project, fileID string) {
 		r.Error = snap.Err.Error()
 	}
 
-	w.runs.enqueue(r)
+	w.runs.enqueue(runOp{run: r, runID: snap.ID})
+}
+
+// LateJob records in history the job BigQuery named for a run after it
+// ended (Run.Cancel; RunnerOptions.OnLateJob): the run's entry, recorded
+// by Finished without a job, gets the job's ID; no entry is added.
+func (w *Workspace) LateJob(snap RunSnapshot) {
+	if w.runs == nil || snap.Job == nil || snap.Kind != RunKindQuery || snap.LoadsRows {
+		return
+	}
+
+	w.runs.enqueue(runOp{setJob: true, runID: snap.ID, run: store.Run{
+		JobID: snap.Job.JobID, Location: snap.Job.Location, Project: snap.Job.Project,
+	}})
 }
 
 // FinishRuns waits up to d for queued run history writes at quit and logs
@@ -1198,9 +1211,26 @@ type runWriter struct {
 	log *slog.Logger
 
 	mu    sync.Mutex
-	queue []store.Run
+	queue []runOp
 	done  chan struct{}
+	// entries maps the newest recorded runs' IDs to their history
+	// entries, oldest first in order (at most maxTrackedRuns), under mu.
+	entries map[int]int64
+	order   []int
 }
+
+// runOp is one queued history write: run to record, or (setJob) the late
+// job of the run recorded before it under the same runID (the run's
+// RunSnapshot.ID), which finds its entry (store.DB.SetRunJob).
+type runOp struct {
+	run    store.Run
+	runID  int
+	setJob bool
+}
+
+// maxTrackedRuns bounds the entries a runWriter remembers for late jobs:
+// a late job comes seconds after its run, far fewer runs than this later.
+const maxTrackedRuns = 64
 
 func newRunWriter(db *store.DB, log *slog.Logger) *runWriter {
 	if db == nil {
@@ -1210,14 +1240,14 @@ func newRunWriter(db *store.DB, log *slog.Logger) *runWriter {
 	return &runWriter{db: db, log: log}
 }
 
-func (rw *runWriter) enqueue(r store.Run) {
+func (rw *runWriter) enqueue(op runOp) {
 	rw.mu.Lock()
 	if len(rw.queue) >= maxPendingRuns {
 		rw.queue = rw.queue[1:]
 		rw.log.Warn("run history backlog full; dropping oldest record", "limit", maxPendingRuns)
 	}
 
-	rw.queue = append(rw.queue, r)
+	rw.queue = append(rw.queue, op)
 	if rw.done == nil {
 		rw.done = make(chan struct{})
 		go rw.drain(rw.done)
@@ -1236,16 +1266,54 @@ func (rw *runWriter) drain(done chan struct{}) {
 			return
 		}
 
-		r := rw.queue[0]
+		op := rw.queue[0]
 		rw.queue = rw.queue[1:]
 		rw.mu.Unlock()
 
 		ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
-		if err := rw.db.RecordRun(ctx, r); err != nil {
+		if err := rw.write(ctx, op); err != nil {
 			rw.log.Warn("recording run failed", "err", err)
 		}
 		cancel()
 	}
+}
+
+// write records op's run and remembers its entry, or gives the entry of
+// the run recorded under op.runID its late job.
+func (rw *runWriter) write(ctx context.Context, op runOp) error {
+	if op.setJob {
+		rw.mu.Lock()
+		id, ok := rw.entries[op.runID]
+		delete(rw.entries, op.runID)
+		rw.mu.Unlock()
+
+		if !ok {
+			return nil
+		}
+
+		return rw.db.SetRunJob(ctx, id, op.run)
+	}
+
+	id, err := rw.db.RecordRunID(ctx, op.run)
+	if err != nil {
+		return err
+	}
+
+	rw.mu.Lock()
+	if rw.entries == nil {
+		rw.entries = map[int]int64{}
+	}
+
+	rw.entries[op.runID] = id
+	rw.order = append(rw.order, op.runID)
+
+	if len(rw.order) > maxTrackedRuns {
+		delete(rw.entries, rw.order[0])
+		rw.order = rw.order[1:]
+	}
+	rw.mu.Unlock()
+
+	return nil
 }
 
 func (rw *runWriter) wait(d time.Duration) bool {

@@ -61,7 +61,7 @@ func TestApplyConfigLabelsAndLimit(t *testing.T) {
 		"[labels]\nanalysis = \"{folder}\"\n[cost]\nmax_bytes_billed = \"50 GB\"\n")
 
 	req := bq.QueryRequest{Project: "acme-prod", MaxBytesBilled: 20e9}
-	if err := ApplyConfig(cfg, &req, "Q4 Revenue"); err != nil {
+	if err := ApplyConfig(cfg, &req, ConfigScope{Workbook: "Q4 Revenue"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -78,7 +78,7 @@ func TestApplyConfigLabelsAndLimit(t *testing.T) {
 	}
 
 	dev := bq.QueryRequest{Project: "acme-dev"}
-	if err := ApplyConfig(cfg, &dev, ""); err != nil {
+	if err := ApplyConfig(cfg, &dev, ConfigScope{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -263,5 +263,95 @@ func TestCompletionMatchOption(t *testing.T) {
 		if got, _ := c["match"].([]string); !slices.Equal(got, tc.want) || (len(w) > 0) != tc.warn {
 			t.Errorf("match %v: got %v, warnings %v; want %v (warn %v)", tc.in, c["match"], w, tc.want, tc.warn)
 		}
+	}
+}
+
+// TestApplyConfigDirectives checks that -- bqlang: directives set a run's
+// byte limit and labels: the document's file-wide ones for any run from it,
+// a statement's own only for that statement.
+func TestApplyConfigDirectives(t *testing.T) {
+	cfg := loadConfig(t, "[cost]\nmax_bytes_billed = \"10 GB\"\n", "")
+
+	const (
+		header = "-- bqlang: cost.max_bytes_billed = \"100 MB\"\n\nSELECT 1;\n\nSELECT 2;\n"
+		scoped = "SELECT 1;\n-- bqlang: cost.max_bytes_billed = \"200 MB\", labels.team = \"x\"\nSELECT 2;\n"
+		raise  = "-- bqlang: cost.max_bytes_billed = \"50 GB\"\nSELECT 1;\n"
+	)
+
+	cases := []struct {
+		name  string
+		sql   string
+		scope ConfigScope
+		limit int64
+		team  string
+	}{
+		{"header, whole document", header, ConfigScope{}, 100e6, ""},
+		{"header, statement 2", "SELECT 2;", ConfigScope{Doc: header, Origin: RunOrigin{Line: 4}}, 100e6, ""},
+		{"statement directive, its statement", "SELECT 2;", ConfigScope{Doc: scoped, Origin: RunOrigin{Line: 2}}, 200e6, "x"},
+		{"statement directive, statement 1", "SELECT 1;", ConfigScope{Doc: scoped}, 10e9, ""},
+		{"statement directive, whole script", strings.TrimSpace(scoped), ConfigScope{}, 10e9, ""},
+		{"server job, file-wide directive", "", ConfigScope{Doc: header}, 100e6, ""},
+		{"server job, statement directive", "", ConfigScope{Doc: scoped}, 10e9, ""},
+		{"directive cannot raise the configured cap", raise, ConfigScope{}, 10e9, ""},
+		{"statement directive, run from its comment", strings.TrimSpace(strings.TrimPrefix(scoped, "SELECT 1;\n")), ConfigScope{Doc: scoped, Origin: RunOrigin{Line: 1}}, 200e6, "x"},
+		{"stale origin keeps file-wide", "SELECT 2;", ConfigScope{Doc: header, Origin: RunOrigin{Line: 3}}, 100e6, ""},
+		{"SQL not from the document keeps file-wide", "CALL BQ.ABORT_SESSION();", ConfigScope{Doc: header}, 100e6, ""},
+		{"no directive", "SELECT 1;", ConfigScope{}, 10e9, ""},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			req := bq.QueryRequest{Project: "acme-prod", SQL: c.sql}
+			if err := ApplyConfig(cfg, &req, c.scope); err != nil {
+				t.Fatal(err)
+			}
+
+			if req.MaxBytesBilled != c.limit || req.Labels["team"] != c.team {
+				t.Fatalf("limit %d, team %q; want %d, %q", req.MaxBytesBilled, req.Labels["team"], c.limit, c.team)
+			}
+		})
+	}
+}
+
+// A directive may only lower the configured byte limit: 0, an empty or an
+// unreadable value never lifts it, and with no cap configured a positive
+// value sets one.
+func TestDirectiveCannotLiftByteLimit(t *testing.T) {
+	capped := loadConfig(t, "[cost]\nmax_bytes_billed = \"10 GB\"\n", "")
+	uncapped := loadConfig(t, "", "")
+
+	doc := func(v string) string {
+		return "-- bqlang: cost.max_bytes_billed = " + v + "\n\nSELECT 1;\n\nSELECT 2;\n"
+	}
+
+	cases := []struct {
+		name  string
+		cfg   *bqconfig.LoadedConfig
+		value string
+		want  int64
+	}{
+		{"zero string", capped, `"0"`, 10e9},
+		{"bare zero", capped, `0`, 10e9},
+		{"empty string", capped, `""`, 10e9},
+		{"zero bytes", capped, `"0 B"`, 10e9},
+		{"unreadable", capped, `"abc"`, 10e9},
+		{"larger", capped, `"1 PB"`, 10e9},
+		{"smaller", capped, `"1 MB"`, 1e6},
+		{"no cap configured", uncapped, `"1 MB"`, 1e6},
+		{"no cap configured, zero", uncapped, `"0"`, 0},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			req := bq.QueryRequest{Project: "acme-prod", SQL: "SELECT 2;"}
+
+			if err := ApplyConfig(c.cfg, &req, ConfigScope{Doc: doc(c.value), Origin: RunOrigin{Line: 4}}); err != nil {
+				t.Fatal(err)
+			}
+
+			if req.MaxBytesBilled != c.want {
+				t.Fatalf("limit %d, want %d", req.MaxBytesBilled, c.want)
+			}
+		})
 	}
 }

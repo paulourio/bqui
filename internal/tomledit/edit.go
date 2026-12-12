@@ -5,6 +5,9 @@
 // an inline table or under an array of tables ([[table]]) is refused; those
 // are edited as text.
 //
+// Removing a key also drops the [table] header it leaves empty, when only
+// blank lines follow that header.
+//
 // Every edit is checked: the result must decode, the key must hold the new
 // value (or be gone), and every other key must decode as before. An edit
 // that fails the check returns an error and the original document is kept.
@@ -63,8 +66,9 @@ func Set(data []byte, path []string, value any) ([]byte, error) {
 	return []byte(out), nil
 }
 
-// Remove returns data without the key at path. A missing key is not an
-// error; the document is returned unchanged.
+// Remove returns data without the key at path, and without the [table]
+// header the key leaves empty, when only blank lines follow it. A missing
+// key is not an error; the document is returned unchanged.
 func Remove(data []byte, path []string) ([]byte, error) {
 	before, stmts, err := parse(data, path)
 	if err != nil {
@@ -77,7 +81,7 @@ func Remove(data []byte, path []string) ([]byte, error) {
 	}
 
 	src := string(data)
-	out := src[:st.lineStart] + src[st.lineEnd:]
+	out := pruneEmptyTable(src[:st.lineStart]+src[st.lineEnd:], path[:len(path)-1])
 
 	after, err := decode([]byte(out))
 	if err != nil {
@@ -89,6 +93,69 @@ func Remove(data []byte, path []string) ([]byte, error) {
 	}
 
 	return []byte(out), nil
+}
+
+// pruneEmptyTable drops the [parent] header from src when the table holds
+// nothing and only blank lines follow the header: no comment under it or on
+// its line, and no sub-table. A header that ends the document takes the
+// blank lines above it along.
+func pruneEmptyTable(src string, parent []string) string {
+	if len(parent) == 0 {
+		return src
+	}
+
+	doc, err := decode([]byte(src))
+	if err != nil {
+		return src
+	}
+
+	if sub, ok := lookup(doc, parent).(map[string]any); !ok || len(sub) > 0 {
+		return src
+	}
+
+	stmts, err := scan(src)
+	if err != nil {
+		return src
+	}
+
+	i := slices.IndexFunc(stmts, func(st stmt) bool {
+		return st.kind == stmtHeader && slices.Equal(st.table, parent)
+	})
+	if i < 0 {
+		return src
+	}
+
+	h := stmts[i]
+	if strings.TrimSpace(src[h.headerEnd:h.lineEnd]) != "" {
+		return src
+	}
+
+	start, end := h.lineStart, len(src)
+	if i+1 < len(stmts) {
+		end = stmts[i+1].lineStart
+	} else {
+		start = blankLinesAbove(src, start)
+	}
+
+	if strings.TrimSpace(src[h.lineEnd:end]) != "" {
+		return src
+	}
+
+	return src[:start] + src[end:]
+}
+
+// blankLinesAbove moves a line start back over the blank lines above it.
+func blankLinesAbove(src string, start int) int {
+	for start > 0 {
+		prev := strings.LastIndex(src[:start-1], "\n") + 1
+		if strings.TrimSpace(src[prev:start]) != "" {
+			break
+		}
+
+		start = prev
+	}
+
+	return start
 }
 
 // Locate returns the 1-based line of the key at path, or of the header of

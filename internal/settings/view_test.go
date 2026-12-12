@@ -464,6 +464,26 @@ func TestResetPrunesEmptyTableAndPreservesSiblingAndComments(t *testing.T) {
 	}
 }
 
+// Reset drops the real [ui.editor] header the key leaves empty, and never a
+// line inside a multi-line string that looks like that header.
+func TestResetKeepsMultilineStrings(t *testing.T) {
+	const agent = "[ui.compose.agents.custom]\ncommand = [\"wrapper\", \"\"\"\n[ui.editor]\n[prompt]\n\"\"\"]\n"
+
+	tr := newTree(t, agent+"\n[ui.editor]\ntab_size = 4\n")
+	if _, err := Reset(tr.load(t, tr.user), "ui.editor.tab_size"); err != nil {
+		t.Fatalf("Reset(ui.editor.tab_size): %v", err)
+	}
+
+	got, err := os.ReadFile(tr.userPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if string(got) != agent {
+		t.Fatalf("user file after Reset =\n%q\nwant\n%q", got, agent)
+	}
+}
+
 func paths(rows []Row) []string {
 	out := make([]string, len(rows))
 	for i, r := range rows {

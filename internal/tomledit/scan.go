@@ -36,6 +36,8 @@ type stmt struct {
 	lineStart, lineEnd   int
 	valueStart, valueEnd int
 	indent               string
+	// headerEnd is a header's end: past its closing bracket.
+	headerEnd int
 }
 
 func (s stmt) full() []string {
@@ -173,6 +175,7 @@ func (s *scanner) header(lineStart int) (stmt, error) {
 	}
 
 	s.pos += len(closing)
+	st.headerEnd = s.pos
 
 	if err := s.endLine(); err != nil {
 		return st, err

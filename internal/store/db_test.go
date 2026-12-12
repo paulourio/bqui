@@ -440,6 +440,73 @@ func TestRecordRunCapsTextAndPrunesWithFTSIntegrity(t *testing.T) {
 	}
 }
 
+// SetRunJob gives the entry RecordRunID returned its late job: that entry
+// only, even beside one with the same start and SQL, and adds none.
+func TestSetRunJobUpdatesTheEntry(t *testing.T) {
+	ctx := context.Background()
+	db, _ := openTest(t)
+	started := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+
+	a, err := db.RecordRunID(ctx, Run{Started: started, Project: "billing", SQL: "SELECT 1", State: "cancelled", FileID: "fileA"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b, err := db.RecordRunID(ctx, Run{Started: started, Project: "billing", SQL: "SELECT 1", State: "failed", FileID: "fileB"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.SetRunJob(ctx, a, Run{JobID: "job_of_A", Location: "US", Project: "proj"}); err != nil {
+		t.Fatal(err)
+	}
+
+	jobOf := func(file string) Run {
+		t.Helper()
+
+		runs, err := db.FileRuns(ctx, file, "", 10)
+		if err != nil || len(runs) != 1 {
+			t.Fatalf("runs of %s: %+v, %v", file, runs, err)
+		}
+
+		return runs[0]
+	}
+
+	if ra, rb := jobOf("fileA"), jobOf("fileB"); ra.JobID != "job_of_A" || ra.State != "cancelled" ||
+		ra.Location != "US" || ra.Project != "proj" || rb.JobID != "" {
+		t.Fatalf("after A's late job: A %+v, B %+v", ra, rb)
+	}
+
+	if err := db.SetRunJob(ctx, b, Run{JobID: "job_of_B"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if ra, rb := jobOf("fileA"), jobOf("fileB"); ra.JobID != "job_of_A" || rb.JobID != "job_of_B" {
+		t.Fatalf("after B's late job: A %q, B %q", ra.JobID, rb.JobID)
+	}
+
+	// An entry with a job keeps it; a missing entry is no error.
+	if err := db.SetRunJob(ctx, a, Run{JobID: "job_other"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.SetRunJob(ctx, b+100, Run{JobID: "job_none"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if ra := jobOf("fileA"); ra.JobID != "job_of_A" {
+		t.Errorf("a second late job replaced the first: %q", ra.JobID)
+	}
+
+	if found, _ := db.SearchRuns(ctx, "job_of_B", 10); len(found) != 1 {
+		t.Errorf("search by job_of_B = %+v", found)
+	}
+
+	if _, err := db.db.ExecContext(ctx, `INSERT INTO runs_fts(runs_fts) VALUES('integrity-check')`); err != nil {
+		t.Fatalf("runs_fts integrity-check: %v", err)
+	}
+}
+
 func TestDBOpenSpecialCharsAndPickerBusyTimeout(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "q?100%20#hash")
 	dbPath := filepath.Join(dir, "bqui.db")

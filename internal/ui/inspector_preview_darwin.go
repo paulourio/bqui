@@ -168,7 +168,7 @@ func (a *App) previewRequest(location string) (bq.QueryRequest, error) {
 		return req, err
 	}
 
-	return req, app.ApplyConfig(cfg, &req, "") // no workbook: run-by only
+	return req, app.ApplyConfig(cfg, &req, app.ConfigScope{}) // no workbook: run-by only
 }
 
 // ViewPromptTexts returns the prompt's title, body, estimate and button

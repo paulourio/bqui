@@ -212,6 +212,11 @@ func TestExplorerDatasetKindsShardsRoutinesModels(t *testing.T) {
 		t.Errorf("group refs: %s %v", info.SQLName(), info.ObjectRef())
 	}
 
+	odd := ObjectInfo{Kind: KindTable, Project: "p", Dataset: "d", Name: "t`x"}
+	if odd.SQLName() != "`p.d.t\\`x`" || odd.SQLPath() != "p.d.t`x" {
+		t.Errorf("a name with a backtick: SQLName %s, SQLPath %s", odd.SQLName(), odd.SQLPath())
+	}
+
 	crypto := find(t, e, l, "bigquery-public-data", "crypto_bitcoin", "")
 	expandAndWait(t, e, l, crypto)
 

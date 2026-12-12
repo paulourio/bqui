@@ -31,7 +31,7 @@ func TestAutoLabelsSetting(t *testing.T) {
 func TestApplyConfigAutoLabels(t *testing.T) {
 	// No configuration at all: the default is on.
 	req := bq.QueryRequest{Project: "p"}
-	if err := ApplyConfig(nil, &req, "Sales"); err != nil {
+	if err := ApplyConfig(nil, &req, ConfigScope{Workbook: "Sales"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -43,7 +43,7 @@ func TestApplyConfigAutoLabels(t *testing.T) {
 	cfg := loadConfig(t, "[labels]\nrun-by = \"airflow\"\n", "")
 
 	req = bq.QueryRequest{Project: "p"}
-	if err := ApplyConfig(cfg, &req, ""); err != nil {
+	if err := ApplyConfig(cfg, &req, ConfigScope{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -55,7 +55,7 @@ func TestApplyConfigAutoLabels(t *testing.T) {
 	cfg = loadConfig(t, "[ui.labels]\nautomatic = false\n", "")
 
 	req = bq.QueryRequest{Project: "p"}
-	if err := ApplyConfig(cfg, &req, "Sales"); err != nil {
+	if err := ApplyConfig(cfg, &req, ConfigScope{Workbook: "Sales"}); err != nil {
 		t.Fatal(err)
 	}
 

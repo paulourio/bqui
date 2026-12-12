@@ -227,7 +227,7 @@ func TestApplyPreferencesAndBytesLimit(t *testing.T) {
 	cfg := bqconfig.DefaultLoadedConfig()
 	cfg.MaxBytesBilled = 1 << 20
 
-	if err := ApplyConfig(cfg, &req, ""); err != nil {
+	if err := ApplyConfig(cfg, &req, ConfigScope{}); err != nil {
 		t.Fatal(err)
 	}
 

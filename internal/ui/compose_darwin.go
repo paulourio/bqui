@@ -434,7 +434,7 @@ type composeTable struct {
 func pickedTable(info app.ObjectInfo) composeTable {
 	r := info.ObjectRef()
 
-	return composeTable{Ref: r.Project + "." + r.Dataset + "." + r.Table, Label: strings.Trim(info.SQLName(), "`")}
+	return composeTable{Ref: r.Project + "." + r.Dataset + "." + r.Table, Label: info.SQLPath()}
 }
 
 // ComposeWithTable opens the Compose box with info's metadata and schema

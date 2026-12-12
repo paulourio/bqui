@@ -464,6 +464,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		PreviewStorage: opts.PreviewStorage,
 		Post:           s.main,
 		OnUpdate:       s.onRunUpdate,
+		OnLateJob:      s.onLateJob,
 		SpillDir:       opts.SpillDir,
 	})
 	s.Runner.SetPreviewBase(func(bq.TableRef) (bq.QueryRequest, error) { return s.previewRequest("") })
@@ -870,26 +871,25 @@ func (s *Shell) applyUserSettings() {
 // applyConfig adds the labels and byte limit of the open document's
 // .bqlang/config.toml configuration to a run, and bqui's automatic labels.
 func (s *Shell) applyConfig(req *bq.QueryRequest) error {
-	return s.applyConfigOf(req, s.Workspace.DocPath())
+	return s.applyConfigOf(req, s.Workspace.DocPath(), app.ConfigScope{Doc: s.Workspace.Tab().SQL})
 }
 
 // applyConfigOf is applyConfig for the query file at path, which need not
-// be open. Its workbook labels the job when path is a library query.
-func (s *Shell) applyConfigOf(req *bq.QueryRequest, path string) error {
+// be open, with req.SQL taken from scope (its Doc and Origin). The file's
+// workbook labels the job when path is a library query.
+func (s *Shell) applyConfigOf(req *bq.QueryRequest, path string, scope app.ConfigScope) error {
 	cfg, err := s.opts.Config.ConfigFor(path, path == "")
 	if err != nil {
 		return err
 	}
 
-	var workbook string
-
 	if lib := s.Workspace.Library(); lib != nil && path != "" {
 		if q, ok := lib.Find(path); ok {
-			workbook = q.Workbook
+			scope.Workbook = q.Workbook
 		}
 	}
 
-	return app.ApplyConfig(cfg, req, workbook)
+	return app.ApplyConfig(cfg, req, scope)
 }
 
 func (s *Shell) showRun(r *app.Run) { s.showRunFrom(r, s.chartSource(r)) }
