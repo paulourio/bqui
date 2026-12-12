@@ -363,10 +363,24 @@ func (c *Client) ResultPage(ctx context.Context, job JobRef, pageToken string, m
 
 	resp, err := call.Do()
 	if err != nil {
+		return nil, pageError(job, err)
+	}
+
+	if err := queryErrorFromProtos(resp.Errors); err != nil && resp.JobComplete {
 		return nil, fmt.Errorf("bq: result page %s: %w", job.JobID, err)
 	}
 
 	return resp, nil
+}
+
+// pageError wraps a failed page request, as a *QueryError when BigQuery
+// answered with an HTTP error.
+func pageError(job JobRef, err error) error {
+	if qe, ok := queryErrorOf(err); ok {
+		err = qe
+	}
+
+	return fmt.Errorf("bq: result page %s: %w", job.JobID, err)
 }
 
 // rowsOrDefault is a page size, defaultInlineRows when not positive.
