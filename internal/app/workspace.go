@@ -406,7 +406,7 @@ func (w *Workspace) FileID() string {
 // Switch saves the open query if edited and it saves itself, and opens
 // another. The caller asks about any other file's edits first.
 func (w *Workspace) Switch(path string) (string, error) {
-	if err := w.autosave(); err != nil {
+	if err := w.AutosaveNow(); err != nil {
 		return "", err
 	}
 
@@ -735,7 +735,7 @@ func (w *Workspace) Forget() error {
 // them (both are logged).
 func (w *Workspace) Flush() error {
 	// Library queries autosave to their files.
-	saveErr := w.autosave()
+	saveErr := w.AutosaveNow()
 	if saveErr != nil {
 		w.opts.Logger.Warn("query autosave failed", "err", saveErr)
 	}
@@ -987,10 +987,11 @@ func (w *Workspace) Save() error {
 	return w.saveTab(t)
 }
 
-// autosave writes the open file when it saves itself and has edits. It
+// AutosaveNow writes the open file now when it saves itself (Autosaves)
+// and has edits; any other file waits for Save. It
 // decides and writes from one snapshot of the tab, so a document shown
 // meanwhile (Flush runs on the timer goroutine) is never written by it.
-func (w *Workspace) autosave() error {
+func (w *Workspace) AutosaveNow() error {
 	w.mu.Lock()
 	t, onDisk, draft := w.tab, w.fileText, w.draft != nil
 	w.mu.Unlock()

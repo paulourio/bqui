@@ -614,3 +614,43 @@ func TestOutsideFileSwitchAsks(t *testing.T) {
 		t.Errorf("asked %d times, want 3", asked)
 	}
 }
+
+// Renaming or moving a folder saves its open queries first, but not a
+// file that only Save writes: a query file in the folder that links to
+// a file outside the library keeps its edits unwritten. The library
+// query's edits are saved (control).
+func TestOutsideFileFolderMoveLeavesIt(t *testing.T) {
+	s, _, qs := newLibraryShell(t, "SELECT 1")
+	target, orig := outsideFile(t)
+	wb := filepath.Dir(qs[0].Path)
+	link := filepath.Join(wb, "link.sql")
+
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	var w *Shell
+
+	onMain(t, func() { w = s.NewWindow() })
+
+	if w == nil || !w.Editor.WaitReady(20*time.Second) {
+		t.Fatal("no second window")
+	}
+
+	onMain(t, func() {
+		text := "SELECT 'library edit'"
+		s.onEdited(Change{Doc: s.Workspace.DocKey(), Text: &text})
+	})
+
+	editOutside(t, w, link, "SELECT 'edited through the link'")
+
+	onMain(t, func() { s.flushOpenUnderDir(wb) })
+
+	if got := fileText(t, target); got != orig {
+		t.Errorf("the folder move wrote the linked file: %q", got)
+	}
+
+	if got := fileText(t, qs[0].Path); !strings.Contains(got, "SELECT 'library edit'") {
+		t.Errorf("the library query was not saved before the move: %q", got)
+	}
+}

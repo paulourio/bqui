@@ -1719,8 +1719,8 @@ func (s *Shell) flushOpenUnderDir(dirPath string) {
 
 	for _, win := range s.windows {
 		f := filepath.Clean(win.Workspace.Tab().File)
-		if strings.HasPrefix(f, prefix) && win.Workspace.Dirty() {
-			_ = win.Workspace.Save()
+		if strings.HasPrefix(f, prefix) {
+			_ = win.Workspace.AutosaveNow() // a file only Save writes keeps its edits unwritten
 		}
 	}
 }
@@ -1783,8 +1783,8 @@ func (s *Shell) RenameQuery(q store.Query) {
 // MoveQuery renames and/or moves a query, following it if it is open.
 func (s *Shell) MoveQuery(q store.Query, workbook, name string) {
 	for _, win := range s.windows {
-		if win.Workspace.Tab().File == q.Path && win.Workspace.Dirty() {
-			_ = win.Workspace.Save()
+		if win.Workspace.Tab().File == q.Path {
+			_ = win.Workspace.AutosaveNow() // a file only Save writes keeps its edits unwritten
 		}
 	}
 
