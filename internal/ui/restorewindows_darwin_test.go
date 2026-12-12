@@ -345,6 +345,57 @@ func TestFirstWindowMissingFolderWarns(t *testing.T) {
 			if saved := s.State.Window(s.id).Library(); saved != missing {
 				t.Errorf("first window saved on %q, want %q", saved, missing)
 			}
+
+			if want := missingLibraryText(dir, true); missing != "" && !hasMessage(s, want) {
+				t.Errorf("want %q: %+v", want, s.LastMessages())
+			}
 		})
 	}
+}
+
+// When the default library could not open either, the first window has
+// no library and its warning says so.
+func TestFirstWindowMissingFolderWithoutLibraryWarns(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "gone")
+	fake := &app.FakeBackend{}
+
+	onMain(t, func() {
+		s, err := NewShell(Options{
+			Deterministic: true, Backend: fake, Queries: fake, Jobs: fake,
+			SpillDir: t.TempDir(), Settings: &store.Settings{BillingProject: "bqui-test"},
+			MissingLibrary: dir,
+		})
+		if err != nil {
+			t.Error(err)
+
+			return
+		}
+
+		defer s.Close()
+
+		if s.Workspace.Library() != nil {
+			t.Errorf("window on %q, want no library", s.Workspace.Library().Root)
+
+			return
+		}
+
+		if want := missingLibraryText(dir, false); !hasMessage(s, want) {
+			t.Errorf("want %q: %+v", want, s.LastMessages())
+		}
+
+		if hasMessage(s, missingLibraryText(dir, true)) {
+			t.Error("the warning says the window shows the default library")
+		}
+	})
+}
+
+// hasMessage reports whether w's status line showed text as a warning.
+func hasMessage(w *Shell, text string) bool {
+	for _, m := range w.LastMessages() {
+		if m.Level == app.StatusWarning && m.Text == text {
+			return true
+		}
+	}
+
+	return false
 }

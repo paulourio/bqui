@@ -322,11 +322,22 @@ func (a *App) restoreAdditionalWindows(primaryID string) {
 
 // keepMissingLibrary keeps dir, the folder the window was saved with but
 // that could not be opened, in its saved layout, and says so in its status
-// line. The window shows the default library meanwhile.
+// line. The window shows the default library meanwhile, or no library when
+// that could not open either.
 func (s *Shell) keepMissingLibrary(dir string, err error) {
 	s.layout.SetLibrary(dir)
 	slog.Default().Warn("saved folder unavailable", "path", dir, "err", err)
-	s.warn("Could not open folder " + dir + "; this window shows the default library.")
+	s.warn(missingLibraryText(dir, s.Workspace.Library() != nil))
+}
+
+// missingLibraryText is the status line for a window whose saved folder
+// dir could not open; hasLibrary says whether it shows the default library.
+func missingLibraryText(dir string, hasLibrary bool) string {
+	if hasLibrary {
+		return "Could not open folder " + dir + "; this window shows the default library."
+	}
+
+	return "Could not open folder " + dir + "; no library is open."
 }
 
 func (a *App) noteRecentFolder(canonDir string) {
