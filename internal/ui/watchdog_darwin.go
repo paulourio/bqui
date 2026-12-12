@@ -32,7 +32,7 @@ func Stalls() int64 { return stalls.Load() }
 // what the main thread waits on inside AppKit.
 func WatchStalls(log *slog.Logger, onStall func()) {
 	go func() {
-		w := stallWatch{log: log, onStall: onStall}
+		w := stallWatch{log: log, onStall: onStall, dispatch: objc.TryMain} // app-wide
 
 		for {
 			time.Sleep(stallPing)
@@ -45,26 +45,30 @@ func WatchStalls(log *slog.Logger, onStall func()) {
 type stallWatch struct {
 	log     *slog.Logger
 	onStall func()
-	dumps   int
+	// dispatch queues fn on the main thread without waiting and reports
+	// whether it did (objc.TryMain).
+	dispatch func(fn func()) bool
+	dumps    int
 }
 
 // ping queues a closure on the main thread and waits until it runs,
-// reporting a stall once the wait passes stallThreshold.
+// reporting one stall once the wait passes stallThreshold. When the main
+// queue is full, the ping is offered again on each poll, so a full queue
+// counts as one stall that starts when the ping was sent.
 func (w *stallWatch) ping() {
 	var answered atomic.Bool
 
+	answer := func() { answered.Store(true) }
 	sent := time.Now()
-	if !objc.MainQueued(func() { answered.Store(true) }) { // app-wide
-		// The main thread started nothing for objc's stall limit.
-		w.stalled(time.Since(sent))
-
-		return
-	}
-
+	queued := w.dispatch(answer)
 	dumped := false
 
 	for !answered.Load() {
 		time.Sleep(stallPing / 10)
+
+		if !queued {
+			queued = w.dispatch(answer)
+		}
 
 		if waited := time.Since(sent); waited > stallThreshold && !dumped {
 			dumped = true
