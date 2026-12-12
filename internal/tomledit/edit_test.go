@@ -156,6 +156,8 @@ func TestRemovePrunesEmptyTable(t *testing.T) {
 		{"header inside a multi-line string stays", agentDoc + "[ui.editor]\ntab_size = 4\n", "ui.editor.tab_size", agentDoc[:len(agentDoc)-1]},
 		{"comment under the header keeps it", "[a]\n# keep\nx = 1\n", "a.x", "[a]\n# keep\n"},
 		{"comment on the header line keeps it", "[a] # keep\nx = 1\n", "a.x", "[a] # keep\n"},
+		{"comment ending in ] on the header line keeps it", "[a] # see [x]\nx = 1\n[b]\ny = 2\n", "a.x", "[a] # see [x]\n[b]\ny = 2\n"},
+		{"comment ending in ] on the last header keeps it", "[b]\ny = 1\n[a] # was [old]\nx = 1\n", "a.x", "[b]\ny = 1\n[a] # was [old]\n"},
 		{"sub-table keeps the header", "[a]\nx = 1\n[a.b]\ny = 2\n", "a.x", "[a]\n[a.b]\ny = 2\n"},
 		{"last header keeps the comment above", "# keep me\n[format]\nindentation = 4\n", "format.indentation", "# keep me\n"},
 		{"CRLF", "# keep me\r\n\r\n[format]\r\nindentation = 4\r\n", "format.indentation", "# keep me\r\n"},

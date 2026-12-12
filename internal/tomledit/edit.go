@@ -126,7 +126,7 @@ func pruneEmptyTable(src string, parent []string) string {
 	}
 
 	h := stmts[i]
-	if !strings.HasSuffix(strings.TrimSpace(src[h.lineStart:h.lineEnd]), "]") {
+	if strings.TrimSpace(src[h.headerEnd:h.lineEnd]) != "" {
 		return src
 	}
 
