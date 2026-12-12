@@ -24,6 +24,7 @@ import (
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/bqstorage"
 	"github.com/paulourio/bqui/internal/results"
+	"github.com/paulourio/bqui/internal/store"
 )
 
 type recorder struct {
@@ -959,4 +960,67 @@ func TestLateJobUpdatesHistory(t *testing.T) {
 	if err != nil || len(runs) != 1 || runs[0].JobID != "job_late" || runs[0].State != "cancelled" {
 		t.Fatalf("history = %+v, %v; want one cancelled run with job_late", runs, err)
 	}
+}
+
+// TestLateJobFindsItsOwnEntry records two runs with the same start and SQL
+// (two windows, the same millisecond): each late job lands on its own
+// run's entry, never on the other's, even when only one run gets one.
+func TestLateJobFindsItsOwnEntry(t *testing.T) {
+	ctx := context.Background()
+	started := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	job := func(id string) *bq.JobRef { return &bq.JobRef{Project: "proj", Location: "US", JobID: id} }
+
+	snap := func(id int, state RunState) RunSnapshot {
+		return RunSnapshot{ID: id, Kind: RunKindQuery, Started: started, SQL: "SELECT 1", State: state}
+	}
+
+	jobs := func(t *testing.T, w *Workspace, db *store.DB) map[RunState]string {
+		t.Helper()
+		w.FinishRuns(5 * time.Second)
+
+		runs, err := db.SearchRuns(ctx, "", 10)
+		if err != nil || len(runs) != 2 {
+			t.Fatalf("history %+v, %v; want 2 entries", runs, err)
+		}
+
+		out := map[RunState]string{}
+		for _, r := range runs {
+			for _, s := range []RunState{RunCancelled, RunFailed} {
+				if r.State == s.String() {
+					out[s] = r.JobID
+				}
+			}
+		}
+
+		return out
+	}
+
+	t.Run("both late, in run order", func(t *testing.T) {
+		w, _, db := picksWorkspace(t)
+		a, b := snap(1, RunCancelled), snap(2, RunFailed)
+		w.Finished(a, "billing", w.FileID())
+		w.Finished(b, "billing", w.FileID())
+
+		a.Job, b.Job = job("job_of_A"), job("job_of_B")
+		w.LateJob(a)
+		w.LateJob(b)
+
+		if got := jobs(t, w, db); got[RunCancelled] != "job_of_A" || got[RunFailed] != "job_of_B" {
+			t.Fatalf("jobs by entry %v", got)
+		}
+	})
+
+	t.Run("only the older run late", func(t *testing.T) {
+		w, _, db := picksWorkspace(t)
+		a, b := snap(1, RunCancelled), snap(2, RunFailed)
+		w.Finished(a, "billing", w.FileID())
+		w.Finished(b, "billing", w.FileID())
+
+		a.Job = job("job_of_A")
+		w.LateJob(a)
+
+		if got := jobs(t, w, db); got[RunCancelled] != "job_of_A" || got[RunFailed] != "" {
+			t.Fatalf("jobs by entry %v", got)
+		}
+	})
 }

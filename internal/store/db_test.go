@@ -435,44 +435,66 @@ func TestRecordRunCapsTextAndPrunesWithFTSIntegrity(t *testing.T) {
 	}
 }
 
-// SetRunJob gives a run recorded without a job its late job: the same
-// entry, found by its job ID, and no second one.
+// SetRunJob gives the entry RecordRunID returned its late job: that entry
+// only, even beside one with the same start and SQL, and adds none.
 func TestSetRunJobUpdatesTheEntry(t *testing.T) {
 	ctx := context.Background()
 	db, _ := openTest(t)
 	started := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 
-	if err := db.RecordRun(ctx, Run{Started: started, Project: "billing", SQL: "SELECT stopped", State: "cancelled"}); err != nil {
+	a, err := db.RecordRunID(ctx, Run{Started: started, Project: "billing", SQL: "SELECT 1", State: "cancelled", FileID: "fileA"})
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	if err := db.RecordRun(ctx, Run{Started: started, Project: "billing", SQL: "SELECT other", State: "done"}); err != nil {
+	b, err := db.RecordRunID(ctx, Run{Started: started, Project: "billing", SQL: "SELECT 1", State: "failed", FileID: "fileB"})
+	if err != nil {
 		t.Fatal(err)
 	}
 
-	late := Run{Started: started, SQL: "SELECT stopped", JobID: "job_late", Location: "US", Project: "proj"}
-	if err := db.SetRunJob(ctx, late); err != nil {
+	if err := db.SetRunJob(ctx, a, Run{JobID: "job_of_A", Location: "US", Project: "proj"}); err != nil {
 		t.Fatal(err)
 	}
 
-	all, err := db.SearchRuns(ctx, "", 10)
-	if err != nil || len(all) != 2 {
-		t.Fatalf("runs %d, err %v; want the same 2", len(all), err)
+	jobOf := func(file string) Run {
+		t.Helper()
+
+		runs, err := db.FileRuns(ctx, file, "", 10)
+		if err != nil || len(runs) != 1 {
+			t.Fatalf("runs of %s: %+v, %v", file, runs, err)
+		}
+
+		return runs[0]
 	}
 
-	found, err := db.SearchRuns(ctx, "job_late", 10)
-	if err != nil || len(found) != 1 || found[0].SQL != "SELECT stopped" || found[0].State != "cancelled" ||
-		found[0].Location != "US" || found[0].Project != "proj" {
-		t.Fatalf("search by job = %+v, %v", found, err)
+	if ra, rb := jobOf("fileA"), jobOf("fileB"); ra.JobID != "job_of_A" || ra.State != "cancelled" ||
+		ra.Location != "US" || ra.Project != "proj" || rb.JobID != "" {
+		t.Fatalf("after A's late job: A %+v, B %+v", ra, rb)
 	}
 
-	// A run that has a job already, or none that matches, is left alone.
-	if err := db.SetRunJob(ctx, Run{Started: started, SQL: "SELECT stopped", JobID: "job_other"}); err != nil {
+	if err := db.SetRunJob(ctx, b, Run{JobID: "job_of_B"}); err != nil {
 		t.Fatal(err)
 	}
 
-	if again, _ := db.SearchRuns(ctx, "job_other", 10); len(again) != 0 {
-		t.Errorf("a second late job replaced the first: %+v", again)
+	if ra, rb := jobOf("fileA"), jobOf("fileB"); ra.JobID != "job_of_A" || rb.JobID != "job_of_B" {
+		t.Fatalf("after B's late job: A %q, B %q", ra.JobID, rb.JobID)
+	}
+
+	// An entry with a job keeps it; a missing entry is no error.
+	if err := db.SetRunJob(ctx, a, Run{JobID: "job_other"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := db.SetRunJob(ctx, b+100, Run{JobID: "job_none"}); err != nil {
+		t.Fatal(err)
+	}
+
+	if ra := jobOf("fileA"); ra.JobID != "job_of_A" {
+		t.Errorf("a second late job replaced the first: %q", ra.JobID)
+	}
+
+	if found, _ := db.SearchRuns(ctx, "job_of_B", 10); len(found) != 1 {
+		t.Errorf("search by job_of_B = %+v", found)
 	}
 
 	if _, err := db.db.ExecContext(ctx, `INSERT INTO runs_fts(runs_fts) VALUES('integrity-check')`); err != nil {

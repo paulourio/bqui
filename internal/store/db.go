@@ -402,21 +402,36 @@ type Run struct {
 // RecordRun appends a run to the local history, capping stored SQL and error
 // text at MaxRunTextBytes and pruning the oldest rows beyond MaxStoredRuns.
 func (d *DB) RecordRun(ctx context.Context, r Run) error {
+	_, err := d.RecordRunID(ctx, r)
+
+	return err
+}
+
+// RecordRunID is RecordRun, and returns the entry's ID (SetRunJob).
+func (d *DB) RecordRunID(ctx context.Context, r Run) (int64, error) {
 	sqlText := truncateUTF8Bytes(r.SQL, MaxRunTextBytes)
 	errText := truncateUTF8Bytes(r.Error, MaxRunTextBytes)
 
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("store: record run: %w", err)
+		return 0, fmt.Errorf("store: record run: %w", err)
 	}
 
-	if _, err := tx.ExecContext(ctx, `
+	res, err := tx.ExecContext(ctx, `
 		INSERT INTO runs (started, project, job_id, location, sql, state, rows, bytes, elapsed_ms, error, file_id, file_path, user_email, script)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.Started.UnixMilli(), r.Project, r.JobID, r.Location, sqlText, r.State, r.Rows, r.Bytes, r.Elapsed.Milliseconds(), errText, r.FileID, r.FilePath, r.User, r.Script); err != nil {
+		r.Started.UnixMilli(), r.Project, r.JobID, r.Location, sqlText, r.State, r.Rows, r.Bytes, r.Elapsed.Milliseconds(), errText, r.FileID, r.FilePath, r.User, r.Script)
+	if err != nil {
 		_ = tx.Rollback()
 
-		return fmt.Errorf("store: record run: %w", err)
+		return 0, fmt.Errorf("store: record run: %w", err)
+	}
+
+	id, err := res.LastInsertId()
+	if err != nil {
+		_ = tx.Rollback()
+
+		return 0, fmt.Errorf("store: record run: %w", err)
 	}
 
 	if limit := maxStoredRuns; limit > 0 {
@@ -426,23 +441,22 @@ func (d *DB) RecordRun(ctx context.Context, r Run) error {
 			)`, limit); err != nil {
 			_ = tx.Rollback()
 
-			return fmt.Errorf("store: prune runs: %w", err)
+			return 0, fmt.Errorf("store: prune runs: %w", err)
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("store: record run: %w", err)
+		return 0, fmt.Errorf("store: record run: %w", err)
 	}
 
-	return nil
+	return id, nil
 }
 
-// SetRunJob gives a recorded run without a job the job BigQuery named for
-// it later (a query stopped before its job was known): r's JobID,
-// Location and Project go to the newest run with r's start and SQL and no
-// job. It changes no other field and adds no run; a run it does not find
-// is not an error.
-func (d *DB) SetRunJob(ctx context.Context, r Run) error {
+// SetRunJob gives the run entry id (RecordRunID), when it has no job, the
+// job BigQuery named for it later (a query stopped before its job was
+// known): r's JobID, Location and Project. It changes no other field and
+// adds no run; an entry that is gone (pruned) or has a job is left alone.
+func (d *DB) SetRunJob(ctx context.Context, id int64, r Run) error {
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: set run job: %w", err)
@@ -450,14 +464,9 @@ func (d *DB) SetRunJob(ctx context.Context, r Run) error {
 
 	defer func() { _ = tx.Rollback() }()
 
-	var (
-		id      int64
-		sqlText string
-	)
+	var sqlText string
 
-	err = tx.QueryRowContext(ctx, `
-		SELECT id, sql FROM runs WHERE started = ? AND sql = ? AND job_id = '' ORDER BY id DESC LIMIT 1`,
-		r.Started.UnixMilli(), truncateUTF8Bytes(r.SQL, MaxRunTextBytes)).Scan(&id, &sqlText)
+	err = tx.QueryRowContext(ctx, `SELECT sql FROM runs WHERE id = ? AND job_id = ''`, id).Scan(&sqlText)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
