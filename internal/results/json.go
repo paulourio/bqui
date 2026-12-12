@@ -156,22 +156,15 @@ func appendValue(dst []byte, f Field, v any) []byte {
 	return out
 }
 
-func appendValueLimit(dst []byte, f Field, v any, maxBytes int) ([]byte, bool) {
+func appendScalarJSON(dst []byte, v any) ([]byte, bool) {
 	switch x := v.(type) {
 	case nil:
-		dst = append(dst, "null"...)
-
-		return dst, maxBytes <= 0 || len(dst) <= maxBytes
-	case []any:
-		if IsStructType(f.Type) {
-			return appendStructLimit(dst, f.Fields, x, maxBytes)
-		}
+		return append(dst, "null"...), true
 	case int64:
 		dst = append(dst, '"')
 		dst = strconv.AppendInt(dst, x, 10)
-		dst = append(dst, '"')
 
-		return dst, maxBytes <= 0 || len(dst) <= maxBytes
+		return append(dst, '"'), true
 	case float64:
 		switch {
 		case math.IsNaN(x):
@@ -184,11 +177,26 @@ func appendValueLimit(dst []byte, f Field, v any, maxBytes int) ([]byte, bool) {
 			dst = strconv.AppendFloat(dst, x, 'g', -1, 64)
 		}
 
-		return dst, maxBytes <= 0 || len(dst) <= maxBytes
+		return dst, true
 	case bool:
-		dst = strconv.AppendBool(dst, x)
+		return strconv.AppendBool(dst, x), true
+	case time.Time:
+		return appendTimestampJSON(dst, x), true
+	}
 
-		return dst, maxBytes <= 0 || len(dst) <= maxBytes
+	return dst, false
+}
+
+func appendValueLimit(dst []byte, f Field, v any, maxBytes int) ([]byte, bool) {
+	if out, ok := appendScalarJSON(dst, v); ok {
+		return out, maxBytes <= 0 || len(out) <= maxBytes
+	}
+
+	switch x := v.(type) {
+	case []any:
+		if IsStructType(f.Type) {
+			return appendStructLimit(dst, f.Fields, x, maxBytes)
+		}
 	case []byte:
 		encLen := base64.StdEncoding.EncodedLen(len(x))
 		if maxBytes > 0 && len(dst)+2+encLen > maxBytes {
@@ -200,10 +208,6 @@ func appendValueLimit(dst []byte, f Field, v any, maxBytes int) ([]byte, bool) {
 		dst = append(dst, '"')
 
 		return dst, true
-	case time.Time:
-		dst = appendTimestampJSON(dst, x)
-
-		return dst, maxBytes <= 0 || len(dst) <= maxBytes
 	case string:
 		if f.Type == TypeJSON {
 			if out, ok, handled := appendTypeJSONLimit(dst, x, maxBytes); handled {

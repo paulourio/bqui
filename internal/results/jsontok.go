@@ -1,5 +1,7 @@
 package results
 
+import "strings"
+
 // JSONKind classifies JSON text for syntax coloring.
 type JSONKind int
 
@@ -22,7 +24,14 @@ type JSONSpan struct {
 // Adjacent punctuation merges into one span; invalid input degrades to
 // punctuation rather than failing.
 func JSONSpans(s string) []JSONSpan {
-	var out []JSONSpan
+	if s == "" {
+		return nil
+	}
+
+	// Every ',' and ':' ends a value or key and starts a punctuation run, so
+	// twice their count bounds the spans of a flat line; a line that is
+	// mostly one long string gets a small slice instead of len(s)/3 spans.
+	out := make([]JSONSpan, 0, min(2*(strings.Count(s, ",")+strings.Count(s, ":"))+4, len(s)+1, 4096))
 
 	for i := 0; i < len(s); {
 		kind, end := jsonToken(s, i)
