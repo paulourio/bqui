@@ -4,6 +4,7 @@ package ui
 
 import (
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,12 +22,17 @@ func TestStartupCodeActionLogsNoConsoleError(t *testing.T) {
 	dir := t.TempDir()
 
 	for round := range 3 {
-		var p *ProbeWindow
+		var (
+			p       *ProbeWindow
+			delayed atomic.Int64
+		)
 
 		onMain(t, func() {
 			ed, err := NewEditorPane(EditorOptions{
-				Post: func(fn func()) {
-					objc.Main(func() { appkit.After(0.08, fn) })
+				Schedule: func(fn func()) bool {
+					delayed.Add(1)
+
+					return objc.MainQueued(func() { appkit.After(0.08, fn) })
 				},
 			})
 			if err != nil {
@@ -73,6 +79,10 @@ func TestStartupCodeActionLogsNoConsoleError(t *testing.T) {
 
 		errs, bootErr := p.Editor.Diagnostics()
 		onMain(t, func() { objc.WithPool(func() { _ = p.Close() }) })
+
+		if delayed.Load() == 0 {
+			t.Fatalf("round %d: no outbox flush went through the delaying Schedule", round)
+		}
 
 		if bootErr != "" || len(errs) > 0 {
 			t.Fatalf("round %d: boot=%q, %d console errors; first: %q", round, bootErr, len(errs), firstOrEmpty(errs))
