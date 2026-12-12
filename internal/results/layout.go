@@ -126,15 +126,38 @@ type column struct {
 	extent int32
 }
 
-// at returns the cell on a line; lines without one are Blank.
+// lineZero is shared read-only storage for sparse columns with a single cell
+// on line 0. Three-index slicing lineZero[:1:1] forces any later append or
+// slices.Insert to allocate a fresh backing array instead of mutating lineZero.
+var lineZero = [1]int32{0}
+
+// at returns the cell on a line; lines without one are Blank. It is
+// small enough to inline into LineCells and Cell: the dense case reads
+// cells directly, anything else goes to atSlow.
 func (c *column) at(line int) Cell {
-	if c.lines == nil {
-		return cellAt(c.cells, line)
+	if c.lines == nil && uint(line) < uint(len(c.cells)) {
+		return c.cells[line]
+	}
+
+	return c.atSlow(line)
+}
+
+// atSlow is at for a sparse column, or a line past a dense one.
+func (c *column) atSlow(line int) Cell {
+	switch {
+	case c.lines == nil:
+		return Cell{}
+	case len(c.lines) == 1:
+		if int(c.lines[0]) == line {
+			return c.cells[0]
+		}
+
+		return Cell{}
 	}
 
 	i, ok := slices.BinarySearch(c.lines, int32(min(line, math.MaxInt32))) //nolint:gosec // clamped
 	if !ok {
-		return Cell{Kind: Blank}
+		return Cell{}
 	}
 
 	return c.cells[i]
@@ -149,23 +172,55 @@ func renderColumns(fields []Field, row []any) []column {
 		cols += leafCount(f)
 	}
 
-	r := renderer{sparse: make([]column, cols), lines: Lines(fields, row)}
-	r.row(fields, row)
-	r.extents(fields, row)
+	return renderRow(fields, row, cols, Lines(fields, row)).cols
+}
 
-	for i := range r.sparse {
-		if c := &r.sparse[i]; len(c.cells) == r.lines { // ascending and unique: line i at i
-			c.lines = nil
+// renderRow is renderColumns for a row whose leaf column count (cols) and
+// line count (lines, from Lines) the caller already knows.
+func renderRow(fields []Field, row []any, cols, lines int) *renderedRow {
+	r := renderer{sparse: make([]column, cols), lines: lines}
+	r.row(fields, row)
+
+	if lines == 1 {
+		for i := range r.sparse {
+			r.sparse[i].extent = 1
+		}
+	} else {
+		r.extents(fields, row)
+
+		for i := range r.sparse {
+			if c := &r.sparse[i]; c.lines != nil && len(c.cells) == r.lines { // ascending and unique: line i at i
+				c.lines = nil
+			}
 		}
 	}
 
-	return r.sparse
+	return &renderedRow{cols: r.sparse, lines: lines, slack: r.slack()}
+}
+
+// slack counts the cells of the line-0 slab (first) that no column holds
+// any more, which the row keeps alive all the same.
+func (r *renderer) slack() int {
+	if r.first == nil {
+		return 0
+	}
+
+	unused := len(r.first)
+
+	for i := range r.sparse {
+		if c := r.sparse[i].cells; len(c) > 0 && &c[0] == &r.first[i] {
+			unused--
+		}
+	}
+
+	return unused
 }
 
 // renderer writes a row's cells into dense columns (cells) or sparse ones.
 type renderer struct {
 	cells  [][]Cell
 	sparse []column
+	first  []Cell // lazy per-row 1-cell slab indexed by leaf column
 	lines  int
 }
 
@@ -237,6 +292,21 @@ func (r *renderer) set(col, line int, c Cell) {
 	// Lines arrive in ascending order per column (elements are laid out
 	// top to bottom); the search keeps it correct regardless.
 	sc := &r.sparse[col]
+	if len(sc.cells) == 0 && line == 0 {
+		if r.first == nil {
+			r.first = make([]Cell, len(r.sparse))
+		}
+
+		r.first[col] = c
+		sc.cells = r.first[col : col+1 : col+1]
+
+		if r.lines > 1 {
+			sc.lines = lineZero[:1:1]
+		}
+
+		return
+	}
+
 	l := int32(line) //nolint:gosec // line < lines ≤ MaxLinesPerRow
 
 	if n := len(sc.lines); n == 0 || sc.lines[n-1] < l {
@@ -268,6 +338,12 @@ func (r *renderer) field(f Field, v any, col, line int) int {
 		return 1
 	}
 
+	if r.sparse != nil && (!IsStructType(f.Type) || len(f.Fields) == 0) && line < r.lines {
+		if n := r.leafRun(&r.sparse[col], items, line); n > 0 {
+			return n
+		}
+	}
+
 	cur := line
 	for _, it := range items {
 		if cur >= r.lines {
@@ -278,6 +354,38 @@ func (r *renderer) field(f Field, v any, col, line int) int {
 	}
 
 	return cur - line
+}
+
+// leafRun stores a leaf array's elements as the still-empty column sc in
+// one cell slice, starting at line, and returns how many lines it filled.
+// It returns 0, leaving sc alone, when the run is a single element or sc
+// already holds cells; the caller then sets the cells one by one.
+func (r *renderer) leafRun(sc *column, items []any, line int) int {
+	count := min(len(items), r.lines-line)
+	if count <= 1 || len(sc.cells) != 0 {
+		return 0
+	}
+
+	cells := make([]Cell, count)
+	for k := range count {
+		if it := items[k]; it == nil {
+			cells[k] = Cell{Kind: Null}
+		} else {
+			cells[k] = Cell{Kind: Value, V: it}
+		}
+	}
+
+	sc.cells = cells
+	if line > 0 || count < r.lines {
+		lines := make([]int32, count)
+		for k := range count {
+			lines[k] = int32(line + k) //nolint:gosec // line+k < r.lines ≤ MaxLinesPerRow
+		}
+
+		sc.lines = lines
+	}
+
+	return count
 }
 
 func (r *renderer) elem(f Field, v any, col, line int) int {
