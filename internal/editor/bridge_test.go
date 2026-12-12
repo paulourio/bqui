@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -661,6 +663,127 @@ func TestBridgePageStatsUnblocksOnClose(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("PageStats remained blocked after Bridge.Close")
+	}
+}
+
+// TestBridgeDuplicateReplyDoesNotBlockReader guards route against a second
+// reply with the same ID: the first is delivered and removes the entry, so
+// the second is ignored instead of blocking readServer on the full channel.
+func TestBridgeDuplicateReplyDoesNotBlockReader(t *testing.T) {
+	b := &Bridge{log: slogDiscard(), pending: make(map[string]chan rpcMessage)}
+	ch := make(chan rpcMessage, 1)
+	b.pending[`"bqui:1"`] = ch
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.route([]byte(`{"jsonrpc":"2.0","id":"bqui:1","result":{"first":true}}`))
+		b.route([]byte(`{"jsonrpc":"2.0","id":"bqui:1","result":{"second":true}}`))
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		<-ch // unblock the reader so the goroutine ends
+		t.Fatal("a duplicate reply blocked route")
+	}
+
+	if got := string((<-ch).Result); got != `{"first":true}` {
+		t.Fatalf("delivered reply = %s, want the first", got)
+	}
+
+	if len(b.pending) != 0 {
+		t.Fatalf("pending = %v, want the entry removed", b.pending)
+	}
+}
+
+// TestBridgeCloseDuringRepliesDoesNotPanic closes a Bridge while readServer
+// still routes replies its reader has buffered. route used to send outside
+// pendMu on a channel failPending had just closed ("send on closed
+// channel"); about half of plain runs and every -race run crashed.
+func TestBridgeCloseDuringRepliesDoesNotPanic(t *testing.T) {
+	srv, err := lsp.NewServer(lsp.ServerOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	const nCalls = 32
+
+	var batch strings.Builder
+
+	for id := 1; id <= nCalls; id++ {
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":"bqui:%d","result":{}}`, id)
+		fmt.Fprintf(&batch, "Content-Length: %d\r\n\r\n%s", len(body), body)
+	}
+
+	replies := []byte(batch.String())
+
+	for range 500 {
+		pr, pw := io.Pipe()
+		tr, tw := io.Pipe()
+		b := &Bridge{
+			log:        slogDiscard(),
+			srv:        srv,
+			fromServer: pr,
+			toServer:   tw,
+			serveDone:  make(chan error, 1),
+			sendWake:   make(chan struct{}, 1),
+			sendDone:   make(chan struct{}),
+			pending:    make(map[string]chan rpcMessage),
+			diags:      newDiagStore(),
+		}
+		b.serveDone <- nil
+
+		go b.writeLoop()
+		go b.readServer()
+		go func() { _, _ = io.Copy(io.Discard, tr) }()
+
+		errs := make(chan error, nCalls)
+
+		for range nCalls {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+				defer cancel()
+
+				var out any
+
+				errs <- b.Call(ctx, "bqui/documentTables", map[string]any{"uri": testURI}, &out)
+			}()
+		}
+
+		// Let some Calls register, then hand readServer every reply in one
+		// write (under its 4 KiB buffer) and close while it routes them.
+		deadline := time.Now().Add(10 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			b.pendMu.Lock()
+			n := len(b.pending)
+			b.pendMu.Unlock()
+
+			if n >= nCalls/2 {
+				break
+			}
+
+			runtime.Gosched()
+		}
+
+		_, _ = pw.Write(replies)
+		_ = b.Close()
+		_ = pw.Close()
+		_ = tr.Close()
+
+		timeout := time.After(waitTimeout)
+
+		for range nCalls {
+			select {
+			case err := <-errs:
+				if err != nil && !errors.Is(err, ErrClosed) && !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("Call: %v, want nil, ErrClosed or a deadline", err)
+				}
+			case <-timeout:
+				t.Fatal("a Call did not return after Close")
+			}
+		}
 	}
 }
 

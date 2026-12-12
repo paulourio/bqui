@@ -660,13 +660,7 @@ func (b *Bridge) route(body []byte) {
 	if msg.Method == "" && strings.HasPrefix(string(msg.ID), `"`+ownIDPrefix) {
 		b.stats.serverFrame(len(body), "", msg.ID, true)
 
-		b.pendMu.Lock()
-		ch := b.pending[string(msg.ID)]
-		b.pendMu.Unlock()
-
-		if ch != nil {
-			ch <- msg
-		}
+		b.reply(msg)
 
 		return
 	}
@@ -711,6 +705,27 @@ func (b *Bridge) route(body []byte) {
 
 	b.stats.serverFrame(len(body), msg.Method, msg.ID, false)
 	b.enqueue(Envelope{T: "lsp", M: body})
+}
+
+// reply hands msg to the Call waiting for its ID. Lookup, delete and send
+// all happen under pendMu: failPending closes channels under the same lock,
+// so a closed channel is never reachable here, and a duplicate or late
+// reply finds no entry and is ignored.
+func (b *Bridge) reply(msg rpcMessage) {
+	b.pendMu.Lock()
+	defer b.pendMu.Unlock()
+
+	ch := b.pending[string(msg.ID)]
+	if ch == nil {
+		return
+	}
+
+	delete(b.pending, string(msg.ID))
+
+	select { // never blocks: one reply per entry, cap 1
+	case ch <- msg:
+	default:
+	}
 }
 
 func (b *Bridge) failPending() {
