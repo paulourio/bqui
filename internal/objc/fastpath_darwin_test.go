@@ -287,6 +287,11 @@ func TestBridgeAllocationBounds(t *testing.T) {
 		sz := Msg(Cls("NSValue"), "valueWithSize:", Size{Width: 3, Height: 4})
 		allocBound(t, "Send[Size]", 0, func() { _ = Send[Size](sz, "sizeValue") })
 
+		if runtime.GOARCH == "arm64" { // amd64 returns a Rect in memory, through purego
+			rc := Msg(Cls("NSValue"), "valueWithRect:", Rect{Size: Size{Width: 3, Height: 4}})
+			allocBound(t, "Send[Rect]", 0, func() { _ = Send[Rect](rc, "rectValue") })
+		}
+
 		s := String("not a tagged pointer, long enough")
 		allocBound(t, "Msg", 0, func() { _ = Msg(s, "self") })
 		allocBound(t, "Send[uint64]", 0, func() { _ = Send[uint64](s, "length") })

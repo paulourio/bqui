@@ -35,6 +35,10 @@ func (t *Table) VisibleImage() (size Size, draw func()) {
 
 			if a.rows.Size.Height > 0 {
 				drawViewPart(t.View, a.rows, MakeRect(0, a.headerH, a.width, a.rows.Size.Height))
+				// The vertical lines are not the table's subviews.
+				t.fillGridLines(a.rows, func(r Rect) Rect {
+					return MakeRect(r.Origin.X-a.rows.Origin.X, r.Origin.Y-a.rows.Origin.Y+a.headerH, r.Size.Width, r.Size.Height)
+				})
 			}
 		})
 	}
