@@ -916,7 +916,7 @@
         var startOff = spans[i].start + shift;
         shift += ch.text.length - spans[i].len;
         var range = monaco.Range.fromPositions(model.getPositionAt(startOff), model.getPositionAt(startOff + ch.text.length));
-        var added = addedLines(ch.text);
+        var added = addedLines(ch.text.slice(spans[i].skip));
         delta += added - ch.oldLines;
         entries.push({ old: ch.old, text: ch.text, range: range, paintFrom: model.getPositionAt(startOff + spans[i].skip), startLine: startLine });
       });
@@ -953,7 +953,11 @@
         });
       });
 
-      setAnchor(b, boxLineAfter(lineBefore, normChanges));
+      // The line break a change after an unterminated last line starts
+      // with ends that line; it adds no line of its own.
+      setAnchor(b, boxLineAfter(lineBefore, normChanges.map(function (ch, i) {
+        return { line: ch.line, oldLines: ch.oldLines, text: ch.text.slice(spans[i].skip) };
+      })));
       b.review = { entries: entries, lineBefore: lineBefore, lineAfter: b.line };
     }
 

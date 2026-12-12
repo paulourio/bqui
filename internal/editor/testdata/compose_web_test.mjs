@@ -550,3 +550,24 @@ const typeAt = (line, col, text) => activeEditor.getModel().applyEdits([{ range:
   assert.ok(!reviewOpen(), 'CC4 control: typing inside the only change accepts it');
   assert.equal(syncTexts().at(-1), 'DROPx TABLE prod.critical_ledger;\nL2\n');
 }
+
+// --- The box sits right below an insertion at the end of the text, with
+// or without a line break on the last line ---
+{
+  const boxLine = () => {
+    sandbox.window.bqui.recv([{ t: 'app', m: 'composeProbe', p: {} }]);
+    return postedEnvs.findLast(e => e.t === 'app' && e.m === 'composeProbe').p.line;
+  };
+  const sel = activeEditor.getSelection;
+  activeEditor.getSelection = () => new Range(2, 1, 2, 1);
+  for (const [doc, text, change] of [
+    ['box-terminated', 'SELECT 1\nFROM u\n', { line: 2, oldLines: 0, old: '', text: 'WHERE x = 1\n' }],
+    ['box-unterminated', 'SELECT 1\nFROM u', { line: 2, oldLines: 0, old: '', text: '\nWHERE x = 1\n' }],
+    ['box-unterminated-ai', 'SELECT 1\nFROM u', { line: 2, oldLines: 0, old: '', text: '\nWHERE x = 1' }],
+  ]) {
+    openReview(doc, text, [change]);
+    assert.equal(boxLine(), 3, doc + ': the box sits below the inserted line');
+    discardReview();
+  }
+  activeEditor.getSelection = sel;
+}
