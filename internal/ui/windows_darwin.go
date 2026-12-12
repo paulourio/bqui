@@ -159,7 +159,7 @@ func (s *Shell) shouldClose() bool {
 			// the error, as a document does: closing would lose the text.
 			// A file that only Save writes asks first.
 			if !s.Workspace.Autosaves() {
-				if !s.confirmFileChanges() {
+				if !s.confirmFileChanges() || s.closed { // the question's modal loop may have closed it
 					return
 				}
 			} else if s.Workspace.Unsaved() {
@@ -193,7 +193,7 @@ func (s *Shell) lastWindowClose() bool {
 			s.main(func() {
 				s.closePending = false
 
-				if !s.confirmFileChanges() {
+				if !s.confirmFileChanges() || s.closed { // the question's modal loop may have closed it
 					return
 				}
 

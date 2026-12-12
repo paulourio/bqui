@@ -265,8 +265,6 @@ func TestWorkspaceAutosavesOnlyLibraryFiles(t *testing.T) {
 		if err := w.Save(); !errors.Is(err, fs.ErrPermission) || read(ro) != "SELECT 1\n" {
 			t.Errorf("Save = %v, file %q: want ErrPermission, untouched", err, read(ro))
 		}
-
-		w.DiscardEdits()
 	})
 
 	t.Run("switch and late edit", func(t *testing.T) {
@@ -288,14 +286,6 @@ func TestWorkspaceAutosavesOnlyLibraryFiles(t *testing.T) {
 		late := "SELECT 'typed late'"
 		if lost := w.EditedDoc(key, &late, 0, 0); lost != ext || read(ext) != "SELECT 1\n" {
 			t.Errorf("late edit: lost %q, file %q; want %s untouched", lost, read(ext), ext)
-		}
-
-		open(ext)
-		w.Edited("SELECT 'dropped'", 0, 0)
-		w.DiscardEdits()
-
-		if w.Unsaved() || w.Tab().SQL != "SELECT 1\n" {
-			t.Errorf("after DiscardEdits: unsaved %v, text %q", w.Unsaved(), w.Tab().SQL)
 		}
 	})
 }

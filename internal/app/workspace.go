@@ -850,22 +850,6 @@ func (w *Workspace) savesItself(path string) bool {
 	return !store.ReadOnly(path)
 }
 
-// DiscardEdits drops the open file's unsaved edits: the user chose
-// Don't Save, and the caller replaces the document or closes the
-// window. Unsaved is false afterwards, so the switch, the last window's
-// close and the quit do not ask again.
-func (w *Workspace) DiscardEdits() {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-
-	if w.tab.File == "" {
-		return
-	}
-
-	w.tab.SQL = w.fileText
-	w.scheduleLocked()
-}
-
 // DocTitle is how a window names its document.
 type DocTitle struct {
 	// Title is the query's name: the library query's or the draft's,

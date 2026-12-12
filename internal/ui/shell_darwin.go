@@ -190,6 +190,9 @@ type Shell struct {
 	// leaving is set while one runs its switch.
 	leaveSeq int
 	leaving  bool
+	// declined are the open document's edits the user chose Don't Save
+	// for (confirmFileChanges); showDocument forgets them.
+	declined declinedEdits
 	// confirm, when set, answers the questions ask shows (tests).
 	confirm func(message, info string, buttons ...string) int
 

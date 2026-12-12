@@ -476,8 +476,8 @@ func TestOutsideFileLastWindowAsks(t *testing.T) {
 	waitMain(t, "the close after Don't Save", func() bool { return asked > 1 && !objc.Send[bool](s.Window, "isVisible") })
 
 	onMain(t, func() {
-		if s.fileAsked || s.Workspace.Unsaved() {
-			t.Errorf("Don't Save: asked flag %v, unsaved %v", s.fileAsked, s.Workspace.Unsaved())
+		if s.fileAsked || !s.Workspace.Unsaved() {
+			t.Errorf("Don't Save: asked flag %v, unsaved %v; want the edits kept in the closed window, unwritten", s.fileAsked, s.Workspace.Unsaved())
 		}
 	})
 
@@ -653,4 +653,127 @@ func TestOutsideFileFolderMoveLeavesIt(t *testing.T) {
 	if got := fileText(t, qs[0].Path); !strings.Contains(got, "SELECT 'library edit'") {
 		t.Errorf("the library query was not saved before the move: %q", got)
 	}
+}
+
+// Don't Save leaves the edits in place until the switch succeeds: a
+// switch that fails (the query went away) keeps the file's edits, still
+// unsaved, as the editor shows them.
+func TestOutsideFileDontSaveKeepsEditsWhenSwitchFails(t *testing.T) {
+	s, _, qs := newLibraryShell(t, "SELECT 1", "SELECT 2")
+	path, orig := outsideFile(t)
+
+	if !s.Editor.WaitReady(20 * time.Second) {
+		t.Fatal("editor not ready")
+	}
+
+	editOutside(t, s, path, "SELECT 'edited'")
+
+	if err := os.Remove(qs[1].Path); err != nil {
+		t.Fatal(err)
+	}
+
+	asked := 0
+
+	onMain(t, func() {
+		answerWith(s, &asked, appkit.AlertThird) // Don't Save
+		s.OpenLibraryQuery(qs[1].Path)
+	})
+
+	waitMain(t, "the question", func() bool { return asked > 0 })
+	time.Sleep(200 * time.Millisecond)
+
+	onMain(t, func() {
+		if tab := s.Workspace.Tab(); tab.File != path || tab.SQL != "SELECT 'edited'" || !s.Workspace.Unsaved() {
+			t.Errorf("after a failed switch: file %q, text %q, unsaved %v; want the edits kept", tab.File, tab.SQL, s.Workspace.Unsaved())
+		}
+	})
+
+	if got := fileText(t, path); got != orig {
+		t.Errorf("the file changed: %q", got)
+	}
+}
+
+// Don't Save on the last window's close, then Cancel on the Settings
+// question that follows, keeps the window with its edits, still unsaved.
+func TestOutsideFileDontSaveThenSettingsCancelKeepsEdits(t *testing.T) {
+	s, _, _ := newLibraryShell(t, "SELECT 1")
+	path, _ := outsideFile(t)
+
+	if !s.Editor.WaitReady(20 * time.Second) {
+		t.Fatal("editor not ready")
+	}
+
+	editOutside(t, s, path, "SELECT 'edited'")
+
+	asked, settingsAsked := 0, 0
+
+	onMain(t, func() {
+		s.ShowPreferences()
+
+		p := s.prefs
+		if err := p.ensureWeb(); err != nil {
+			t.Error(err)
+
+			return
+		}
+
+		p.confirm = func(string, string, ...string) int { settingsAsked++; return alertSecond + 1 } // Cancel
+		p.dirty = true
+
+		answerWith(s, &asked, appkit.AlertThird) // Don't Save
+
+		if s.shouldClose() {
+			t.Error("the last window closed before asking")
+		}
+	})
+
+	waitMain(t, "the Settings question", func() bool { return settingsAsked > 0 })
+
+	onMain(t, func() {
+		if !objc.Send[bool](s.Window, "isVisible") || s.Workspace.Tab().SQL != "SELECT 'edited'" || !s.Workspace.Unsaved() {
+			t.Errorf("Settings Cancel: visible %v, text %q, unsaved %v; want the window and its edits kept",
+				objc.Send[bool](s.Window, "isVisible"), s.Workspace.Tab().SQL, s.Workspace.Unsaved())
+		}
+
+		s.prefs.dirty = false
+		objc.Msg(s.prefs.window, "close")
+	})
+}
+
+// A window that closes while its switch question is up (a nested modal
+// loop) does not then switch.
+func TestOutsideFileSwitchStopsOnClosedWindow(t *testing.T) {
+	s, _, qs := newLibraryShell(t, "SELECT 1")
+	path, _ := outsideFile(t)
+
+	var w *Shell
+
+	onMain(t, func() { w = s.NewWindow() })
+
+	if w == nil || !w.Editor.WaitReady(20*time.Second) {
+		t.Fatal("no second window")
+	}
+
+	editOutside(t, w, path, "SELECT 'edited'")
+
+	asked := 0
+
+	onMain(t, func() {
+		w.confirm = func(string, string, ...string) int {
+			asked++
+			w.Close()
+
+			return appkit.AlertThird // Don't Save
+		}
+		w.OpenLibraryQuery(qs[0].Path)
+	})
+
+	waitMain(t, "the question", func() bool { return asked > 0 })
+	time.Sleep(200 * time.Millisecond)
+
+	onMain(t, func() {
+		if f := w.Workspace.Tab().File; f != path {
+			t.Errorf("the closed window switched to %q", f)
+		}
+	})
 }

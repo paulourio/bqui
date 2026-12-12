@@ -190,27 +190,43 @@ func (s *Shell) keepChanges() bool {
 // confirmFileChanges asks Save / Cancel / Don't Save about unsaved
 // edits in a file that only Save writes (Workspace.Autosaves is false),
 // and reports whether the caller may go on: Save wrote the file, or
-// Don't Save dropped the edits. Any other document goes on at once. The
+// the user chose Don't Save. Any other document goes on at once. The
 // caller collects the editor's last reports first (leaveFile, the close
 // and the quit), so the question and Save cover the text on screen.
+//
+// Don't Save leaves the edits in the tab, which still shows them: the
+// switch replaces them only if it succeeds, and a close or quit the user
+// cancels later keeps them. It is remembered for that text (declined),
+// so the next question about the same edits, such as the quit after the
+// last window's close, goes on without asking again.
 func (s *Shell) confirmFileChanges() bool {
 	if !s.Workspace.Unsaved() || s.Workspace.Autosaves() {
 		return true
 	}
 
 	t := s.Workspace.Tab()
+	edits := declinedEdits{doc: s.Workspace.DocKey(), text: t.SQL}
+
+	if s.declined == edits {
+		return true
+	}
 
 	switch s.ask("Save changes to “"+t.Title+"”?", "Your changes will be lost if you don't save them.", "Save", "Cancel", "Don't Save") {
 	case appkit.AlertFirst:
 		return s.SaveQuery()
 	case appkit.AlertThird:
-		s.Workspace.DiscardEdits()
-		s.updateTitle()
+		s.declined = edits
 
 		return true
 	}
 
 	return false
+}
+
+// declinedEdits are edits the user chose not to save: the document and
+// its text then.
+type declinedEdits struct {
+	doc, text string
 }
 
 // ask shows a modal alert and returns the button chosen (appkit.Confirm).
@@ -255,6 +271,12 @@ func (s *Shell) leaveFile(proceed func()) {
 	s.afterEditorReports(func() {
 		s.main(func() {
 			if seq != s.leaveSeq || s.Workspace.DocKey() != key || !s.confirmFileChanges() {
+				return
+			}
+
+			// The question runs a modal loop, in which the window may
+			// have closed (another alert, a quit).
+			if s.closed || seq != s.leaveSeq {
 				return
 			}
 
