@@ -34,19 +34,37 @@ func (sp Spool) Lockfile(host string) string {
 	return sp.Lock + "." + sanitize(host)
 }
 
-// lockOrder is hosts with each lock file once, in order: a job that
-// holds several slots (--all) would wait forever on its own lock when
-// two names share one file (a repeated host, or names that sanitize
-// alike), since flock(2) locks of one process conflict across opens.
+// lockOrder is the hosts whose locks a job that holds every slot
+// (--all) takes, in the order it takes them:
+//   - the default host first, also when hosts leaves it out: such a job
+//     loads the whole Mini, on which the guests run;
+//   - then the others ordered by lock file, so that two such jobs whose
+//     host lists differ in order never wait on each other;
+//   - each lock file once, since flock(2) locks of one process conflict
+//     across opens, and a repeated host or two names that sanitize alike
+//     would make the job wait forever on its own lock.
 func (sp Spool) lockOrder(hosts []string) []string {
-	seen := make(map[string]bool, len(hosts))
-	out := make([]string, 0, len(hosts))
+	byFile := map[string]string{sp.Lock: sp.Default}
 
 	for _, h := range hosts {
-		if p := sp.Lockfile(h); !seen[p] {
-			seen[p] = true
-			out = append(out, h)
+		if p := sp.Lockfile(h); byFile[p] == "" {
+			byFile[p] = h
 		}
+	}
+
+	files := make([]string, 0, len(byFile))
+
+	for p := range byFile {
+		if p != sp.Lock {
+			files = append(files, p)
+		}
+	}
+
+	slices.Sort(files)
+
+	out := []string{sp.Default}
+	for _, p := range files {
+		out = append(out, byFile[p])
 	}
 
 	return out

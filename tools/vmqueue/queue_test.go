@@ -686,3 +686,68 @@ func TestKillScriptMatchesOnlyItsFolder(t *testing.T) {
 		t.Errorf("folder bqui-dev-x ended %v, want only its own app %s", got, own)
 	}
 }
+
+// TestSpoolLockOrder: an --all job takes the default host's lock first,
+// also when its hosts leave it out, then the others by lock file, each
+// file once, whatever order the hosts come in.
+func TestSpoolLockOrder(t *testing.T) {
+	sp := Spool{Dir: "/q/lk.queue", Lock: "/q/lk", Default: "mini"}
+
+	for _, c := range []struct {
+		hosts, want []string
+	}{
+		{[]string{"vm26", "vm1"}, []string{"mini", "vm1", "vm26"}},
+		{[]string{"vm1", "mini", "vm26"}, []string{"mini", "vm1", "vm26"}},
+		{[]string{"vm1", "vm1"}, []string{"mini", "vm1"}},
+		{[]string{"vm/1", "vm_1"}, []string{"mini", "vm/1"}},
+		{[]string{"mini"}, []string{"mini"}},
+	} {
+		if got := sp.lockOrder(c.hosts); !slices.Equal(got, c.want) {
+			t.Errorf("lockOrder(%v) = %v, want %v", c.hosts, got, c.want)
+		}
+	}
+}
+
+// TestQueueAllHoldsTheMini: an --all job whose hosts leave the Mini out
+// (VM_SLOTS=bqui-vm1 make vm-screen) still runs on the Mini, so it waits
+// for the Mini's lock and holds it while it runs.
+func TestQueueAllHoldsTheMini(t *testing.T) {
+	h := newHarness(t)
+	sp := Spool{Dir: h.lock + ".queue", Lock: h.lock, Default: "mini"}
+	held := filepath.Join(h.fake, "held")
+
+	mini, ok, err := sp.TryLock("mini")
+	if err != nil || !ok {
+		t.Fatalf("lock the Mini: %v %v", ok, err)
+	}
+
+	c := h.cmd([]string{"--all"}, "vm1", "--", "sh", "-c", "touch "+held+"; sleep 1")
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	time.Sleep(700 * time.Millisecond)
+
+	if _, err := os.Stat(held); err == nil {
+		t.Errorf("--all vm1 ran while another job held the Mini")
+	}
+
+	_ = mini.Close()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(held); err == nil {
+			break
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if !sp.Busy("mini") || !sp.Busy("vm1") {
+		t.Errorf("--all vm1 does not hold the Mini and vm1: mini %v, vm1 %v", sp.Busy("mini"), sp.Busy("vm1"))
+	}
+
+	if err := c.Wait(); err != nil {
+		t.Errorf("--all vm1: %v", err)
+	}
+}

@@ -20,9 +20,10 @@
 # pin: the job waits for it even while others are free.
 #
 # With --all, the job waits until it is the oldest in the queue, then
-# holds every HOST at once and runs COMMAND unchanged: for runs that load
-# the whole Mini (measurements, screen capture), since the other slots
-# are guests on it.
+# holds DEFAULT_HOST and every HOST at once, also when the HOSTs leave
+# DEFAULT_HOST out, and runs COMMAND unchanged: for runs that load the
+# whole Mini (measurements, screen capture), since the other slots are
+# guests on it.
 #
 # --status prints what runs on each slot (folder, command, elapsed) and
 # the waiting jobs in order. Holders record themselves in
