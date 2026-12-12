@@ -198,18 +198,22 @@ func MsgIDs(id ID, sel string, args ...ID) ID {
 // bool, float64, Size and Point results, and Rect results on arm64, with
 // up to four integer-typed arguments skip purego's reflection, like Msg.
 func Send[T any](id ID, sel string, args ...any) T {
-	if intResult[T]() {
+	switch mode := resultMode[T](); mode {
+	case resBool, resInt:
 		var a [maxFastArgs]uintptr
 		if packInts(args, &a) {
-			return fromReg[T](msgSend(id, Sel(sel), &a))
+			return fromReg[T](msgSend(id, Sel(sel), &a), mode)
 		}
-	} else if !safeSend && floatWords[T]() > 0 {
-		var a [maxFastArgs]uintptr
-		if packInts(args, &a) {
-			_, f := send(msgSendFn, id, Sel(sel), &a)
+	case resFloat:
+		if !safeSend {
+			var a [maxFastArgs]uintptr
+			if packInts(args, &a) {
+				_, f := send(msgSendFn, id, Sel(sel), &a)
 
-			return fromFloatRegs[T](f)
+				return fromFloatRegs[T](f)
+			}
 		}
+	case resSlow:
 	}
 
 	return sendFunc[T]()(id, Sel(sel), args...)
@@ -223,7 +227,7 @@ func RespondsTo(id ID, sel string) bool {
 
 	a := [maxFastArgs]uintptr{uintptr(Sel(sel))}
 
-	return fromReg[bool](msgSend(id, Sel("respondsToSelector:"), &a))
+	return fromReg[bool](msgSend(id, Sel("respondsToSelector:"), &a), resBool)
 }
 
 // Retain retains id and returns it.
@@ -364,10 +368,10 @@ var superFuncs sync.Map
 // the variadic slice, which escapes to the reflective path. SendSuperIDs
 // allocates nothing.
 func SendSuperOf[T any](self, super ID, cmd SEL, args ...any) T {
-	if !safeSend && intResult[T]() {
+	if mode := resultMode[T](); !safeSend && (mode == resBool || mode == resInt) {
 		var a [maxFastArgs]uintptr
 		if packInts(args, &a) {
-			return fromReg[T](sendSuper(self, super, cmd, &a))
+			return fromReg[T](sendSuper(self, super, cmd, &a), mode)
 		}
 	}
 
