@@ -292,7 +292,7 @@ func TestApplyConfigDirectives(t *testing.T) {
 		{"statement directive, whole script", strings.TrimSpace(scoped), ConfigScope{}, 10e9, ""},
 		{"server job, file-wide directive", "", ConfigScope{Doc: header}, 100e6, ""},
 		{"server job, statement directive", "", ConfigScope{Doc: scoped}, 10e9, ""},
-		{"directive cannot raise the configured cap", raise, ConfigScope{}, 10e9, ""},
+		{"directive raises the configured cap", raise, ConfigScope{}, 50e9, ""},
 		{"statement directive, run from its comment", strings.TrimSpace(strings.TrimPrefix(scoped, "SELECT 1;\n")), ConfigScope{Doc: scoped, Origin: RunOrigin{Line: 1}}, 200e6, "x"},
 		{"stale origin keeps file-wide", "SELECT 2;", ConfigScope{Doc: header, Origin: RunOrigin{Line: 3}}, 100e6, ""},
 		{"SQL not from the document keeps file-wide", "CALL BQ.ABORT_SESSION();", ConfigScope{Doc: header}, 100e6, ""},
@@ -313,10 +313,11 @@ func TestApplyConfigDirectives(t *testing.T) {
 	}
 }
 
-// A directive may only lower the configured byte limit: 0, an empty or an
-// unreadable value never lifts it, and with no cap configured a positive
-// value sets one.
-func TestDirectiveCannotLiftByteLimit(t *testing.T) {
+// A cost.max_bytes_billed directive overrides the configured byte limit
+// as bqlang resolves it (docs/config.md §9): a size replaces the cap,
+// higher or lower; "0", 0, "" and "0 B" mean no cap; a value bqlang
+// cannot read leaves the configured cap.
+func TestDirectiveOverridesByteLimit(t *testing.T) {
 	capped := loadConfig(t, "[cost]\nmax_bytes_billed = \"10 GB\"\n", "")
 	uncapped := loadConfig(t, "", "")
 
@@ -330,12 +331,14 @@ func TestDirectiveCannotLiftByteLimit(t *testing.T) {
 		value string
 		want  int64
 	}{
-		{"zero string", capped, `"0"`, 10e9},
-		{"bare zero", capped, `0`, 10e9},
-		{"empty string", capped, `""`, 10e9},
-		{"zero bytes", capped, `"0 B"`, 10e9},
+		{"zero string", capped, `"0"`, 0},
+		{"bare zero", capped, `0`, 0},
+		{"empty string", capped, `""`, 0},
+		{"zero bytes", capped, `"0 B"`, 0},
 		{"unreadable", capped, `"abc"`, 10e9},
-		{"larger", capped, `"1 PB"`, 10e9},
+		{"negative", capped, `"-5"`, 10e9},
+		{"unknown unit", capped, `"1 PB"`, 10e9},
+		{"larger", capped, `"50 GB"`, 50e9},
 		{"smaller", capped, `"1 MB"`, 1e6},
 		{"no cap configured", uncapped, `"1 MB"`, 1e6},
 		{"no cap configured, zero", uncapped, `"0"`, 0},
