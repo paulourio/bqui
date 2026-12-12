@@ -16,6 +16,7 @@ import (
 	"google.golang.org/api/googleapi"
 
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/sqlorder"
 )
 
 // The inspector's Partitions tab lists a table's partitions, newest
@@ -608,14 +609,14 @@ func (rn *Runner) CopyPartitionColumn(ctx context.Context, t PartitionTarget, ba
 // copyPartitionColumnSQL reads the partition column (and its type, when
 // the copy has it) of table from the copy at ref: one row.
 func copyPartitionColumnSQL(ref bq.TableRef, c snapshotColumns, table bq.TableRef) string {
-	cols := quoteIdent(c.partitionColumn)
+	cols := sqlorder.QuoteIdent(c.partitionColumn)
 	if c.partitionType != "" {
-		cols += ", " + quoteIdent(c.partitionType)
+		cols += ", " + sqlorder.QuoteIdent(c.partitionType)
 	}
 
 	return "SELECT " + cols +
 		"\nFROM " + ref.SQL() +
-		"\nWHERE " + copyTableFilter(c, table) + " AND " + quoteIdent(c.partitionColumn) + " IS NOT NULL" +
+		"\nWHERE " + copyTableFilter(c, table) + " AND " + sqlorder.QuoteIdent(c.partitionColumn) + " IS NOT NULL" +
 		"\nLIMIT 1"
 }
 
@@ -628,7 +629,7 @@ var partitionStatColumns = []string{
 // partitionsSQL lists t's partitions from its dataset's
 // INFORMATION_SCHEMA.PARTITIONS.
 func partitionsSQL(t PartitionTarget) string {
-	from := "`" + t.Table.Project + "." + t.Table.Dataset + ".INFORMATION_SCHEMA.PARTITIONS`"
+	from := partitionsView(t.Table)
 
 	return "SELECT " + partitionLabelSQL("partition_id", t.Unit) + " AS `partition`, " +
 		strings.Join(partitionStatColumns, ", ") +
@@ -665,10 +666,10 @@ type copyColumn struct{ name, as string }
 // sql selects the column under its listing name.
 func (c copyColumn) sql() string {
 	if c.name == c.as {
-		return quoteIdent(c.name)
+		return sqlorder.QuoteIdent(c.name)
 	}
 
-	return quoteIdent(c.name) + " AS " + quoteIdent(c.as)
+	return sqlorder.QuoteIdent(c.name) + " AS " + sqlorder.QuoteIdent(c.as)
 }
 
 // snapshotStatColumns are the counts and sizes a copy may hold, in
@@ -825,9 +826,9 @@ func fieldNamed(meta *bigquery.Table, names ...string) *bigquery.TableFieldSchem
 
 // copyTableFilter keeps the copy's rows of table.
 func copyTableFilter(c snapshotColumns, table bq.TableRef) string {
-	return quoteIdent(c.project) + " = " + sqlString(table.Project) +
-		" AND " + quoteIdent(c.dataset) + " = " + sqlString(table.Dataset) +
-		" AND " + quoteIdent(c.table) + " = " + sqlString(table.Table)
+	return sqlorder.QuoteIdent(c.project) + " = " + sqlString(table.Project) +
+		" AND " + sqlorder.QuoteIdent(c.dataset) + " = " + sqlString(table.Dataset) +
+		" AND " + sqlorder.QuoteIdent(c.table) + " = " + sqlString(table.Table)
 }
 
 // snapshotPartitionsSQL lists t's partitions from the copy at ref, which
@@ -836,11 +837,11 @@ func copyTableFilter(c snapshotColumns, table bq.TableRef) string {
 // partition_type names the column's type, not the unit, but an INT64 one
 // stays as it is.
 func snapshotPartitionsSQL(ref bq.TableRef, c snapshotColumns, t PartitionTarget) string {
-	id := quoteIdent(c.id)
+	id := sqlorder.QuoteIdent(c.id)
 
 	label := partitionLabelSQL(id, t.Unit)
 	if c.partitionType != "" && t.Unit == UnitUnknown {
-		label = "IF(" + quoteIdent(c.partitionType) + " = 'INT64', " + id + ", " + label + ")"
+		label = "IF(" + sqlorder.QuoteIdent(c.partitionType) + " = 'INT64', " + id + ", " + label + ")"
 	}
 
 	cols := []string{label + " AS `partition`"}
@@ -850,7 +851,7 @@ func snapshotPartitionsSQL(ref bq.TableRef, c snapshotColumns, t PartitionTarget
 
 	where := copyTableFilter(c, t.Table)
 	if c.rows != "" {
-		where += " AND " + quoteIdent(c.rows) + " > 0"
+		where += " AND " + sqlorder.QuoteIdent(c.rows) + " > 0"
 	}
 
 	return "SELECT " + strings.Join(cols, ", ") +
@@ -894,7 +895,7 @@ func partitionOrderSQL(id string) string {
 	return id + " = '__NULL__', SAFE_CAST(" + id + " AS INT64) DESC NULLS FIRST, " + id + " DESC"
 }
 
-// quoteIdent quotes a column name for GoogleSQL.
-func quoteIdent(name string) string {
-	return "`" + strings.ReplaceAll(name, "`", "\\`") + "`"
+// partitionsView is the INFORMATION_SCHEMA.PARTITIONS view of t's dataset.
+func partitionsView(t bq.TableRef) string {
+	return sqlorder.QuoteIdent(t.Project + "." + t.Dataset + ".INFORMATION_SCHEMA.PARTITIONS")
 }

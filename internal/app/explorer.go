@@ -14,6 +14,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/search"
+	"github.com/paulourio/bqui/internal/sqlorder"
 )
 
 const loadTimeout = 60 * time.Second
@@ -66,17 +67,22 @@ func (o ObjectInfo) ObjectRef() bq.ObjectRef {
 	return bq.ObjectRef{Project: o.Project, Dataset: o.Dataset, Table: name}
 }
 
-// SQLName returns the reference as written in GoogleSQL (wildcard for shard groups).
-func (o ObjectInfo) SQLName() string {
+// SQLName returns the reference as written in GoogleSQL, quoted
+// (wildcard for shard groups).
+func (o ObjectInfo) SQLName() string { return sqlorder.QuoteIdent(o.SQLPath()) }
+
+// SQLPath returns the reference SQLName quotes: p, p.d, p.d.name, or
+// p.d.name* for a shard group.
+func (o ObjectInfo) SQLPath() string {
 	switch o.Kind {
 	case KindProject:
-		return "`" + o.Project + "`"
+		return o.Project
 	case KindDataset:
-		return "`" + o.Project + "." + o.Dataset + "`"
+		return o.Project + "." + o.Dataset
 	case KindShardGroup:
-		return "`" + o.Project + "." + o.Dataset + "." + o.Name + "*`"
+		return o.Project + "." + o.Dataset + "." + o.Name + "*"
 	default:
-		return "`" + o.Project + "." + o.Dataset + "." + o.Name + "`"
+		return o.Project + "." + o.Dataset + "." + o.Name
 	}
 }
 

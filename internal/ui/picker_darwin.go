@@ -9,7 +9,6 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 
 	"github.com/paulourio/bqlang/catalog"
@@ -577,7 +576,7 @@ func (w *pickerWindow) insertReference() {
 	}
 	s := w.s
 	objc.Msg(w.window, "close")
-	s.Editor.InsertReference(strings.Trim(info.SQLName(), "`"), info.HasTableSchema())
+	s.Editor.InsertReference(info.SQLPath(), info.HasTableSchema())
 	s.Editor.Focus()
 }
 

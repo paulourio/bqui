@@ -27,6 +27,12 @@ func init() {
 // backtick and line breaks, which a quoted identifier cannot hold as is.
 var quoteEscapes = strings.NewReplacer("\\", "\\\\", "`", "\\`", "\n", "\\n", "\r", "\\r")
 
+// QuoteIdent writes name as a GoogleSQL quoted identifier: in backticks,
+// with the backslash, the backtick and line breaks escaped, so GoogleSQL
+// reads back name. A dotted name stays one identifier, which BigQuery
+// reads as a path (`p.d.t`).
+func QuoteIdent(name string) string { return "`" + quoteEscapes.Replace(name) + "`" }
+
 // QuoteName writes one name for SQL as quotePath writes a path's part: as
 // is when it is a plain identifier and not a reserved word, else
 // `quoted`.
@@ -41,7 +47,7 @@ func quotePath(path []string) string {
 		if plainIdent.MatchString(p) && !reserved[strings.ToUpper(p)] {
 			parts[i] = p
 		} else {
-			parts[i] = "`" + quoteEscapes.Replace(p) + "`"
+			parts[i] = QuoteIdent(p)
 		}
 	}
 

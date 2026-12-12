@@ -394,26 +394,42 @@
   var focusWantedAt = 0;
   var focusSeq = 0;
   var focusTarget = null;
+  // escapeQuoted escapes s for the inside of a GoogleSQL quoted
+  // identifier or string closed by q (` or '): the backslash, q and line
+  // breaks, as sqlorder.QuoteIdent does.
+  function escapeQuoted(s, q) {
+    var out = '';
+    for (var i = 0; i < s.length; i++) {
+      var c = s.charAt(i);
+      if (c === '\\' || c === q) out += '\\' + c;
+      else if (c === '\n') out += '\\n';
+      else if (c === '\r') out += '\\r';
+      else out += c;
+    }
+    return out;
+  }
   // referenceEdit is the edit Telescope's Insert Reference (⌘I) makes for
   // the catalog object id (project.dataset.name) at the selection. An empty
   // document gets a query on a table. After an opening backtick or single
-  // quote the name goes in bare and closes the quote, unless the closing
-  // quote already follows. Anywhere else, after FROM included, it goes in
-  // quoted in backticks. caret is where the cursor goes: after the name and
-  // its closing quote.
+  // quote the name goes in escaped for that quote and closes it, unless the
+  // closing quote already follows. Anywhere else, after FROM included, it
+  // goes in quoted in backticks. caret is where the cursor goes: after the
+  // name and its closing quote.
   function referenceEdit(model, sel, id, table) {
+    var ident = escapeQuoted(id, '`');
     if (table && model.getValue().trim() === '') {
-      var whole = 'SELECT *\n  FROM `' + id + '`';
+      var whole = 'SELECT *\n  FROM `' + ident + '`';
       return { range: model.getFullModelRange(), text: whole, caret: { lineNumber: 2, column: whole.length - whole.indexOf('\n') } };
     }
     var line = model.getLineContent(sel.startLineNumber);
     var before = line.slice(0, sel.startColumn - 1);
     var next = model.getLineContent(sel.endLineNumber).charAt(sel.endColumn - 1);
     var quote = before.slice(-1);
-    var text = '`' + id + '`';
+    var text = '`' + ident + '`';
     var skip = 0;
     if ((quote === '`' || quote === "'") && openQuote(before) === quote) {
-      text = next === quote ? id : id + quote;
+      var inside = escapeQuoted(id, quote);
+      text = next === quote ? inside : inside + quote;
       skip = next === quote ? 1 : 0;
     }
     return { range: sel, text: text, caret: { lineNumber: sel.startLineNumber, column: sel.startColumn + text.length + skip } };

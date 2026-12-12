@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/paulourio/bqui/internal/sqlorder"
 )
 
 // ErrBadRef is returned for malformed table references.
@@ -23,7 +25,7 @@ func (r TableRef) String() string {
 
 // SQL returns the reference quoted for use in GoogleSQL.
 func (r TableRef) SQL() string {
-	return "`" + r.String() + "`"
+	return sqlorder.QuoteIdent(r.String())
 }
 
 // ParseTableRef parses "project.dataset.table", "project:dataset.table",
