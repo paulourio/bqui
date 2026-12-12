@@ -209,7 +209,9 @@ func NewExplorer(be Backend, post func(func()), changed func(id uint64)) *Explor
 	}
 }
 
-// Close cancels outstanding loads and waits for them.
+// Close cancels outstanding loads and waits for them. It does not wait for
+// a finished load to hand its result to post: Close runs on the UI thread,
+// and post may wait for that thread (objc.MainQueued at its bound).
 func (e *Explorer) Close() {
 	e.cancel()
 	e.wg.Wait()
@@ -425,23 +427,36 @@ func (e *Explorer) Expand(id uint64) {
 
 	seed := e.seed
 
-	e.wg.Go(func() {
-		ctx, cancel := context.WithTimeout(e.ctx, loadTimeout)
-		defer cancel()
+	e.wg.Add(1)
 
-		var apply func()
-		if o.Kind == KindProject {
-			apply = e.loadProject(ctx, id, o, seed)
-		} else {
-			apply = e.loadDataset(ctx, id, o, seed)
+	go func() {
+		apply := e.load(id, o, seed)
+		if apply != nil {
+			e.post(apply) // outside wg: see Close
 		}
+	}()
+}
 
-		if ctx.Err() != nil && e.ctx.Err() != nil {
-			return // explorer closed
-		}
+// load runs one Expand's listing for the goroutine Expand starts and
+// returns what to apply on the UI thread (nil: the explorer closed).
+func (e *Explorer) load(id uint64, o ObjectInfo, seed CatalogSeed) func() {
+	defer e.wg.Done()
 
-		e.post(apply)
-	})
+	ctx, cancel := context.WithTimeout(e.ctx, loadTimeout)
+	defer cancel()
+
+	var apply func()
+	if o.Kind == KindProject {
+		apply = e.loadProject(ctx, id, o, seed)
+	} else {
+		apply = e.loadDataset(ctx, id, o, seed)
+	}
+
+	if e.ctx.Err() != nil {
+		return nil // explorer closed
+	}
+
+	return apply
 }
 
 // Refresh reloads a project or dataset.

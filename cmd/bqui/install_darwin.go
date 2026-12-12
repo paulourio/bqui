@@ -20,6 +20,11 @@ import (
 
 const appInstanceKey = "app"
 
+var (
+	errAppTerminating = errors.New("app terminating")
+	errMainBusy       = errors.New("main thread busy")
+)
+
 // maybeInstallApp handles --install-app and exits when set.
 func maybeInstallApp(install bool, target string) {
 	if !install {
@@ -136,7 +141,9 @@ func acquireSingleInstance(smokeDir string, fake, newInstance bool, openTarget s
 // serveSingleInstance connects the primary instance listener to the running
 // App, opening or focusing requested folders/files or opening a new window on
 // external launches. Closing stop before inst.Close guarantees termination
-// never deadlocks waiting for the main thread.
+// never deadlocks waiting for the main thread, and the handler dispatches
+// with objc.TryMain, which never waits at the queue's bound, because
+// inst.Close (on the main thread) waits for the handler.
 func serveSingleInstance(inst *instance.Instance, bqui *ui.App, stop <-chan struct{}) {
 	if inst == nil {
 		return
@@ -148,8 +155,14 @@ func serveSingleInstance(inst *instance.Instance, bqui *ui.App, stop <-chan stru
 			return nil
 		}
 
+		select {
+		case <-stop:
+			return errAppTerminating
+		default:
+		}
+
 		done := make(chan struct{})
-		objc.Main(func() {
+		queued := objc.TryMain(func() {
 			defer close(done)
 
 			select {
@@ -166,12 +179,15 @@ func serveSingleInstance(inst *instance.Instance, bqui *ui.App, stop <-chan stru
 
 			appkit.ActivateApp(bqui.NSApp)
 		})
+		if !queued {
+			return errMainBusy
+		}
 
 		select {
 		case <-done:
 			return nil
 		case <-stop:
-			return errors.New("app terminating")
+			return errAppTerminating
 		}
 	})
 }

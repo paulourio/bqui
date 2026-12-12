@@ -170,6 +170,10 @@ type EditorOptions struct {
 	// Post runs deferred work on the main thread (Shell.main; nil:
 	// objc.Main).
 	Post func(func())
+	// Schedule queues the editor bridge's outbox flush on the main thread
+	// and reports whether it was queued (nil: objc.MainQueued). Tests wrap
+	// it to delay delivery to the page.
+	Schedule func(func()) bool
 	// LayoutOptions returns the open query's format options for alignment
 	// while typing (nil result: bqfmt's defaults). It runs on a worker
 	// goroutine and must not block for long: cache the resolution.
@@ -265,6 +269,10 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 		opts.Post = objc.Main // no window: the probe and tests
 	}
 
+	if opts.Schedule == nil {
+		opts.Schedule = objc.MainQueued // app-wide: flush checks Bridge.closed
+	}
+
 	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), tableProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1), undoProbe: make(chan json.RawMessage, 1), keyProbe: make(chan json.RawMessage, 1), searchDone: make(chan json.RawMessage, 1), dropProbe: make(chan json.RawMessage, 1), refProbe: make(chan json.RawMessage, 1), syncProbe: make(chan json.RawMessage, 1), ruleProbe: make(chan json.RawMessage, 1), composeProbe: make(chan json.RawMessage, 1), alignProbe: make(chan json.RawMessage, 1), layoutSlots: make(chan struct{}, maxLayoutsInFlight)}
 
 	web, err := webkit.New(webkit.Options{
@@ -292,7 +300,7 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 	bridge, err := editor.New(editor.Options{
 		LSP:      lsp.ServerOptions{DefaultLSPOptions: lspOpts, Loader: opts.Config, Logger: opts.Logger},
 		Eval:     web.Eval,
-		Schedule: opts.Post,
+		Schedule: opts.Schedule,
 		Stores:   opts.Stores,
 		OnApp:    p.onApp,
 		OnDiagnostics: func(uri string, _ int) {

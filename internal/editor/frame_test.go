@@ -34,7 +34,7 @@ func newFrameRig(t *testing.T) *frameRig {
 	page := newFakePage()
 	logs := &lockedBuffer{}
 	b := &Bridge{
-		opts:       Options{Eval: page.eval, Schedule: func(fn func()) { fn() }},
+		opts:       Options{Eval: page.eval, Schedule: func(fn func()) bool { fn(); return true }},
 		log:        slog.New(slog.NewTextHandler(logs, nil)),
 		fromServer: cr,
 		toServer:   cw,

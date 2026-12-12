@@ -49,8 +49,10 @@ type Options struct {
 	// Eval delivers a JavaScript snippet to the page. It is only called from
 	// functions passed to Schedule.
 	Eval func(js string)
-	// Schedule runs fn on the UI thread (objc.Main on macOS).
-	Schedule func(fn func())
+	// Schedule runs fn on the UI thread (objc.MainQueued on macOS) and
+	// reports whether fn was queued. On false the bridge keeps the outbox
+	// and schedules again with its next message.
+	Schedule func(fn func()) bool
 	// OnApp receives app-level messages from the page ("ready", "run", ...).
 	// It is called on the caller of Receive (the UI thread).
 	OnApp func(method string, params json.RawMessage)
@@ -284,13 +286,19 @@ func (b *Bridge) setState(state ServerState, detail string) {
 	}
 }
 
-// Close stops the server. It is safe to call more than once.
+// Close stops the server. It is safe to call more than once. It runs on
+// the main thread, so it never waits for readServer: that goroutine may be
+// waiting for the main thread itself (a dispatch at objc's queue bound).
+// Closing fromServer first makes bqls's remaining writes fail at once, so
+// waiting for Serve stays short.
 func (b *Bridge) Close() error {
 	if b.closed.Swap(true) {
 		return nil
 	}
 
 	b.setState(ServerStopped, "Closed")
+
+	_ = b.fromServer.Close()
 
 	b.wake()
 
@@ -311,8 +319,6 @@ func (b *Bridge) Close() error {
 	if !serveExited {
 		err = <-b.serveDone
 	}
-
-	_ = b.fromServer.Close()
 
 	if cerr := b.srv.Close(); err == nil {
 		err = cerr
@@ -645,7 +651,11 @@ func (b *Bridge) readServer() {
 			return
 		}
 
-		b.route(body)
+		// After Close, drop what the reader still holds: routing it could
+		// dispatch to the main thread for a closed editor.
+		if !b.closed.Load() {
+			b.route(body)
+		}
 	}
 }
 
@@ -660,13 +670,7 @@ func (b *Bridge) route(body []byte) {
 	if msg.Method == "" && strings.HasPrefix(string(msg.ID), `"`+ownIDPrefix) {
 		b.stats.serverFrame(len(body), "", msg.ID, true)
 
-		b.pendMu.Lock()
-		ch := b.pending[string(msg.ID)]
-		b.pendMu.Unlock()
-
-		if ch != nil {
-			ch <- msg
-		}
+		b.reply(msg)
 
 		return
 	}
@@ -711,6 +715,27 @@ func (b *Bridge) route(body []byte) {
 
 	b.stats.serverFrame(len(body), msg.Method, msg.ID, false)
 	b.enqueue(Envelope{T: "lsp", M: body})
+}
+
+// reply hands msg to the Call waiting for its ID. Lookup, delete and send
+// all happen under pendMu: failPending closes channels under the same lock,
+// so a closed channel is never reachable here, and a duplicate or late
+// reply finds no entry and is ignored.
+func (b *Bridge) reply(msg rpcMessage) {
+	b.pendMu.Lock()
+	defer b.pendMu.Unlock()
+
+	ch := b.pending[string(msg.ID)]
+	if ch == nil {
+		return
+	}
+
+	delete(b.pending, string(msg.ID))
+
+	select { // never blocks: one reply per entry, cap 1
+	case ch <- msg:
+	default:
+	}
 }
 
 func (b *Bridge) failPending() {
@@ -782,7 +807,7 @@ func (b *Bridge) push(q queued) {
 	}
 
 	if schedule {
-		b.opts.Schedule(b.flush)
+		b.schedule()
 	}
 }
 
@@ -794,8 +819,23 @@ func (b *Bridge) markReady() {
 	b.outMu.Unlock()
 
 	if schedule {
-		b.opts.Schedule(b.flush)
+		b.schedule()
 	}
+}
+
+// schedule queues a flush on the UI thread. When the UI thread refuses it,
+// the scheduled latch is cleared so the next message schedules again
+// instead of leaving the outbox stranded.
+func (b *Bridge) schedule() {
+	if b.opts.Schedule(b.flush) {
+		return
+	}
+
+	b.outMu.Lock()
+	b.scheduled = false
+	b.outMu.Unlock()
+
+	b.log.Warn("editor: UI thread refused the outbox flush; retrying with the next message")
 }
 
 // flush runs on the UI thread and delivers the outbox in one

@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -154,10 +157,12 @@ func newRunLoop(t *testing.T) *runLoop {
 	return l
 }
 
-func (l *runLoop) schedule(fn func()) {
+func (l *runLoop) schedule(fn func()) bool {
 	l.mu.Lock()
 	l.fns = append(l.fns, fn)
 	l.mu.Unlock()
+
+	return true
 }
 
 type harness struct {
@@ -563,7 +568,7 @@ func TestBridgeQueueBounds(t *testing.T) {
 	b := &Bridge{
 		log:      slogDiscard(),
 		sendWake: make(chan struct{}, 1),
-		opts:     Options{Schedule: func(func()) {}},
+		opts:     Options{Schedule: func(func()) bool { return true }},
 	}
 
 	// sendQ frame cap: maxQueueFrames fits, next fails with errQueueFull.
@@ -661,6 +666,314 @@ func TestBridgePageStatsUnblocksOnClose(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("PageStats remained blocked after Bridge.Close")
+	}
+}
+
+// TestBridgeDuplicateReplyDoesNotBlockReader guards route against a second
+// reply with the same ID: the first is delivered and removes the entry, so
+// the second is ignored instead of blocking readServer on the full channel.
+func TestBridgeDuplicateReplyDoesNotBlockReader(t *testing.T) {
+	b := &Bridge{log: slogDiscard(), pending: make(map[string]chan rpcMessage)}
+	ch := make(chan rpcMessage, 1)
+	b.pending[`"bqui:1"`] = ch
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.route([]byte(`{"jsonrpc":"2.0","id":"bqui:1","result":{"first":true}}`))
+		b.route([]byte(`{"jsonrpc":"2.0","id":"bqui:1","result":{"second":true}}`))
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		<-ch // unblock the reader so the goroutine ends
+		t.Fatal("a duplicate reply blocked route")
+	}
+
+	if got := string((<-ch).Result); got != `{"first":true}` {
+		t.Fatalf("delivered reply = %s, want the first", got)
+	}
+
+	if len(b.pending) != 0 {
+		t.Fatalf("pending = %v, want the entry removed", b.pending)
+	}
+}
+
+// TestBridgeCloseDuringRepliesDoesNotPanic closes a Bridge while readServer
+// still routes replies its reader has buffered. route used to send outside
+// pendMu on a channel failPending had just closed ("send on closed
+// channel"); about half of plain runs and every -race run crashed.
+func TestBridgeCloseDuringRepliesDoesNotPanic(t *testing.T) {
+	srv, err := lsp.NewServer(lsp.ServerOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	const nCalls = 32
+
+	var batch strings.Builder
+
+	for id := 1; id <= nCalls; id++ {
+		body := fmt.Sprintf(`{"jsonrpc":"2.0","id":"bqui:%d","result":{}}`, id)
+		fmt.Fprintf(&batch, "Content-Length: %d\r\n\r\n%s", len(body), body)
+	}
+
+	replies := []byte(batch.String())
+
+	for range 500 {
+		pr, pw := io.Pipe()
+		tr, tw := io.Pipe()
+		b := &Bridge{
+			log:        slogDiscard(),
+			srv:        srv,
+			fromServer: pr,
+			toServer:   tw,
+			serveDone:  make(chan error, 1),
+			sendWake:   make(chan struct{}, 1),
+			sendDone:   make(chan struct{}),
+			pending:    make(map[string]chan rpcMessage),
+			diags:      newDiagStore(),
+		}
+		b.serveDone <- nil
+
+		go b.writeLoop()
+		go b.readServer()
+		go func() { _, _ = io.Copy(io.Discard, tr) }()
+
+		errs := make(chan error, nCalls)
+
+		for range nCalls {
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+				defer cancel()
+
+				var out any
+
+				errs <- b.Call(ctx, "bqui/documentTables", map[string]any{"uri": testURI}, &out)
+			}()
+		}
+
+		// Let some Calls register, then hand readServer every reply in one
+		// write (under its 4 KiB buffer) and close while it routes them.
+		deadline := time.Now().Add(10 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			b.pendMu.Lock()
+			n := len(b.pending)
+			b.pendMu.Unlock()
+
+			if n >= nCalls/2 {
+				break
+			}
+
+			runtime.Gosched()
+		}
+
+		_, _ = pw.Write(replies)
+		_ = b.Close()
+		_ = pw.Close()
+		_ = tr.Close()
+
+		timeout := time.After(waitTimeout)
+
+		for range nCalls {
+			select {
+			case err := <-errs:
+				if err != nil && !errors.Is(err, ErrClosed) && !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("Call: %v, want nil, ErrClosed or a deadline", err)
+				}
+			case <-timeout:
+				t.Fatal("a Call did not return after Close")
+			}
+		}
+	}
+}
+
+// TestBridgeRetriesFlushAfterDroppedSchedule refuses one scheduled flush,
+// as objc.MainQueued does at its stall limit. The bridge used to keep its
+// scheduled latch set, so nothing reached the page again; now the next
+// message schedules a flush that delivers the stranded one too.
+func TestBridgeRetriesFlushAfterDroppedSchedule(t *testing.T) {
+	var (
+		mu       sync.Mutex
+		queue    []func()
+		dropNext bool
+		evals    []string
+	)
+
+	schedule := func(fn func()) bool {
+		mu.Lock()
+		defer mu.Unlock()
+
+		if dropNext {
+			dropNext = false
+
+			return false
+		}
+
+		queue = append(queue, fn)
+
+		return true
+	}
+
+	drain := func() {
+		for {
+			mu.Lock()
+			if len(queue) == 0 {
+				mu.Unlock()
+
+				return
+			}
+
+			fn := queue[0]
+			queue = queue[1:]
+			mu.Unlock()
+			fn()
+		}
+	}
+
+	b, err := New(Options{
+		Logger:   slogDiscard(),
+		Schedule: schedule,
+		Eval: func(js string) {
+			mu.Lock()
+			evals = append(evals, js)
+			mu.Unlock()
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer func() { _ = b.Close() }()
+
+	b.Receive(appMsg("ready", nil))
+	drain()
+
+	send := func(seq int) {
+		t.Helper()
+
+		if err := b.SendApp("tick", map[string]int{"seq": seq}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Control: a message before the drop is delivered.
+	send(1)
+	drain()
+
+	mu.Lock()
+	before := len(evals)
+	dropNext = true
+	mu.Unlock()
+
+	if before != 1 {
+		t.Fatalf("evals before the drop = %d, want 1", before)
+	}
+
+	send(2) // its flush is refused
+	drain()
+
+	for seq := 3; seq <= 7; seq++ {
+		send(seq)
+	}
+
+	drain()
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	var got []int
+
+	for _, js := range evals[before:] {
+		for _, part := range strings.Split(js, `"seq":`)[1:] {
+			var n int
+			if _, err := fmt.Sscanf(part, "%d", &n); err == nil {
+				got = append(got, n)
+			}
+		}
+	}
+
+	if want := []int{2, 3, 4, 5, 6, 7}; !slices.Equal(got, want) {
+		t.Fatalf("seq delivered after the drop = %v, want %v", got, want)
+	}
+}
+
+// closeTime closes a Bridge while bqls still writes diagnostics
+// frames and returns how long Close took. sched and onDiag model the
+// main-thread dispatches readServer makes for each frame.
+func closeTime(t *testing.T, frames int, sched func(func()) bool, onDiag func(string, int)) time.Duration {
+	t.Helper()
+
+	srv, err := lsp.NewServer(lsp.ServerOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = srv.Close() }()
+
+	pr, pw := io.Pipe()
+	tr, tw := io.Pipe()
+
+	b := &Bridge{
+		opts:       Options{Schedule: sched, Eval: func(string) {}, OnDiagnostics: onDiag},
+		log:        slogDiscard(),
+		srv:        srv,
+		fromServer: pr,
+		toServer:   tw,
+		serveDone:  make(chan error, 1),
+		sendWake:   make(chan struct{}, 1),
+		sendDone:   make(chan struct{}),
+		pending:    make(map[string]chan rpcMessage),
+		diags:      newDiagStore(),
+		ready:      true,
+	}
+
+	go b.writeLoop()
+	go b.readServer()
+	go func() { _, _ = io.Copy(io.Discard, tr) }()
+
+	// Serve: on its way out it still writes the diagnostics it queued,
+	// and returns only when they are written.
+	go func() {
+		for i := range frames {
+			body := fmt.Sprintf(`{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"file:///q%d.sql","diagnostics":[]}}`, i)
+			_, _ = fmt.Fprintf(pw, "Content-Length: %d\r\n\r\n%s", len(body), body)
+		}
+
+		b.serveDone <- nil
+	}()
+
+	t0 := time.Now()
+	_ = b.Close()
+	d := time.Since(t0)
+
+	_ = pw.Close()
+
+	return d
+}
+
+// TestBridgeCloseDoesNotWaitForStalledDispatch closes a Bridge whose
+// readServer dispatches each frame to a main thread that does not answer,
+// as objc.MainQueued waits at its queue bound while the main thread is in
+// Close. Close used to wait for Serve, which waited for readServer to take
+// each frame, so it took about frames x stall.
+func TestBridgeCloseDoesNotWaitForStalledDispatch(t *testing.T) {
+	const (
+		stall  = 200 * time.Millisecond
+		frames = 8
+	)
+
+	refuse := func(func()) bool { time.Sleep(stall); return false }
+	accept := func(func()) bool { return true }
+	post := func(string, int) { time.Sleep(stall) }
+
+	if d := closeTime(t, frames, accept, nil); d > stall {
+		t.Fatalf("control: Close took %v with a responsive main thread", d)
+	}
+
+	if d := closeTime(t, frames, refuse, post); d > 2*stall {
+		t.Fatalf("Close took %v with dispatches stalled %v each (%d frames), want at most %v", d, stall, frames, 2*stall)
 	}
 }
 

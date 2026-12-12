@@ -32,38 +32,64 @@ func Stalls() int64 { return stalls.Load() }
 // what the main thread waits on inside AppKit.
 func WatchStalls(log *slog.Logger, onStall func()) {
 	go func() {
-		dumps := 0
+		w := stallWatch{log: log, onStall: onStall, dispatch: objc.TryMain} // app-wide
 
 		for {
 			time.Sleep(stallPing)
-
-			var answered atomic.Bool
-
-			sent := time.Now()
-			objc.Main(func() { answered.Store(true) }) // app-wide
-
-			dumped := false
-
-			for !answered.Load() {
-				time.Sleep(stallPing / 10)
-
-				if waited := time.Since(sent); waited > stallThreshold && !dumped {
-					dumped = true
-					stalls.Add(1)
-
-					if dumps < maxStallDumps {
-						dumps++
-
-						reportStall(log, waited, onStall)
-					}
-				}
-			}
-
-			if dumped {
-				log.Warn("main thread resumed", "after", time.Since(sent).Round(time.Millisecond))
-			}
+			w.ping()
 		}
 	}()
+}
+
+// stallWatch is the watchdog goroutine's state.
+type stallWatch struct {
+	log     *slog.Logger
+	onStall func()
+	// dispatch queues fn on the main thread without waiting and reports
+	// whether it did (objc.TryMain).
+	dispatch func(fn func()) bool
+	dumps    int
+}
+
+// ping queues a closure on the main thread and waits until it runs,
+// reporting one stall once the wait passes stallThreshold. When the main
+// queue is full, the ping is offered again on each poll, so a full queue
+// counts as one stall that starts when the ping was sent.
+func (w *stallWatch) ping() {
+	var answered atomic.Bool
+
+	answer := func() { answered.Store(true) }
+	sent := time.Now()
+	queued := w.dispatch(answer)
+	dumped := false
+
+	for !answered.Load() {
+		time.Sleep(stallPing / 10)
+
+		if !queued {
+			queued = w.dispatch(answer)
+		}
+
+		if waited := time.Since(sent); waited > stallThreshold && !dumped {
+			dumped = true
+			w.stalled(waited)
+		}
+	}
+
+	if dumped {
+		w.log.Warn("main thread resumed", "after", time.Since(sent).Round(time.Millisecond))
+	}
+}
+
+// stalled counts a stall and dumps stacks for the first few.
+func (w *stallWatch) stalled(waited time.Duration) {
+	stalls.Add(1)
+
+	if w.dumps < maxStallDumps {
+		w.dumps++
+
+		reportStall(w.log, waited, w.onStall)
+	}
 }
 
 // reportStall runs onStall, then logs every goroutine's stack.
