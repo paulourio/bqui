@@ -146,6 +146,36 @@ func TestRemove(t *testing.T) {
 	}
 }
 
+func TestRemovePrunesEmptyTable(t *testing.T) {
+	const agentDoc = "[ui.compose.agents.custom]\ncommand = [\"wrapper\", \"\"\"\n[ui.editor]\n[prompt]\n\"\"\"]\n\n"
+
+	cases := []struct {
+		name, doc, key, want string
+	}{
+		{"header and blank lines go", "[a]\nx = 1\n\n[b]\ny = 2\n", "a.x", "[b]\ny = 2\n"},
+		{"header inside a multi-line string stays", agentDoc + "[ui.editor]\ntab_size = 4\n", "ui.editor.tab_size", agentDoc[:len(agentDoc)-1]},
+		{"comment under the header keeps it", "[a]\n# keep\nx = 1\n", "a.x", "[a]\n# keep\n"},
+		{"comment on the header line keeps it", "[a] # keep\nx = 1\n", "a.x", "[a] # keep\n"},
+		{"sub-table keeps the header", "[a]\nx = 1\n[a.b]\ny = 2\n", "a.x", "[a]\n[a.b]\ny = 2\n"},
+		{"last header keeps the comment above", "# keep me\n[format]\nindentation = 4\n", "format.indentation", "# keep me\n"},
+		{"CRLF", "# keep me\r\n\r\n[format]\r\nindentation = 4\r\n", "format.indentation", "# keep me\r\n"},
+		{"top-level key", "x = 1\n[a]\ny = 2\n", "x", "[a]\ny = 2\n"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			out, err := Remove([]byte(c.doc), split(c.key))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if string(out) != c.want {
+				t.Fatalf("Remove(%s) =\n%q\nwant\n%q", c.key, out, c.want)
+			}
+		})
+	}
+}
+
 func TestRefusesKeysEditedAsText(t *testing.T) {
 	cases := []struct{ src, path string }{
 		{"[labels]\nteam = \"a\"\nx = { y = 1 }\n", "labels.x.y"},
