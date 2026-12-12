@@ -76,10 +76,8 @@ func (w *Workspace) OpenDraft(ref bq.JobRef, workbook, sql string, now time.Time
 
 	d.Path = lib.NewQueryPath(d.Workbook, d.Name)
 
-	if w.Autosaves() && w.Dirty() {
-		if err := w.Save(); err != nil {
-			return err
-		}
+	if err := w.autosave(); err != nil {
+		return err
 	}
 
 	if err := w.Flush(); err != nil {

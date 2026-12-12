@@ -406,10 +406,8 @@ func (w *Workspace) FileID() string {
 // Switch saves the open query if edited and it saves itself, and opens
 // another. The caller asks about any other file's edits first.
 func (w *Workspace) Switch(path string) (string, error) {
-	if w.Autosaves() && w.Dirty() {
-		if err := w.Save(); err != nil {
-			return "", err
-		}
+	if err := w.autosave(); err != nil {
+		return "", err
 	}
 
 	return w.Open(path)
@@ -737,11 +735,9 @@ func (w *Workspace) Forget() error {
 // them (both are logged).
 func (w *Workspace) Flush() error {
 	// Library queries autosave to their files.
-	var saveErr error
-	if w.Autosaves() && w.Dirty() {
-		if saveErr = w.Save(); saveErr != nil {
-			w.opts.Logger.Warn("query autosave failed", "err", saveErr)
-		}
+	saveErr := w.autosave()
+	if saveErr != nil {
+		w.opts.Logger.Warn("query autosave failed", "err", saveErr)
 	}
 
 	w.mu.Lock()
@@ -988,6 +984,26 @@ func (w *Workspace) Save() error {
 		return ErrNoFile
 	}
 
+	return w.saveTab(t)
+}
+
+// autosave writes the open file when it saves itself and has edits. It
+// decides and writes from one snapshot of the tab, so a document shown
+// meanwhile (Flush runs on the timer goroutine) is never written by it.
+func (w *Workspace) autosave() error {
+	w.mu.Lock()
+	t, onDisk, draft := w.tab, w.fileText, w.draft != nil
+	w.mu.Unlock()
+
+	if draft || t.File == "" || strings.TrimRight(t.SQL, "\n") == strings.TrimRight(onDisk, "\n") || !w.savesItself(t.File) {
+		return nil
+	}
+
+	return w.saveTab(t)
+}
+
+// saveTab writes t's text to t's file, keeping the file's metadata.
+func (w *Workspace) saveTab(t store.Tab) error {
 	meta, _, err := store.ReadQuery(t.File)
 	if err != nil {
 		meta = store.SavedQuery{Title: t.Title}
