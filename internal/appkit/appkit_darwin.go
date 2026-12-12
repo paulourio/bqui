@@ -12,18 +12,15 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
-// Point mirrors CGPoint. objc defines it, and Size, next to the code that
-// sends them.
+// Point mirrors CGPoint. objc defines it, Size and Rect next to the code
+// that sends them.
 type Point = objc.Point
 
 // Size mirrors CGSize.
 type Size = objc.Size
 
 // Rect mirrors CGRect/NSRect.
-type Rect struct {
-	Origin Point `json:"origin"`
-	Size   Size  `json:"size"`
-}
+type Rect = objc.Rect
 
 // MakeRect builds a Rect.
 func MakeRect(x, y, w, h float64) Rect {

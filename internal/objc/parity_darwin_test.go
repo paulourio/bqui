@@ -135,6 +135,42 @@ func TestSizeAndPointResultParity(t *testing.T) {
 	})
 }
 
+// TestRectResultParity: a Rect result (d0-d3 on arm64, purego's stret path
+// on amd64) carries the bits the generic path returns, and a nil receiver
+// right after a non-zero rect returns a zero one.
+func TestRectResultParity(t *testing.T) {
+	same := func(a, b float64) bool { return math.Float64bits(a) == math.Float64bits(b) }
+
+	WithPool(func() {
+		n := len(floatCases)
+		for i := range floatCases {
+			r := Rect{
+				Origin: Point{X: floatCases[i], Y: floatCases[(i+1)%n]},
+				Size:   Size{Width: floatCases[(i+2)%n], Height: floatCases[(i+3)%n]},
+			}
+
+			v := msgGeneric(Cls("NSValue"), "valueWithRect:", r)
+			f, g := Send[Rect](v, "rectValue"), sendGeneric[Rect](v, "rectValue")
+
+			if !same(f.Origin.X, g.Origin.X) || !same(f.Origin.Y, g.Origin.Y) ||
+				!same(f.Size.Width, g.Size.Width) || !same(f.Size.Height, g.Size.Height) {
+				t.Errorf("rectValue(%+v): fast %+v, generic %+v", r, f, g)
+			}
+		}
+
+		want := Rect{Origin: Point{X: 1, Y: 2}, Size: Size{Width: 3, Height: 4}}
+
+		v := Msg(Cls("NSValue"), "valueWithRect:", want)
+		if got := Send[Rect](v, "rectValue"); got != want {
+			t.Fatalf("rectValue = %+v", got)
+		}
+
+		if got := Send[Rect](Nil, "rectValue"); got != (Rect{}) {
+			t.Errorf("Send[Rect](nil) after a result = %+v", got)
+		}
+	})
+}
+
 func TestNilReceiverParity(t *testing.T) {
 	WithPool(func() {
 		if got := Send[uint64](Nil, "length"); got != 0 {

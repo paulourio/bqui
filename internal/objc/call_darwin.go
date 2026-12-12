@@ -91,8 +91,9 @@ func SafeModeWarning() string { return safeModeWarning(safeEnv) }
 // send calls the C function fn (objc_msgSend or a runtime entry point) with
 // id, sel and the four words of a in the first six integer argument
 // registers, without allocating, and returns the integer result register
-// and the first two float result registers. The float argument registers
-// are zero.
+// and the float result registers the trampoline stores: xmm0, xmm1 on
+// amd64 (f[2] and f[3] are zero), d0-d3 on arm64. The float argument
+// registers are zero.
 //
 // Rule: every word passed must be a value (an object, class, selector, Word,
 // C pointer, integer, or bool), never a Go pointer. Nothing keeps a Go
@@ -105,11 +106,11 @@ func SafeModeWarning() string { return safeModeWarning(safeEnv) }
 //
 // With safeSend set, send goes through purego.SyscallN and returns zero
 // float results; callers that read them check safeSend first.
-func send(fn uintptr, id ID, sel SEL, a *[maxFastArgs]uintptr) (r, f0, f1 uintptr) {
+func send(fn uintptr, id ID, sel SEL, a *[maxFastArgs]uintptr) (r uintptr, f [4]uintptr) {
 	if safeSend {
 		r, _, _ = purego.SyscallN(fn, uintptr(id), uintptr(sel), a[0], a[1], a[2], a[3])
 
-		return r, 0, 0
+		return r, f
 	}
 
 	c, _ := frames.Get().(*callFrame)
@@ -119,8 +120,8 @@ func send(fn uintptr, id ID, sel SEL, a *[maxFastArgs]uintptr) (r, f0, f1 uintpt
 
 	runtimeCgocall(puregoSyscallX, unsafe.Pointer(c))
 
-	r, f0, f1 = c.a[0], c.f[0], c.f[1]
+	r, f = c.a[0], [4]uintptr{c.f[0], c.f[1], c.f[2], c.f[3]}
 	frames.Put(c)
 
-	return r, f0, f1
+	return r, f
 }

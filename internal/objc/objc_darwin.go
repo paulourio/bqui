@@ -195,8 +195,8 @@ func MsgIDs(id ID, sel string, args ...ID) ID {
 
 // Send sends sel to id and returns a result of type T (struct returns larger
 // than 16 bytes are routed through objc_msgSend_stret on amd64). Integer,
-// bool, float64, Size and Point results with up to four integer-typed
-// arguments skip purego's reflection, like Msg.
+// bool, float64, Size and Point results, and Rect results on arm64, with
+// up to four integer-typed arguments skip purego's reflection, like Msg.
 func Send[T any](id ID, sel string, args ...any) T {
 	if intResult[T]() {
 		var a [maxFastArgs]uintptr
@@ -206,9 +206,9 @@ func Send[T any](id ID, sel string, args ...any) T {
 	} else if !safeSend && floatWords[T]() > 0 {
 		var a [maxFastArgs]uintptr
 		if packInts(args, &a) {
-			_, f0, f1 := send(msgSendFn, id, Sel(sel), &a)
+			_, f := send(msgSendFn, id, Sel(sel), &a)
 
-			return fromFloatRegs[T](f0, f1)
+			return fromFloatRegs[T](f)
 		}
 	}
 
@@ -322,7 +322,7 @@ func WithPool(fn func()) {
 
 	var none [maxFastArgs]uintptr
 
-	tok, _, _ := send(poolPushFn, Nil, 0, &none)
+	tok, _ := send(poolPushFn, Nil, 0, &none)
 	defer popPool(tok)
 
 	fn()
@@ -412,7 +412,7 @@ func sendSuper(self, super ID, cmd SEL, a *[maxFastArgs]uintptr) uintptr {
 	sup, _ := supers.Get().(*objcSuper)
 	sup.receiver, sup.class = self, super
 
-	r, _, _ := send(msgSendSuperFn, ID(unsafe.Pointer(sup)), cmd, a)
+	r, _ := send(msgSendSuperFn, ID(unsafe.Pointer(sup)), cmd, a)
 	runtime.KeepAlive(sup)
 
 	*sup = objcSuper{}

@@ -14,6 +14,12 @@ type Size struct {
 	Height float64 `json:"height"`
 }
 
+// Rect mirrors CGRect/NSRect.
+type Rect struct {
+	Origin Point `json:"origin"`
+	Size   Size  `json:"size"`
+}
+
 // EdgeInsets mirrors NSEdgeInsets.
 type EdgeInsets struct {
 	Top, Left, Bottom, Right float64

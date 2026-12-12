@@ -200,7 +200,7 @@ func signExtend(v int64) uintptr {
 // arguments may take this path. Registers beyond the method's arity are
 // scratch in both ABIs, so passing all four is harmless.
 func msgSend(id ID, sel SEL, a *[maxFastArgs]uintptr) uintptr {
-	r, _, _ := send(msgSendFn, id, sel, a)
+	r, _ := send(msgSendFn, id, sel, a)
 
 	return r
 }
@@ -233,10 +233,12 @@ func fromReg[T any](r uintptr) T {
 }
 
 // floatWords reports how many float result registers hold T: one for the
-// float64 kinds, two for Size and Point, zero otherwise. Both ABIs return a
-// double in xmm0/d0 and a struct of two doubles in xmm0:xmm1 (SysV
-// SSE/SSE) or d0:d1 (an AAPCS64 HFA), and objc_msgSend clears those
-// registers for a nil receiver. float32 and larger structs are left to
+// float64 kinds, two for Size and Point, four for Rect on arm64, zero
+// otherwise. Both ABIs return a double in xmm0/d0 and a struct of two
+// doubles in xmm0:xmm1 (SysV SSE/SSE) or d0:d1 (an AAPCS64 HFA); AAPCS64
+// returns a struct of four doubles in d0-d3 too, where amd64 returns it in
+// memory (objc_msgSend_stret, purego's path). objc_msgSend clears those
+// registers for a nil receiver. float32 and other structs are left to
 // purego: no hot message returns them.
 func floatWords[T any]() int {
 	t := reflect.TypeFor[T]()
@@ -246,17 +248,17 @@ func floatWords[T any]() int {
 		return 1
 	case t == reflect.TypeFor[Size]() || t == reflect.TypeFor[Point]():
 		return 2
+	case t == reflect.TypeFor[Rect]() && runtime.GOARCH == "arm64":
+		return 4
 	default:
 		return 0
 	}
 }
 
 // fromFloatRegs converts the float result registers to T, which
-// floatWords accepted: the bits of f0, then of f1, in field order.
-func fromFloatRegs[T any](f0, f1 uintptr) T {
-	regs := [2]uintptr{f0, f1}
-
-	return *(*T)(unsafe.Pointer(&regs))
+// floatWords accepted: the bits of f[0], f[1] and so on, in field order.
+func fromFloatRegs[T any](f [4]uintptr) T {
+	return *(*T)(unsafe.Pointer(&f))
 }
 
 // newNSString returns [NSString stringWithUTF8String:s]. s is copied into a
