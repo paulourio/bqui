@@ -465,10 +465,24 @@ type turn struct {
 type toolIdentity struct{ name, server string }
 
 // noteCall records the tool a tool_call event names, up to
-// maxQueuedToolEvents calls. A later tool_call with the same ID that
-// names no tool clears it. t.mu is held.
+// maxQueuedToolEvents calls. A later tool_call with the same ID replaces
+// it, and one that names no tool clears it. A tool_call_update with a
+// title or input of its own names a known call anew the same way. t.mu
+// is held.
 func (t *turn) noteCall(ev ToolEvent) {
-	if ev.Kind != "tool_call" || ev.ToolCallID == "" {
+	if ev.ToolCallID == "" {
+		return
+	}
+
+	_, known := t.calls[ev.ToolCallID]
+
+	switch ev.Kind {
+	case "tool_call":
+	case "tool_call_update":
+		if !known || (ev.Title == "" && emptyJSON(ev.RawInput)) {
+			return
+		}
+	default:
 		return
 	}
 
@@ -478,7 +492,7 @@ func (t *turn) noteCall(ev ToolEvent) {
 		return
 	}
 
-	if len(t.calls) >= maxQueuedToolEvents {
+	if !known && len(t.calls) >= maxQueuedToolEvents {
 		return
 	}
 
@@ -864,10 +878,13 @@ func (a *Agent) noteToolEvent(sessionID string, ev ToolEvent, refused bool) {
 
 // named fills in the tool and server of a permission request that gives
 // only its toolCallId, from the turn's tool_call event with that ID. A
-// request with a name, server, title or input of its own stays as it is,
-// and each call names at most one request.
+// request with a name, server, title, input, content or locations of its
+// own, or a kind other than "execute", stays as it is, and each call
+// names at most one request.
 func (a *Agent) named(req PermissionRequest) PermissionRequest {
-	if req.ToolName != "" || req.ServerName != "" || req.ToolCallID == "" || req.Title != "" || !emptyJSON(req.RawInput) {
+	if req.ToolName != "" || req.ServerName != "" || req.ToolCallID == "" || req.Title != "" ||
+		(req.Kind != "" && req.Kind != "execute") ||
+		!emptyJSON(req.RawInput) || !emptyJSON(req.Content) || !emptyJSON(req.Locations) {
 		return req
 	}
 

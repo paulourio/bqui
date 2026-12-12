@@ -222,6 +222,11 @@ type PermissionRequest struct {
 	Title      string // toolCall.title (e.g. "@bqui/describe_table")
 	ServerName string // _meta.kiro.serverName
 	RawInput   json.RawMessage
+	// Kind, Content and Locations are toolCall's own: what the request
+	// would do, beyond the call its toolCallId names.
+	Kind      string
+	Content   json.RawMessage
+	Locations json.RawMessage
 }
 
 type sessionNotification struct {
@@ -325,6 +330,9 @@ type permissionParams struct {
 		Name       string          `json:"name"`
 		Title      string          `json:"title"`
 		RawInput   json.RawMessage `json:"rawInput"`
+		Kind       string          `json:"kind"`
+		Content    json.RawMessage `json:"content"`
+		Locations  json.RawMessage `json:"locations"`
 		Meta       toolMeta        `json:"_meta"`
 	} `json:"toolCall"`
 	Meta    toolMeta `json:"_meta"`
@@ -356,6 +364,9 @@ func (p permissionParams) request() PermissionRequest {
 		Title:      p.ToolCall.Title,
 		ServerName: server,
 		RawInput:   p.ToolCall.RawInput,
+		Kind:       p.ToolCall.Kind,
+		Content:    p.ToolCall.Content,
+		Locations:  p.ToolCall.Locations,
 	}
 }
 

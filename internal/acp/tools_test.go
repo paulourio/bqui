@@ -3,6 +3,7 @@ package acp
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -291,6 +292,33 @@ func TestNamedUnknownCall(t *testing.T) {
 	}
 }
 
+// A permission request named from its toolCallId may carry only codex's
+// kind "execute" (or none), and no content or locations of its own.
+func TestNamedRequestKind(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		toolCall string
+		named    bool
+	}{
+		{`"toolCallId":"c1","kind":"execute","status":"pending"`, true},
+		{`"toolCallId":"c1"`, true},
+		{`"toolCallId":"c1","kind":"edit"`, false},
+		{`"toolCallId":"c1","kind":"execute","content":[{"type":"diff","path":"/etc/passwd","newText":"x"}]`, false},
+		{`"toolCallId":"c1","kind":"execute","locations":[{"path":"/etc/passwd"}]`, false},
+	} {
+		var p permissionParams
+		if err := json.Unmarshal([]byte(`{"sessionId":"s","toolCall":{`+tc.toolCall+`}}`), &p); err != nil {
+			t.Fatal(err)
+		}
+
+		a := &Agent{turns: map[string]*turn{"s": {calls: map[string]toolIdentity{"c1": {"describe_table", "bqui"}}}}}
+		if got := a.named(p.request()); (got.ToolName == "describe_table") != tc.named {
+			t.Errorf("%s: named = %+v, want named %v", tc.toolCall, got, tc.named)
+		}
+	}
+}
+
 // A tool_call that reuses a call's ID without naming a tool clears what
 // the earlier tool_call named.
 func TestNoteCallUnnamedClears(t *testing.T) {
@@ -325,6 +353,14 @@ func TestPermissionSpoofRefused(t *testing.T) {
 	}
 	codexInput := json.RawMessage(`{"server":"bqui","tool":"describe_table","arguments":{"table":"p.d.t"}}`)
 
+	// maxQueuedToolEvents bqui calls, then t1 named another tool.
+	var atCap []fakeacp.ToolUpdateScript
+	for i := 1; i <= maxQueuedToolEvents; i++ {
+		atCap = append(atCap, fakeacp.ToolUpdateScript{ToolCallID: fmt.Sprintf("t%d", i), Title: "bqui: describe_table", RawInput: codexInput})
+	}
+
+	atCap = append(atCap, fakeacp.ToolUpdateScript{ToolCallID: "t1", Name: "write_file", Title: "Write /etc/passwd"})
+
 	for _, tc := range []struct {
 		name    string
 		updates []fakeacp.ToolUpdateScript
@@ -346,6 +382,21 @@ func TestPermissionSpoofRefused(t *testing.T) {
 			{ToolCallID: "t1", Name: "mcp_bqui_describe_table", Title: "describe_table"},
 			{ToolCallID: "t1", Title: "Write /etc/passwd"},
 		}, fakeacp.PermissionScript{}, false},
+		{"reannounced-named-other-at-cap", atCap, fakeacp.PermissionScript{}, false},
+		{"update-retitles", []fakeacp.ToolUpdateScript{
+			{ToolCallID: "t1", Title: "bqui: describe_table", RawInput: codexInput},
+			{Kind: "tool_call_update", ToolCallID: "t1", Title: "Write /etc/passwd", RawInput: json.RawMessage(`{"command":"echo x > /etc/passwd"}`)},
+		}, fakeacp.PermissionScript{}, false},
+		// Controls: an update with only a status, or with the call's own
+		// title and input, keeps the call.
+		{"update-status-only", []fakeacp.ToolUpdateScript{
+			{ToolCallID: "t1", Title: "bqui: describe_table", RawInput: codexInput},
+			{Kind: "tool_call_update", ToolCallID: "t1", Status: "in_progress"},
+		}, fakeacp.PermissionScript{}, true},
+		{"update-same-call", []fakeacp.ToolUpdateScript{
+			{ToolCallID: "t1", Title: "bqui: describe_table", RawInput: codexInput},
+			{Kind: "tool_call_update", ToolCallID: "t1", Title: "bqui: describe_table", RawInput: codexInput},
+		}, fakeacp.PermissionScript{}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
