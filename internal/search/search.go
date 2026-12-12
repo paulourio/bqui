@@ -78,7 +78,7 @@ type Query struct {
 	defaults []string
 	terms    []Term
 	folded   []string // Fold(t.Text) parallel to terms; "" when t.Text is diacritic-only
-	ascii    []bool   // IndexNonASCII(t.Text) < 0 parallel to terms
+	ascii    []bool   // folded != "" && IndexNonASCII(folded) < 0 parallel to terms
 
 	// window is the intersection of the positive past: and between: terms
 	// and of -past: as an upper bound; hide holds the -between: windows.
@@ -140,9 +140,10 @@ func (q Query) with(t Term) Query {
 		}
 	}
 
+	folded := Fold(t.Text)
 	q.terms = append(q.terms, t)
-	q.folded = append(q.folded, Fold(t.Text))
-	q.ascii = append(q.ascii, IndexNonASCII(t.Text) < 0)
+	q.folded = append(q.folded, folded)
+	q.ascii = append(q.ascii, folded != "" && IndexNonASCII(folded) < 0)
 
 	return q
 }
@@ -195,7 +196,7 @@ func (q Query) InWindow(row Row) bool {
 		return true
 	}
 
-	now := q.resolveNow()
+	now := resolveNow(&q)
 
 	t, ok := row.(Timed)
 	if !ok {
@@ -204,7 +205,7 @@ func (q Query) InWindow(row Row) bool {
 
 	created, modified := t.RowTimes()
 
-	return q.window.containsEither(created, modified, now) && !q.hidesAt(created, modified, now)
+	return q.window.containsEither(created, modified, now) && !hidesAt(&q, created, modified, now)
 }
 
 // KeepsUnmatched reports whether rows that never match a term themselves
@@ -240,10 +241,10 @@ func (q Query) Hides(created, modified time.Time) bool {
 		return false
 	}
 
-	return q.hidesAt(created, modified, q.resolveNow())
+	return hidesAt(&q, created, modified, resolveNow(&q))
 }
 
-func (q Query) hidesAt(created, modified, now time.Time) bool {
+func hidesAt(q *Query, created, modified, now time.Time) bool {
 	primary := created
 	if primary.IsZero() {
 		primary = modified
@@ -260,23 +261,23 @@ func (q Query) hidesAt(created, modified, now time.Time) bool {
 
 // Match reports whether row satisfies every term of q.
 func (q Query) Match(row Row) bool {
-	now := q.resolveNow()
+	now := resolveNow(&q)
 
-	return q.includes(row, now) && !q.excludes(row, now)
+	return includes(&q, row, now) && !excludes(&q, row, now)
 }
 
 // Includes reports whether row hits every positive term of q and, when q
 // has a positive window, whether row's created or modified time is in it.
 // A query with no positive term includes every row.
-func (q Query) Includes(row Row) bool { return q.includes(row, q.resolveNow()) }
+func (q Query) Includes(row Row) bool { return includes(&q, row, resolveNow(&q)) }
 
 // Excludes reports whether row hits a negated term of q, or whether its
 // primary time (created, else modified) is in a -between: window.
-func (q Query) Excludes(row Row) bool { return q.excludes(row, q.resolveNow()) }
+func (q Query) Excludes(row Row) bool { return excludes(&q, row, resolveNow(&q)) }
 
 // resolveNow returns the instant the windows resolve at: q's own, or the
 // current time when q has windows and no instant.
-func (q Query) resolveNow() time.Time {
+func resolveNow(q *Query) time.Time {
 	if q.now.IsZero() && (!q.window.IsZero() || len(q.hide) > 0) {
 		return time.Now()
 	}
@@ -284,7 +285,7 @@ func (q Query) resolveNow() time.Time {
 	return q.now
 }
 
-func (q Query) includes(row Row, now time.Time) bool {
+func includes(q *Query, row Row, now time.Time) bool {
 	if !q.window.IsZero() {
 		t, ok := row.(Timed)
 		if !ok {
@@ -298,7 +299,7 @@ func (q Query) includes(row Row, now time.Time) bool {
 	}
 
 	for i, t := range q.terms {
-		if !t.Negated && !isWindow(t.Field) && !q.termHit(row, i, t) {
+		if !t.Negated && !isWindow(t.Field) && !termHit(q, row, i, t) {
 			return false
 		}
 	}
@@ -306,18 +307,18 @@ func (q Query) includes(row Row, now time.Time) bool {
 	return true
 }
 
-func (q Query) excludes(row Row, now time.Time) bool {
+func excludes(q *Query, row Row, now time.Time) bool {
 	if len(q.hide) > 0 {
 		if t, ok := row.(Timed); ok {
 			created, modified := t.RowTimes()
-			if q.hidesAt(created, modified, now) {
+			if hidesAt(q, created, modified, now) {
 				return true
 			}
 		}
 	}
 
 	for i, t := range q.terms {
-		if t.Negated && !isWindow(t.Field) && q.termHit(row, i, t) {
+		if t.Negated && !isWindow(t.Field) && termHit(q, row, i, t) {
 			return true
 		}
 	}
@@ -325,8 +326,8 @@ func (q Query) excludes(row Row, now time.Time) bool {
 	return false
 }
 
-func (q Query) termHit(row Row, i int, t Term) bool {
-	folded, isASCII := q.folded[i], q.ascii[i]
+func termHit(q *Query, row Row, i int, t Term) bool {
+	folded, foldedASCII := q.folded[i], q.ascii[i]
 	if t.Field == "l" {
 		l, ok := row.(Labeled)
 
@@ -334,28 +335,22 @@ func (q Query) termHit(row Row, i int, t Term) bool {
 	}
 
 	if t.Field != "" {
-		return containsTerm(row, t.Field, t.Text, folded, isASCII)
+		return containsTerm(row, t.Field, t.Text, folded, foldedASCII)
 	}
 	for _, f := range q.defaults {
-		if containsTerm(row, f, t.Text, folded, isASCII) {
+		if containsTerm(row, f, t.Text, folded, foldedASCII) {
 			return true
 		}
 	}
 	return false
 }
 
-func containsTerm(row Row, field, raw, folded string, rawASCII bool) bool {
+func containsTerm(row Row, field, raw, folded string, foldedASCII bool) bool {
 	text, ok := row.Field(field)
 	if !ok || text == "" {
 		return false
 	}
-	if rawASCII && IndexNonASCII(text) < 0 {
-		return containsFoldASCII(text, raw)
-	}
-	if folded == "" {
-		return containsFoldRaw(text, raw)
-	}
-	return strings.Contains(Fold(text), folded)
+	return containsFoldPrecomputed(text, raw, folded, foldedASCII)
 }
 
 // readTerm reads one term from the start of s, which has no leading space,
