@@ -202,7 +202,7 @@ class TextModel {
     }
     this.version++;
     const ev = {
-      versionId: this.version, isFlush: false, isEolChange: false,
+      versionId: this.version, isFlush: false, isEolChange: false, isUndoing: !!this.undoing, isRedoing: false,
       changes: normalized.map(op => ({ range: op.range, rangeOffset: op.startOff, rangeLength: op.rangeLength, text: op.ins })),
     };
     this.listeners.forEach(fn => fn(ev));
@@ -681,6 +681,20 @@ const typeAt = (line, col, text) => activeEditor.getModel().applyEdits([{ range:
   assert.equal(reported(85), 'A\nDEL\nB\n', 'A9: the deleted lines are still under review');
   discardReview();
   assert.equal(activeEditor.getModel().getValue(), 'A\nDEL\nB\n');
+
+  // Two blank lines: Backspace at the blank line below a change deletes
+  // the change's own line break; the user's blank line then follows the
+  // change's text and matches the AI's line break, but the deletion is
+  // the user's edit, so the change counts as accepted. Undo puts it back
+  // under review.
+  openReview('del-blank', 'A\n\nB\n', [{ line: 0, oldLines: 1, old: 'A\n', text: 'A1\n' }]);
+  del(1, 3, 2, 1);
+  assert.equal(activeEditor.getModel().getValue(), 'A1\nB\n');
+  assert.equal(reported(86), 'A1\nB\n', 'L7: deleting the change\'s line break before a blank line accepts it');
+  undo();
+  assert.equal(reported(87), 'A\n\nB\n', 'L7: undo puts it under review again');
+  discardReview();
+  assert.equal(activeEditor.getModel().getValue(), 'A\n\nB\n');
 }
 
 // --- The box sits right below an insertion at the end of the text, with

@@ -991,7 +991,10 @@
     // a deletion at its edge (its own line break) shrinks the range, and
     // the undo puts the text back outside it, since the range never grows
     // at its edges. It returns the range of en.text starting where the
-    // tracked range starts or ending where it ends, or null.
+    // tracked range starts or ending where it ends, or null. It runs only
+    // for an undo or redo: after the user's own edit, matching text next
+    // to the range may be the user's (a blank line after a change ending
+    // in a line break).
     function realign(en, model, r) {
       var len = en.text.length;
       var s = model.getOffsetAt(r.getStartPosition()), e = model.getOffsetAt(r.getEndPosition());
@@ -1113,14 +1116,14 @@
     // edges, so an edit that only touches a change (typing on the line
     // below it, deleting the lines above it, Go appending after it)
     // leaves its text as it was and the change still under review.
-    ed.onDidChangeModelContent(function () {
+    ed.onDidChangeModelContent(function (e) {
       var b = box;
       if (applying || !b || !b.review) return;
       var model = ed.getModel();
       b.review.entries.forEach(function (en) {
         var r = model.getDecorationRange(en.deco);
         var edited = !r || model.getValueInRange(r) !== en.text;
-        var back = edited && r && realign(en, model, r);
+        var back = edited && r && e && (e.isUndoing || e.isRedoing) && realign(en, model, r);
         if (back) {
           en.deco = ed.deltaDecorations([en.deco], [{ range: back, options: { stickiness: changeStickiness(en) } }])[0];
           r = back;
