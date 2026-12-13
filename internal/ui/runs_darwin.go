@@ -201,9 +201,25 @@ func (p *RunsPane) run(i int) (store.Run, bool) {
 	return p.runs[i], true
 }
 
+// runByID is the listed run with id (false once a reload dropped it).
+func (p *RunsPane) runByID(id int64) (store.Run, bool) {
+	for _, r := range p.runs {
+		if r.ID == id {
+			return r, true
+		}
+	}
+
+	return store.Run{}, false
+}
+
 func (p *RunsPane) openResults(i int) {
-	r, ok := p.run(i)
-	if !ok || r.JobID == "" {
+	if r, ok := p.run(i); ok {
+		p.openRunResults(r)
+	}
+}
+
+func (p *RunsPane) openRunResults(r store.Run) {
+	if r.JobID == "" {
 		return
 	}
 
@@ -216,8 +232,13 @@ func (p *RunsPane) openResults(i int) {
 // RunAgain runs run i's SQL in the open query, unless a query is running:
 // like Run, it is ignored then (and says so).
 func (p *RunsPane) RunAgain(i int) {
-	r, ok := p.run(i)
-	if !ok || p.s.runBlocked() {
+	if r, ok := p.run(i); ok {
+		p.runAgain(r)
+	}
+}
+
+func (p *RunsPane) runAgain(r store.Run) {
+	if p.s.runBlocked() {
 		return
 	}
 
@@ -225,15 +246,26 @@ func (p *RunsPane) RunAgain(i int) {
 	p.s.RunSQL(r.SQL)
 }
 
+// menu is row i's context menu. Its items act on the run the row showed
+// when the menu opened, found again by ID when one is chosen (the list
+// may reload meanwhile); a run the list no longer holds does nothing.
 func (p *RunsPane) menu(i int, _ string) []appkit.MenuItem {
 	r, ok := p.run(i)
 	if !ok {
 		return nil
 	}
 
+	listed := func(act func(store.Run)) func() {
+		return func() {
+			if now, ok := p.runByID(r.ID); ok {
+				act(now)
+			}
+		}
+	}
+
 	items := []appkit.MenuItem{
 		{Title: "Insert SQL into Editor", Symbol: "text.insert", Mirror: true, Run: func() { p.s.Editor.AppendText(r.SQL) }},
-		{Title: "Run Again", Symbol: "play", Run: func() { p.RunAgain(i) }},
+		{Title: "Run Again", Symbol: "play", Run: listed(p.runAgain)},
 		{Title: "Copy SQL", Symbol: "doc.on.doc", Run: func() { copySQLText(p.s, r.SQL) }},
 	}
 
@@ -244,7 +276,7 @@ func (p *RunsPane) menu(i int, _ string) []appkit.MenuItem {
 	row := app.JobRow{Ref: bq.JobRef{Project: r.Project, JobID: r.JobID, Location: r.Location}}
 
 	return append(items, appkit.MenuItem{},
-		appkit.MenuItem{Title: "Show Results", Symbol: "tablecells", Run: func() { p.openResults(i) }},
+		appkit.MenuItem{Title: "Show Results", Symbol: "tablecells", Run: listed(p.openRunResults)},
 		appkit.MenuItem{Title: "Show Details", Symbol: "info.circle", Run: func() { p.s.Inspector.ShowJob(row.Ref) }},
 		appkit.MenuItem{Title: "Inspect in New Window", Symbol: "macwindow.badge.plus", Run: func() { p.s.OpenJobInspectorWindow(row.Ref) }},
 		appkit.MenuItem{Title: "Copy Job ID", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.JobID) }},
