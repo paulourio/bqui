@@ -61,7 +61,12 @@ func TestSettingsStaysOnTheLibraryItWasShownFor(t *testing.T) {
 		p.selectTab(int(settings.LevelLibrary))
 
 		if p.view == nil || filepath.Clean(p.view.Tab.Dir) != filepath.Clean(lib1.Root) {
-			t.Errorf("Library tab shows %+v, want library 1 %s", p.view, lib1.Root)
+			dir := "no view"
+			if p.view != nil {
+				dir = p.view.Tab.Dir
+			}
+
+			t.Errorf("Library tab shows %s, want library 1 %s", dir, lib1.Root)
 
 			return
 		}

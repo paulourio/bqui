@@ -65,13 +65,13 @@ func TestStringInvalidUTF8(t *testing.T) {
 		} {
 			s := String(tc.in)
 			if s == Nil {
-				t.Errorf("String(%q) = nil", tc.in)
+				t.Errorf("String of %d bytes = nil", len(tc.in))
 
 				continue
 			}
 
 			if n := Send[uint64](s, "length"); n != tc.units || GoString(s) != tc.want {
-				t.Errorf("String(%q) = %q, %d units; want %q, %d", tc.in, GoString(s), n, tc.want, tc.units)
+				t.Errorf("String of %d bytes: %d units (text as expected: %v), want %d", len(tc.in), n, GoString(s) == tc.want, tc.units)
 			}
 		}
 	})
