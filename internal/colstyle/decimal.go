@@ -118,13 +118,17 @@ func decimalFraction(text, sep, symbol, group string) (frac int, hasSep, ok bool
 	}
 
 	pre, core, suf := s[:first], s[first:last+1], s[last+1:]
-	pre, suf = stripSymbol(pre, suf, symbol)
+	if symbol != "" { // the package function passes none: no call per cell
+		pre, suf = stripSymbol(pre, suf, symbol)
+	}
 
 	if strings.HasSuffix(pre, sep) || strings.HasPrefix(suf, sep) {
 		return 0, false, false
 	}
 
-	core = plainGroups(core, sep, group)
+	if group != "" {
+		core = plainGroups(core, sep, group)
+	}
 
 	preSym, preSign, preOK := splitAffixSign(pre)
 	if !preOK || !validCurrencyAffix(preSym) {
@@ -242,40 +246,76 @@ func splitAffixSign(s string) (sym string, hasSign, ok bool) {
 		return "", false, true
 	}
 
-	if rest, cut := cutSign(s, strings.CutPrefix); cut {
+	if n := signPrefix(s); n > 0 {
 		hasSign = true
-		s = strings.TrimSpace(rest)
+		s = strings.TrimSpace(s[n:])
 	}
 
-	if rest, cut := cutSign(s, strings.CutSuffix); cut {
+	if n := signSuffix(s); n > 0 {
 		if hasSign {
 			return "", false, false
 		}
 
 		hasSign = true
-		s = strings.TrimSpace(rest)
+		s = strings.TrimSpace(s[:len(s)-n])
 	}
 
-	if strings.ContainsAny(s, signs) {
+	if hasSignByte(s) {
 		return "", false, false
 	}
 
 	return s, hasSign, true
 }
 
-// signs are the sign characters an affix may carry: ASCII minus and
-// plus, and the minus sign U+2212 that CLDR negative patterns write.
-const signs = "-+\u2212"
+// minusSign is U+2212, the minus sign CLDR negative patterns write;
+// minusLead is its first UTF-8 byte. The ASCII signs are tested byte by
+// byte first, so text without that byte pays nothing for it.
+const (
+	minusSign = "\u2212"
+	minusLead = 0xE2
+)
 
-// cutSign cuts one sign from s with cut (strings.CutPrefix or CutSuffix).
-func cutSign(s string, cut func(s, sign string) (string, bool)) (string, bool) {
-	for _, sign := range [...]string{"-", "+", "\u2212"} {
-		if rest, ok := cut(s, sign); ok {
-			return rest, true
+// hasSignByte reports a sign (-, + or U+2212) anywhere in s, in one pass
+// over the short affix.
+func hasSignByte(s string) bool {
+	for i := range len(s) {
+		switch s[i] {
+		case '-', '+':
+			return true
+		case minusLead:
+			if strings.HasPrefix(s[i:], minusSign) {
+				return true
+			}
 		}
 	}
 
-	return s, false
+	return false
+}
+
+// signPrefix is the length of the sign s starts with (-, +, U+2212), or 0.
+func signPrefix(s string) int {
+	switch {
+	case s[0] == '-' || s[0] == '+':
+		return 1
+	case s[0] == minusLead && strings.HasPrefix(s, minusSign):
+		return len(minusSign)
+	default:
+		return 0
+	}
+}
+
+// signSuffix is the length of the sign s ends with (-, +, U+2212), or 0.
+func signSuffix(s string) int {
+	switch {
+	case s == "":
+		return 0
+	case s[len(s)-1] == '-' || s[len(s)-1] == '+':
+		return 1
+	case len(s) >= len(minusSign) && s[len(s)-len(minusSign)] == minusLead && strings.HasSuffix(s, minusSign):
+		return len(minusSign)
+	default:
+		return 0
+	}
 }
 
 func validSuffix(suf string, preSign bool) bool {
