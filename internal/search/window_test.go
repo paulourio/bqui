@@ -31,13 +31,13 @@ func TestParseAgeAndWindows(t *testing.T) {
 		{"1.5h", 0, false},
 		{"-3d", 0, false},
 		{"+3d", 0, false},
-		// The bound, 100 years: spans up to it work as typed (no cut at
+		// The bound, 20 years (7,305 days): spans up to it work as typed (no cut at
 		// 400 days); past it, and digits that overflow, are malformed.
 		{"730d", 730 * day, true},
-		{"36525d", MaxAge, true},
-		{"5217w", 5217 * 7 * day, true},
-		{"36526d", 0, false},
-		{"5218w", 0, false},
+		{"7305d", MaxAge, true},
+		{"1043w", 1043 * 7 * day, true},
+		{"7306d", 0, false},
+		{"1044w", 0, false},
 		{"99999999m", 0, false},
 		{"99999999999999999999d", 0, false},
 	}
@@ -73,7 +73,7 @@ func TestParseAgeAndWindows(t *testing.T) {
 		{"between:2w-14d", Window{}, 0},
 		// Past MaxAge: no term rather than a silent cut.
 		{"past:730d", Window{Since: 730 * day}, 1},
-		{"past:36526d", Window{}, 0},
+		{"past:7306d", Window{}, 0},
 		{"between:730d-500d", Window{Since: 730 * day, Until: 500 * day}, 1},
 		{"-between:30d-15d", Window{}, 1}, // a hide window, not the positive one
 	}

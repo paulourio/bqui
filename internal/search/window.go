@@ -6,10 +6,17 @@ import (
 	"time"
 )
 
-// MaxAge bounds a time window's offsets: 100 years, leap days included. A
+// MaxAge bounds a time window's offsets: 20 years, leap days included. A
 // longer offset is malformed and adds no term, as past:abc does, rather
 // than being cut to a shorter span the user did not type.
-const MaxAge = 36525 * 24 * time.Hour
+const MaxAge = 7305 * 24 * time.Hour
+
+// JobHistoryDays is about how long BigQuery keeps job history: a job
+// list's window reaching further back gets a note (Box.Note).
+const JobHistoryDays = 180
+
+// reachesBefore reports whether an offset of w lies more than d back.
+func (w Window) reachesBefore(d time.Duration) bool { return w.Since > d || w.Until > d }
 
 // Window is a time window relative to now: times after now-Since (no lower
 // bound when Since is 0) and up to now-Until (no upper bound when Until is
