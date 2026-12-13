@@ -42,9 +42,15 @@ SSH       := ssh -p $(VM_PORT) -o BatchMode=yes $(VM_HOST)
 
 # Recipes delete paths under DIST (here) and VM_DIR (the VM home), and both
 # can be overridden on the command line. Refuse a value that would point
-# those deletions elsewhere: empty, absolute, ~, ., .. or with spaces.
-check_rel = $(if $(or $(filter-out 1,$(words $(1))),$(filter /% ~% . ./,$(1)),$(findstring ..,$(1))),\
-	$(error $(2) must be a relative path without '..', got '$(1)'))
+# those deletions elsewhere, or spell a folder two ways so that a check by
+# name misses it (vm-clean's bqui-dev): empty, absolute, ~, ., .., with
+# spaces, a $ (the remote shell would expand it), a single quote (the
+# recipes quote with it), a leading ./ or a trailing / or /.
+check_rel = $(if $(or $(filter-out 1,$(words $(1))),$(filter /% ~% . ./% %/ %/.,$(1)),$(findstring ..,$(1)),$(findstring $$,$(1)),$(findstring ',$(1))),\
+	$(error $(2) must be a plain relative path (no '..', '$$', quote, leading './' or trailing '/'), got '$(1)'))
+# check_under refuses a folder outside DIST: XTEST and VMTEST are deleted
+# whole.
+check_under = $(if $(filter $(DIST)/%,$(1)),,$(error $(2) must be a folder under $(DIST)/, got '$(1)'))
 $(call check_rel,$(DIST),DIST)
 $(call check_rel,$(VM_DIR),VM_DIR)
 
@@ -91,6 +97,8 @@ ALL_TEST_PKGS = GOOS=darwin go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.I
 # arm64 commands. vet type-checks darwin code but never links it, so a bad
 # go:linkname or a missing symbol would only show up on macOS.
 XTEST := $(DIST)/xtest
+$(call check_rel,$(XTEST),XTEST)
+$(call check_under,$(XTEST),XTEST)
 test-build: puregomod
 	rm -rf -- '$(XTEST)'
 	pkgs="$$($(DARWIN_TEST_PKGS))"; \
@@ -108,8 +116,11 @@ build-linux: puregomod
 # Maintainer-only: download the pinned Monaco and font releases directly
 # (npm, GitHub), verify their digests and rewrite the vendored files under
 # internal/editor/web. Never run by builds or CI; review and commit the result.
+# An asset whose stamp already names its pinned release is not downloaded,
+# and its files must match tools/fetchassets/vendored.sha256; FORCE=1
+# downloads every release again and records its files.
 update-assets:
-	go run ./tools/fetchassets -web internal/editor/web
+	go run ./tools/fetchassets -web internal/editor/web$(if $(FORCE), -force)
 
 # Maintainer-only: render the 32 and 64 px Retina slots from the 1024 px
 # app icon masters that internal/appicon packs into AppIcon.icns, and record
@@ -350,23 +361,30 @@ vm-profile-locked:
 # holds one slot only.
 # VMTEST_RUN, when set, is a test name regex passed as -test.run to every
 # binary (vm-test, vm-test-one and vm-test-all alike), for gates that
-# need only some tests: make vm-test-one VMTEST_RUN='Summary|Listing'.
+# need only some tests: make vm-test-one VMTEST_RUN='^TestA$|Listing'.
+# The value is taken as written, on the command line or from the
+# environment: a $ needs no doubling ($$ still works, as two end anchors).
 # Empty runs every test. A binary with no matching test passes, but the
 # run lists such binaries at the end so a mistyped pattern shows. A
 # value with a single quote is refused: it could not be quoted for the
 # remote shell.
 VMTEST := $(DIST)/vmtest
+$(call check_rel,$(VMTEST),VMTEST)
+$(call check_under,$(VMTEST),VMTEST)
 VMTEST_TIMEOUT ?= 10m
 # The internal/ui binary gets longer: its suite alone took 569 s of the
 # 600 at v1.6.0 on a guest, so a loaded test Mac pushed it over.
 VMTEST_UI_TIMEOUT ?= 15m
 VMTEST_RUN ?=
-ifneq (,$(findstring ',$(VMTEST_RUN)))
+# The raw text: a command-line value is a recursive variable, so a $ in
+# the regex would otherwise be read as a make reference ($| is empty).
+VMTEST_RUN_RE := $(value VMTEST_RUN)
+ifneq (,$(findstring ',$(VMTEST_RUN_RE)))
 $(error VMTEST_RUN must not contain a single quote)
 endif
 # -test.run in remote single quotes, inside the local single-quoted
 # command (hence '\'').
-VMTEST_RUN_FLAG = $(if $(VMTEST_RUN),-test.run '\''$(VMTEST_RUN)'\'')
+VMTEST_RUN_FLAG = $(if $(VMTEST_RUN_RE),-test.run '\''$(VMTEST_RUN_RE)'\'')
 # VMTEST_BUILD builds the test binaries of the packages that $(1) lists
 # and VMTEST_RUN selects (tools/vmtestpkgs.sh reads the test names from
 # the sources), so a filtered run neither builds nor copies nor starts a
@@ -374,7 +392,7 @@ VMTEST_RUN_FLAG = $(if $(VMTEST_RUN),-test.run '\''$(VMTEST_RUN)'\'')
 # package's testdata and fixtures folders go next to its binary, in
 # <binary>.d, where vm-test-bin runs it, as go test runs in the package.
 VMTEST_BUILD = rm -rf -- '$(VMTEST)' && mkdir -p '$(VMTEST)' && \
-	all=$$($(1)) && pkgs=$$(printf '%s\n' "$$all" | tools/vmtestpkgs.sh '$(VMTEST_RUN)') && \
+	all=$$($(1)) && pkgs=$$(printf '%s\n' "$$all" | tools/vmtestpkgs.sh '$(VMTEST_RUN_RE)') && \
 	skipped=$$(printf '%s\n' "$$all" | grep -vxF -e "$$pkgs" || true) && \
 	if [ -n "$$skipped" ]; then echo "vm-test: no test matches VMTEST_RUN in (not built or run):" $$skipped; fi && \
 	for p in $$pkgs; do \
@@ -433,12 +451,17 @@ vm-test-bin:
 # VM_SLOTS, holding every slot's lock so it never pulls the bundle from
 # under a run of this worktree. Run it when a worktree is done with. (The
 # queue also removes guests' copies untouched for 12 hours when a guest
-# runs low on disk.)
+# runs low on disk.) It refuses the main checkout's VM_DIR (bqui-dev):
+# on the Mini that folder holds the user's own builds. The comparison
+# ignores case, as the Mini's file system does (BQUI-DEV is the same
+# folder).
+lowercase = $(subst A,a,$(subst B,b,$(subst C,c,$(subst D,d,$(subst E,e,$(subst F,f,$(subst G,g,$(subst H,h,$(subst I,i,$(subst J,j,$(subst K,k,$(subst L,l,$(subst M,m,$(subst N,n,$(subst O,o,$(subst P,p,$(subst Q,q,$(subst R,r,$(subst S,s,$(subst T,t,$(subst U,u,$(subst V,v,$(subst W,w,$(subst X,x,$(subst Y,y,$(subst Z,z,$(1)))))))))))))))))))))))))))
+VM_CLEAN_GUARD = $(if $(filter bqui-dev,$(call lowercase,$(VM_DIR))),$(error vm-clean refuses VM_DIR=$(VM_DIR): on the Mini that folder is bqui-dev, which holds the user's own builds))
 vm-clean:
-	tools/vmslot.sh --all '$(VM_LOCK)' '$(VM_MINI)' $(VM_SLOTS) -- $(MAKE) --no-print-directory vm-clean-locked
+	$(VM_CLEAN_GUARD)tools/vmslot.sh --all '$(VM_LOCK)' '$(VM_MINI)' $(VM_SLOTS) -- $(MAKE) --no-print-directory vm-clean-locked
 
 vm-clean-locked:
-	for h in $(VM_SLOTS); do \
+	$(VM_CLEAN_GUARD)for h in $(VM_SLOTS); do \
 		ssh -p $(VM_PORT) -o BatchMode=yes $$h 'if [ -d "$(VM_DIR)/corpus" ]; then chmod -R u+w -- "$(VM_DIR)/corpus"; fi; rm -rf -- "$(VM_DIR)"' || exit 1; \
 		echo "removed $(VM_DIR) on $$h"; \
 	done

@@ -172,7 +172,7 @@ func valueCell(o *appkit.Outline, item uint64, column string) objc.ID {
 
 	objc.Msg(o.View, "scrollRowToVisible:", row)
 
-	return objc.Msg(o.View, "viewAtColumn:row:makeIfNecessary:", col, row, true)
+	return cellAfterLayout(o.View, col, row)
 }
 
 func keyCellTip(o *appkit.Outline, item uint64) string {

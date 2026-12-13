@@ -13,9 +13,9 @@ server.
   - Your jobs or the whole project's.
   - Job details, execution details (stages), and an execution graph.
   - Local run history with full-text search.
-- **Export:** CSV (console-style lines or JSON cells), NDJSON and Parquet.
+- **Export:** CSV (console-style lines or JSON cells), NDJSON and Parquet. Open in Excel writes the results to an XLSX workbook and opens it.
 - **Workspace:**
-  - Saved queries are `.sql` files in `~/Documents/bqui/queries`.
+  - Saved queries are `.sql` and `.bql` files (the extensions `[ui.folders] extensions` names) in `~/Documents/bqui/libraries/default`, or in any folder that File > Open Folder… opens.
   - The editor autosaves, and survives a crash.
   - BigQuery session mode (temp tables and variables persist between runs).
 - **Themes:** built-in themes, TOML themes and VS Code theme import.
@@ -51,8 +51,8 @@ You need macOS 26 (Tahoe) and Google credentials. Use Application Default Creden
 |---|---|
 | Settings (billing project, pinned projects, theme, query guards) | `~/Library/Application Support/bqui/settings.json` |
 | Editor state and run history (SQLite) | `~/Library/Application Support/bqui/bqui.db` |
-| Saved queries | `~/Documents/bqui/queries/*.sql` |
-| A query's column formats, titles and chart choices | `<query>.bqui.json` next to `<query>.sql`; Rename, Move and Duplicate take it along, and so must copies made outside bqui |
+| Saved queries | `~/Documents/bqui/libraries/default`: files with the extensions `[ui.folders] extensions` names, `.sql` and `.bql` by default |
+| A query's column formats, titles and chart choices | `.bqlang/bqui/` at the enclosing Git repository's root, else at the library or opened folder's root; Rename, Move and Duplicate update it. An older `<query>.bqui.json` beside a query is read and moved there on the next write |
 | Themes | `~/Library/Application Support/bqui/themes/*.toml` |
 | Keyboard shortcuts | `~/Library/Application Support/bqlang/keybindings.json` (see [docs/keybindings.md](docs/keybindings.md)) |
 | Result spill files | `~/Library/Caches/bqui/results` |
@@ -68,7 +68,8 @@ snapshots. [docs/settings.md](docs/settings.md) lists them.
 
 ## Logs and crash reports
 
-bqui writes `~/Library/Logs/bqui/bqui.log` at Debug level. Each launch opens with a `bqui
+bqui writes `~/Library/Logs/bqui/bqui.log` at Info level and above; the verbose mode below
+adds Debug records. Each launch opens with a `bqui
 started` line that names the build: version, commit (`+dirty` for uncommitted changes), the
 commit's time, Go version and platform. Each line carries its time stamp
 and source line, and a stack or other multi-line value follows its line as a tab-indented
@@ -97,6 +98,8 @@ open -n --env BQUI_LOG=debug /Applications/bqui.app
 
 A terminal then shows every level, and the file `bqui.log` also records:
 
+- Debug records: the SQL bqui sends, Compose prompts and replies, and the AI agents' stderr.
+
 - Each network connection: dial time, the first reply, a warning when a reply is still
   missing after 5 seconds, and connections closed without one. Through an HTTP proxy, the
   log names the target host and says whether the proxy or the server is not answering.
@@ -106,9 +109,8 @@ A terminal then shows every level, and the file `bqui.log` also records:
 
 The log never contains request headers or tokens. The `--verbose` flag does the same.
 Without it, bqui installs none of these hooks. It only reports main-thread stalls longer
-than one second, from launch on, and inspector shows that take 250 ms or more. A context
-menu left open for more than a second is also logged as a stall: bqui's main-thread work
-waits while a menu is open.
+than one second, from launch on, and inspector shows that take 250 ms or more. bqui's
+main-thread work goes on while a context menu is open, so an open menu is not a stall.
 
 A slow inspector show is logged as `inspector show was slow`. The record gives the total
 time, each step's time, how many row-height passes ran, and the size of the largest SQL

@@ -261,6 +261,9 @@ func previewRowsFlow(s *ui.Shell, dir string) previewRowsResult {
 // field reaches into another row's text. It returns the cells checked and
 // the ones that broke out.
 func cellsInRows(t *appkit.Table) (int, []string) {
+	// The rows on screen show their cells after the table's layout.
+	objc.Msg(t.View, "layoutSubtreeIfNeeded")
+
 	rowH := objc.Send[float64](t.View, "rowHeight")
 	visible := objc.Send[appkit.Rect](t.View, "visibleRect")
 	rows := objc.Send[nsRange](t.View, "rowsInRect:", visible)

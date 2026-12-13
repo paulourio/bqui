@@ -3,10 +3,12 @@
 package objc
 
 import (
+	"fmt"
 	"runtime"
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/ebitengine/purego"
 )
@@ -84,6 +86,27 @@ func TestMainBeforeInitDispatchWedgesQueue(t *testing.T) {
 
 	curRL := cfRunLoopGetCurrent()
 
+	// runUntil turns the run loop in 20 ms steps until done holds or 2 s
+	// pass, as the other dispatch tests wait: a fixed handful of steps ran
+	// out on a starved guest vCPU (0.16 s). On failure it returns the
+	// queue's state for the message.
+	runUntil := func(done func() bool) string {
+		deadline := time.Now().Add(2 * time.Second)
+		for !done() {
+			if time.Now().After(deadline) {
+				pendingMu.Lock()
+				defer pendingMu.Unlock()
+
+				return fmt.Sprintf("after 2 s: pendingSignaled=%v len(pending)=%d mainSource!=0=%v current run loop is main=%v",
+					pendingSignaled, len(pending), mainSource != 0, curRL == cfRunLoopGetMain())
+			}
+
+			runInMode(uintptr(defaultMode), 0.02, true)
+		}
+
+		return ""
+	}
+
 	// Part A: Main() queued before initDispatchOn completes must be signaled by initDispatchOn.
 	var order []int
 	Main(func() { order = append(order, 1) })
@@ -98,15 +121,10 @@ func TestMainBeforeInitDispatchWedgesQueue(t *testing.T) {
 
 	created = append(created, struct{ rl, src uintptr }{rlA, srcA})
 
-	for range 5 {
-		if len(order) == 1 {
-			break
-		}
-		runInMode(uintptr(defaultMode), 0.02, true)
-	}
+	state := runUntil(func() bool { return len(order) == 1 })
 
 	if !slices.Equal(order, []int{1}) {
-		t.Fatalf("pre-initDispatch closure not drained: order=%v, want [1]", order)
+		t.Fatalf("pre-initDispatch closure not drained: order=%v, want [1]; %s", order, state)
 	}
 
 	// Part B: Main() queued while mainSource == 0, then mainSource/mainRunLoop
@@ -127,15 +145,10 @@ func TestMainBeforeInitDispatchWedgesQueue(t *testing.T) {
 
 	Main(func() { order = append(order, 2) })
 
-	for range 5 {
-		if len(order) == 2 {
-			break
-		}
-		runInMode(uintptr(defaultMode), 0.02, true)
-	}
+	state = runUntil(func() bool { return len(order) == 2 })
 
 	if !slices.Equal(order, []int{1, 2}) {
-		t.Fatalf("late publication wedged queue: order=%v, want [1 2]", order)
+		t.Fatalf("late publication wedged queue: order=%v, want [1 2]; %s", order, state)
 	}
 
 	// Part C: Concurrent Main() producers racing with initDispatchOn().
@@ -174,22 +187,19 @@ func TestMainBeforeInitDispatchWedgesQueue(t *testing.T) {
 
 	wg.Wait()
 
-	for range 20 {
+	state = runUntil(func() bool {
 		mu.Lock()
-		done := count == n
-		mu.Unlock()
-		if done {
-			break
-		}
-		runInMode(uintptr(defaultMode), 0.02, true)
-	}
+		defer mu.Unlock()
+
+		return count == n
+	})
 
 	mu.Lock()
 	got := count
 	mu.Unlock()
 
 	if got != n {
-		t.Fatalf("concurrent pre-init Main drained %d/%d closures", got, n)
+		t.Fatalf("concurrent pre-init Main drained %d/%d closures; %s", got, n, state)
 	}
 }
 

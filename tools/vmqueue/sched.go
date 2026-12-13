@@ -104,12 +104,22 @@ func fits(t Ticket, s Slot) (bool, string) {
 	return true, ""
 }
 
+// awaitsCheck reports whether free slot s is one t's need depends on and
+// that was never checked: whether it fits t is not known yet.
+func awaitsCheck(t Ticket, s Slot) bool {
+	return s.Info == nil && !s.Down && (t.Need == NeedMini || strings.HasPrefix(t.Need, needMacOS))
+}
+
 // Pick returns the slot ticket me may take now: walking the queue oldest
 // first, each ticket claims the first free slot of its Hosts that fits
 // it, so me gets a slot only after every older ticket that can run has
-// one. An --all ticket claims every slot, free or busy, so younger
-// tickets wait behind it; it starts (taking its locks in order) once it
-// is the oldest.
+// one. Free slots never checked, which a ticket's need depends on, are
+// held for that ticket until their first checks land (the ticket probes
+// them outside the queue mutex), so a younger ticket cannot take the one
+// it needs meanwhile.
+// An --all ticket claims every slot, free or busy, so younger tickets
+// wait behind it; it starts (taking its locks in order) once it is the
+// oldest.
 func Pick(queue []Ticket, slots map[string]Slot, me string) (host string, ok bool) {
 	free := make(map[string]bool, len(slots))
 	for h, s := range slots {
@@ -121,29 +131,43 @@ func Pick(queue []Ticket, slots map[string]Slot, me string) (host string, ok boo
 			return "", t.ID == me && i == 0
 		}
 
-		for _, h := range t.Hosts {
-			s, known := slots[h]
-			if !known || !free[h] {
-				continue
-			}
-
-			if ok, _ := fits(t, s); ok {
-				free[h] = false
-
-				if t.ID == me {
-					return h, true
-				}
-
-				break
-			}
-		}
-
-		if t.ID == me {
-			return "", false
+		if h := claim(t, slots, free); t.ID == me {
+			return h, h != ""
 		}
 	}
 
 	return "", false
+}
+
+// claim takes from free the slot ticket t gets in Pick's walk: the first
+// free slot of its Hosts that fits it, returned. Without one, it holds
+// every free slot awaiting t's checks ("" returned): any of them may turn
+// out to be the one t needs, and each hold ends when its check lands.
+func claim(t Ticket, slots map[string]Slot, free map[string]bool) string {
+	var pending []string
+
+	for _, h := range t.Hosts {
+		s, known := slots[h]
+		if !known || !free[h] {
+			continue
+		}
+
+		if ok, _ := fits(t, s); ok {
+			free[h] = false
+
+			return h
+		}
+
+		if awaitsCheck(t, s) {
+			pending = append(pending, h)
+		}
+	}
+
+	for _, h := range pending {
+		free[h] = false
+	}
+
+	return ""
 }
 
 // Position is me's 1-based place in the queue, 0 when it is not queued.

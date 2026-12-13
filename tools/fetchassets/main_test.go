@@ -5,17 +5,33 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"flag"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 )
 
+var (
+	webFlag = flag.String("web", "", "vendored web directory to check instead of internal/editor/web")
+	// -write-sums records the committed tree in vendored.sha256. Only for
+	// a sums file that predates the tree; make update-assets writes it.
+	writeSumsFlag = flag.Bool("write-sums", false, "rewrite vendored.sha256 from the vendored tree")
+)
+
 // TestVendoredAssetsMatchPins fails when the committed assets under
-// internal/editor/web drift from the pins above (run make update-assets).
+// internal/editor/web drift from the pins above or from vendored.sha256:
+// a stamp that names another release, or any vendored file extra,
+// missing or changed (run make update-assets).
 func TestVendoredAssetsMatchPins(t *testing.T) {
-	web := filepath.Join("..", "..", "internal", "editor", "web")
+	web := *webFlag
+	if web == "" {
+		web = filepath.Join("..", "..", "internal", "editor", "web")
+	}
+
 	if _, err := os.Stat(filepath.Join(web, "index.html")); err != nil {
 		t.Skip("source tree not available (test binary run outside the repo)")
 	}
@@ -29,6 +45,157 @@ func TestVendoredAssetsMatchPins(t *testing.T) {
 		if got, want := strings.TrimSpace(string(b)), a.version+" "+a.digest; got != want {
 			t.Errorf("%s: vendored %q, pinned %q; run make update-assets", a.name, got, want)
 		}
+	}
+
+	if *writeSumsFlag {
+		if err := writeSums(web, sumsFile); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pinned, err := os.ReadFile(sumsFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want, err := parseSums(pinned)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := treeSums(web)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(want) == 0 {
+		t.Fatalf("%s lists no file", sumsFile)
+	}
+
+	for _, d := range diffSums(want, got) {
+		t.Errorf("vendored file %s against %s; run %s to download the pinned releases again", d, sumsFile, forceHint)
+	}
+}
+
+// TestNewSumsKeepsPinsOfAssetsLeftAlone: an update that downloads nothing
+// (stamps match, no -force) refuses a changed file instead of recording
+// it, and records only the assets it downloaded. Control: the unchanged
+// tree passes and keeps its pins.
+func TestNewSumsKeepsPinsOfAssetsLeftAlone(t *testing.T) {
+	web := t.TempDir()
+	put := func(rel, body string) {
+		p := filepath.Join(web, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	put("monaco/vs/loader.js.gz", "loader")
+	put("fonts/LICENSE.gz", "ofl")
+
+	old, err := treeSums(web)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	same, err := newSums(web, old, map[string]bool{})
+	if err != nil || !maps.Equal(same, old) {
+		t.Fatalf("unchanged tree: %v, %v; want the old pins", same, err)
+	}
+
+	put("monaco/vs/loader.js.gz", "tampered")
+
+	if _, terr := newSums(web, old, map[string]bool{}); terr == nil || !strings.Contains(terr.Error(), forceHint) {
+		t.Errorf("changed file under an asset left alone: err=%v, want a refusal naming %q", terr, forceHint)
+	}
+
+	if _, nerr := newSums(web, nil, map[string]bool{}); nerr == nil {
+		t.Error("no recorded files: accepted")
+	}
+
+	// Downloaded this run: the tree as it is now is recorded; the other
+	// asset keeps its pin.
+	put("fonts/LICENSE.gz", "changed too")
+
+	got, err := newSums(web, old, map[string]bool{"monaco": true})
+	if err == nil {
+		t.Errorf("fonts changed but not downloaded: recorded %v", got)
+	}
+
+	put("fonts/LICENSE.gz", "ofl")
+
+	got, err = newSums(web, old, map[string]bool{"monaco": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got["monaco/vs/loader.js.gz"] == old["monaco/vs/loader.js.gz"] || got["fonts/LICENSE.gz"] != old["fonts/LICENSE.gz"] {
+		t.Errorf("recorded %v from old %v", got, old)
+	}
+}
+
+// TestDiffSums: a file added, removed or changed under an asset folder
+// shows in the diff, and an unchanged tree shows nothing.
+func TestDiffSums(t *testing.T) {
+	web := t.TempDir()
+	put := func(rel, body string) {
+		p := filepath.Join(web, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	put("monaco/vs/loader.js.gz", "loader")
+	put("monaco/VERSION", "v")
+	put("fonts/LICENSE.gz", "ofl")
+	put("index.html", "not an asset")
+
+	sums, err := treeSums(web)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pinned, err := parseSums(formatSums(sums))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(pinned) != 3 {
+		t.Fatalf("pinned %v, want the 3 asset files", pinned)
+	}
+
+	// Control: the same tree has no difference.
+	if d := diffSums(pinned, sums); len(d) != 0 {
+		t.Fatalf("unchanged tree: %v", d)
+	}
+
+	put("monaco/vs/loader.js.gz", "loadeR")
+	put("monaco/vs/extra.js.gz", "x")
+
+	if rerr := os.Remove(filepath.Join(web, "fonts", "LICENSE.gz")); rerr != nil {
+		t.Fatal(rerr)
+	}
+
+	got, err := treeSums(web)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{"missing fonts/LICENSE.gz", "extra monaco/vs/extra.js.gz", "changed monaco/vs/loader.js.gz"}
+	if d := diffSums(pinned, got); !slices.Equal(d, want) {
+		t.Errorf("diff = %q, want %q", d, want)
+	}
+
+	if _, err := parseSums([]byte("abc  monaco/x\n")); err == nil {
+		t.Error("parseSums accepted a short digest")
 	}
 }
 

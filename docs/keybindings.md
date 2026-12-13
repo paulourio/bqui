@@ -118,7 +118,7 @@ On a job opened with Open Job, Save creates the query `Copy of <job ID>` from th
 
 Undo, Redo, Cut, Copy, Paste, Select All, the Find items, Command Palette, Show/Hide Sidebar, Show/Hide Inspector and Full Screen stay outside the keymap: they keep their native or Monaco behavior. A binding can still take their keys (rule 4 below).
 
-In a native text field (the explorer filter, a rename in the Workbooks tree), ⌘. keeps its macOS meaning and cancels editing, as Escape does; the editor and other views use it for Stop.
+In a native text field (the explorer filter, a rename in the Folders section), ⌘. keeps its macOS meaning and cancels editing, as Escape does; the editor and other views use it for Stop.
 
 A bound key whose command is disabled still belongs to the command: bqui beeps, as for a disabled menu item, and the key does not reach Monaco. Run and Run Statement say that a query is running instead. Holding a key down runs its command once.
 

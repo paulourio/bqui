@@ -15,7 +15,9 @@
 //     WebKit slants Regular for italic tokens. The release zip holds no
 //     license, so the OFL text comes from the repository at the same tag.
 //
-// License and notice files are extracted next to the assets.
+// License and notice files are extracted next to the assets. Every
+// vendored file's SHA-256 goes to vendored.sha256 beside this tool, which
+// TestVendoredAssetsMatchPins checks against the tree.
 package main
 
 import (
@@ -32,6 +34,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path"
@@ -163,62 +166,76 @@ var (
 func main() {
 	web := flag.String("web", "web", "the embedded web directory (internal/editor/web)")
 	force := flag.Bool("force", false, "re-download even if the stamps match")
+	sums := flag.String("sums", filepath.Join("tools", "fetchassets", sumsFile), "the file that records every vendored file's SHA-256")
 	flag.Parse()
 
+	fetched := map[string]bool{}
+
 	for _, a := range assets {
-		if err := fetch(a, *web, *force); err != nil {
+		got, err := fetch(a, *web, *force)
+		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+
+		fetched[a.dir] = got
+	}
+
+	if err := updateSums(*web, *sums, fetched); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 }
 
-func fetch(a asset, web string, force bool) error {
+// fetch downloads, verifies and writes asset a under web unless its stamp
+// already names the pinned release (and force is off); it reports
+// whether it did.
+func fetch(a asset, web string, force bool) (bool, error) {
 	out := filepath.Join(web, a.dir)
 	stamp := a.version + " " + a.digest
 
 	if !force {
 		if b, err := os.ReadFile(filepath.Join(out, stampFile)); err == nil && strings.TrimSpace(string(b)) == stamp {
-			return nil
+			return false, nil
 		}
 	}
 
 	data, err := download(a.url)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	if err = verify(data, a.digest); err != nil {
-		return fmt.Errorf("%s: %w", a.name, err)
+		return false, fmt.Errorf("%s: %w", a.name, err)
 	}
 
 	// Only ever replace a directory that is clearly ours: web/<dir>.
 	if filepath.Base(filepath.Clean(web)) != "web" {
-		return fmt.Errorf("%w %q (expected .../web/%s)", errUnsafe, out, a.dir)
+		return false, fmt.Errorf("%w %q (expected .../web/%s)", errUnsafe, out, a.dir)
 	}
 
 	if err = os.RemoveAll(out); err != nil {
-		return fmt.Errorf("fetchassets: %w", err)
+		return false, fmt.Errorf("fetchassets: %w", err)
 	}
 
 	n, size, err := extract(a, data, out)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	for _, f := range a.files {
 		body, err := download(f.url)
 		if err != nil {
-			return err
+			return false, err
 		}
 
 		if verr := verify(body, f.digest); verr != nil {
-			return fmt.Errorf("%s %s: %w", a.name, f.name, verr)
+			return false, fmt.Errorf("%s %s: %w", a.name, f.name, verr)
 		}
 
 		written, err := writeGzip(filepath.Join(out, f.name+".gz"), bytes.NewReader(body))
 		if err != nil {
-			return err
+			return false, err
 		}
 
 		n++
@@ -227,7 +244,11 @@ func fetch(a asset, web string, force bool) error {
 
 	fmt.Fprintf(os.Stderr, "fetchassets: %s %s: %d files, %.1f MiB compressed\n", a.name, a.version, n, float64(size)/(1<<20))
 
-	return os.WriteFile(filepath.Join(out, stampFile), []byte(stamp+"\n"), filePerm)
+	if err := os.WriteFile(filepath.Join(out, stampFile), []byte(stamp+"\n"), filePerm); err != nil {
+		return false, fmt.Errorf("fetchassets: %w", err)
+	}
+
+	return true, nil
 }
 
 func download(url string) ([]byte, error) {
@@ -528,4 +549,38 @@ func writeGzip(dst string, r io.Reader) (int64, error) {
 	}
 
 	return int64(buf.Len()), nil
+}
+
+// updateSums checks the tree under web against the sums file at dst and
+// records the files of the assets in fetched there (newSums), with git's
+// checkout mode like the vendored files. A missing file counts as empty.
+func updateSums(web, dst string, fetched map[string]bool) error {
+	data, err := os.ReadFile(dst)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("fetchassets: %w", err)
+	}
+
+	old, err := parseSums(data)
+	if err != nil {
+		return err
+	}
+
+	sums, err := newSums(web, old, fetched)
+	if err != nil {
+		return err
+	}
+
+	return os.WriteFile(dst, formatSums(sums), filePerm)
+}
+
+// writeSums records every vendored file under web in the sums file at
+// dst, as the test's -write-sums does once for a list that predates the
+// tree.
+func writeSums(web, dst string) error {
+	sums, err := treeSums(web)
+	if err != nil {
+		return err
+	}
+
+	return os.WriteFile(dst, formatSums(sums), filePerm)
 }
