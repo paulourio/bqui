@@ -440,7 +440,7 @@ func (d decimal) floorAbsU64() (uint64, bool) {
 func (d decimal) fixed(decimals int, loc Locale, group bool) string {
 	if d.big == nil {
 		var out [MaxOutputBytes]byte
-		if b, ok := d.appendFixedSmall(out[:0], decimals, loc, group); ok {
+		if b, ok := d.appendFixedSmall(out[:0], decimals, &loc, group); ok {
 			return string(b)
 		}
 	}
@@ -469,7 +469,7 @@ func (d decimal) fixed(decimals int, loc Locale, group bool) string {
 
 // appendFixedSmall appends |d| formatted to decimals fraction digits onto dst
 // without heap allocations when dst has enough capacity.
-func (d decimal) appendFixedSmall(dst []byte, decimals int, loc Locale, group bool) ([]byte, bool) {
+func (d decimal) appendFixedSmall(dst []byte, decimals int, loc *Locale, group bool) ([]byte, bool) {
 	var (
 		raw    [20]byte
 		digits [128]byte

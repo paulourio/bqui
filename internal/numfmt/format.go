@@ -157,7 +157,7 @@ func (s Spec) currencySmall(r decimal, dec int, unitSuffix string, neg bool) (st
 
 	b, ok := aff.appendPrefix(b, s.symbol)
 	if ok {
-		b, ok = r.appendFixedSmall(b, dec, s.loc, s.Grouping())
+		b, ok = r.appendFixedSmall(b, dec, &s.loc, s.Grouping())
 	}
 
 	if !ok || len(b)+len(unitSuffix)+1 > cap(buf) {
@@ -193,9 +193,15 @@ func (s Spec) posSigned(r decimal, decimals, sciFrac int, sep, suffix string, ne
 
 		parens := s.neg == Parens
 		dst := appendSignOpen(buf[:0], neg, parens)
-		if b, ok := r.appendFixedSmall(dst, decimals, s.loc, s.Grouping()); ok && len(b)+len(sep)+len(suffix) <= cap(buf) {
-			b = append(b, sep...)
-			b = append(b, suffix...)
+		if b, ok := r.appendFixedSmall(dst, decimals, &s.loc, s.Grouping()); ok && len(b)+len(sep)+len(suffix) <= cap(buf) {
+			if sep != "" {
+				b = append(b, sep...)
+			}
+
+			if suffix != "" {
+				b = append(b, suffix...)
+			}
+
 			if b, ok = appendSignClose(b, neg && parens); ok {
 				return string(b), false
 			}
