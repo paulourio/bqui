@@ -176,12 +176,10 @@ func (w *pickerTreeWalker) visitSubdir(dirPath, relDir, subName string, depth in
 		w.cut = true
 		return false, nil
 	}
-	if w.left <= 0 {
-		w.cut = true
-		return true, nil
-	}
 	subPath := filepath.Join(dirPath, subName)
 	subRel := joinSlash(relDir, subName)
+	// With no entries left, ReadDir still tells an empty folder (nothing
+	// left out) from one that holds an entry (cut).
 	subEntries, trunc, rerr := fsbound.ReadDir(subPath, w.left)
 	if rerr != nil {
 		w.cut = true
@@ -189,8 +187,11 @@ func (w *pickerTreeWalker) visitSubdir(dirPath, relDir, subName string, depth in
 	}
 	w.cut = w.cut || trunc
 	w.left -= len(subEntries)
+	if err := w.walkDir(subPath, subRel, depth+1, subEntries); err != nil {
+		return true, err
+	}
 
-	return false, w.walkDir(subPath, subRel, depth+1, subEntries)
+	return w.cut && w.left <= 0, nil
 }
 
 // pickerRegular reports whether entry is a regular file and returns its

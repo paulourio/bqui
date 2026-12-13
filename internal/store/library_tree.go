@@ -138,15 +138,6 @@ func (l *Library) ReadTree(ctx context.Context, lim TreeLimits) Tree {
 		return out
 	}
 
-	entries, truncated, err := listDir(l.Root, folderLim)
-	if err != nil {
-		out.Err = err
-
-		return out
-	}
-
-	out.RootTruncated = truncated
-
 	s := treeScanner{
 		lib:       l,
 		exts:      l.queryExts(),
@@ -159,9 +150,37 @@ func (l *Library) ReadTree(ctx context.Context, lim TreeLimits) Tree {
 		out:       &out,
 	}
 
-	out.Dirs, out.Queries, out.Children = s.buildLevel(l.Root, "", 0, entries, false)
+	entries, truncated, _, err := s.list(l.Root)
+	if err != nil {
+		out.Err = err
+
+		return out
+	}
+
+	out.RootTruncated = truncated
+	out.Dirs, out.Queries, out.Children = s.buildLevel(l.Root, "", 0, entries)
 
 	return out
+}
+
+// list reads one folder within the per-folder cap and what is left of the
+// entry budget, and charges what it read to the budget. truncated reports
+// that the folder holds more entries than were read; n is how many could
+// be read. A cut made by the budget sets HitEntryLimit.
+func (s *treeScanner) list(dir string) (entries []fs.DirEntry, truncated bool, n int, err error) {
+	n = min(s.folderLim, max(s.budget-s.used, 0))
+
+	entries, truncated, err = listDir(dir, n)
+	if err != nil {
+		return nil, false, n, err
+	}
+
+	s.used += len(entries)
+	if truncated && n < s.folderLim {
+		s.out.HitEntryLimit = true
+	}
+
+	return entries, truncated, n, nil
 }
 
 type treeScanner struct {
@@ -177,11 +196,7 @@ type treeScanner struct {
 	out       *Tree
 }
 
-func (s *treeScanner) buildLevel(dirPath, relDir string, depth int, entries []fs.DirEntry, chargeSelf bool) ([]DirNode, []Query, []TreeChild) {
-	if chargeSelf {
-		s.used += max(len(entries), 1)
-	}
-
+func (s *treeScanner) buildLevel(dirPath, relDir string, depth int, entries []fs.DirEntry) ([]DirNode, []Query, []TreeChild) {
 	rawDirs, queries := s.partitionEntries(dirPath, relDir, entries)
 
 	// Order candidate subdirectories before descending so an entry-budget cut
@@ -250,6 +265,12 @@ func (s *treeScanner) descendSubdirs(dirPath, relDir string, depth int, rawDirs 
 		}
 
 		if s.used >= s.budget {
+			// An empty folder leaves nothing out; the first one that
+			// holds an entry ends the scan.
+			if _, full, _, err := s.list(filepath.Join(dirPath, dName)); err != nil || !full {
+				continue
+			}
+
 			s.out.HitEntryLimit = true
 			s.out.SkippedDirs += len(rawDirs) - i
 
@@ -268,13 +289,13 @@ func (s *treeScanner) scanSubdir(dirPath, relDir, dName string, nextDepth int) (
 	subPath := filepath.Join(dirPath, dName)
 	subRel := joinSlash(relDir, dName)
 
-	subEntries, subTrunc, err := listDir(subPath, s.folderLim)
+	subEntries, subTrunc, n, err := s.list(subPath)
 	if err != nil {
 		// An unreadable or vanished subfolder does not abort the rest of the tree.
 		return DirNode{}, false
 	}
 
-	subDirs, subQueries, subChildren := s.buildLevel(subPath, subRel, nextDepth, subEntries, true)
+	subDirs, subQueries, subChildren := s.buildLevel(subPath, subRel, nextDepth, subEntries)
 	if len(subDirs) == 0 && len(subQueries) == 0 {
 		return DirNode{}, false // bottom-up prune: hide directories without queries
 	}
@@ -287,7 +308,7 @@ func (s *treeScanner) scanSubdir(dirPath, relDir, dName string, nextDepth int) (
 		Queries:   subQueries,
 		Children:  subChildren,
 		Truncated: subTrunc,
-		Limit:     s.folderLim,
+		Limit:     n,
 	}, true
 }
 
