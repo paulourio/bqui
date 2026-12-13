@@ -57,7 +57,7 @@ The instruction field takes several lines: ⏎ sends and ⇧⏎ starts a new lin
 
 Run never executes an unreviewed change. The change under review sits in the document, so running the query would run SQL the user has not accepted, which for DML or DDL costs money or changes data. While a review is open, Run from any source (⌘⏎ in the query, the menu, the toolbar) does not start the job; the box shows "Accept (⌘⏎) or discard (Esc) the Compose change first" and takes the focus. While a follow-up is being typed, the change is still under review, and Run is held the same way.
 
-Saving never writes an unreviewed change either. While a review is open, the editor reports the query to bqui as Discard would leave it: the user's own typing, without the AI lines still waiting for Accept. A change counts as accepted once the user types inside it, and it is then reported like any other edit. Autosave, the title's edited marker and a draft's promotion to a query all follow that text, so an AI change alone does not make a draft a query. ⌘S during a review saves that text and leaves the review open. Accept reports the change, which marks the query edited and autosaves it. Quitting with a review open saves the text without the pending AI lines; the review is not restored at the next launch, as when the user switches queries or the file is renamed.
+Saving never writes an unreviewed change either. While a review is open, the editor reports the query to bqui as Discard would leave it: the user's own typing, without the AI lines still waiting for Accept. A change counts as accepted while its text differs from what the AI wrote: typing inside it accepts it, with the typing, and it is then reported like any other edit; undoing back to the AI's text puts it under review again, highlight included, and it is no longer reported. The review ends only by Accept, Discard or closing the box, even when every change was edited; Discard and closing keep the edited changes. Autosave, the title's edited marker and a draft's promotion to a query all follow that text, so an AI change alone does not make a draft a query. ⌘S during a review saves that text and leaves the review open. Accept reports the change, which marks the query edited and autosaves it. Quitting with a review open saves the text without the pending AI lines; the review is not restored at the next launch, as when the user switches queries or the file is renamed.
 
 ### When the agent asks
 
@@ -363,9 +363,9 @@ At Send, bqui keeps a snapshot of the query, the target range, and a tracked dec
 | deletes the whole target | "The selected text was deleted", with **Insert here anyway**, **Copy result** and **Discard** |
 | moves the cursor (insert scope) | inserts at the original spot, which moves with edits |
 | edits anywhere, on a whole-query answer | edits that do not overlap survive; overlaps become a conflict |
-| types inside a highlighted change during review | that change counts as accepted, with the typing kept; the rest stays under review |
+| types inside a highlighted change during review | that change counts as accepted, with the typing kept, while its text differs from the AI's; ⌘Z back to the AI's text puts it under review again; the rest stays under review |
 | types next to a highlighted change, deletes text next to it that is not its own, or bqui appends a statement after it | the change stays under review; the edit is the user's own |
-| deletes a highlighted change's own line break (Backspace at the start of the line below it; Delete at the end of a last line that had no line break, when the change was added after that line) | the deletion edits the change, so it counts as accepted |
+| deletes a highlighted change's own line break (Backspace at the start of the line below it; Delete at the end of a last line that had no line break, when the change was added after that line) | the deletion edits the change, so it counts as accepted; ⌘Z puts it under review again |
 
 ### Parse check
 

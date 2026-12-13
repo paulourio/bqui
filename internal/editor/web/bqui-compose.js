@@ -925,43 +925,21 @@
         var range = monaco.Range.fromPositions(model.getPositionAt(startOff), model.getPositionAt(startOff + ch.text.length));
         var added = addedLines(ch.text.slice(spans[i].skip));
         delta += added - ch.oldLines;
-        entries.push({ old: ch.old, text: ch.text, range: range, paintFrom: model.getPositionAt(startOff + spans[i].skip), startLine: startLine });
+        entries.push({ old: ch.old, text: ch.text, range: range, skip: spans[i].skip, startLine: startLine });
       });
 
       // Two decorations per change: one tracks the exact text, newline
-      // included, for Discard; the other paints its lines, without the
-      // line after a final newline.
+      // included, for Discard; the other paints its lines (paintDecoration).
       var decos = [];
       entries.forEach(function (en) {
-        var paint = monaco.Range.fromPositions(en.paintFrom, en.range.getEndPosition());
-        if (paint.endColumn === 1 && paint.endLineNumber > paint.startLineNumber) {
-          paint = new monaco.Range(paint.startLineNumber, 1, paint.endLineNumber - 1, model.getLineMaxColumn(paint.endLineNumber - 1));
-        }
-        // A change that only deletes has an empty range; it keeps its
-        // place before text typed there, so Discard puts the lines back
-        // where they were.
-        var sticky = en.range.isEmpty() ? monaco.editor.TrackedRangeStickiness.GrowsOnlyWhenTypingBefore
-          : monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges;
-        decos.push({ range: en.range, options: { stickiness: sticky } });
-        decos.push({ range: paint, options: { className: 'bqui-compose-added', isWholeLine: !en.range.isEmpty(), stickiness: sticky } });
+        decos.push({ range: en.range, options: { stickiness: changeStickiness(en) } });
+        decos.push(paintDecoration(en, model, en.range));
       });
       var ids = ed.deltaDecorations([], decos);
       entries.forEach(function (en, i) { en.deco = ids[2 * i]; en.paint = ids[2 * i + 1]; });
 
       ed.changeViewZones(function (acc) {
-        entries.forEach(function (en) {
-          if (!en.old) return;
-          var lines = en.old.replace(/\r?\n$/, '').split(/\r?\n/);
-          var shown = lines.slice(0, REMOVED_MAX_LINES);
-          var dom = el('div', 'bqui-compose-removed');
-          var fi = ed.getOption(monaco.editor.EditorOption.fontInfo);
-          dom.style.fontFamily = fi.fontFamily;
-          dom.style.fontSize = fi.fontSize + 'px';
-          dom.style.lineHeight = fi.lineHeight + 'px';
-          shown.forEach(function (l) { dom.appendChild(el('div', 'bqui-compose-removed-line', l || ' ')); });
-          if (lines.length > shown.length) dom.appendChild(el('div', 'bqui-compose-removed-more', '… ' + (lines.length - shown.length) + ' more lines'));
-          en.zone = acc.addZone({ afterLineNumber: en.startLine, heightInLines: shown.length + (lines.length > shown.length ? 1 : 0), domNode: dom });
-        });
+        entries.forEach(function (en) { addRemovedZone(acc, en, en.startLine); });
       });
 
       // The line break a change after an unterminated last line starts
@@ -972,9 +950,84 @@
       b.review = { entries: entries, lineBefore: lineBefore, lineAfter: b.line };
     }
 
+    // changeStickiness keeps a change's tracked range from growing as the
+    // user types at its edges. A change that only deletes has an empty
+    // range; it keeps its place before text typed there, so Discard puts
+    // the lines back where they were.
+    function changeStickiness(en) {
+      return en.text === '' ? monaco.editor.TrackedRangeStickiness.GrowsOnlyWhenTypingBefore
+        : monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges;
+    }
+
+    // paintDecoration paints the lines of a change whose text is at range,
+    // from after the line break it starts with past an unterminated last
+    // line (en.skip), without the line after a final newline.
+    function paintDecoration(en, model, range) {
+      var from = model.getPositionAt(model.getOffsetAt(range.getStartPosition()) + en.skip);
+      var paint = monaco.Range.fromPositions(from, range.getEndPosition());
+      if (paint.endColumn === 1 && paint.endLineNumber > paint.startLineNumber) {
+        paint = new monaco.Range(paint.startLineNumber, 1, paint.endLineNumber - 1, model.getLineMaxColumn(paint.endLineNumber - 1));
+      }
+      return { range: paint, options: { className: 'bqui-compose-added', isWholeLine: en.text !== '', stickiness: changeStickiness(en) } };
+    }
+
+    // addRemovedZone shows the lines a change removed, in red, below
+    // afterLine.
+    function addRemovedZone(acc, en, afterLine) {
+      if (!en.old) return;
+      var lines = en.old.replace(/\r?\n$/, '').split(/\r?\n/);
+      var shown = lines.slice(0, REMOVED_MAX_LINES);
+      var dom = el('div', 'bqui-compose-removed');
+      var fi = ed.getOption(monaco.editor.EditorOption.fontInfo);
+      dom.style.fontFamily = fi.fontFamily;
+      dom.style.fontSize = fi.fontSize + 'px';
+      dom.style.lineHeight = fi.lineHeight + 'px';
+      shown.forEach(function (l) { dom.appendChild(el('div', 'bqui-compose-removed-line', l || ' ')); });
+      if (lines.length > shown.length) dom.appendChild(el('div', 'bqui-compose-removed-more', '… ' + (lines.length - shown.length) + ' more lines'));
+      en.zone = acc.addZone({ afterLineNumber: afterLine, heightInLines: shown.length + (lines.length > shown.length ? 1 : 0), domNode: dom });
+    }
+
+    // realign finds the AI's text of a change whose tracked range shrank:
+    // a deletion at its edge (its own line break) shrinks the range, and
+    // the undo puts the text back outside it, since the range never grows
+    // at its edges. It returns the range of en.text starting where the
+    // tracked range starts or ending where it ends, or null.
+    function realign(en, model, r) {
+      var len = en.text.length;
+      var s = model.getOffsetAt(r.getStartPosition()), e = model.getOffsetAt(r.getEndPosition());
+      if (e - s >= len) return null;
+      var starts = [s, e - len];
+      for (var i = 0; i < starts.length; i++) {
+        if (starts[i] < 0 || starts[i] + len > model.getValueLength()) continue;
+        var cand = monaco.Range.fromPositions(model.getPositionAt(starts[i]), model.getPositionAt(starts[i] + len));
+        if (model.getValueInRange(cand) === en.text) return cand;
+      }
+      return null;
+    }
+
+    // hideMarks takes a change's paint and removed lines away; its tracked
+    // range stays, so the marks can come back.
+    function hideMarks(en) {
+      if (en.paint) ed.deltaDecorations([en.paint], []);
+      en.paint = null;
+      if (en.zone) {
+        var zone = en.zone;
+        ed.changeViewZones(function (acc) { acc.removeZone(zone); });
+      }
+      en.zone = null;
+    }
+
+    // showMarks paints a change at its tracked range again, with its
+    // removed lines above it.
+    function showMarks(en, model, range) {
+      en.paint = ed.deltaDecorations([], [paintDecoration(en, model, range)])[0];
+      var paint = model.getDecorationRange(en.paint) || range;
+      ed.changeViewZones(function (acc) { addRemovedZone(acc, en, Math.max(0, paint.startLineNumber - 1)); });
+    }
+
     function clearMarks(b, entries) {
       var ids = [];
-      entries.forEach(function (en) { ids.push(en.deco, en.paint); });
+      entries.forEach(function (en) { ids.push(en.deco); if (en.paint) ids.push(en.paint); });
       ed.deltaDecorations(ids, []);
       ed.changeViewZones(function (acc) {
         entries.forEach(function (en) { if (en.zone) acc.removeZone(en.zone); });
@@ -1052,8 +1105,11 @@
       focus(b, true);
     }
 
-    // Typing inside a change under review keeps that change: it counts as
-    // accepted, with the typing. The tracked range never grows at its
+    // A change under review counts as accepted while its text differs
+    // from what the AI wrote: typing inside it keeps it, with the typing,
+    // and hides its marks; undoing back to the AI's text puts it under
+    // review again, marks included. The review ends only by Accept,
+    // Discard or closing the box. The tracked range never grows at its
     // edges, so an edit that only touches a change (typing on the line
     // below it, deleting the lines above it, Go appending after it)
     // leaves its text as it was and the change still under review.
@@ -1062,13 +1118,19 @@
       if (applying || !b || !b.review) return;
       var model = ed.getModel();
       b.review.entries.forEach(function (en) {
-        if (en.kept) return;
         var r = model.getDecorationRange(en.deco);
-        if (!r || model.getValueInRange(r) === en.text) return;
-        en.kept = true;
-        clearMarks(b, [en]);
+        var edited = !r || model.getValueInRange(r) !== en.text;
+        var back = edited && r && realign(en, model, r);
+        if (back) {
+          en.deco = ed.deltaDecorations([en.deco], [{ range: back, options: { stickiness: changeStickiness(en) } }])[0];
+          r = back;
+          edited = false;
+        }
+        if (edited === !!en.kept) return;
+        en.kept = edited;
+        if (edited) hideMarks(en);
+        else showMarks(en, model, r);
       });
-      if (b.review.entries.every(function (en) { return en.kept; })) accept(b);
     });
 
     // ---- messages from Go ---------------------------------------------
