@@ -2,7 +2,6 @@ package chartdata
 
 import (
 	"math"
-	"math/big"
 	"math/bits"
 	"strconv"
 	"strings"
@@ -252,6 +251,21 @@ type acc struct {
 	i      int64   // the same, exactly
 	n      int64
 	approx bool
+	done   bool  // f, i and state hold value's result (settle)
+	state  uint8 // value's state once done
+}
+
+// settle is value, worked out once: the first call keeps the result in
+// a (in its padding, at no extra size), later calls return it.
+func (a *acc) settle(agg Agg, k yKind) out {
+	if a.done {
+		return out{f: a.f, i: a.i, state: a.state}
+	}
+
+	v := a.value(agg, k)
+	a.f, a.i, a.state, a.done = v.f, v.i, v.state, true
+
+	return v
 }
 
 func (a *acc) add(v num, agg Agg) {
@@ -354,8 +368,8 @@ func (a *acc) value(agg Agg, k yKind) out {
 
 // average follows BigQuery: AVG of INT64 or FLOAT64 is a FLOAT64, AVG of
 // NUMERIC is a NUMERIC rounded half away from zero, and AVG of BIGNUMERIC
-// keeps its 38 fraction digits: a mean past 9 digits is computed exactly
-// and shown rounded ("≈").
+// keeps its 38 fraction digits: whether a mean goes past 9 digits is
+// decided exactly, and such a mean is shown rounded ("≈").
 func (a *acc) average(k yKind) out {
 	n := float64(a.n)
 
@@ -363,7 +377,9 @@ func (a *acc) average(k yKind) out {
 	case k.decimal() && !a.approx:
 		q, r := a.i/a.n, a.i%a.n
 		if k == yBigDec && r != 0 {
-			f, _ := new(big.Rat).SetFrac(big.NewInt(a.i), new(big.Int).Mul(big.NewInt(a.n), big.NewInt(decUnit))).Float64()
+			// The exact quotient and remainder decide "≈"; the float only
+			// draws and labels it, so q + r/n in float64 is close enough.
+			f := (float64(q) + float64(r)/float64(a.n)) / decUnit
 
 			return out{f: f, state: stApprox}
 		}
