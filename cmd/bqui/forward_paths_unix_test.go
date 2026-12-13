@@ -72,7 +72,7 @@ func TestForwardResolvesHomeExtensionsAndControlCharacters(t *testing.T) {
 		t.Errorf("forwardCommands(newline path, report.sqlx) = %q, refused %q", cmds, refused)
 	}
 
-	if nl, nlRefused := forwardCommands(nlFile, []string{nlFile}, nil); !slices.Equal(nl, []string{instance.CommandNewWindow}) || len(nlRefused) != 1 {
+	if nl, nlRefused := forwardCommands(nlFile, []string{nlFile}, nil); !slices.Equal(nl, []string{instance.CommandPing}) || len(nlRefused) != 1 {
 		t.Errorf("forwardCommands(newline path) = %q, refused %q", nl, nlRefused)
 	}
 

@@ -143,9 +143,10 @@ func acquireSingleInstance(smokeDir string, fake, newInstance bool, openTarget s
 	}
 
 	// The first instance opens every path itself; a running one cannot be
-	// sent a path with a line break or NUL, so say which ones it left out.
+	// sent a path with a line break or NUL, or a too long one, so say which
+	// ones it left out.
 	if forwarded && len(refused) > 0 {
-		fatal(fmt.Errorf("the running bqui cannot be sent %q: the path holds a line break or NUL; open it from the File menu", refused))
+		fatal(fmt.Errorf("the running bqui cannot be sent %q (a line break, NUL, or too long); open them from the File menu", refused))
 	}
 
 	return inst, forwarded

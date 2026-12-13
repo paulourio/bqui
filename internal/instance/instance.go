@@ -34,6 +34,9 @@ const (
 	CommandNewWindow = "new-window"
 	// CommandOpenPrefix prefixes a path-forwarding request ("open\t<path>").
 	CommandOpenPrefix = "open\t"
+	// CommandPing reaches the running instance and asks it for nothing: a
+	// launch whose every path it refused still learns whether one runs.
+	CommandPing = "ping"
 
 	replyOK  = "ok"
 	replyErr = "err"
@@ -75,7 +78,7 @@ func ParseOpenCommand(cmd string) (string, bool) {
 }
 
 func isValidCommand(cmd string) bool {
-	if cmd == CommandNewWindow {
+	if cmd == CommandNewWindow || cmd == CommandPing {
 		return true
 	}
 
@@ -330,6 +333,14 @@ func (i *Instance) handleConn(conn net.Conn, onCommand func(cmd string) error) {
 			_, _ = io.WriteString(conn, replyErr+"\n")
 
 			return
+		}
+
+		if line == CommandPing {
+			if _, err := io.WriteString(conn, replyOK+"\n"); err != nil {
+				return
+			}
+
+			continue
 		}
 
 		if err := onCommand(line); err != nil {

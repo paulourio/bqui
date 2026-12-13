@@ -83,7 +83,8 @@ func isLibraryPathSpec(spec string) bool {
 }
 
 // forwardCommands turns the CLI's open target and files into the commands
-// sent to a running primary instance; a new window when none resolves.
+// sent to a running primary instance: a new window when none resolves, and
+// a ping when every path was refused.
 // refused lists the paths the command protocol cannot carry (a line break
 // or NUL, or too long): a running instance cannot open them, while this
 // process can when it is the first.
@@ -116,7 +117,13 @@ func forwardCommands(openTarget string, initialFiles, exts []string) (cmds, refu
 		cmds = append(cmds, openCmd)
 	}
 
-	if len(cmds) == 0 {
+	switch {
+	case len(cmds) > 0:
+	case len(refused) > 0:
+		// Nothing to send: only learn whether a bqui runs, so it opens no
+		// empty window before this launch reports the refused paths.
+		cmds = []string{instance.CommandPing}
+	default:
 		cmds = []string{instance.CommandNewWindow}
 	}
 
