@@ -183,3 +183,76 @@ func TestStopAllCancelsRunningRuns(t *testing.T) {
 	running.Close()
 	done.Close()
 }
+
+// Once a quit began, a run started on any runner sharing the tracker
+// fails at once with ErrQuitting and sends nothing, and the runs still
+// going are stopped. The control: a run before the quit completes.
+func TestBeginQuitRefusesNewRuns(t *testing.T) {
+	be := &cancelBackend{FakeBackend: &FakeBackend{}, cancels: make(chan bq.JobRef, 4)}
+
+	var queries atomic.Int32
+
+	inQuery := make(chan struct{}, 1)
+	be.query = func(ctx context.Context, req bq.QueryRequest) (*bq.QueryResult, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, err // as bq.Client does: a cancelled query sends nothing
+		}
+
+		queries.Add(1)
+
+		if req.SQL == "SELECT 1" {
+			return be.FakeBackend.Query(ctx, req)
+		}
+
+		req.OnJob(bq.JobRef{Project: "proj", Location: "US", JobID: "job_q"})
+		inQuery <- struct{}{}
+		<-ctx.Done()
+
+		return nil, ctx.Err()
+	}
+
+	stops := &StopTracker{}
+	opts := RunnerOptions{Backend: be, Post: func(fn func()) { fn() }, SpillDir: t.TempDir(), Stops: stops}
+	rn, other := NewRunner(opts), NewRunner(opts)
+
+	before := rn.Start(bq.QueryRequest{Project: "proj", SQL: "SELECT 1"})
+	<-before.Done()
+	defer before.Close()
+
+	if s := before.Snapshot(); s.State != RunDone {
+		t.Fatalf("before the quit: %v (%v)", s.State, s.Err)
+	}
+
+	going := other.Start(bq.QueryRequest{Project: "proj", SQL: "SELECT slow"})
+	defer going.Close()
+	<-inQuery
+
+	stops.BeginQuit()
+	<-going.Done()
+
+	if s := going.Snapshot().State; s != RunCancelled {
+		t.Errorf("the run going at the quit is %v, want cancelled", s)
+	}
+
+	sent := queries.Load()
+	late := rn.Start(bq.QueryRequest{Project: "proj", SQL: "SELECT slow"})
+	defer late.Close()
+
+	select {
+	case <-late.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatalf("a run started during the quit still runs (queries sent %d → %d)", sent, queries.Load())
+	}
+
+	if s := late.Snapshot(); s.State != RunFailed || !errors.Is(s.Err, ErrQuitting) || queries.Load() != sent {
+		t.Fatalf("a run started during the quit: %v (%v), queries sent %d → %d; want failed with ErrQuitting, none sent",
+			s.State, s.Err, sent, queries.Load())
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	if err := stops.Wait(ctx); err != nil || rn.Busy() || other.Busy() {
+		t.Fatalf("Wait = %v, busy %v %v", err, rn.Busy(), other.Busy())
+	}
+}

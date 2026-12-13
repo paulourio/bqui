@@ -447,8 +447,7 @@ type Runner struct {
 
 	mu      sync.Mutex
 	nextID  int
-	live    map[*Run]struct{} // runs not yet finished (StopAll)
-	loads   rowLoads          // CTAS jobs whose rows were asked for
+	loads   rowLoads // CTAS jobs whose rows were asked for
 	lastUI  map[int]time.Time
 	trailer map[int]bool // a throttled update is scheduled
 
@@ -461,20 +460,12 @@ type Runner struct {
 	partitionsTimeout time.Duration
 }
 
-// StopAll stops every run not yet finished (Run.Cancel), as quitting
-// does: their jobs' cancels enter the stop tracker (PendingStops).
-func (rn *Runner) StopAll() {
-	rn.mu.Lock()
-	runs := make([]*Run, 0, len(rn.live))
-	for r := range rn.live {
-		runs = append(runs, r)
-	}
-	rn.mu.Unlock()
+// StopAll stops every run of this runner not yet finished (Run.Cancel):
+// their jobs' cancels enter the stop tracker (PendingStops).
+func (rn *Runner) StopAll() { rn.opts.Stops.stopRuns(rn) }
 
-	for _, r := range runs {
-		r.Cancel()
-	}
-}
+// Busy reports a run of this runner not yet finished.
+func (rn *Runner) Busy() bool { return len(rn.opts.Stops.liveRuns(rn)) > 0 }
 
 // PendingStops returns how many runs still have a stop under way: the
 // runner's tracker (RunnerOptions.Stops), which other runners may share.
@@ -544,7 +535,6 @@ func NewRunner(opts RunnerOptions) *Runner {
 
 	rn := &Runner{
 		opts: opts, log: log, lastUI: make(map[int]time.Time), trailer: make(map[int]bool),
-		live:              make(map[*Run]struct{}),
 		estimates:         NewPreviewEstimates(opts.Backend, opts.Metadata, nil),
 		partitionsTimeout: PartitionsQueryTimeout,
 	}
@@ -586,16 +576,16 @@ func (rn *Runner) newRun(kind, title string) (*Run, context.Context) {
 	id := rn.nextID
 	rn.mu.Unlock()
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancelCause(context.Background())
 	r := &Run{
-		runner: rn, cancel: cancel, done: make(chan struct{}), closed: make(chan struct{}),
+		runner: rn, cancel: func() { cancel(context.Canceled) }, done: make(chan struct{}), closed: make(chan struct{}),
 		pager: newPager(rn.opts.FetchWindow, windowBytes), owners: 1,
 	}
 	r.snap = RunSnapshot{ID: id, Kind: kind, Title: title, State: RunRunning, Started: time.Now()}
 
-	rn.mu.Lock()
-	rn.live[r] = struct{}{}
-	rn.mu.Unlock()
+	if !rn.opts.Stops.admit(r) {
+		cancel(ErrQuitting) // the run ends at once, failed with ErrQuitting (finish)
+	}
 
 	if kind == RunKindPreview {
 		r.maxRows = rn.previewRows.Load()
@@ -690,16 +680,14 @@ func (rn *Runner) PreviewTable(ref bq.TableRef, t *bigquery.Table) *Run {
 }
 
 func (r *Run) finish(ctx context.Context, err error) {
-	defer func() {
-		r.runner.mu.Lock()
-		delete(r.runner.live, r)
-		r.runner.mu.Unlock()
-	}()
+	defer r.runner.opts.Stops.retire(r)
 
 	r.update(func(s *RunSnapshot) {
 		s.Elapsed = time.Since(s.Started)
 
 		switch {
+		case errors.Is(context.Cause(ctx), ErrQuitting):
+			s.State, s.Err = RunFailed, ErrQuitting
 		case err == nil:
 			s.State = RunDone
 		case ctx.Err() != nil:

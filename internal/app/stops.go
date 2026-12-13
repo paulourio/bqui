@@ -2,9 +2,14 @@ package app
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"sync"
 )
+
+// ErrQuitting fails a run started after the quit began stopping runs
+// (StopTracker.BeginQuit): it would outlive the quit.
+var ErrQuitting = errors.New("bqui is quitting: the query was not started")
 
 // StopTracker counts the runs whose stop is not yet known to BigQuery: a
 // stopped query still winding down, a jobs.query request left running to
@@ -13,10 +18,76 @@ import (
 // is not left running and billed. Each entry is a run and goes away within
 // a bound (the request's abandonedQueryWait, the cancel's cancelTimeout),
 // so it holds at most the runs that exist.
+//
+// It also knows every run not yet finished of the runners that share it
+// (StopAll), and refuses new runs once a quit began (BeginQuit).
 type StopTracker struct {
-	mu    sync.Mutex
-	holds map[*Run]int
-	idle  chan struct{} // closed when holds empties; nil while empty
+	mu       sync.Mutex
+	holds    map[*Run]int
+	idle     chan struct{}     // closed when holds empties; nil while empty
+	live     map[*Run]struct{} // runs not yet finished
+	quitting bool
+}
+
+// admit records r as live, or reports false once a quit began.
+func (t *StopTracker) admit(r *Run) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	if t.quitting {
+		return false
+	}
+
+	if t.live == nil {
+		t.live = make(map[*Run]struct{})
+	}
+
+	t.live[r] = struct{}{}
+
+	return true
+}
+
+// retire forgets r, which finished.
+func (t *StopTracker) retire(r *Run) {
+	t.mu.Lock()
+	delete(t.live, r)
+	t.mu.Unlock()
+}
+
+// liveRuns returns the runs not yet finished, of rn only when rn is set.
+func (t *StopTracker) liveRuns(rn *Runner) []*Run {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+
+	runs := make([]*Run, 0, len(t.live))
+	for r := range t.live {
+		if rn == nil || r.runner == rn {
+			runs = append(runs, r)
+		}
+	}
+
+	return runs
+}
+
+func (t *StopTracker) stopRuns(rn *Runner) {
+	for _, r := range t.liveRuns(rn) {
+		r.Cancel()
+	}
+}
+
+// StopAll stops every run not yet finished of every runner sharing the
+// tracker; their stops then count in Pending.
+func (t *StopTracker) StopAll() { t.stopRuns(nil) }
+
+// BeginQuit refuses every run started from now on (it fails with
+// ErrQuitting) and stops every run still going (StopAll). A quit cannot
+// be taken back: the tracker refuses runs for good.
+func (t *StopTracker) BeginQuit() {
+	t.mu.Lock()
+	t.quitting = true
+	t.mu.Unlock()
+
+	t.StopAll()
 }
 
 // processStops is the tracker of runners whose options name none: every
