@@ -350,7 +350,9 @@ vm-profile-locked:
 # holds one slot only.
 # VMTEST_RUN, when set, is a test name regex passed as -test.run to every
 # binary (vm-test, vm-test-one and vm-test-all alike), for gates that
-# need only some tests: make vm-test-one VMTEST_RUN='Summary|Listing'.
+# need only some tests: make vm-test-one VMTEST_RUN='^TestA$|Listing'.
+# The value is taken as written, on the command line or from the
+# environment: a $ needs no doubling ($$ still works, as two end anchors).
 # Empty runs every test. A binary with no matching test passes, but the
 # run lists such binaries at the end so a mistyped pattern shows. A
 # value with a single quote is refused: it could not be quoted for the
@@ -361,12 +363,15 @@ VMTEST_TIMEOUT ?= 10m
 # 600 at v1.6.0 on a guest, so a loaded test Mac pushed it over.
 VMTEST_UI_TIMEOUT ?= 15m
 VMTEST_RUN ?=
-ifneq (,$(findstring ',$(VMTEST_RUN)))
+# The raw text: a command-line value is a recursive variable, so a $ in
+# the regex would otherwise be read as a make reference ($| is empty).
+VMTEST_RUN_RE := $(value VMTEST_RUN)
+ifneq (,$(findstring ',$(VMTEST_RUN_RE)))
 $(error VMTEST_RUN must not contain a single quote)
 endif
 # -test.run in remote single quotes, inside the local single-quoted
 # command (hence '\'').
-VMTEST_RUN_FLAG = $(if $(VMTEST_RUN),-test.run '\''$(VMTEST_RUN)'\'')
+VMTEST_RUN_FLAG = $(if $(VMTEST_RUN_RE),-test.run '\''$(VMTEST_RUN_RE)'\'')
 # VMTEST_BUILD builds the test binaries of the packages that $(1) lists
 # and VMTEST_RUN selects (tools/vmtestpkgs.sh reads the test names from
 # the sources), so a filtered run neither builds nor copies nor starts a
@@ -374,7 +379,7 @@ VMTEST_RUN_FLAG = $(if $(VMTEST_RUN),-test.run '\''$(VMTEST_RUN)'\'')
 # package's testdata and fixtures folders go next to its binary, in
 # <binary>.d, where vm-test-bin runs it, as go test runs in the package.
 VMTEST_BUILD = rm -rf -- '$(VMTEST)' && mkdir -p '$(VMTEST)' && \
-	all=$$($(1)) && pkgs=$$(printf '%s\n' "$$all" | tools/vmtestpkgs.sh '$(VMTEST_RUN)') && \
+	all=$$($(1)) && pkgs=$$(printf '%s\n' "$$all" | tools/vmtestpkgs.sh '$(VMTEST_RUN_RE)') && \
 	skipped=$$(printf '%s\n' "$$all" | grep -vxF -e "$$pkgs" || true) && \
 	if [ -n "$$skipped" ]; then echo "vm-test: no test matches VMTEST_RUN in (not built or run):" $$skipped; fi && \
 	for p in $$pkgs; do \

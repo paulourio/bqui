@@ -1,0 +1,122 @@
+package main
+
+import (
+	"flag"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// makefileFlag points the Makefile tests at another copy of the
+// Makefile, for a negative control against an older revision.
+var makefileFlag = flag.String("makefile", "", "Makefile to test instead of the repository's")
+
+// testMakefile is the Makefile under test and the repository root.
+func testMakefile(t *testing.T) (mk, root string) {
+	t.Helper()
+
+	if _, err := exec.LookPath("make"); err != nil {
+		t.Skip("no make")
+	}
+
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mk = *makefileFlag
+	if mk == "" {
+		mk = filepath.Join(root, "Makefile")
+	}
+
+	if _, err := os.Stat(mk); err != nil {
+		t.Skip("needs the repository's Makefile")
+	}
+
+	return mk, root
+}
+
+// makeFile runs make -f <Makefile under test> with args in the
+// repository root, with extra environment entries and without the
+// caller's VM_*, VMTEST* and MAKE* settings.
+func makeFile(t *testing.T, extraEnv []string, args ...string) (string, error) {
+	t.Helper()
+
+	mk, root := testMakefile(t)
+	c := exec.Command("make", append([]string{"-s", "--no-print-directory", "-f", mk}, args...)...)
+	c.Dir = root
+	c.Env = append(cleanMakeEnv(), extraEnv...)
+	out, err := c.CombinedOutput()
+
+	return string(out), err
+}
+
+// TestMakeVMTestRunKeepsDollar: a $ in VMTEST_RUN reaches -test.run as
+// written, whether VMTEST_RUN comes from the command line, from the
+// environment, or through MAKEFLAGS into the make that tools/vmtests.sh
+// starts for each binary. A command-line value used to expand $| to
+// nothing, so '^TestA$|^TestB$' became '^TestA^TestB$' and matched no test.
+func TestMakeVMTestRunKeepsDollar(t *testing.T) {
+	const re = `^TestA$|^TestB$`
+
+	want := `-test.run '\''` + re + `'\''`
+
+	t.Run("command line", func(t *testing.T) {
+		out, err := makeFile(t, nil, "-n", "vm-test-bin", "VMTEST_BIN=x.test", "VMTEST_RUN="+re)
+		if err != nil || !strings.Contains(out, want) {
+			t.Errorf("want %s in the remote command: %v\n%s", want, err, out)
+		}
+	})
+
+	t.Run("environment", func(t *testing.T) {
+		out, err := makeFile(t, []string{"VMTEST_RUN=" + re}, "-n", "vm-test-bin", "VMTEST_BIN=x.test")
+		if err != nil || !strings.Contains(out, want) {
+			t.Errorf("want %s in the remote command: %v\n%s", want, err, out)
+		}
+	})
+
+	// The doubled form people type out of habit stays a valid RE2 regex.
+	t.Run("doubled", func(t *testing.T) {
+		out, err := makeFile(t, nil, "-n", "vm-test-bin", "VMTEST_BIN=x.test", "VMTEST_RUN=^TestA$$")
+		if err != nil || !strings.Contains(out, `-test.run '\''^TestA$$'\''`) {
+			t.Errorf("doubled $: %v\n%s", err, out)
+		}
+	})
+
+	// vmtests.sh runs plain make (through vmslot.sh and the queue), which
+	// reads the outer command-line value from MAKEFLAGS.
+	t.Run("sub-make", func(t *testing.T) {
+		outer := filepath.Join(t.TempDir(), "outer.mk")
+		body := "sub:\n\t@sh -c 'make -s --no-print-directory -f \"$$BQUI_TEST_MAKEFILE\" -n vm-test-bin VMTEST_BIN=x.test'\n"
+
+		if err := os.WriteFile(outer, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		mk, root := testMakefile(t)
+		c := exec.Command("make", "-s", "--no-print-directory", "-f", outer, "sub", "VMTEST_RUN="+re)
+		c.Dir = root
+		c.Env = append(cleanMakeEnv(), "BQUI_TEST_MAKEFILE="+mk)
+
+		out, err := c.CombinedOutput()
+		if err != nil || !strings.Contains(string(out), want) {
+			t.Errorf("want %s in the sub-make's remote command: %v\n%s", want, err, out)
+		}
+	})
+}
+
+// cleanMakeEnv is the environment without the caller's VM_*, VMTEST* and
+// MAKE* settings.
+func cleanMakeEnv() []string {
+	env := []string{"MAKEFLAGS=", "MAKELEVEL="}
+
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "VM_") && !strings.HasPrefix(kv, "VMTEST") && !strings.HasPrefix(kv, "MAKE") {
+			env = append(env, kv)
+		}
+	}
+
+	return env
+}
