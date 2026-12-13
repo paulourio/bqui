@@ -977,9 +977,10 @@ func dirNamesOf(t *testing.T, dir string) []string {
 	return names
 }
 
-// textSHA is the hex SHA-256 of text, as tab rows record a file's text.
+// textSHA is the hex SHA-256 of text without trailing newlines, as tab
+// rows record a file's text.
 func textSHA(text string) string {
-	sum := sha256.Sum256([]byte(text))
+	sum := sha256.Sum256([]byte(strings.TrimRight(text, "\n")))
 
 	return hex.EncodeToString(sum[:])
 }

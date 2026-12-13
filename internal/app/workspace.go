@@ -348,10 +348,35 @@ func (w *Workspace) reopenOutsideFile() error {
 }
 
 // textHash is the hex SHA-256 of a file's text, as tab rows record it.
+// Trailing newlines are left out, as Dirty ignores them: the text bqui
+// keeps after a save lacks the newline the file gets on disk.
 func textHash(text string) string {
-	sum := sha256.Sum256([]byte(text))
+	sum := sha256.Sum256([]byte(strings.TrimRight(text, "\n")))
 
 	return hex.EncodeToString(sum[:])
+}
+
+// rowFileState fills in tab's FileDirty and FileHash for the row Flush
+// writes: whether its text held unsaved edits, and which file text they
+// started from (baseHash, else the hash of onDisk), for the next
+// launch's restore. The unlinked buffer of a safe launch (safe) keeps
+// its file's link in the row, so the next launch reopens the file with
+// these edits. Only a row actually written is hashed.
+func (w *Workspace) rowFileState(tab store.Tab, onDisk, baseHash string, safe bool) store.Tab {
+	switch {
+	case safe:
+		tab.File, tab.FileHash = w.safeRow.File, w.safeRow.FileHash
+		tab.FileDirty = w.safeRow.FileDirty || tab.SQL != w.safeRow.SQL
+	case tab.File != "":
+		tab.FileDirty = strings.TrimRight(tab.SQL, "\n") != strings.TrimRight(onDisk, "\n")
+		tab.FileHash = baseHash
+
+		if tab.FileHash == "" {
+			tab.FileHash = textHash(onDisk)
+		}
+	}
+
+	return tab
 }
 
 // FileChangedError is RestoreErr when a file reopened with unsaved edits
@@ -869,23 +894,6 @@ func (w *Workspace) Flush() error {
 	safe := w.safeKey != "" && w.docKeyLocked() == w.safeKey
 	w.mu.Unlock()
 
-	// The row says whether its text held unsaved edits, and which file
-	// text they started from, for the next launch's restore.
-	switch {
-	case safe:
-		// The unlinked buffer of a safe launch keeps its file's link in
-		// the row, so the next launch reopens the file with these edits.
-		tab.File, tab.FileHash = w.safeRow.File, w.safeRow.FileHash
-		tab.FileDirty = w.safeRow.FileDirty || tab.SQL != w.safeRow.SQL
-	case tab.File != "":
-		tab.FileDirty = strings.TrimRight(tab.SQL, "\n") != strings.TrimRight(onDisk, "\n")
-		tab.FileHash = baseHash
-
-		if tab.FileHash == "" {
-			tab.FileHash = textHash(onDisk)
-		}
-	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
 	defer cancel()
 
@@ -898,7 +906,7 @@ func (w *Workspace) Flush() error {
 	}
 
 	if !cursorOnly && err == nil {
-		err = w.opts.DB.SaveTab(ctx, tab)
+		err = w.opts.DB.SaveTab(ctx, w.rowFileState(tab, onDisk, baseHash, safe))
 		if err == nil && w.opts.TabID == "" {
 			err = w.opts.DB.SetMeta(ctx, activeTabKey, tab.ID)
 		}

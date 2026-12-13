@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -561,6 +562,49 @@ func TestSafeLaunchKeepsTheLink(t *testing.T) {
 
 				return nil
 			})
+		})
+	}
+}
+
+// TestWorkspaceSaveThenEditRestoresWithoutWarning: after Save and more
+// edits, a relaunch shows the edits on an unchanged file with no
+// "changed on disk" warning, whatever trailing newlines the text had
+// (the saved file gets one the editor text may lack).
+func TestWorkspaceSaveThenEditRestoresWithoutWarning(t *testing.T) {
+	for _, initial := range []string{"SELECT 1", "SELECT 1\n", "SELECT 1\n\n"} {
+		t.Run(strconv.Quote(initial), func(t *testing.T) {
+			dir := t.TempDir()
+			ext := filepath.Join(t.TempDir(), "report.sql")
+
+			if err := os.WriteFile(ext, []byte(initial), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			w, db := openLibraryWorkspace(t, dir)
+
+			if _, err := w.Open(ext); err != nil {
+				t.Fatal(err)
+			}
+
+			w.Edited("SELECT 'saved'", 0, 0)
+
+			if err := w.Save(); err != nil {
+				t.Fatal(err)
+			}
+
+			w.Edited("SELECT 'saved', 'then edited'", 0, 0)
+
+			if err := w.Flush(); err != nil {
+				t.Fatal(err)
+			}
+
+			_ = db.Close()
+
+			w2, _ := openLibraryWorkspace(t, dir)
+			if w2.ChangedOnDisk() || w2.RestoreErr() != nil || w2.Tab().SQL != "SELECT 'saved', 'then edited'" {
+				t.Errorf("relaunch: changed %v, RestoreErr %v, text %q; want the edits, no warning",
+					w2.ChangedOnDisk(), w2.RestoreErr(), w2.Tab().SQL)
+			}
 		})
 	}
 }
