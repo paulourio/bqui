@@ -30,24 +30,22 @@ type RawPage struct {
 // rawPageJSON mirrors the GetQueryResultsResponse fields bqui reads; the
 // tags are the generated struct's.
 type rawPageJSON struct {
-	Schema      *bigquery.TableSchema  `json:"schema,omitempty"`
-	Rows        json.RawMessage        `json:"rows,omitempty"`
-	PageToken   string                 `json:"pageToken,omitempty"`
-	TotalRows   uint64                 `json:"totalRows,omitempty,string"`
-	JobComplete bool                   `json:"jobComplete,omitempty"`
-	Errors      []*bigquery.ErrorProto `json:"errors,omitempty"`
+	Schema      *bigquery.TableSchema `json:"schema,omitempty"`
+	Rows        json.RawMessage       `json:"rows,omitempty"`
+	PageToken   string                `json:"pageToken,omitempty"`
+	TotalRows   uint64                `json:"totalRows,omitempty,string"`
+	JobComplete bool                  `json:"jobComplete,omitempty"`
 }
 
 // ParseRawPage parses a getQueryResults response body. encoding/json
-// validates the whole body, so the rows are well-formed JSON.
+// validates the whole body, so the rows are well-formed JSON. A page's
+// errors list is not read: its entries "do not necessarily mean that the
+// job has completed or was unsuccessful" (BigQuery's docs); a failed job's
+// pages come back as HTTP errors.
 func ParseRawPage(body []byte) (*RawPage, error) {
 	var p rawPageJSON
 	if err := json.Unmarshal(body, &p); err != nil {
 		return nil, fmt.Errorf("bq: parse result page: %w", err)
-	}
-
-	if err := queryErrorFromProtos(p.Errors); err != nil && p.JobComplete {
-		return nil, err
 	}
 
 	rows := []byte(p.Rows)

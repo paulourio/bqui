@@ -3,7 +3,6 @@ package bq
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -93,9 +92,11 @@ func TestParseRawPage(t *testing.T) {
 		t.Error("malformed body parsed")
 	}
 
-	failed := `{"jobComplete":true,"errors":[{"reason":"resourcesExceeded","message":"Query exceeded resource limits"}]}`
-	if _, err := ParseRawPage([]byte(failed)); !errors.Is(err, ErrQueryFailed) {
-		t.Errorf("complete page with errors: err = %v, want ErrQueryFailed", err)
+	// Entries in errors do not mean the job failed: the page opens.
+	warned := `{"jobComplete":true,"schema":{"fields":[{"name":"a","type":"STRING"}]},"rows":[{"f":[{"v":"x"}]}],` +
+		`"errors":[{"reason":"invalid","message":"Cannot parse row 7; skipped"}]}`
+	if page, err := ParseRawPage([]byte(warned)); err != nil || string(page.Rows) != `[{"f":[{"v":"x"}]}]` {
+		t.Errorf("complete page with warnings: page = %+v, err = %v", page, err)
 	}
 }
 
