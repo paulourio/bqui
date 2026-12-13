@@ -318,7 +318,8 @@ func (d *lineageDrawer) route(rt dag.Route) {
 	case lineageview.Variable:
 		color, dash = d.ink.variable, d.versionDash
 	case lineageview.Lane:
-		pts := lineageview.Elbow(a, b, d.lay.Dir, 2*d.g.Inset)
+		// Half the frame inset: LaneElbow's run stays inside the frame PaintList culls to.
+		pts := lineageview.LaneElbow(d.sc, d.lay, rt, d.g.Inset/2)
 		appkit.StrokePolyline(d.points(pts), width, color, d.frameDash)
 		d.arrow(b, color)
 

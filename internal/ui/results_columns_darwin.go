@@ -514,7 +514,7 @@ func (p *ResultsPane) scanDecimalLine(line int64) bool {
 		}
 
 		text := p.cellText(i, cells[i].V)
-		if frac, _, ok := colstyle.DecimalFraction(text, info.sep); ok && frac > info.maxFrac {
+		if frac, _, ok := p.style.formatter.DecimalFraction(text, info.sep); ok && frac > info.maxFrac {
 			info.maxFrac = frac
 			p.style.decCols[i] = info
 			changed = true

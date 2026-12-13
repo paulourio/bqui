@@ -45,7 +45,39 @@ func StageSections(p *plan.Plan, s plan.Stage, types ColumnTypes) []Section {
 		data.add("Spilled to disk", Bytes(s.SpilledBytes))
 	}
 
-	return nonEmpty(info, flags, timing, data, stepSection(p, s, types))
+	return nonEmpty(info, flags, timing, data, stepSection(p, s, types), planCutSection(p))
+}
+
+// planCutSection is the Plan section: a note naming what the plan's caps
+// left out (stages, stage inputs, timeline samples, insights), so a cut
+// plan never reads as complete. It has no rows when nothing was cut.
+func planCutSection(p *plan.Plan) Section {
+	sec := Section{Title: "Plan"}
+	if p == nil {
+		return sec
+	}
+
+	var parts []string
+
+	for _, c := range []struct {
+		n    int
+		what string
+	}{
+		{p.CutStages, "stages"},
+		{p.CutInputs, "stage inputs"},
+		{p.CutSamples, "timeline samples"},
+		{p.CutInsights, "performance insights"},
+	} {
+		if c.n > 0 {
+			parts = append(parts, CountInt(int64(c.n))+" "+c.what)
+		}
+	}
+
+	if len(parts) > 0 {
+		sec.add("Not shown", strings.Join(parts, ", ")+" past bqui's limits")
+	}
+
+	return sec
 }
 
 // StepKey is a step row's key: its kind and an ⓘ, whose tooltip is
