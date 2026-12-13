@@ -1,0 +1,101 @@
+//go:build darwin
+
+package ui
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/settings"
+	"github.com/paulourio/bqui/internal/store"
+)
+
+// Settings shown from window 1 keeps its Library tab on window 1's library
+// after window 2, on another library, becomes main: a write goes to that
+// library and its reload shows the same file. The reload used to follow the
+// main window, so the tab flipped to library 2 right after writing library
+// 1. Showing Settings from window 2
+// binds it to library 2 (control).
+func TestSettingsStaysOnTheLibraryItWasShownFor(t *testing.T) {
+	w1, lib1, _ := newLibraryShell(t, "SELECT 1")
+	defer onMain(t, w1.Close)
+
+	lib2, err := store.OpenLibrary(filepath.Join(t.TempDir(), "lib2"), store.DefaultLibrary)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var w2 *Shell
+
+	defer onMain(t, func() {
+		if w2 != nil {
+			w2.Close()
+		}
+	})
+
+	// t.Fatal must not run inside onMain: it would leave the main thread
+	// waiting.
+	onMain(t, func() {
+		w2 = w1.NewWindow()
+		if w2 == nil {
+			t.Error("NewWindow returned nil")
+
+			return
+		}
+
+		if err := w2.switchLibraryInPlace(lib2); err != nil {
+			t.Error(err)
+
+			return
+		}
+
+		w1.ShowPreferences()
+
+		p := w1.prefs
+		defer objc.Msg(p.window, "orderOut:", objc.Nil)
+
+		p.tabs.Select(int(settings.LevelLibrary))
+		p.selectTab(int(settings.LevelLibrary))
+
+		if p.view == nil || filepath.Clean(p.view.Tab.Dir) != filepath.Clean(lib1.Root) {
+			t.Errorf("Library tab shows %+v, want library 1 %s", p.view, lib1.Root)
+
+			return
+		}
+
+		w1.last = w2 // window 2 becomes the main one (tests have no NSApp main window)
+		if w1.Main() != w2 {
+			t.Error("window 2 is not main")
+
+			return
+		}
+
+		p.commit("format.soft_max_cols", int64(100))
+
+		if got := filepath.Clean(p.view.Tab.Dir); got != filepath.Clean(lib1.Root) {
+			t.Errorf("after the write the tab shows %s, want library 1 %s", got, lib1.Root)
+		}
+
+		// Control: shown from window 2, Settings follows library 2.
+		w2.ShowPreferences()
+
+		if got := filepath.Clean(p.view.Tab.Dir); got != filepath.Clean(lib2.Root) {
+			t.Errorf("shown from window 2, the Library tab shows %s, want library 2 %s", got, lib2.Root)
+		}
+	})
+
+	if t.Failed() {
+		return
+	}
+
+	if b, err := os.ReadFile(settings.FolderTab(settings.LevelLibrary, lib1.Root).Path); err != nil || !strings.Contains(string(b), "soft_max_cols = 100") {
+		t.Errorf("library 1's file: %q, %v; want soft_max_cols = 100", b, err)
+	}
+
+	if _, err := os.Stat(settings.FolderTab(settings.LevelLibrary, lib2.Root).Path); !os.IsNotExist(err) {
+		t.Errorf("library 2's file exists (%v); the write must not reach it", err)
+	}
+}

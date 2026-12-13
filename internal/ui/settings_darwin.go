@@ -69,6 +69,10 @@ type prefsWindow struct {
 	// from the main window (s.Main()), since s may have closed since.
 	s      *Shell
 	window objc.ID
+	// bound is the window whose library and open query the Library and
+	// Workbook tabs show, bound each time Settings is shown, so a write
+	// and its reload stay on that library while another window is main.
+	bound *Shell
 
 	tabs     *appkit.Segmented
 	workbook objc.ID // pop-up: which workbook the Workbook tab edits
@@ -229,6 +233,7 @@ func (s *Shell) ShowPreferences() {
 	}
 
 	p := s.prefs
+	p.bound = s
 	p.followOpenQuery()
 	s.scanFontFamilies() // fonts installed since the last scan join the lists
 
@@ -371,6 +376,16 @@ func (p *prefsWindow) shell() *Shell {
 	return p.s
 }
 
+// libraryShell is the window whose library the tabs show: the one bound
+// when Settings was last shown, or, once it has closed, the main window.
+func (p *prefsWindow) libraryShell() *Shell {
+	if b := p.bound; b != nil && !b.closing && !b.closed {
+		return b
+	}
+
+	return p.shell()
+}
+
 func rowTitle(text string, width float64) objc.ID {
 	l := appkit.Label(text, 0)
 	appkit.UseAutoLayout(l)
@@ -385,7 +400,7 @@ func rowTitle(text string, width float64) objc.ID {
 // folder.
 func (p *prefsWindow) followOpenQuery() {
 	p.workbooks = nil
-	s := p.shell()
+	s := p.libraryShell()
 
 	lib := s.Workspace.Library()
 	if lib == nil || lib.Root == "" {
@@ -488,9 +503,10 @@ func addSettingsDocAncestors(root, doc string, add func(dir, label string)) {
 	}
 }
 
-// env builds the tabs and the reference query of the selected tab.
+// env builds the tabs and the reference query of the selected tab, for
+// the library of the window Settings is bound to.
 func (p *prefsWindow) env(level settings.Level) (settings.Env, settings.Tab) {
-	s := p.shell()
+	s := p.libraryShell()
 
 	user := settings.Tab{Level: settings.LevelUser, Path: s.opts.Config.UserConfigPath()}
 	p.tabList = []settings.Tab{user}
