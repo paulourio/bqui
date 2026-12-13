@@ -109,8 +109,11 @@ build-linux: puregomod
 # Maintainer-only: download the pinned Monaco and font releases directly
 # (npm, GitHub), verify their digests and rewrite the vendored files under
 # internal/editor/web. Never run by builds or CI; review and commit the result.
+# An asset whose stamp already names its pinned release is not downloaded,
+# and its files must match tools/fetchassets/vendored.sha256; FORCE=1
+# downloads every release again and records its files.
 update-assets:
-	go run ./tools/fetchassets -web internal/editor/web
+	go run ./tools/fetchassets -web internal/editor/web$(if $(FORCE), -force)
 
 # Maintainer-only: render the 32 and 64 px Retina slots from the 1024 px
 # app icon masters that internal/appicon packs into AppIcon.icns, and record

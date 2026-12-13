@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"errors"
 	"flag"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -72,7 +73,68 @@ func TestVendoredAssetsMatchPins(t *testing.T) {
 	}
 
 	for _, d := range diffSums(want, got) {
-		t.Errorf("vendored file %s against %s; run make update-assets", d, sumsFile)
+		t.Errorf("vendored file %s against %s; run %s to download the pinned releases again", d, sumsFile, forceHint)
+	}
+}
+
+// TestNewSumsKeepsPinsOfAssetsLeftAlone: an update that downloads nothing
+// (stamps match, no -force) refuses a changed file instead of recording
+// it, and records only the assets it downloaded. Control: the unchanged
+// tree passes and keeps its pins.
+func TestNewSumsKeepsPinsOfAssetsLeftAlone(t *testing.T) {
+	web := t.TempDir()
+	put := func(rel, body string) {
+		p := filepath.Join(web, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	put("monaco/vs/loader.js.gz", "loader")
+	put("fonts/LICENSE.gz", "ofl")
+
+	old, err := treeSums(web)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	same, err := newSums(web, old, map[string]bool{})
+	if err != nil || !maps.Equal(same, old) {
+		t.Fatalf("unchanged tree: %v, %v; want the old pins", same, err)
+	}
+
+	put("monaco/vs/loader.js.gz", "tampered")
+
+	if _, err := newSums(web, old, map[string]bool{}); err == nil || !strings.Contains(err.Error(), forceHint) {
+		t.Errorf("changed file under an asset left alone: err=%v, want a refusal naming %q", err, forceHint)
+	}
+
+	if _, err := newSums(web, nil, map[string]bool{}); err == nil {
+		t.Error("no recorded files: accepted")
+	}
+
+	// Downloaded this run: the tree as it is now is recorded; the other
+	// asset keeps its pin.
+	put("fonts/LICENSE.gz", "changed too")
+
+	got, err := newSums(web, old, map[string]bool{"monaco": true})
+	if err == nil {
+		t.Errorf("fonts changed but not downloaded: recorded %v", got)
+	}
+
+	put("fonts/LICENSE.gz", "ofl")
+
+	got, err = newSums(web, old, map[string]bool{"monaco": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got["monaco/vs/loader.js.gz"] == old["monaco/vs/loader.js.gz"] || got["fonts/LICENSE.gz"] != old["fonts/LICENSE.gz"] {
+		t.Errorf("recorded %v from old %v", got, old)
 	}
 }
 
