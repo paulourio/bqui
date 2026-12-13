@@ -64,9 +64,17 @@ func TestReproExplorerStaleLoadCorruptsRootAndInjectsShards(t *testing.T) {
 		tblRelease: make(chan struct{}),
 	}
 	// applied signals each posted callback once it has run on the UI loop.
+	// The send never blocks the loop: the test drains the channel before
+	// the callback it waits for.
 	l := newUILoop(t)
 	applied := make(chan struct{}, 16)
-	e := NewExplorer(gate, func(fn func()) { l.post(func() { fn(); applied <- struct{}{} }) }, l.changed)
+	signal := func() {
+		select {
+		case applied <- struct{}{}:
+		default:
+		}
+	}
+	e := NewExplorer(gate, func(fn func()) { l.post(func() { fn(); signal() }) }, l.changed)
 	t.Cleanup(e.Close)
 
 	l.do(func() { e.SetProjects([]string{"bigquery-public-data", FakeProject}) })
