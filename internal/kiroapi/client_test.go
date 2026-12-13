@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -23,6 +24,7 @@ func testClient(t *testing.T, handler http.HandlerFunc) (*Client, *[]*http.Reque
 	t.Helper()
 
 	var (
+		mu     sync.Mutex // handlers of timed-out requests may still run
 		reqs   []*http.Request
 		bodies []wireRequest
 	)
@@ -33,8 +35,10 @@ func testClient(t *testing.T, handler http.HandlerFunc) (*Client, *[]*http.Reque
 			t.Errorf("request body: %v", err)
 		}
 
+		mu.Lock()
 		reqs = append(reqs, r)
 		bodies = append(bodies, body)
+		mu.Unlock()
 		handler(w, r)
 	}))
 	t.Cleanup(srv.Close)
