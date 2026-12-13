@@ -392,23 +392,21 @@ func readTerm(s string, schema Schema) (Term, string) {
 		return Term{Text: strings.ToLower(text), Negated: negated}, rest
 	}
 
-	// A qualifier's name ends at a colon in the first word: looking past
-	// the word would rescan the rest of the input for every term.
-	if i := strings.IndexByte(s[:wordEnd(s)], ':'); i >= 0 {
-		name, after := s[:i], s[i+1:]
-		if field, known := lookup(schema, name); known {
-			var text, rest string
-			if after != "" && after[0] == '"' {
-				text, rest = readPhrase(after)
-			} else {
-				text, rest = splitWord(after)
+	// One scan finds the word's end; a qualifier's name ends at a colon
+	// inside it. Looking past the word would rescan the rest of the input
+	// for every term.
+	end := wordEnd(s)
+	if i := strings.IndexByte(s[:end], ':'); i >= 0 {
+		if field, known := lookup(schema, s[:i]); known {
+			text, rest := s[i+1:end], s[end:]
+			if i+1 < len(s) && s[i+1] == '"' {
+				text, rest = readPhrase(s[i+1:])
 			}
 			return Term{Field: field, Text: strings.ToLower(text), Negated: negated}, rest
 		}
 	}
 
-	word, rest := splitWord(s)
-	return Term{Text: strings.ToLower(word), Negated: negated}, rest
+	return Term{Text: strings.ToLower(s[:end]), Negated: negated}, s[end:]
 }
 
 // readPhrase reads a double-quoted phrase at the start of s. An unclosed
@@ -419,12 +417,6 @@ func readPhrase(s string) (text, rest string) {
 		return text, ""
 	}
 	return text, rest
-}
-
-// splitWord reads a bare word up to the next space.
-func splitWord(s string) (word, rest string) {
-	i := wordEnd(s)
-	return s[:i], s[i:]
 }
 
 // wordEnd is the index of the first space in s, or len(s). Every scan of
