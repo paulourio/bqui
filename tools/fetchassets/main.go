@@ -15,7 +15,9 @@
 //     WebKit slants Regular for italic tokens. The release zip holds no
 //     license, so the OFL text comes from the repository at the same tag.
 //
-// License and notice files are extracted next to the assets.
+// License and notice files are extracted next to the assets. Every
+// vendored file's SHA-256 goes to vendored.sha256 beside this tool, which
+// TestVendoredAssetsMatchPins checks against the tree.
 package main
 
 import (
@@ -163,6 +165,7 @@ var (
 func main() {
 	web := flag.String("web", "web", "the embedded web directory (internal/editor/web)")
 	force := flag.Bool("force", false, "re-download even if the stamps match")
+	sums := flag.String("sums", filepath.Join("tools", "fetchassets", sumsFile), "the file that records every vendored file's SHA-256")
 	flag.Parse()
 
 	for _, a := range assets {
@@ -170,6 +173,11 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+	}
+
+	if err := writeSums(*web, *sums); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
 	}
 }
 
