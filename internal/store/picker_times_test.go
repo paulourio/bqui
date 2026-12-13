@@ -36,7 +36,7 @@ func TestWalkRunsCarryElapsed(t *testing.T) {
 }
 
 // TestWalkPickerQueriesCarryModified checks that walked queries carry their
-// file's modification time, a symlinked query its target's.
+// file's modification time. A symlinked query is not walked.
 func TestWalkPickerQueriesCarryModified(t *testing.T) {
 	l := findLib(t, map[string]string{"a.sql": "SELECT 1", "target/b.txt": "SELECT 2"})
 	when := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
@@ -59,7 +59,7 @@ func TestWalkPickerQueriesCarryModified(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if !got["a"].Equal(when) || !got["link"].Equal(when.Add(time.Hour)) || len(got) != 2 {
+	if !got["a"].Equal(when) || len(got) != 1 {
 		t.Errorf("modified = %v", got)
 	}
 }

@@ -38,6 +38,20 @@ func TestStringConversionSemantics(t *testing.T) {
 			t.Errorf("100 KiB round trip: got %d bytes, want %d", len(got), len(big))
 		}
 
+		// Either side of the pooled C-string buffer: the last length that
+		// fits with its NUL, the first that does not, and a stale longer
+		// string left in the buffer by the previous call.
+		for _, n := range []int{cstrPoolBufSize - 1, cstrPoolBufSize, 1, cstrPoolBufSize - 1, 0} {
+			s := strings.Repeat("é", n/2) + strings.Repeat("x", n%2)
+			if got := GoString(String(s)); got != s {
+				t.Errorf("%d-byte round trip: got %d bytes", n, len(got))
+			}
+		}
+
+		if got := GoString(String(strings.Repeat("y", cstrPoolBufSize-3) + "\x00z")); len(got) != cstrPoolBufSize-3 {
+			t.Errorf("pooled embedded NUL: got %d bytes, want %d", len(got), cstrPoolBufSize-3)
+		}
+
 		if got := GoString(Nil); got != "" {
 			t.Errorf("GoString(nil) = %q", got)
 		}
@@ -296,7 +310,7 @@ func TestBridgeAllocationBounds(t *testing.T) {
 		allocBound(t, "Msg", 0, func() { _ = Msg(s, "self") })
 		allocBound(t, "Send[uint64]", 0, func() { _ = Send[uint64](s, "length") })
 		allocBound(t, "GoString", 1, func() { _ = GoString(s) })
-		allocBound(t, "String", 2, func() { _ = String("2024-01-02 03:04:05.123456 UTC") })
+		allocBound(t, "String", 0, func() { _ = String("2024-01-02 03:04:05.123456 UTC") })
 		allocBound(t, "WithPool", 0, func() { WithPool(func() {}) })
 
 		ms := Msg(Msg(Cls("NSMutableString"), "alloc"), "initWithString:", s)
@@ -430,27 +444,27 @@ func TestWithPoolUnlockedGoroutine(t *testing.T) {
 // only the low sizeof(T) bytes count, since the callee leaves the rest
 // undefined, and BOOL is its low byte (as purego reads it).
 func TestFromReg(t *testing.T) {
-	if fromReg[bool](0x100) {
+	if fromReg[bool](0x100, resultMode[bool]()) {
 		t.Error("bool from 0x100 = true, want false: only the low byte is BOOL")
 	}
 
-	if !fromReg[bool](0xffff_ff02) {
+	if !fromReg[bool](0xffff_ff02, resultMode[bool]()) {
 		t.Error("bool from 0xffffff02 = false, want true")
 	}
 
-	if got := fromReg[int8](0xdead_beef_ffff_ff85); got != -123 {
+	if got := fromReg[int8](0xdead_beef_ffff_ff85, resultMode[int8]()); got != -123 {
 		t.Errorf("int8 = %d, want -123", got)
 	}
 
-	if got := fromReg[uint16](0x1234_5678); got != 0x5678 {
+	if got := fromReg[uint16](0x1234_5678, resultMode[uint16]()); got != 0x5678 {
 		t.Errorf("uint16 = %#x, want 0x5678", got)
 	}
 
-	if got := fromReg[int32](0x7_ffff_fffb); got != -5 {
+	if got := fromReg[int32](0x7_ffff_fffb, resultMode[int32]()); got != -5 {
 		t.Errorf("int32 = %d, want -5", got)
 	}
 
-	if got := fromReg[myInt](^uintptr(0)); got != -1 {
+	if got := fromReg[myInt](^uintptr(0), resultMode[myInt]()); got != -1 {
 		t.Errorf("named int64 = %d, want -1", got)
 	}
 }

@@ -6,8 +6,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/goccy/go-googlesql"
+
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/results"
+	"github.com/paulourio/bqui/internal/sqlorder"
 )
 
 func resortRunner(t *testing.T, rows int) (*Runner, *FakeBackend) {
@@ -236,5 +239,49 @@ func TestResortByOrderID(t *testing.T) {
 
 	if v, _ := results.LeafValue(row, id); v != int64(3000) {
 		t.Errorf("first order_id %v (%T), want 3000", v, v)
+	}
+}
+
+// TestGeneratedSQLKeepsHostileNamesInside runs every SQL generator on
+// names that try to end a quote or a -- comment: each result must parse as
+// one statement, and History's labels still read the headers.
+func TestGeneratedSQLKeepsHostileNamesInside(t *testing.T) {
+	plain := bq.TableRef{Project: "proj", Dataset: "ds", Table: "tbl"}
+	hostileTable := bq.TableRef{Project: "proj", Dataset: "ds", Table: "tbl`; DELETE FROM ds.audit WHERE TRUE; --"}
+	trailing := bq.TableRef{Project: "proj", Dataset: "ds\\", Table: "t\\"}
+	breakJob := bq.JobRef{Project: "proj", Location: "US", JobID: "job1\nCREATE TABLE ds.injected AS SELECT 1; --"}
+	filter := PartitionFilter{Column: "dt` >= '1970-01-01'; CREATE TABLE ds.from_view_col AS SELECT 1; --", Since: "'2026-01-01'"}
+	cols := snapshotColumns{project: "p\\", dataset: "d`; --", table: "t\n--", partitionColumn: "c\\", partitionType: "x`\r"}
+
+	resort := ResortSQL(breakJob, hostileTable, results.Column{Name: "col\nDROP TABLE x; --"}, true)
+	derive := DeriveSQL(breakJob, hostileTable, sqlorder.ExtendSpec{
+		Kind: sqlorder.ExtendECDF, ColPath: []string{"x"}, Alias: "ecdf\nDROP TABLE ds.victim; --",
+	})
+
+	cases := map[string]string{
+		"ResortSQL":                     resort,
+		"DeriveSQL":                     derive,
+		"previewFilteredSQL":            previewFilteredSQL(plain, 100, []PartitionFilter{filter}),
+		"previewSQL":                    previewSQL(hostileTable, 100),
+		"previewSQL trailing backslash": previewSQL(trailing, 100),
+		"partitionsSQL":                 partitionsSQL(PartitionTarget{Table: hostileTable}),
+		"partitionsSQL trailing":        partitionsSQL(PartitionTarget{Table: trailing}),
+		"latestPartitionSQL":            latestPartitionSQL(trailing),
+		"copyPartitionColumnSQL":        copyPartitionColumnSQL(trailing, cols, hostileTable),
+	}
+
+	for name, sql := range cases {
+		n := -1
+		if err := sqlorder.ParseScript(sql, func(stmts []googlesql.ASTNode) { n = len(stmts) }); err != nil || n != 1 {
+			t.Errorf("%s: %d statements, err %v, in\n%s", name, n, err, sql)
+		}
+	}
+
+	if _, ok := ResortLabel(resort); !ok {
+		t.Errorf("ResortLabel does not read\n%s", resort)
+	}
+
+	if _, ok := DeriveLabel(derive); !ok {
+		t.Errorf("DeriveLabel does not read\n%s", derive)
 	}
 }

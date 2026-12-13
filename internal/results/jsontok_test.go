@@ -1,6 +1,9 @@
 package results
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestJSONSpans(t *testing.T) {
 	s := `{"id":"7","n":-1.5e3,"ok":true,"x":null,"s":"a\"b:","arr":[1, false]} …`
@@ -64,5 +67,19 @@ func TestCountJSONValues(t *testing.T) {
 		if got := CountJSONValues(s); got != want || s != "" && want == 0 && s[0] == '{' {
 			t.Errorf("CountJSONValues(%q) = %d, want %d", s, got, want)
 		}
+	}
+}
+
+// TestJSONSpansPresizeLongString checks that a line that is mostly one long
+// string gets a span slice sized by its punctuation, not by its length.
+func TestJSONSpansPresizeLongString(t *testing.T) {
+	line := `{"id":1,"payload":"` + strings.Repeat("abc ", 1024) + `"}`
+	spans := JSONSpans(line)
+	if len(spans) == 0 {
+		t.Fatal("no spans")
+	}
+
+	if c := cap(spans); c > 64 {
+		t.Fatalf("cap(JSONSpans(%d-byte line)) = %d, want <= 64", len(line), c)
 	}
 }

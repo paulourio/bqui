@@ -1,24 +1,44 @@
 package app
 
 import (
+	"strings"
+
 	"github.com/paulourio/bqlang/bqconfig"
 
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/settings"
 )
 
+// ConfigScope is where a run's SQL comes from, for ApplyConfig.
+type ConfigScope struct {
+	Workbook string // the query's workbook ("" for none), for its label
+	// Doc is the document the SQL was taken from ("" when the SQL is all
+	// of it) and Origin where the SQL starts in Doc. An empty SQL with a
+	// Doc takes only Doc's file-wide directives (a server sort's job).
+	Doc    string
+	Origin RunOrigin
+}
+
 // ApplyConfig sets a query request's job labels and byte limit from the
-// .bqlang/config.toml configuration of the query's file (docs/config.md in
-// bqlang), then bqui's automatic labels (addAutoLabels) unless
-// [ui.labels] automatic is off. workbook is the query's workbook, "" for
-// a job that runs no library query.
-// Labels come from the user file, the billing project and the folder chain;
-// the byte limit is the strictest of the request's and the configuration's.
-// A label the request already holds keeps its value.
-func ApplyConfig(cfg *bqconfig.LoadedConfig, req *bq.QueryRequest, workbook string) error {
+// .bqlang/config.toml configuration of the query's file and the -- bqlang:
+// directives that govern its SQL (docs/config.md in bqlang; directiveConfig),
+// then bqui's automatic labels (addAutoLabels) unless [ui.labels]
+// automatic is off. scope says where the SQL comes from and its workbook.
+// Labels come from the user file, the billing project, the folder chain
+// and the directives; the byte limit is the strictest of the request's and
+// the configuration's after the directives. A label the request already
+// holds keeps its value.
+func ApplyConfig(cfg *bqconfig.LoadedConfig, req *bq.QueryRequest, scope ConfigScope) error {
 	var ui map[string]any
 
 	if cfg != nil {
+		cfg = directiveConfig(cfg, req.SQL, scope)
+		// A cost.max_bytes_billed directive overrides the configured cap,
+		// raising or lowering it, as bqlang resolves it (docs/config.md
+		// §9): "0" or "" is no cap, and a value bqlang cannot read leaves
+		// the cap as configured.
+		limit := cfg.MaxBytesBilled
+
 		labels, _, err := cfg.Labels.For(req.Project)
 		if err != nil {
 			return err
@@ -36,15 +56,75 @@ func ApplyConfig(cfg *bqconfig.LoadedConfig, req *bq.QueryRequest, workbook stri
 			}
 		}
 
-		req.MaxBytesBilled = strictestLimit(req.MaxBytesBilled, cfg.MaxBytesBilled)
+		req.MaxBytesBilled = strictestLimit(req.MaxBytesBilled, limit)
 		ui = cfg.UI
 	}
 
 	if on, _ := AutoLabels(ui); on {
-		req.Labels = addAutoLabels(req.Labels, workbook)
+		req.Labels = addAutoLabels(req.Labels, scope.Workbook)
 	}
 
 	return nil
+}
+
+// directiveConfig is cfg under the -- bqlang: directives that govern sql:
+// the document's file-wide ones, and a statement's own when sql is one
+// statement (bqlang docs/config.md §9). SQL that starts with a
+// statement's leading comments, its directive block included, counts as
+// that statement. When Origin does not place sql in Doc (a stale
+// position, or SQL that is not Doc's, such as a session's end), Doc's
+// file-wide directives still apply, under sql's own. Directive problems
+// are left to bqls, which reports them as BQL004.
+func directiveConfig(cfg *bqconfig.LoadedConfig, sql string, scope ConfigScope) *bqconfig.LoadedConfig {
+	src, start := sql, 0
+
+	if scope.Doc != "" {
+		if off, ok := OffsetAt(scope.Doc, scope.Origin.Line, scope.Origin.Character); ok && strings.HasPrefix(scope.Doc[off:], sql) {
+			src, start = scope.Doc, off
+		} else {
+			cfg = cfg.ResolveDirectives(scope.Doc).File
+		}
+	}
+
+	ov := cfg.ResolveDirectives(src)
+	first := start + leadingComments(sql)
+
+	if i := ov.StatementAtOffset(first); sql != "" && i >= 0 && i == ov.StatementAtOffset(start+len(sql)-1) {
+		return ov.ForStatement(i)
+	}
+
+	return ov.File
+}
+
+// leadingComments is the length of the blanks and comments (--, # and
+// /* */) sql starts with; len(sql) when it holds nothing else.
+func leadingComments(sql string) int {
+	i := 0
+
+	for i < len(sql) {
+		switch {
+		case strings.ContainsRune(" \t\r\n", rune(sql[i])):
+			i++
+		case strings.HasPrefix(sql[i:], "--") || sql[i] == '#':
+			end := strings.IndexByte(sql[i:], '\n')
+			if end < 0 {
+				return len(sql)
+			}
+
+			i += end + 1
+		case strings.HasPrefix(sql[i:], "/*"):
+			end := strings.Index(sql[i+2:], "*/")
+			if end < 0 {
+				return len(sql)
+			}
+
+			i += 2 + end + 2
+		default:
+			return i
+		}
+	}
+
+	return i
 }
 
 func strictestLimit(a, b int64) int64 {

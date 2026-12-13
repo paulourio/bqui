@@ -33,11 +33,14 @@ const maxErrorBodyBytes = 1 << 20
 // decodes the response as it streams in. With skipJobRows, the rows of a
 // response that names a job are dropped when they cannot be the whole
 // result (totalRows beyond maxRows) or take longer than inlineRowsWait;
-// skipped reports that. Jobless responses are always read in full: their
+// skipped reports that. A response names a job when its jobReference has
+// a jobId (namesJob); jobless responses are always read in full: their
 // rows exist nowhere else. The rows come back raw (rawRows, the "rows"
 // array as sent, nil when absent or skipped), never in resp.Rows. The
 // answer is read within MaxResponseBytes.
-func (c *Client) postQuery(ctx context.Context, project string, qr *bigquery.QueryRequest, skipJobRows bool) (
+func (c *Client) postQuery(ctx context.Context, project string, qr *bigquery.QueryRequest, skipJobRows bool,
+	abandoned *queryAbandon,
+) (
 	resp *bigquery.QueryResponse, rawRows []byte, skipped bool, err error,
 ) {
 	body, err := json.Marshal(qr)
@@ -72,7 +75,7 @@ func (c *Client) postQuery(ctx context.Context, project string, qr *bigquery.Que
 		return nil, nil, false, cerr
 	}
 
-	resp, rawRows, skipped, err = readQueryResponse(res.Body, qr.MaxResults, skipJobRows, cancel)
+	resp, rawRows, skipped, err = readQueryResponse(res.Body, qr.MaxResults, skipJobRows, abandoned, cancel)
 	if err != nil && ctx.Err() != nil {
 		return nil, nil, false, ctx.Err()
 	}
@@ -109,7 +112,9 @@ func (g *greedyReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func readQueryResponse(body io.Reader, maxRows int64, skipJobRows bool, cut context.CancelFunc) (
+func readQueryResponse(body io.Reader, maxRows int64, skipJobRows bool, abandoned *queryAbandon,
+	cut context.CancelFunc,
+) (
 	*bigquery.QueryResponse, []byte, bool, error,
 ) {
 	gr := &greedyReader{r: body}
@@ -128,8 +133,8 @@ func readQueryResponse(body io.Reader, maxRows int64, skipJobRows bool, cut cont
 
 	for !skipped && dec.More() {
 		var err error
-		if skipped, err = readQueryField(dec, gr, meta, &rows, maxRows, skipJobRows, cut); err != nil {
-			if _, job := meta["jobReference"]; !skipJobRows || !job || !isTooLarge(err) {
+		if skipped, err = readQueryField(dec, gr, meta, &rows, maxRows, skipJobRows, abandoned, cut); err != nil {
+			if !skipJobRows || !namesJob(meta) || !isTooLarge(err) {
 				return nil, nil, false, err
 			}
 
@@ -169,7 +174,7 @@ func readQueryResponse(body io.Reader, maxRows int64, skipJobRows bool, cut cont
 // meta, or the rows (see readRows). Errors at the body cap stay unwrapped:
 // their message already names the limit.
 func readQueryField(dec *json.Decoder, gr *greedyReader, meta map[string]json.RawMessage, rows *json.RawMessage,
-	maxRows int64, skipJobRows bool, cut context.CancelFunc,
+	maxRows int64, skipJobRows bool, abandoned *queryAbandon, cut context.CancelFunc,
 ) (skipped bool, err error) {
 	wrap := func(what string, err error) error {
 		if isTooLarge(err) {
@@ -186,7 +191,7 @@ func readQueryField(dec *json.Decoder, gr *greedyReader, meta map[string]json.Ra
 
 	key, _ := tok.(string)
 	if key == "rows" {
-		if skipped, err = readRows(dec, gr, meta, rows, maxRows, skipJobRows, cut); err != nil {
+		if skipped, err = readRows(dec, gr, meta, rows, maxRows, skipJobRows, abandoned, cut); err != nil {
 			return false, wrap(" rows", err)
 		}
 
@@ -203,13 +208,59 @@ func readQueryField(dec *json.Decoder, gr *greedyReader, meta map[string]json.Ra
 	return false, nil
 }
 
+// queryAbandon tells a jobs.query read that its caller gave up on it
+// (startQuery). Only the job named before the rows is then still wanted:
+// rows are not read, and a read already in the rows is cut by the caller.
+type queryAbandon struct {
+	gaveUp atomic.Bool // set by the caller
+	inRows atomic.Bool // set by the read when the rows start
+}
+
+// cutsRows marks the read as in the rows and reports whether the caller
+// gave up. The caller sets gaveUp before reading inRows, and the read the
+// reverse, so at least one of them sees the other and cuts the rows.
+func (a *queryAbandon) cutsRows() bool {
+	if a == nil {
+		return false
+	}
+
+	a.inRows.Store(true)
+
+	return a.gaveUp.Load()
+}
+
+// stopped reports whether the caller gave up.
+func (a *queryAbandon) stopped() bool { return a != nil && a.gaveUp.Load() }
+
 // readRows decodes the rows array, or (with skipJobRows, for a response
 // naming a job) leaves it unread when it cannot be the whole result and
-// abandons it when it takes longer than inlineRowsWait.
+// abandons it when it takes longer than inlineRowsWait. Once the caller
+// has abandoned the query (abandoned, may be nil), the rows are skipped,
+// also when that happens while they are read.
 func readRows(dec *json.Decoder, gr *greedyReader, meta map[string]json.RawMessage, rows *json.RawMessage,
-	maxRows int64, skipJobRows bool, cut context.CancelFunc,
+	maxRows int64, skipJobRows bool, abandoned *queryAbandon, cut context.CancelFunc,
 ) (skipped bool, err error) {
-	if _, job := meta["jobReference"]; !skipJobRows || !job {
+	if abandoned.cutsRows() {
+		cut()
+
+		return true, nil
+	}
+
+	skipped, err = readRowsLive(dec, gr, meta, rows, maxRows, skipJobRows, cut)
+	if err != nil && abandoned.stopped() { // the caller cut the read
+		*rows = nil
+
+		return true, nil
+	}
+
+	return skipped, err
+}
+
+// readRowsLive is readRows for a caller still waiting for the answer.
+func readRowsLive(dec *json.Decoder, gr *greedyReader, meta map[string]json.RawMessage, rows *json.RawMessage,
+	maxRows int64, skipJobRows bool, cut context.CancelFunc,
+) (bool, error) {
+	if !skipJobRows || !namesJob(meta) {
 		gr.greedy = true
 		defer func() { gr.greedy = false }()
 
@@ -251,6 +302,18 @@ func decodeRowsWithin(dec *json.Decoder, gr *greedyReader, rows *json.RawMessage
 	}
 
 	return false, err
+}
+
+// namesJob reports whether decoded metadata names a job, by the rule
+// fromQueryResponse applies (jobRefFrom): a null jobReference or one
+// without a jobId is a jobless answer, whose rows exist nowhere else.
+func namesJob(meta map[string]json.RawMessage) bool {
+	var ref *bigquery.JobReference
+	if err := json.Unmarshal(meta["jobReference"], &ref); err != nil {
+		return false
+	}
+
+	return jobRefFrom(ref) != nil
 }
 
 // totalRowsOf reads totalRows (a decimal string) from decoded metadata.

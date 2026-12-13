@@ -92,8 +92,6 @@ func Reset(v *View, path string) (Stamp, error) {
 		return Stamp{}, err
 	}
 
-	text = pruneEmptyHeader(text, kp)
-
 	if v.Tab.Level != LevelUser && isEmptyCommentFreeTOML(text) {
 		if rerr := os.Remove(v.Tab.Path); rerr != nil && !errors.Is(rerr, fs.ErrNotExist) {
 			return Stamp{}, fmt.Errorf("settings: %w", rerr)
@@ -244,81 +242,6 @@ func writeText(path string, text []byte, private bool) (Stamp, error) {
 	}
 
 	return Stamp{Exists: true, Hash: sha256.Sum256(text)}, nil
-}
-
-func pruneEmptyHeader(text []byte, kp []string) []byte {
-	if len(kp) < 2 {
-		return text
-	}
-
-	parent := kp[:len(kp)-1]
-	if !isEmptyTableInTOML(text, parent) {
-		return text
-	}
-
-	lines := strings.SplitAfter(string(text), "\n")
-	for i, line := range lines {
-		if !isTableHeaderFor(line, parent) {
-			continue
-		}
-
-		if out, ok := dropEmptyHeaderLines(lines, i); ok {
-			return out
-		}
-	}
-
-	return text
-}
-
-func isEmptyTableInTOML(text []byte, parent []string) bool {
-	doc := map[string]any{}
-	if _, err := toml.Decode(string(text), &doc); err != nil {
-		return false
-	}
-
-	sub, ok := lookup(doc, parent).(map[string]any)
-
-	return ok && len(sub) == 0
-}
-
-func dropEmptyHeaderLines(lines []string, i int) ([]byte, bool) {
-	j := i + 1
-	for j < len(lines) && strings.TrimSpace(lines[j]) == "" {
-		j++
-	}
-
-	if j < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[j]), "[") {
-		return nil, false
-	}
-
-	if j == len(lines) {
-		for i > 0 && strings.TrimSpace(lines[i-1]) == "" {
-			i--
-		}
-	}
-
-	out := strings.Join(append(lines[:i:i], lines[j:]...), "")
-	var check map[string]any
-	if _, err := toml.Decode(out, &check); err != nil {
-		return nil, false
-	}
-
-	return []byte(out), true
-}
-
-func isTableHeaderFor(line string, path []string) bool {
-	s := strings.TrimSpace(line)
-	if !strings.HasPrefix(s, "[") || strings.HasPrefix(s, "[[") || !strings.HasSuffix(s, "]") {
-		return false
-	}
-
-	doc := map[string]any{}
-	if _, err := toml.Decode(s+"\n", &doc); err != nil {
-		return false
-	}
-
-	sub, ok := lookup(doc, path).(map[string]any)
-	return ok && len(sub) == 0
 }
 
 func isEmptyCommentFreeTOML(text []byte) bool {

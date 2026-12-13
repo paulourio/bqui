@@ -81,10 +81,17 @@ done
 echo "free $(df -h ~ | awk 'NR==2 {print $4}')"
 `
 
-// killScript ends the processes whose working folder is in ~/$1 or that
-// run its app bundle: a stuck job's own processes on its slot.
+// userDir is the user's own folder on the Mini, in which no job's
+// processes are ended (cleanScript keeps it too).
+const userDir = "bqui-dev"
+
+// killScript ends the processes whose working folder is in ~/$1 or whose
+// command starts with its app bundle's executable folder: a stuck job's
+// own processes on its slot. The path is matched as a fixed string from
+// the command's start, so ~/$1 never matches another folder's app; -ww
+// keeps BSD ps from cutting long commands.
 const killScript = `d="$HOME/$1"
-pids=$( { pgrep -f "$1/bqui[.]app/Contents/MacOS/"; lsof -a -d cwd -Fpn 2>/dev/null | awk -v d="$d" '/^p/ {p = substr($0, 2)} /^n/ {n = substr($0, 2); if (n == d || index(n, d "/") == 1) print p}'; } | sort -u | grep -vx "$$")
+pids=$( { ps -axww -o pid=,command= | awk -v p="$d/bqui.app/Contents/MacOS/" '{pid = $1; sub(/^[ \t]*[0-9]+[ \t]+/, ""); if (index($0, p) == 1) print pid}'; lsof -a -d cwd -Fpn 2>/dev/null | awk -v d="$d" '/^p/ {p = substr($0, 2)} /^n/ {n = substr($0, 2); if (n == d || index(n, d "/") == 1) print p}'; } | sort -u | grep -vx "$$")
 if [ -n "$pids" ]; then kill -TERM $pids 2>/dev/null; sleep 3; kill -KILL $pids 2>/dev/null; fi
 echo "ended: $(echo $pids)"
 `

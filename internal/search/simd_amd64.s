@@ -135,11 +135,11 @@ TEXT ·indexAnchorAVX2(SB), NOSPLIT, $0-32
 	LEAQ    -32(DI), R9
 
 	MOVBLZX      anchorLo+16(FP), AX
-	MOVD         AX, X0
+	VMOVD        AX, X0
 	VPBROADCASTB X0, Y0
 
 	MOVBLZX      caseMask+17(FP), AX
-	MOVD         AX, X1
+	VMOVD        AX, X1
 	VPBROADCASTB X1, Y1
 
 	MOVBLZX hiMask+18(FP), R10
@@ -300,19 +300,19 @@ TEXT ·indexAnchorPairAVX2(SB), NOSPLIT, $0-40
 	LEAQ -32(DI), R9
 
 	MOVBLZX      lo0+16(FP), AX
-	MOVD         AX, X0
+	VMOVD        AX, X0
 	VPBROADCASTB X0, Y0
 
 	MOVBLZX      mask0+17(FP), AX
-	MOVD         AX, X1
+	VMOVD        AX, X1
 	VPBROADCASTB X1, Y1
 
 	MOVBLZX      lo1+18(FP), AX
-	MOVD         AX, X2
+	VMOVD        AX, X2
 	VPBROADCASTB X2, Y2
 
 	MOVBLZX      mask1+19(FP), AX
-	MOVD         AX, X3
+	VMOVD        AX, X3
 	VPBROADCASTB X3, Y3
 
 	MOVBLZX hiMask+20(FP), R10

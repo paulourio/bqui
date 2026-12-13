@@ -98,7 +98,7 @@ func newLiveCostSession(t *testing.T, project string) *liveCostSession {
 
 	b, err := editor.New(editor.Options{
 		LSP:      lsp.ServerOptions{DefaultLSPOptions: opts},
-		Schedule: func(fn func()) { work <- fn },
+		Schedule: func(fn func()) bool { work <- fn; return true },
 		Eval: func(js string) {
 			// Eval runs on the work goroutine only.
 			if !initSeen && liveInitResponse.MatchString(js) {

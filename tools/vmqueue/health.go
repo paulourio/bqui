@@ -41,6 +41,28 @@ const (
 	cleanEvery  = 10 * time.Minute // a guest is cleaned at most this often
 )
 
+// Misnamed reports a slot whose good probe contradicts its lock file.
+// The default host's lock is the plain lock file, which every job takes
+// for the Mini: a default host that is a guest (vm=1) gets the Mini's
+// lock, and another host that is bare metal (vm=0) is the Mini under a
+// second name with a second lock file; either way two jobs can share a
+// test Mac. A failed probe proves nothing and passes.
+func Misnamed(host, deflt string, hi HostInfo) error {
+	switch {
+	case hi.Err != "":
+		return nil
+	case host == deflt && hi.VM:
+		return fmt.Errorf("DEFAULT_HOST %s is a macOS guest (its probe found vm=1), but it takes the Mini's lock file: "+
+			"pass the Mini itself as DEFAULT_HOST (make: VM_MINI)", host)
+	case host != deflt && !hi.VM:
+		return fmt.Errorf("%s is a bare-metal Mac (its probe found vm=0) but not DEFAULT_HOST %s: if it is the Mini "+
+			"under another name, its own lock file would let two jobs onto the Mini; name the Mini %s in VM_SLOTS, or set VM_MINI=%s",
+			host, deflt, deflt, host)
+	}
+
+	return nil
+}
+
 // Decide chooses what the job that holds slot host's lock does, from the
 // slot's health hi and remembered state st. mini is true for the Mini
 // itself: the user's machine, never restarted and never cleaned, only

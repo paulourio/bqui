@@ -24,6 +24,7 @@ import (
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/bqstorage"
 	"github.com/paulourio/bqui/internal/results"
+	"github.com/paulourio/bqui/internal/store"
 )
 
 type recorder struct {
@@ -758,4 +759,268 @@ func TestStorageHugeBatchReadsOneRecord(t *testing.T) {
 			}
 		}
 	}
+}
+
+// cancelBackend reports each CancelJob on cancels. Its Query, when set,
+// replaces the fake's.
+type cancelBackend struct {
+	*FakeBackend
+	query   func(ctx context.Context, req bq.QueryRequest) (*bq.QueryResult, error)
+	cancels chan bq.JobRef
+}
+
+func (b *cancelBackend) Query(ctx context.Context, req bq.QueryRequest) (*bq.QueryResult, error) {
+	if b.query != nil {
+		return b.query(ctx, req)
+	}
+
+	return b.FakeBackend.Query(ctx, req)
+}
+
+func (b *cancelBackend) CancelJob(_ context.Context, job bq.JobRef) error {
+	b.cancels <- job
+
+	return nil
+}
+
+// TestRunCancelSendsJobCancelOnce checks that Stop cancels the BigQuery job
+// exactly once, also when BigQuery names the job only after Stop.
+func TestRunCancelSendsJobCancelOnce(t *testing.T) {
+	ref := bq.JobRef{Project: "proj", Location: "US", JobID: "job_42"}
+
+	start := func(t *testing.T, query func(ctx context.Context, req bq.QueryRequest) (*bq.QueryResult, error)) (*Run, *cancelBackend) {
+		t.Helper()
+
+		be := &cancelBackend{FakeBackend: &FakeBackend{}, query: query, cancels: make(chan bq.JobRef, 4)}
+		rn := NewRunner(RunnerOptions{Backend: be, Post: func(fn func()) { fn() }, SpillDir: t.TempDir()})
+
+		return rn.Start(bq.QueryRequest{Project: "proj", SQL: "SELECT 1"}), be
+	}
+
+	wantOne := func(t *testing.T, be *cancelBackend) {
+		t.Helper()
+
+		select {
+		case got := <-be.cancels:
+			if got != ref {
+				t.Fatalf("CancelJob(%+v), want %+v", got, ref)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("CancelJob was not sent")
+		}
+	}
+
+	wantNone := func(t *testing.T, be *cancelBackend) {
+		t.Helper()
+
+		// The cancel goes out on a goroutine: give a wrong one time to arrive.
+		select {
+		case got := <-be.cancels:
+			t.Fatalf("CancelJob(%+v) sent unasked", got)
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+
+	t.Run("job named after Cancel", func(t *testing.T) {
+		inQuery, named := make(chan struct{}), make(chan struct{})
+		run, be := start(t, func(ctx context.Context, req bq.QueryRequest) (*bq.QueryResult, error) {
+			close(inQuery)
+			<-named
+			req.OnJob(ref)
+
+			return nil, ctx.Err()
+		})
+
+		<-inQuery
+		run.Cancel()
+		close(named)
+		<-run.Done()
+		wantOne(t, be)
+		run.Close()
+		wantNone(t, be)
+	})
+
+	t.Run("job named before Cancel", func(t *testing.T) {
+		named := make(chan struct{})
+		run, be := start(t, func(ctx context.Context, req bq.QueryRequest) (*bq.QueryResult, error) {
+			req.OnJob(ref)
+			close(named)
+			<-ctx.Done()
+
+			return nil, ctx.Err()
+		})
+
+		<-named
+		run.Cancel()
+		wantOne(t, be)
+		run.Close()
+		wantNone(t, be)
+	})
+
+	t.Run("finished run", func(t *testing.T) {
+		run, be := start(t, nil)
+		<-run.Done()
+
+		if s := run.Snapshot(); s.State != RunDone {
+			t.Fatalf("state %v, err %v", s.State, s.Err)
+		}
+
+		run.Close()
+		wantNone(t, be)
+	})
+
+	// After Stop, bq.Client.Query returns at once and reports the job
+	// BigQuery names later, after the run ended and even after Close.
+	t.Run("job named after the run ended", func(t *testing.T) {
+		inQuery := make(chan struct{})
+
+		var late func(bq.JobRef)
+
+		run, be := start(t, func(ctx context.Context, req bq.QueryRequest) (*bq.QueryResult, error) {
+			late = req.OnJob
+			close(inQuery)
+			<-ctx.Done()
+
+			return nil, ctx.Err()
+		})
+
+		<-inQuery
+		run.Cancel()
+		<-run.Done()
+		run.Close()
+		wantNone(t, be)
+
+		late(ref)
+		wantOne(t, be)
+
+		if job := run.Snapshot().Job; job == nil || *job != ref {
+			t.Errorf("the ended run's job is %+v, want the late %+v", job, ref)
+		}
+
+		late(ref)
+		wantNone(t, be)
+	})
+
+	t.Run("never stopped, job named after the run ended", func(t *testing.T) {
+		var late func(bq.JobRef)
+
+		run, be := start(t, func(ctx context.Context, req bq.QueryRequest) (*bq.QueryResult, error) {
+			late = req.OnJob
+
+			return (&FakeBackend{}).Query(ctx, req)
+		})
+
+		<-run.Done()
+
+		if s := run.Snapshot(); s.State != RunDone {
+			t.Fatalf("state %v, err %v", s.State, s.Err)
+		}
+
+		run.Close()
+		late(ref)
+		wantNone(t, be)
+	})
+}
+
+// TestLateJobUpdatesHistory stops a run before BigQuery names its job:
+// the history entry recorded when the run ended gets the job's ID once
+// BigQuery names it, and stays the only entry.
+func TestLateJobUpdatesHistory(t *testing.T) {
+	w, _, db := picksWorkspace(t)
+	ctx := context.Background()
+	ref := bq.JobRef{Project: "proj", Location: "US", JobID: "job_late"}
+	inQuery := make(chan struct{})
+
+	var late func(bq.JobRef)
+
+	be := &cancelBackend{FakeBackend: &FakeBackend{}, cancels: make(chan bq.JobRef, 4)}
+	be.query = func(ctx context.Context, req bq.QueryRequest) (*bq.QueryResult, error) {
+		late = req.OnJob
+		close(inQuery)
+		<-ctx.Done()
+
+		return nil, ctx.Err()
+	}
+
+	rn := NewRunner(RunnerOptions{
+		Backend: be, Post: func(fn func()) { fn() }, SpillDir: t.TempDir(),
+		OnLateJob: w.LateJob,
+	})
+
+	run := rn.Start(bq.QueryRequest{Project: "proj", SQL: "SELECT stopped"})
+	<-inQuery
+	run.Cancel()
+	w.Finished(wait(t, run), "billing", w.FileID())
+	run.Close()
+
+	late(ref)
+	w.FinishRuns(5 * time.Second)
+
+	runs, err := db.FileRuns(ctx, w.FileID(), "", 10)
+	if err != nil || len(runs) != 1 || runs[0].JobID != "job_late" || runs[0].State != "cancelled" {
+		t.Fatalf("history = %+v, %v; want one cancelled run with job_late", runs, err)
+	}
+}
+
+// TestLateJobFindsItsOwnEntry records two runs with the same start and SQL
+// (two windows, the same millisecond): each late job lands on its own
+// run's entry, never on the other's, even when only one run gets one.
+func TestLateJobFindsItsOwnEntry(t *testing.T) {
+	ctx := context.Background()
+	started := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	job := func(id string) *bq.JobRef { return &bq.JobRef{Project: "proj", Location: "US", JobID: id} }
+
+	snap := func(id int, state RunState) RunSnapshot {
+		return RunSnapshot{ID: id, Kind: RunKindQuery, Started: started, SQL: "SELECT 1", State: state}
+	}
+
+	jobs := func(t *testing.T, w *Workspace, db *store.DB) map[RunState]string {
+		t.Helper()
+		w.FinishRuns(5 * time.Second)
+
+		runs, err := db.SearchRuns(ctx, "", 10)
+		if err != nil || len(runs) != 2 {
+			t.Fatalf("history %+v, %v; want 2 entries", runs, err)
+		}
+
+		out := map[RunState]string{}
+		for _, r := range runs {
+			for _, s := range []RunState{RunCancelled, RunFailed} {
+				if r.State == s.String() {
+					out[s] = r.JobID
+				}
+			}
+		}
+
+		return out
+	}
+
+	t.Run("both late, in run order", func(t *testing.T) {
+		w, _, db := picksWorkspace(t)
+		a, b := snap(1, RunCancelled), snap(2, RunFailed)
+		w.Finished(a, "billing", w.FileID())
+		w.Finished(b, "billing", w.FileID())
+
+		a.Job, b.Job = job("job_of_A"), job("job_of_B")
+		w.LateJob(a)
+		w.LateJob(b)
+
+		if got := jobs(t, w, db); got[RunCancelled] != "job_of_A" || got[RunFailed] != "job_of_B" {
+			t.Fatalf("jobs by entry %v", got)
+		}
+	})
+
+	t.Run("only the older run late", func(t *testing.T) {
+		w, _, db := picksWorkspace(t)
+		a, b := snap(1, RunCancelled), snap(2, RunFailed)
+		w.Finished(a, "billing", w.FileID())
+		w.Finished(b, "billing", w.FileID())
+
+		a.Job = job("job_of_A")
+		w.LateJob(a)
+
+		if got := jobs(t, w, db); got[RunCancelled] != "job_of_A" || got[RunFailed] != "" {
+			t.Fatalf("jobs by entry %v", got)
+		}
+	})
 }

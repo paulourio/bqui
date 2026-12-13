@@ -121,6 +121,39 @@ func find(t *testing.T, e *Explorer, l *uiLoop, project, dataset, name string) u
 	return id
 }
 
+// TestExplorerCloseDoesNotWaitForPost closes the explorer while a finished
+// load waits in post, as objc.MainQueued waits at its bound for the UI
+// thread that is running Close. Close used to wait for that post.
+func TestExplorerCloseDoesNotWaitForPost(t *testing.T) {
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+
+	post := func(func()) {
+		entered <- struct{}{}
+		<-release
+	}
+
+	e := NewExplorer(&FakeBackend{}, post, func(uint64) {})
+	e.SetProjects([]string{FakeProject})
+	e.Expand(e.Children(RootID)[0])
+
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("control: the load never posted its result")
+	}
+
+	closed := make(chan struct{})
+	go func() { e.Close(); close(closed) }()
+
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("Close waited for a load blocked in post")
+	}
+}
+
 func TestExplorerLazyLoadsAndShowsPlaceholder(t *testing.T) {
 	e, l := newTestExplorer(t, &FakeBackend{Latency: 50 * time.Millisecond})
 	l.do(func() { e.SetProjects([]string{"bigquery-public-data", FakeProject}) })
@@ -177,6 +210,11 @@ func TestExplorerDatasetKindsShardsRoutinesModels(t *testing.T) {
 
 	if info.SQLName() != "`bigquery-public-data.google_analytics_sample.ga_sessions_*`" || info.ObjectRef().Table != "ga_sessions_20170801" {
 		t.Errorf("group refs: %s %v", info.SQLName(), info.ObjectRef())
+	}
+
+	odd := ObjectInfo{Kind: KindTable, Project: "p", Dataset: "d", Name: "t`x"}
+	if odd.SQLName() != "`p.d.t\\`x`" || odd.SQLPath() != "p.d.t`x" {
+		t.Errorf("a name with a backtick: SQLName %s, SQLPath %s", odd.SQLName(), odd.SQLPath())
 	}
 
 	crypto := find(t, e, l, "bigquery-public-data", "crypto_bitcoin", "")

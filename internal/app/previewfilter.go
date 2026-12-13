@@ -12,6 +12,7 @@ import (
 	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/sqlorder"
 )
 
 // A view that reads a table with require_partition_filter cannot be
@@ -35,7 +36,7 @@ type PartitionFilter struct {
 
 // SQL is the filter's condition.
 func (f PartitionFilter) SQL() string {
-	return "`" + f.Column + "` " + f.op() + " " + f.Since
+	return sqlorder.QuoteIdent(f.Column) + " " + f.op() + " " + f.Since
 }
 
 // Text is the condition as shown, such as "dt >= '2026-12-03'".
@@ -353,9 +354,7 @@ func firstCell(raw []byte) (string, error) {
 // partition IDs are integers, time ones digits of one length: both order
 // as integers.
 func latestPartitionSQL(table bq.TableRef) string {
-	partitions := "`" + table.Project + "." + table.Dataset + ".INFORMATION_SCHEMA.PARTITIONS`"
-
-	return "SELECT partition_id FROM " + partitions + " WHERE table_name = " + sqlString(table.Table) +
+	return "SELECT partition_id FROM " + partitionsView(table) + " WHERE table_name = " + sqlString(table.Table) +
 		" AND partition_id NOT IN ('__NULL__', '__UNPARTITIONED__') AND total_rows > 0" +
 		" ORDER BY SAFE_CAST(partition_id AS INT64) DESC LIMIT 1"
 }

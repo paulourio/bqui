@@ -157,7 +157,12 @@ func (s *Shell) shouldClose() bool {
 
 			// A query that cannot be saved keeps its window open, with
 			// the error, as a document does: closing would lose the text.
-			if s.Workspace.Unsaved() {
+			// A file that only Save writes asks first.
+			if !s.Workspace.Autosaves() {
+				if !s.confirmFileChanges() || s.closed { // the question's modal loop may have closed it
+					return
+				}
+			} else if s.Workspace.Unsaved() {
 				if err := s.Workspace.Save(); err != nil {
 					_, name := s.Workspace.Heading()
 					s.fail("Could not save "+name, err)
@@ -178,9 +183,31 @@ func (s *Shell) shouldClose() bool {
 // the app, at once. A query that cannot be saved keeps the window open,
 // with the error, and nothing else is asked; then unsaved Settings TOML
 // edits ask, and Cancel keeps the window (Save closes it once the file is
-// written).
+// written). A file that only Save writes first collects the editor's
+// last reports and asks Save / Cancel / Don't Save; the answer closes
+// the window again (fileAsked) or keeps it.
 func (s *Shell) lastWindowClose() bool {
-	if s.Workspace.Unsaved() {
+	if s.asksBeforeLeaving() && !s.fileAsked {
+		s.closePending = true
+		s.afterEditorReports(func() {
+			s.main(func() {
+				s.closePending = false
+
+				if !s.confirmFileChanges() || s.closed { // the question's modal loop may have closed it
+					return
+				}
+
+				s.fileAsked = true
+				objc.Msg(s.Window, "performClose:", objc.Nil)
+			})
+		})
+
+		return false
+	}
+
+	s.fileAsked = false
+
+	if s.Workspace.Autosaves() && s.Workspace.Unsaved() {
 		if err := s.Workspace.Save(); err != nil {
 			_, name := s.Workspace.Heading()
 			s.fail("Could not save "+name, err)
@@ -189,7 +216,25 @@ func (s *Shell) lastWindowClose() bool {
 		}
 	}
 
-	return s.settingsResolved(func() { objc.Msg(s.Window, "performClose:", objc.Nil) })
+	if !s.settingsResolved(func() { objc.Msg(s.Window, "performClose:", objc.Nil) }) {
+		return false
+	}
+
+	// The window closes: declined edits go, so the tab row keeps the
+	// file's text for the next launch.
+	s.revertDeclined()
+
+	return true
+}
+
+// revertDeclined drops the open file's edits when the user chose Don't
+// Save for exactly this text (confirmFileChanges), for a window going
+// away.
+func (s *Shell) revertDeclined() {
+	if s.Workspace.Unsaved() && s.declined == (declinedEdits{doc: s.Workspace.DocKey(), text: s.Workspace.Tab().SQL}) {
+		s.Workspace.RevertToFile()
+		s.declined = declinedEdits{}
+	}
 }
 
 // willClose answers windowWillClose:. A window that is not the last one is
@@ -234,6 +279,7 @@ func (s *Shell) Close() {
 		s.exportCancel = nil
 	}
 
+	s.stopRunAgain()
 	s.pick.drop(nil)
 	s.closePanes()
 	s.closeParked()
@@ -250,11 +296,12 @@ func (s *Shell) Close() {
 	s.stopGhost()
 	s.composeBar = nil
 
-	// shouldClose saved the query. A late edit that cannot be saved now
-	// can only show in another window; the tab row goes with the window,
-	// so its error is only logged.
+	// shouldClose saved the query, or asked about a file only Save
+	// writes. A late edit that cannot be saved now can only show in
+	// another window; the tab row goes with the window, so its error is
+	// only logged.
 	var saveErr error
-	if s.Workspace.Unsaved() {
+	if s.Workspace.Autosaves() && s.Workspace.Unsaved() {
 		saveErr = s.Workspace.Save()
 	}
 

@@ -21,7 +21,7 @@ func openBigDocument(t *testing.T) *Bridge {
 	b, err := New(Options{
 		LSP:      lsp.ServerOptions{DefaultLSPOptions: bqconfig.DefaultLSPOptions()},
 		Eval:     func(string) {},
-		Schedule: func(fn func()) { fn() },
+		Schedule: func(fn func()) bool { fn(); return true },
 	})
 	if err != nil {
 		t.Fatal(err)

@@ -21,6 +21,7 @@ type editorRun struct {
 	doc     string        // Workspace.DocKey() at start
 	sql     string        // what was sent (dropped once the error is placed)
 	origin  app.RunOrigin // where sql starts in the document
+	text    string        // the document the run was taken from, for its directives (dropped once the run starts)
 	texts   []string      // its texts a sort edit may meet: sql, then its edits' results (sortedit_darwin.go)
 	// steps are the edits that made each of texts from sql (a script's
 	// statements are found in them through these).
@@ -45,7 +46,7 @@ func (s *Shell) runFromEditor(req RunRequest) {
 		return
 	}
 
-	mark := &editorRun{doc: s.Workspace.DocKey(), origin: req.Origin, placed: req.Placed}
+	mark := &editorRun{doc: s.Workspace.DocKey(), origin: req.Origin, placed: req.Placed, text: req.Text}
 
 	run := s.startRun(req.SQL, mark, s.Workspace.DocPath())
 	if run == nil {
@@ -104,7 +105,13 @@ func (s *Shell) startRunFor(sql string, mark *editorRun, path string, openDoc bo
 	req := bq.QueryRequest{SQL: sql, Project: s.settings.BillingProject, MaxInlineRows: firstPageRows, RequireJob: true}
 	app.ApplyPreferences(s.settings.Prefs, &req)
 
-	if err := s.applyConfigOf(&req, path); err != nil {
+	var scope app.ConfigScope
+	if mark != nil {
+		scope = app.ConfigScope{Doc: mark.text, Origin: origin}
+		mark.text = ""
+	}
+
+	if err := s.applyConfigOf(&req, path, scope); err != nil {
 		s.problem(configProblem(err))
 
 		return nil

@@ -58,13 +58,8 @@ func (s *Shell) RunJobAgain(ref bq.JobRef, sql string) {
 		return
 	}
 
-	s.runAgain.gen++
+	s.stopRunAgain()
 	gen, doc := s.runAgain.gen, s.Workspace.DocKey()
-
-	if s.runAgain.cancel != nil {
-		s.runAgain.cancel()
-		s.runAgain.cancel = nil
-	}
 
 	// Compare with the editor's latest text: flush its pending edits, or
 	// go on with what the workspace has if the page does not answer.
@@ -79,7 +74,18 @@ func (s *Shell) RunJobAgain(ref bq.JobRef, sql string) {
 	}
 
 	s.Editor.Flush(proceed)
-	appkit.After(runAgainFlushWait, proceed)
+	appkit.After(runAgainFlushWait, proceed) // the guard: Close bumps runAgain.gen
+}
+
+// stopRunAgain supersedes the active Run Again: its flush wait and
+// library search see a new gen and do nothing (main thread).
+func (s *Shell) stopRunAgain() {
+	s.runAgain.gen++
+
+	if s.runAgain.cancel != nil {
+		s.runAgain.cancel()
+		s.runAgain.cancel = nil
+	}
 }
 
 // placeRunAgain runs sql in the open query if it matches, else searches the
@@ -142,6 +148,11 @@ func (s *Shell) runFoundAgain(ref bq.JobRef, sql string, res store.FindResult, e
 		return
 	}
 
+	s.leaveFile(func() { s.runFound(ref, sql, res) })
+}
+
+// runFound is runFoundAgain once the open document may go.
+func (s *Shell) runFound(ref bq.JobRef, sql string, res store.FindResult) {
 	cut := ""
 	if res.Truncated {
 		cut = " (searched the first " + res.Limit + " of the library)"

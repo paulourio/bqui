@@ -184,9 +184,14 @@ func DefaultProject(ctx context.Context) string {
 	return strings.TrimSpace(string(out))
 }
 
-// IsNotFound reports whether err is an HTTP 404 from the API.
+// IsNotFound reports whether err is an HTTP 404 from the API, as returned
+// by the generated client or converted to a *QueryError.
 func IsNotFound(err error) bool {
-	var gerr *googleapi.Error
+	if gerr, ok := errors.AsType[*googleapi.Error](err); ok {
+		return gerr.Code == http.StatusNotFound
+	}
 
-	return errors.As(err, &gerr) && gerr.Code == http.StatusNotFound
+	qe, ok := errors.AsType[*QueryError](err)
+
+	return ok && qe.Status == http.StatusNotFound
 }

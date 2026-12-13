@@ -330,8 +330,8 @@ func (p *WorkbooksPane) captureInsertionOrder(lib *store.Library, destRel string
 
 func (p *WorkbooksPane) acceptCrossParentQueryMove(lib *store.Library, q store.Query, destRel string, saveOrder func(string)) bool {
 	for _, win := range p.s.windows {
-		if win.Workspace.Tab().File == q.Path && win.Workspace.Dirty() {
-			_ = win.Workspace.Save()
+		if win.Workspace.Tab().File == q.Path {
+			_ = win.Workspace.AutosaveNow() // a file only Save writes keeps its edits unwritten
 		}
 	}
 

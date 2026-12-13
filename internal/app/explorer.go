@@ -14,6 +14,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/search"
+	"github.com/paulourio/bqui/internal/sqlorder"
 )
 
 const loadTimeout = 60 * time.Second
@@ -66,17 +67,22 @@ func (o ObjectInfo) ObjectRef() bq.ObjectRef {
 	return bq.ObjectRef{Project: o.Project, Dataset: o.Dataset, Table: name}
 }
 
-// SQLName returns the reference as written in GoogleSQL (wildcard for shard groups).
-func (o ObjectInfo) SQLName() string {
+// SQLName returns the reference as written in GoogleSQL, quoted
+// (wildcard for shard groups).
+func (o ObjectInfo) SQLName() string { return sqlorder.QuoteIdent(o.SQLPath()) }
+
+// SQLPath returns the reference SQLName quotes: p, p.d, p.d.name, or
+// p.d.name* for a shard group.
+func (o ObjectInfo) SQLPath() string {
 	switch o.Kind {
 	case KindProject:
-		return "`" + o.Project + "`"
+		return o.Project
 	case KindDataset:
-		return "`" + o.Project + "." + o.Dataset + "`"
+		return o.Project + "." + o.Dataset
 	case KindShardGroup:
-		return "`" + o.Project + "." + o.Dataset + "." + o.Name + "*`"
+		return o.Project + "." + o.Dataset + "." + o.Name + "*"
 	default:
-		return "`" + o.Project + "." + o.Dataset + "." + o.Name + "`"
+		return o.Project + "." + o.Dataset + "." + o.Name
 	}
 }
 
@@ -209,7 +215,9 @@ func NewExplorer(be Backend, post func(func()), changed func(id uint64)) *Explor
 	}
 }
 
-// Close cancels outstanding loads and waits for them.
+// Close cancels outstanding loads and waits for them. It does not wait for
+// a finished load to hand its result to post: Close runs on the UI thread,
+// and post may wait for that thread (objc.MainQueued at its bound).
 func (e *Explorer) Close() {
 	e.cancel()
 	e.wg.Wait()
@@ -425,23 +433,36 @@ func (e *Explorer) Expand(id uint64) {
 
 	seed := e.seed
 
-	e.wg.Go(func() {
-		ctx, cancel := context.WithTimeout(e.ctx, loadTimeout)
-		defer cancel()
+	e.wg.Add(1)
 
-		var apply func()
-		if o.Kind == KindProject {
-			apply = e.loadProject(ctx, id, o, seed)
-		} else {
-			apply = e.loadDataset(ctx, id, o, seed)
+	go func() {
+		apply := e.load(id, o, seed)
+		if apply != nil {
+			e.post(apply) // outside wg: see Close
 		}
+	}()
+}
 
-		if ctx.Err() != nil && e.ctx.Err() != nil {
-			return // explorer closed
-		}
+// load runs one Expand's listing for the goroutine Expand starts and
+// returns what to apply on the UI thread (nil: the explorer closed).
+func (e *Explorer) load(id uint64, o ObjectInfo, seed CatalogSeed) func() {
+	defer e.wg.Done()
 
-		e.post(apply)
-	})
+	ctx, cancel := context.WithTimeout(e.ctx, loadTimeout)
+	defer cancel()
+
+	var apply func()
+	if o.Kind == KindProject {
+		apply = e.loadProject(ctx, id, o, seed)
+	} else {
+		apply = e.loadDataset(ctx, id, o, seed)
+	}
+
+	if e.ctx.Err() != nil {
+		return nil // explorer closed
+	}
+
+	return apply
 }
 
 // Refresh reloads a project or dataset.

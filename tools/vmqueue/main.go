@@ -9,7 +9,10 @@
 // A job writes a ticket in LOCK.queue and starts when it is the oldest
 // ticket that some free slot fits; COMMAND then runs with VM_HOST=<host>
 // appended, holding that slot's lock file (LOCK for DEFAULT_HOST, the
-// Mini; LOCK.<host> for the others). -need restricts the slots: "mini",
+// Mini; LOCK.<host> for the others). DEFAULT_HOST must be the Mini
+// itself: a job stops with an error when a probe finds DEFAULT_HOST to
+// be a guest, or another HOST to be bare metal (the Mini under a second
+// name). -need restricts the slots: "mini",
 // macos<N> or a host; without it any HOST will do.
 //
 // Before a slot takes a job, the job checks the slot's health (cached for
@@ -23,8 +26,8 @@
 // A job that runs past -timeout or prints nothing for -idle is ended:
 // its own local process group and, with -remote-dir, the processes of
 // that folder on its slot; the slot is checked again before reuse. With
-// --all the job waits until it is the oldest ticket, then holds every
-// HOST at once and runs COMMAND unchanged.
+// --all the job waits until it is the oldest ticket, then holds
+// DEFAULT_HOST and every HOST at once and runs COMMAND unchanged.
 package main
 
 import (
@@ -325,7 +328,13 @@ func (q *queue) take(host string, w *waiting, unlock func()) (*os.File, bool, er
 		return nil, false, err
 	}
 
-	why, use := q.ready(host)
+	why, use, err := q.ready(host)
+	if err != nil {
+		_ = f.Close()
+
+		return nil, false, err
+	}
+
 	if use {
 		return f, true, nil
 	}
@@ -400,22 +409,34 @@ func (q *queue) slots(hosts []string) map[string]Slot {
 	return out
 }
 
-// ready checks host, whose lock the job holds, and repairs what it can:
-// it returns whether the job may use the slot, and why not.
 func needsHealthProbe(hi *HostInfo, force bool, ttl time.Duration) bool {
 	return force || hi == nil || hi.Err != "" || (hi.GUI && !hi.WSChecked) || time.Since(hi.At) > ttl
 }
 
-func (q *queue) ready(host string) (string, bool) {
+// ready checks host, whose lock the job holds, and repairs what it can:
+// it returns whether the job may use the slot, and why not. It fails
+// when a good probe of host contradicts its lock file (Misnamed).
+func (q *queue) ready(host string) (string, bool, error) {
 	defaultMini := host == q.sp.Default
 	force := false
 
 	for {
 		hi := q.sp.Info(host)
+		// The cached probe first: a new one that fails would replace it.
+		if hi != nil {
+			if err := Misnamed(host, q.sp.Default, *hi); err != nil {
+				return "", false, err
+			}
+		}
+
 		if needsHealthProbe(hi, force, q.tm.healthTTL) {
 			p := q.rem.Health(host)
 			q.sp.SetInfo(host, p)
 			hi = &p
+		}
+
+		if err := Misnamed(host, q.sp.Default, *hi); err != nil {
+			return "", false, err
 		}
 
 		force = true
@@ -425,7 +446,7 @@ func (q *queue) ready(host string) (string, bool) {
 
 		why, use, done, keepFresh := q.applyDecision(host, d, st, mini)
 		if done {
-			return why, use
+			return why, use, nil
 		}
 
 		if keepFresh {
@@ -543,8 +564,9 @@ func describeSlots(sp Spool, hosts []string, slots map[string]Slot) string {
 	return strings.Join(parts, "; ")
 }
 
-// runAll takes every slot's lock in order, waiting for each while listening for
-// signals, then runs the command unchanged while it holds them all.
+// runAll takes the Mini's lock and every slot's, each lock file once in
+// lockOrder, waiting for each while listening for signals, then runs the
+// command unchanged while it holds them all.
 func (q *queue) runAll(sigs chan os.Signal) int {
 	var files []*os.File
 	closeFiles := func() {
@@ -553,7 +575,7 @@ func (q *queue) runAll(sigs chan os.Signal) int {
 		}
 	}
 
-	for _, h := range q.o.hosts {
+	for _, h := range q.sp.lockOrder(q.o.hosts) {
 		f, sigCode, err := q.lockHost(h, sigs)
 		if sigCode != 0 {
 			closeFiles()
@@ -767,7 +789,11 @@ func (q *queue) endStuck(host, why string) {
 	for _, h := range hosts {
 		msg := "ended a stuck job: it " + why + "; its local processes ended"
 
-		if q.o.remoteDir != "" {
+		switch {
+		case q.o.remoteDir == "":
+		case q.o.remoteDir == userDir && h == q.sp.Default:
+			msg += "; processes of ~/" + userDir + " on the Mini left running: that folder holds the user's own builds"
+		default:
 			rep, err := q.rem.Kill(h, q.o.remoteDir)
 			if err != nil {
 				rep += " (" + err.Error() + ")"

@@ -12,7 +12,8 @@ type Change struct {
 	// Old is the current text the change removes, for the review's red
 	// lines and for Discard.
 	Old string `json:"old"`
-	// Text replaces Old.
+	// Text replaces Old. A change after a last line without a line break
+	// starts with one.
 	Text string `json:"text"`
 }
 
@@ -218,6 +219,19 @@ func (g group) place(user []hunk, b, a, c, cRaw []string, eol string) (Change, b
 	outText := text.String()
 	if eol == "\r\n" {
 		outText = strings.ReplaceAll(outText, "\n", "\r\n")
+	}
+
+	// The lines next to the change keep their own lines: text added after
+	// a last line without a line break starts with one, and text that ends
+	// without one before more lines gets one.
+	if outText != "" {
+		if c0 == len(c) && c0 > 0 && !strings.HasSuffix(c[c0-1], "\n") {
+			outText = eol + outText
+		}
+
+		if c1 < len(c) && !strings.HasSuffix(outText, "\n") {
+			outText += eol
+		}
 	}
 
 	return Change{Line: c0, OldLines: c1 - c0, Old: old, Text: outText}, true

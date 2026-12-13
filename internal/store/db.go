@@ -12,7 +12,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	_ "modernc.org/sqlite" // pure-Go SQLite driver ("sqlite")
+	sqlite "modernc.org/sqlite" // pure-Go SQLite driver ("sqlite")
+	sqlite3 "modernc.org/sqlite/lib"
+
+	"github.com/paulourio/bqui/internal/fsbound"
 )
 
 const (
@@ -184,6 +187,11 @@ var schema = []string{
 	// Whether the run's job was a script, so the job tree can offer its
 	// statements.
 	`ALTER TABLE runs ADD COLUMN script INTEGER NOT NULL DEFAULT 0`,
+	// Whether a tab's text held edits its file did not (file_dirty), and
+	// the SHA-256 of the file text those edits started from (file_hash),
+	// so a restore can tell unsaved edits from a file changed elsewhere.
+	`ALTER TABLE tabs ADD COLUMN file_dirty INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE tabs ADD COLUMN file_hash TEXT NOT NULL DEFAULT ''`,
 }
 
 // DB is bqui's local database: editor tabs (sessions) and run history.
@@ -215,7 +223,7 @@ func Open(path string) (*DB, error) {
 	uri := url.URL{
 		Scheme:   "file",
 		Path:     filepath.ToSlash(path),
-		RawQuery: "_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)",
+		RawQuery: "_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)&_txlock=immediate",
 	}
 
 	db, err := sql.Open("sqlite", uri.String())
@@ -225,7 +233,7 @@ func Open(path string) (*DB, error) {
 
 	db.SetMaxOpenConns(1) // one writer; reads are cheap and serialized
 
-	if err := migrate(db); err != nil {
+	if err := migrateRetry(db); err != nil {
 		_ = db.Close()
 
 		return nil, err
@@ -234,6 +242,40 @@ func Open(path string) (*DB, error) {
 	return &DB{db: db}, nil
 }
 
+// openBusyWait bounds the retries of a first connection that another
+// process holds off while it creates the file or switches it to WAL.
+const openBusyWait = 5 * time.Second
+
+// migrateRetry runs migrate, retrying while SQLite reports the database
+// busy. SQLite answers a second process's first connection with
+// SQLITE_BUSY at once while the first creates the file or switches it
+// to WAL; busy_timeout does not cover that. Each step re-reads the
+// version under the write lock, so a retry is safe.
+func migrateRetry(db *sql.DB) error {
+	deadline := time.Now().Add(openBusyWait)
+	pause := 5 * time.Millisecond
+
+	for {
+		err := migrate(db)
+		if err == nil || !isBusy(err) || time.Now().After(deadline) {
+			return err
+		}
+
+		time.Sleep(pause)
+		pause = min(2*pause, 100*time.Millisecond)
+	}
+}
+
+// isBusy reports whether err is SQLite's SQLITE_BUSY (any extended code).
+func isBusy(err error) bool {
+	var se *sqlite.Error
+
+	return errors.As(err, &se) && se.Code()&0xff == sqlite3.SQLITE_BUSY
+}
+
+// migrate applies the schema steps the database lacks, one write
+// transaction per step. A current database (the usual launch) is only
+// read: no write lock, so another process's write does not hold it up.
 func migrate(db *sql.DB) error {
 	ctx := context.Background()
 
@@ -242,30 +284,53 @@ func migrate(db *sql.DB) error {
 		return fmt.Errorf("store: version: %w", err)
 	}
 
-	for i := version; i < len(schema); i++ {
-		tx, err := db.BeginTx(ctx, nil)
+	for version < len(schema) {
+		next, err := migrateStep(ctx, db)
 		if err != nil {
-			return fmt.Errorf("store: migrate: %w", err)
+			return err
 		}
 
-		if _, err := tx.ExecContext(ctx, schema[i]); err != nil {
-			_ = tx.Rollback()
-
-			return fmt.Errorf("store: migrate %d: %w", i, err)
-		}
-
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, i+1)); err != nil {
-			_ = tx.Rollback()
-
-			return fmt.Errorf("store: migrate %d: %w", i, err)
-		}
-
-		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("store: migrate %d: %w", i, err)
-		}
+		version = next
 	}
 
 	return nil
+}
+
+// migrateStep applies the next schema step and returns the version it
+// leaves. It reads the version inside the write transaction (the DSN's
+// _txlock=immediate makes it BEGIN IMMEDIATE), so two processes opening
+// the database at once never apply one step twice. A version at or past
+// the last step, a newer bqui's schema included, is returned unchanged.
+func migrateStep(ctx context.Context, db *sql.DB) (int, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("store: migrate: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	var i int
+	if err := tx.QueryRowContext(ctx, `PRAGMA user_version`).Scan(&i); err != nil {
+		return 0, fmt.Errorf("store: version: %w", err)
+	}
+
+	if i >= len(schema) {
+		return i, nil
+	}
+
+	if _, err := tx.ExecContext(ctx, schema[i]); err != nil {
+		return 0, fmt.Errorf("store: migrate %d: %w", i, err)
+	}
+
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`PRAGMA user_version = %d`, i+1)); err != nil {
+		return 0, fmt.Errorf("store: migrate %d: %w", i, err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("store: migrate %d: %w", i, err)
+	}
+
+	return i + 1, nil
 }
 
 // Close closes the database.
@@ -283,19 +348,33 @@ type Tab struct {
 	SessionMode bool   // run queries in a BigQuery session
 	SessionID   string // active BigQuery session
 	LastJob     string // project:location.job of the last run
+	// SQLDropped is set on a read when the stored text was over
+	// MaxQueryBytes and was left out (SQL is "").
+	SQLDropped bool
+	// FileDirty is set when SQL held edits File did not (unsaved).
+	FileDirty bool
+	// FileHash is the SHA-256 (hex) of File's text those edits started
+	// from; "" when unknown (a row from an older bqui).
+	FileHash string
 }
 
-// SaveTab inserts or updates a tab (autosave).
+// SaveTab inserts or updates a tab (autosave). Text over MaxQueryBytes
+// fails with fsbound.ErrTooLarge, as a query file would.
 func (d *DB) SaveTab(ctx context.Context, t Tab) error {
+	if len(t.SQL) > MaxQueryBytes {
+		return fmt.Errorf("store: save tab: the text is over the %d MiB limit: %w", MaxQueryBytes>>20, fsbound.ErrTooLarge)
+	}
+
 	_, err := d.db.ExecContext(ctx, `
-		INSERT INTO tabs (id, position, title, sql, file, cursor_line, cursor_col, session_mode, session_id, last_job, updated)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO tabs (id, position, title, sql, file, cursor_line, cursor_col, session_mode, session_id, last_job, updated,
+			file_dirty, file_hash)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET position=excluded.position, title=excluded.title, sql=excluded.sql,
 			file=excluded.file, cursor_line=excluded.cursor_line, cursor_col=excluded.cursor_col,
 			session_mode=excluded.session_mode, session_id=excluded.session_id, last_job=excluded.last_job,
-			updated=excluded.updated`,
+			updated=excluded.updated, file_dirty=excluded.file_dirty, file_hash=excluded.file_hash`,
 		t.ID, t.Position, t.Title, t.SQL, t.File, t.CursorLine, t.CursorCol, t.SessionMode, t.SessionID, t.LastJob,
-		time.Now().UnixMilli())
+		time.Now().UnixMilli(), t.FileDirty, t.FileHash)
 	if err != nil {
 		return fmt.Errorf("store: save tab: %w", err)
 	}
@@ -330,11 +409,24 @@ func (d *DB) DeleteTab(ctx context.Context, id string) error {
 	return nil
 }
 
+// tabColumns reads a tab row. The text is left out when it is over
+// ?1 (MaxQueryBytes): octet_length reads the size from the record
+// header, so an oversized text never reaches Go.
+const tabColumns = `id, position, title, CASE WHEN octet_length(sql) > ?1 THEN '' ELSE sql END, file,
+	cursor_line, cursor_col, session_mode, session_id, last_job, octet_length(sql) > ?1, file_dirty, file_hash`
+
+func scanTab(row interface{ Scan(dest ...any) error }) (Tab, error) {
+	var t Tab
+
+	err := row.Scan(&t.ID, &t.Position, &t.Title, &t.SQL, &t.File, &t.CursorLine, &t.CursorCol, &t.SessionMode, &t.SessionID, &t.LastJob, &t.SQLDropped,
+		&t.FileDirty, &t.FileHash)
+
+	return t, err
+}
+
 // Tabs returns all tabs in position order.
 func (d *DB) Tabs(ctx context.Context) ([]Tab, error) {
-	rows, err := d.db.QueryContext(ctx, `
-		SELECT id, position, title, sql, file, cursor_line, cursor_col, session_mode, session_id, last_job
-		FROM tabs ORDER BY position, updated`)
+	rows, err := d.db.QueryContext(ctx, `SELECT `+tabColumns+` FROM tabs ORDER BY position, updated`, MaxQueryBytes)
 	if err != nil {
 		return nil, fmt.Errorf("store: tabs: %w", err)
 	}
@@ -343,8 +435,8 @@ func (d *DB) Tabs(ctx context.Context) ([]Tab, error) {
 	var out []Tab
 
 	for rows.Next() {
-		var t Tab
-		if err := rows.Scan(&t.ID, &t.Position, &t.Title, &t.SQL, &t.File, &t.CursorLine, &t.CursorCol, &t.SessionMode, &t.SessionID, &t.LastJob); err != nil {
+		t, err := scanTab(rows)
+		if err != nil {
 			return nil, fmt.Errorf("store: tabs: %w", err)
 		}
 
@@ -352,6 +444,40 @@ func (d *DB) Tabs(ctx context.Context) ([]Tab, error) {
 	}
 
 	return out, rows.Err()
+}
+
+// Tab returns the tab with id (false when there is none, or id is "").
+func (d *DB) Tab(ctx context.Context, id string) (Tab, bool, error) {
+	if id == "" {
+		return Tab{}, false, nil
+	}
+
+	t, err := scanTab(d.db.QueryRowContext(ctx, `SELECT `+tabColumns+` FROM tabs WHERE id = ?2`, MaxQueryBytes, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Tab{}, false, nil
+	}
+
+	if err != nil {
+		return Tab{}, false, fmt.Errorf("store: tab: %w", err)
+	}
+
+	return t, true, nil
+}
+
+// FirstTabID is the ID of the first tab in position order ("" for none).
+func (d *DB) FirstTabID(ctx context.Context) (string, error) {
+	var id string
+
+	err := d.db.QueryRowContext(ctx, `SELECT id FROM tabs ORDER BY position, updated LIMIT 1`).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+
+	if err != nil {
+		return "", fmt.Errorf("store: first tab: %w", err)
+	}
+
+	return id, nil
 }
 
 // SetMeta stores a small key/value (e.g. the active tab).
@@ -402,21 +528,36 @@ type Run struct {
 // RecordRun appends a run to the local history, capping stored SQL and error
 // text at MaxRunTextBytes and pruning the oldest rows beyond MaxStoredRuns.
 func (d *DB) RecordRun(ctx context.Context, r Run) error {
+	_, err := d.RecordRunID(ctx, r)
+
+	return err
+}
+
+// RecordRunID is RecordRun, and returns the entry's ID (SetRunJob).
+func (d *DB) RecordRunID(ctx context.Context, r Run) (int64, error) {
 	sqlText := truncateUTF8Bytes(r.SQL, MaxRunTextBytes)
 	errText := truncateUTF8Bytes(r.Error, MaxRunTextBytes)
 
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("store: record run: %w", err)
+		return 0, fmt.Errorf("store: record run: %w", err)
 	}
 
-	if _, err := tx.ExecContext(ctx, `
+	res, err := tx.ExecContext(ctx, `
 		INSERT INTO runs (started, project, job_id, location, sql, state, rows, bytes, elapsed_ms, error, file_id, file_path, user_email, script)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.Started.UnixMilli(), r.Project, r.JobID, r.Location, sqlText, r.State, r.Rows, r.Bytes, r.Elapsed.Milliseconds(), errText, r.FileID, r.FilePath, r.User, r.Script); err != nil {
+		r.Started.UnixMilli(), r.Project, r.JobID, r.Location, sqlText, r.State, r.Rows, r.Bytes, r.Elapsed.Milliseconds(), errText, r.FileID, r.FilePath, r.User, r.Script)
+	if err != nil {
 		_ = tx.Rollback()
 
-		return fmt.Errorf("store: record run: %w", err)
+		return 0, fmt.Errorf("store: record run: %w", err)
+	}
+
+	id, err := res.LastInsertId()
+	if err != nil {
+		_ = tx.Rollback()
+
+		return 0, fmt.Errorf("store: record run: %w", err)
 	}
 
 	if limit := maxStoredRuns; limit > 0 {
@@ -426,12 +567,56 @@ func (d *DB) RecordRun(ctx context.Context, r Run) error {
 			)`, limit); err != nil {
 			_ = tx.Rollback()
 
-			return fmt.Errorf("store: prune runs: %w", err)
+			return 0, fmt.Errorf("store: prune runs: %w", err)
 		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("store: record run: %w", err)
+		return 0, fmt.Errorf("store: record run: %w", err)
+	}
+
+	return id, nil
+}
+
+// SetRunJob gives the run entry id (RecordRunID), when it has no job, the
+// job BigQuery named for it later (a query stopped before its job was
+// known): r's JobID, Location and Project. It changes no other field and
+// adds no run; an entry that is gone (pruned) or has a job is left alone.
+func (d *DB) SetRunJob(ctx context.Context, id int64, r Run) error {
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: set run job: %w", err)
+	}
+
+	defer func() { _ = tx.Rollback() }()
+
+	var sqlText string
+
+	err = tx.QueryRowContext(ctx, `SELECT sql FROM runs WHERE id = ? AND job_id = ''`, id).Scan(&sqlText)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("store: set run job: %w", err)
+	}
+
+	// runs_fts is an external-content index: replace the run's entry.
+	for _, stmt := range []struct {
+		q    string
+		args []any
+	}{
+		{`INSERT INTO runs_fts(runs_fts, rowid, sql, job_id) VALUES('delete', ?, ?, '')`, []any{id, sqlText}},
+		{`UPDATE runs SET job_id = ?, location = ?, project = ? WHERE id = ?`, []any{r.JobID, r.Location, r.Project, id}},
+		{`INSERT INTO runs_fts(rowid, sql, job_id) VALUES (?, ?, ?)`, []any{id, sqlText, r.JobID}},
+	} {
+		if _, err := tx.ExecContext(ctx, stmt.q, stmt.args...); err != nil {
+			return fmt.Errorf("store: set run job: %w", err)
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: set run job: %w", err)
 	}
 
 	return nil

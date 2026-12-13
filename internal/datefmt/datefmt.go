@@ -249,7 +249,9 @@ func (p Pattern) HasZone() bool { return p.hasZone }
 
 // Format writes t, in its own location, with names n.
 func (p Pattern) Format(t time.Time, n *Names) string {
-	return string(p.Append(make([]byte, 0, 32), t, n))
+	var buf [64]byte
+
+	return string(p.Append(buf[:0], t, n))
 }
 
 // Append appends t written with names n to dst.
@@ -332,7 +334,12 @@ func appendField(dst []byte, f field, t time.Time, n *Names) []byte {
 	case 's':
 		return pad(dst, t.Second(), f.n)
 	case 'S':
-		digits := fmt.Sprintf("%09d", t.Nanosecond())
+		var digits [9]byte
+		ns := t.Nanosecond()
+		for k := 8; k >= 0; k-- {
+			digits[k] = byte('0' + ns%10)
+			ns /= 10
+		}
 
 		return append(dst, digits[:f.n]...)
 	default: // zones
@@ -393,7 +400,16 @@ func pad(dst []byte, v, width int) []byte {
 		v = -v
 	}
 
-	s := strconv.Itoa(v)
+	if v >= 0 && v < 100 && width <= 2 { // days, hours, minutes, seconds
+		if v >= 10 || width == 2 {
+			dst = append(dst, byte('0'+v/10))
+		}
+
+		return append(dst, byte('0'+v%10))
+	}
+
+	var raw [20]byte
+	s := strconv.AppendInt(raw[:0], int64(v), 10)
 	for range width - len(s) {
 		dst = append(dst, '0')
 	}

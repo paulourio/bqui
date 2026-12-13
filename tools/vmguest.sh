@@ -26,13 +26,14 @@
 #	  IdentitiesOnly yes
 #	  ProxyCommand ssh -o BatchMode=yes owl@mac.home.arpa 'nc "$(/opt/homebrew/bin/tart ip bqui-vm1)" 22'
 #
-# Environment: VM_HOST (the test Mac, default owl@mac.home.arpa), VM_KEY
-# (the public key to install, default ~/.ssh/id_ed25519_mac.pub),
+# Environment: VM_MINI (the Mini, as in the Makefile, default
+# owl@mac.home.arpa; VM_HOST is not read, since it may name a guest),
+# VM_KEY (the public key to install, default ~/.ssh/id_ed25519_mac.pub),
 # VM_CPUS (4) and VM_MEMORY_MB (6144).
 set -eu
 
 vm=${1:?usage: vmguest.sh VM_NAME}
-mini=${VM_HOST:-owl@mac.home.arpa}
+mini=${VM_MINI:-owl@mac.home.arpa}
 key=${VM_KEY:-$HOME/.ssh/id_ed25519_mac.pub}
 cpus=${VM_CPUS:-4}
 memory=${VM_MEMORY_MB:-6144}

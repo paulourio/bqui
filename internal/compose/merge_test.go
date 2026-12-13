@@ -281,6 +281,61 @@ func TestMerge(t *testing.T) {
 	}
 }
 
+// A change next to a line without a line break keeps that line whole:
+// text added after an unterminated last line starts with a line break,
+// and AI text without a final one gets one before the user's next line.
+func TestMergeUnterminatedLastLine(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, base, answer, current string
+		want                        Change
+		apply                       string
+	}{
+		{
+			name: "user edited the last line and dropped its newline", base: "SELECT 1\nFROM t\n",
+			answer: "SELECT 1\nFROM t\nWHERE x = 1\n", current: "SELECT 1\nFROM u",
+			want: Change{Line: 2, Text: "\nWHERE x = 1\n"}, apply: "SELECT 1\nFROM u\nWHERE x = 1\n",
+		},
+		{
+			name: "user only deleted the final newline", base: "SELECT 1\nFROM t\n",
+			answer: "SELECT 1\nFROM t\nWHERE x = 1\n", current: "SELECT 1\nFROM t",
+			want: Change{Line: 2, Text: "\nWHERE x = 1\n"}, apply: "SELECT 1\nFROM t\nWHERE x = 1\n",
+		},
+		{
+			name: "CRLF", base: "SELECT 1\r\nFROM t\r\n",
+			answer: "SELECT 1\r\nFROM t\r\nWHERE x = 1\r\n", current: "SELECT 1\r\nFROM u",
+			want: Change{Line: 2, Text: "\r\nWHERE x = 1\r\n"}, apply: "SELECT 1\r\nFROM u\r\nWHERE x = 1\r\n",
+		},
+		{
+			name: "AI text without a newline before lines the user appended", base: "SELECT 1\nFROM t\n",
+			answer: "SELECT 1\nFROM t2", current: "SELECT 1\nFROM t\n-- note\n",
+			want: Change{Line: 1, OldLines: 1, Old: "FROM t\n", Text: "FROM t2\n"}, apply: "SELECT 1\nFROM t2\n-- note\n",
+		},
+		// Controls: a terminated last line, and an unterminated base the
+		// user left alone (its last line is replaced).
+		{
+			name: "terminated last line", base: "SELECT 1\nFROM t\n",
+			answer: "SELECT 1\nFROM t\nWHERE x = 1\n", current: "SELECT 1\nFROM u\n",
+			want: Change{Line: 2, Text: "WHERE x = 1\n"}, apply: "SELECT 1\nFROM u\nWHERE x = 1\n",
+		},
+		{
+			name: "unterminated base untouched", base: "SELECT 1\nFROM t",
+			answer: "SELECT 1\nFROM t\nWHERE x = 1\n", current: "SELECT 1\nFROM t",
+			want: Change{Line: 1, OldLines: 1, Old: "FROM t", Text: "FROM t\nWHERE x = 1\n"}, apply: "SELECT 1\nFROM t\nWHERE x = 1\n",
+		},
+	} {
+		m := Merge(tc.base, tc.answer, tc.current)
+		if m.Conflict != 0 || len(m.Changes) != 1 || m.Changes[0] != tc.want {
+			t.Errorf("%s: conflict %v, changes %+v; want %+v", tc.name, m.Conflict, m.Changes, tc.want)
+		}
+
+		if got := Apply(tc.current, m.Changes); got != tc.apply {
+			t.Errorf("%s: Apply = %q, want %q", tc.name, got, tc.apply)
+		}
+	}
+}
+
 // Disjoint edits, separated by at least one untouched line, always merge
 // into both.
 func TestMergeProperty(t *testing.T) {
@@ -331,9 +386,10 @@ func mutateUnique(r *rand.Rand, a []string, tag string) []string {
 	return slices.Concat(out[:i], ins, out[i+del:])
 }
 
-// Arbitrary edits on both sides: the changes are ordered, do not
-// overlap, match the current text, and with no user edits rebuild the
-// answer exactly.
+// Arbitrary edits on both sides, some ending without a line break: the
+// changes are ordered, do not overlap, match the current text, keep every
+// current line outside them a whole line, and with no user edits rebuild
+// the answer exactly.
 func TestMergeInvariants(t *testing.T) {
 	r := rand.New(rand.NewPCG(5, 6))
 
@@ -343,6 +399,12 @@ func TestMergeInvariants(t *testing.T) {
 
 		if n%5 == 0 {
 			user = b
+		} else if n%3 == 0 && len(user) > 0 {
+			user[len(user)-1] = strings.TrimSuffix(user[len(user)-1], "\n")
+		}
+
+		if n%7 == 0 && len(ai) > 0 {
+			ai[len(ai)-1] = strings.TrimSuffix(ai[len(ai)-1], "\n")
 		}
 
 		cur := strings.Join(user, "")
@@ -367,5 +429,40 @@ func TestMergeInvariants(t *testing.T) {
 		if n%5 == 0 && (m.Conflict != 0 || Apply(cur, m.Changes) != strings.Join(ai, "")) {
 			t.Fatalf("case %d: no user edits, but the merge is not the answer", n)
 		}
+
+		if m.Conflict == 0 {
+			if i, ok := keepsLines(user, m.Changes); !ok {
+				t.Fatalf("case %d: current line %d %q is not a whole line in %q", n, i, user[i], Apply(cur, m.Changes))
+			}
+		}
 	}
+}
+
+// keepsLines reports whether every line of cur outside the changes is a
+// whole line of Apply(cur, changes), and if not, the first that is not.
+func keepsLines(cur []string, changes []Change) (int, bool) {
+	out := Apply(strings.Join(cur, ""), changes)
+	off, next := 0, 0
+
+	for i := 0; i < len(cur); {
+		if next < len(changes) && changes[next].Line == i {
+			off += len(changes[next].Text)
+			i += changes[next].OldLines
+			next++
+
+			continue
+		}
+
+		l := cur[i]
+		end := off + len(strings.TrimSuffix(l, "\n"))
+
+		if off+len(l) > len(out) || out[off:off+len(l)] != l || (off > 0 && out[off-1] != '\n') || (end < len(out) && out[end] != '\n') {
+			return i, false
+		}
+
+		off += len(l)
+		i++
+	}
+
+	return 0, true
 }

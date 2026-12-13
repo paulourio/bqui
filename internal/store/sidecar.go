@@ -314,7 +314,7 @@ func WriteSidecar(queryPath string, s Sidecar) error {
 		return fmt.Errorf("store: %w", err)
 	}
 
-	if err := atomicWrite(path, b, ".sidecar-*.tmp"); err != nil {
+	if err := atomicWrite(path, b, ".sidecar-*.tmp", 0); err != nil {
 		return err
 	}
 
@@ -628,7 +628,7 @@ func copySidecar(from, to string) error {
 		return fmt.Errorf("store: copy sidecar: %w", err)
 	}
 
-	return atomicWrite(dst, b, ".sidecar-*.tmp")
+	return atomicWrite(dst, b, ".sidecar-*.tmp", 0)
 }
 
 // TrashQueryFiles returns the files Move to Trash removes for the query at

@@ -26,9 +26,9 @@ var (
 func DeriveSQL(job bq.JobRef, table bq.TableRef, spec sqlorder.ExtendSpec) string {
 	var b strings.Builder
 
-	fmt.Fprintf(&b, "%s%s to job %s:%s.%s\nFROM `%s.%s.%s`\n%s",
-		derivePrefix, spec.Alias, job.Project, job.Location, job.JobID,
-		table.Project, table.Dataset, table.Table,
+	fmt.Fprintf(&b, "%s%s to job %s:%s.%s\nFROM %s\n%s",
+		derivePrefix, commentText(spec.Alias), commentText(job.Project), commentText(job.Location),
+		commentText(job.JobID), table.SQL(),
 		sqlorder.ExtendClause(spec, false))
 
 	if len(spec.OrderBy) > 0 {

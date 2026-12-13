@@ -203,3 +203,94 @@ func TestQueryTransportErrorIsNotQueryError(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// A further result page fails, as a QueryError, only when BigQuery answers
+// with an HTTP error, which is how a failed job's pages come back. Entries
+// in a page's errors list do not mean the job failed (BigQuery's docs): a
+// complete page with warnings opens with its rows, as the official client
+// reads it.
+func TestResultPageErrors(t *testing.T) {
+	fetchers := map[string]func(*Client) error{
+		"ResultPage": func(c *Client) error {
+			_, err := c.ResultPage(t.Context(), JobRef{Project: "p", JobID: "j"}, "tok", 10)
+
+			return err
+		},
+		"ResultPageRaw": func(c *Client) error {
+			_, err := c.ResultPageRaw(t.Context(), JobRef{Project: "p", JobID: "j"}, "tok", 10)
+
+			return err
+		},
+	}
+
+	cases := []struct {
+		name     string
+		status   int
+		body     string
+		reason   string // "" = no error
+		notFound bool
+	}{
+		{
+			"failed job", 400,
+			`{"error":{"code":400,"message":"Query exceeded resource limits",` +
+				`"errors":[{"reason":"resourcesExceeded","message":"Query exceeded resource limits"}]}}`,
+			"resourcesExceeded", false,
+		},
+		{
+			"warnings in a complete page", 200,
+			`{"jobComplete":true,"totalRows":"1","schema":{"fields":[{"name":"n","type":"INTEGER"}]},"rows":[{"f":[{"v":"1"}]}],` +
+				`"errors":[{"reason":"invalid","message":"Cannot parse row 7; skipped"}]}`,
+			"", false,
+		},
+		{
+			"bad page token", 400,
+			`{"error":{"code":400,"message":"Invalid pageToken","errors":[{"reason":"invalid","message":"Invalid pageToken"}]}}`,
+			"invalid", false,
+		},
+		{
+			"missing job", 404,
+			`{"error":{"code":404,"message":"Not found: Job p:j","errors":[{"reason":"notFound","message":"Not found: Job p:j"}]}}`,
+			"notFound", true,
+		},
+		{
+			"rows", 200,
+			`{"jobComplete":true,"totalRows":"1","schema":{"fields":[{"name":"n","type":"INTEGER"}]},"rows":[{"f":[{"v":"1"}]}]}`,
+			"", false,
+		},
+		{
+			"errors in an incomplete page", 200,
+			`{"jobComplete":false,"errors":[{"reason":"backendError","message":"retrying"}]}`,
+			"", false,
+		},
+	}
+
+	for fname, fetch := range fetchers {
+		for _, tc := range cases {
+			t.Run(fname+"/"+tc.name, func(t *testing.T) {
+				c, _ := errorClient(t, tc.status, tc.body)
+				err := fetch(c)
+
+				if tc.reason == "" {
+					if err != nil {
+						t.Fatalf("err = %v", err)
+					}
+
+					return
+				}
+
+				qe, ok := errors.AsType[*QueryError](err)
+				if !ok || qe.Reason != tc.reason || !errors.Is(err, ErrQueryFailed) {
+					t.Fatalf("err = %v (%T), want a QueryError with reason %q", err, err, tc.reason)
+				}
+
+				if tc.status != 200 && qe.Status != tc.status {
+					t.Errorf("status = %d, want %d", qe.Status, tc.status)
+				}
+
+				if IsNotFound(err) != tc.notFound {
+					t.Errorf("IsNotFound = %v, want %v", !tc.notFound, tc.notFound)
+				}
+			})
+		}
+	}
+}

@@ -51,9 +51,27 @@ func TestControlsFor(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			tt.want.Edit = true // no file here is locked (TestControlsLocked)
 			if got := ControlsFor(tt.in); got != tt.want {
 				t.Errorf("ControlsFor = %+v, want %+v", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestControlsLocked: a locked file turns off Format and the commands
+// that change the editor text; an unlocked one keeps them, with or
+// without a syntax error.
+func TestControlsLocked(t *testing.T) {
+	if c := ControlsFor(ControlInputs{Locked: true}); c.Format || c.Edit || !c.Run {
+		t.Errorf("locked: %+v, want Format and Edit off, Run on", c)
+	}
+
+	if c := ControlsFor(ControlInputs{}); !c.Format || !c.Edit {
+		t.Errorf("unlocked: %+v, want Format and Edit on", c)
+	}
+
+	if c := ControlsFor(ControlInputs{SyntaxError: true}); c.Format || !c.Edit {
+		t.Errorf("unlocked with a syntax error: %+v, want Format off, Edit on", c)
 	}
 }

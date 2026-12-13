@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,92 @@ import (
 
 	"github.com/paulourio/bqui/internal/fsbound"
 )
+
+func TestWriteDenied(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes any file")
+	}
+
+	dir := t.TempDir()
+
+	write := func(path string, perm fs.FileMode) {
+		t.Helper()
+
+		if err := os.WriteFile(path, []byte("SELECT 1\n"), perm); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ro := filepath.Join(dir, "ro_file.sql")
+	write(ro, 0o444)
+
+	rw := filepath.Join(dir, "rw.sql")
+	write(rw, 0o644)
+
+	lockedDir := filepath.Join(dir, "locked")
+	if err := os.Mkdir(lockedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	inLocked := filepath.Join(lockedDir, "q.sql")
+	write(inLocked, 0o644)
+
+	if err := os.Chmod(lockedDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.Chmod(lockedDir, 0o755) })
+
+	// A link in a writable folder to a file in a read-only folder: the
+	// write replaces the target, so the target's folder decides.
+	link := filepath.Join(dir, "link.sql")
+	if err := os.Symlink(inLocked, link); err != nil {
+		t.Fatal(err)
+	}
+
+	dangling := filepath.Join(dir, "dangling.sql")
+	if err := os.Symlink(filepath.Join(dir, "gone.sql"), dangling); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range []struct {
+		name, path     string
+		denied, folder bool
+	}{
+		{"read-only file", ro, true, false},
+		{"read-only folder", inLocked, true, true},
+		{"link into a read-only folder", link, true, true},
+		{"writable file", rw, false, false},
+		{"missing file", filepath.Join(dir, "missing.sql"), false, false},
+		{"folder", dir, false, false},
+		{"dangling link", dangling, false, false},
+	} {
+		got := WriteDenied(c.path)
+		if (got != nil) != c.denied || ReadOnly(c.path) != c.denied {
+			t.Errorf("%s: WriteDenied = %v, ReadOnly = %v, want denied %v", c.name, got, ReadOnly(c.path), c.denied)
+
+			continue
+		}
+
+		if got == nil {
+			continue
+		}
+
+		if got.Folder != c.folder || !errors.Is(got, fs.ErrPermission) {
+			t.Errorf("%s: Folder = %v (want %v), wraps ErrPermission %v", c.name, got.Folder, c.folder, errors.Is(got, fs.ErrPermission))
+		}
+	}
+
+	err := WriteQuery(SavedQuery{Path: ro}, "SELECT 2")
+	if _, ok := errors.AsType[*ReadOnlyError](err); !ok || err.Error() != "store: ro_file.sql is read-only: permission denied" {
+		t.Errorf("WriteQuery on a read-only file: %v", err)
+	}
+
+	err = WriteQuery(SavedQuery{Path: inLocked}, "SELECT 2")
+	if _, ok := errors.AsType[*ReadOnlyError](err); !ok || err.Error() != "store: the folder of q.sql is read-only: permission denied" {
+		t.Errorf("WriteQuery in a read-only folder: %v", err)
+	}
+}
 
 // writeSparse writes header followed by zeros up to size bytes, without
 // using the disk space.
@@ -180,5 +267,114 @@ func TestCRLFHeaderAndBlankLineRoundTrip(t *testing.T) {
 		if err != nil || got != tc.sql {
 			t.Fatalf("%s ReadQuery = %q, %v; want %q", tc.name, got, err, tc.sql)
 		}
+	}
+}
+
+// TestWriteQueryFollowsLinksAndKeepsPermissions: a write through a
+// symbolic link changes the file it points at and keeps the link (so
+// the canonical path and the sidecar stay put); an existing file keeps
+// its permissions; a read-only file and a dangling link are refused and
+// left alone. A new file, written 0600, is the control.
+func TestWriteQueryFollowsLinksAndKeepsPermissions(t *testing.T) {
+	dir := t.TempDir()
+
+	read := func(path string) string {
+		t.Helper()
+
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return string(b)
+	}
+
+	fresh := filepath.Join(dir, "new.sql")
+	if err := WriteQuery(SavedQuery{Path: fresh}, "SELECT 'new'"); err != nil {
+		t.Fatal(err)
+	}
+
+	if info, _ := os.Stat(fresh); info.Mode().Perm() != 0o600 || !strings.Contains(read(fresh), "SELECT 'new'") {
+		t.Errorf("new file: mode %v, %q", info.Mode().Perm(), read(fresh))
+	}
+
+	target := filepath.Join(dir, "target.sql")
+	if err := os.WriteFile(target, []byte("SELECT 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	link := filepath.Join(dir, "link.sql")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	canon, sidecar := CanonicalPath(link), SidecarPath(link)
+
+	if err := WriteQuery(SavedQuery{Path: link}, "SELECT 'through the link'"); err != nil {
+		t.Fatal(err)
+	}
+
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the link was replaced: %v, %v", info, err)
+	}
+
+	if !strings.Contains(read(target), "SELECT 'through the link'") || CanonicalPath(link) != canon || SidecarPath(link) != sidecar {
+		t.Errorf("target %q, canonical %s (was %s), sidecar %s (was %s)", read(target), CanonicalPath(link), canon, SidecarPath(link), sidecar)
+	}
+
+	if info, _ := os.Stat(target); info.Mode().Perm() != 0o644 {
+		t.Errorf("target mode = %v, want 0644 kept", info.Mode().Perm())
+	}
+
+	dangling := filepath.Join(dir, "dangling.sql")
+	if err := os.Symlink(filepath.Join(dir, "gone.sql"), dangling); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := WriteQuery(SavedQuery{Path: dangling}, "SELECT 2"); err == nil {
+		t.Error("a write through a dangling link succeeded")
+	}
+
+	if info, err := os.Lstat(dangling); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the dangling link changed: %v, %v", info, err)
+	}
+
+	if os.Geteuid() == 0 {
+		t.Skip("root writes any file")
+	}
+
+	ro := filepath.Join(dir, "fixed.sql")
+	if err := os.WriteFile(ro, []byte("SELECT 1\n"), 0o444); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := WriteQuery(SavedQuery{Path: ro}, "SELECT 'overwritten'"); !errors.Is(err, fs.ErrPermission) || read(ro) != "SELECT 1\n" || !ReadOnly(ro) {
+		t.Errorf("read-only file: %v, %q", err, read(ro))
+	}
+
+	if ReadOnly(target) || ReadOnly(dir) || ReadOnly(filepath.Join(dir, "missing.sql")) {
+		t.Error("ReadOnly is true for a writable file, a folder or a missing file")
+	}
+
+	// A writable file in a read-only folder cannot be replaced either.
+	lockedDir := filepath.Join(dir, "locked")
+	inLocked := filepath.Join(lockedDir, "q.sql")
+
+	if err := os.Mkdir(lockedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(inLocked, []byte("SELECT 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(lockedDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.Chmod(lockedDir, 0o755) })
+
+	if !ReadOnly(inLocked) {
+		t.Error("ReadOnly is false for a writable file in a read-only folder")
 	}
 }

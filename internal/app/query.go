@@ -210,6 +210,10 @@ type Run struct {
 	spill *results.SpillStore
 	done  chan struct{}
 	pager *pager
+	// Under mu: stopped, Cancel came while the query ran, so its job is
+	// cancelled whenever BigQuery names it; jobCancelSent, that cancel
+	// was sent.
+	stopped, jobCancelSent bool
 	// maxRows caps a preview's rows ([ui.preview] rows when it started;
 	// 0 for other runs): its grid stops there (Grid.SetMaxRows).
 	maxRows int64
@@ -252,25 +256,82 @@ func (r *Run) Snapshot() RunSnapshot {
 // Done is closed when the run reaches a final state.
 func (r *Run) Done() <-chan struct{} { return r.done }
 
-// Cancel stops local work and asks BigQuery to cancel the job.
+// Cancel stops local work and asks BigQuery to cancel the job, now or,
+// when BigQuery names the job later, as soon as it does: also after the
+// run ended or was closed.
 func (r *Run) Cancel() {
-	r.cancel()
-
+	// stopped is set before the context is cancelled: once it is, the run
+	// may end at once and leave RunRunning.
 	r.mu.Lock()
+	if r.snap.State == RunRunning {
+		r.stopped = true
+	}
+
 	job := r.snap.Job
-	running := r.snap.State == RunRunning
 	r.mu.Unlock()
 
-	if job != nil && running {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), cancelTimeout)
-			defer cancel()
+	r.cancel()
 
-			if err := r.runner.opts.Backend.CancelJob(ctx, *job); err != nil {
-				r.runner.log.Warn("cancel job", slog.String("job", job.JobID), slog.Any("error", err))
-			}
-		}()
+	if job != nil {
+		r.cancelJob(*job)
 	}
+}
+
+// noteJob records the job BigQuery named for the run and cancels it when
+// the run was stopped. A job named after the run ended (bq.Client.Query
+// reports a late job after Stop) is recorded in the snapshot too, but
+// reaches the UI only through OnLateJob, which touches no results (they
+// may be gone), and it is still cancelled.
+func (r *Run) noteJob(ref bq.JobRef) {
+	r.mu.Lock()
+	live := r.snap.State == RunRunning || r.snap.State == RunFetching
+	late := !live && r.snap.Job == nil
+	if live || late {
+		r.snap.Job = &ref
+	}
+
+	snap := r.snap
+	r.mu.Unlock()
+
+	switch {
+	case live:
+		r.runner.notify(r)
+	case late && r.runner.opts.OnLateJob != nil:
+		post, hear := r.runner.opts.Post, r.runner.opts.OnLateJob
+		post(func() { hear(snap) })
+	}
+
+	r.cancelJob(ref)
+}
+
+// cancelJob asks BigQuery, once, to cancel job when the run was stopped
+// while it ran. Cancel calls it with the job known then, and noteJob with
+// a job named later; both read and write stopped and the job under mu, so
+// whichever runs second sends the cancel. The call runs on its own
+// bounded context and needs only the runner, which outlives Close.
+func (r *Run) cancelJob(job bq.JobRef) {
+	r.mu.Lock()
+	send := r.stopped && !r.jobCancelSent
+
+	if send {
+		r.jobCancelSent = true
+	}
+	r.mu.Unlock()
+
+	if !send {
+		return
+	}
+
+	backend, log := r.runner.opts.Backend, r.runner.log
+
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), cancelTimeout)
+		defer cancel()
+
+		if err := backend.CancelJob(ctx, job); err != nil {
+			log.Warn("cancel job", slog.String("job", job.JobID), slog.Any("error", err))
+		}
+	}()
 }
 
 // Close discards the run's results: it cancels the run and, once no
@@ -334,7 +395,11 @@ type RunnerOptions struct {
 	// Post runs fn on the UI thread; OnUpdate is called there.
 	Post     func(fn func())
 	OnUpdate func(*Run)
-	SpillDir string
+	// OnLateJob, if set, hears (through Post) the snapshot of a stopped
+	// run whose job BigQuery named only after the run ended; the run gets
+	// no other update for it.
+	OnLateJob func(RunSnapshot)
+	SpillDir  string
 	// FetchWindow is how many rows load before pausing for demand
 	// (0 = DefaultFetchWindow), FetchWindowBytes how many fetched bytes
 	// (0 = DefaultFetchWindowBytes); whichever comes first.
@@ -599,9 +664,7 @@ func (r *Run) finish(ctx context.Context, err error) {
 }
 
 func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) error {
-	req.OnJob = func(ref bq.JobRef) {
-		r.update(func(s *RunSnapshot) { s.Job = &ref })
-	}
+	req.OnJob = r.noteJob
 	req.OnProgress = func(j *bigquery.Job) {
 		r.update(func(s *RunSnapshot) { s.progress(j) })
 	}

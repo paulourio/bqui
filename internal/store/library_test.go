@@ -1,9 +1,11 @@
 package store
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -447,5 +449,167 @@ func TestLibraryTraversalGuardsOnListCacheAndDuplicate(t *testing.T) {
 		if _, err := l.DuplicateQuery(badQ); !errors.Is(err, ErrBadName) {
 			t.Errorf("DuplicateQuery(%+v) = %v, want ErrBadName", badQ, err)
 		}
+	}
+}
+
+// TestLibrarySkipsSymlinkedQueries: the listings (the Queries tree,
+// Telescope's walk, the ID scan) skip a symbolic link to a query file
+// and to a folder, and Holds refuses both, while a plain query (the
+// control) is listed and held. A path not created yet is held.
+func TestLibrarySkipsSymlinkedQueries(t *testing.T) {
+	l := findLib(t, map[string]string{"wb/a.sql": header("a")})
+	outside := findLib(t, map[string]string{"x.sql": header("x"), "dir/y.sql": header("y")})
+	wb := filepath.Join(l.Root, "wb")
+
+	if err := os.Symlink(filepath.Join(outside.Root, "x.sql"), filepath.Join(wb, "link.sql")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(filepath.Join(outside.Root, "dir"), filepath.Join(wb, "linkdir")); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Symlink(filepath.Join(outside.Root, "gone.sql"), filepath.Join(wb, "broken.sql")); err != nil {
+		t.Fatal(err)
+	}
+
+	queryNames := func(qs []Query) []string {
+		var out []string
+		for _, q := range qs {
+			out = append(out, q.Name)
+		}
+
+		slices.Sort(out)
+
+		return out
+	}
+
+	listing, err := l.List("wb")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var tree, walked []Query
+
+	l.ReadTree(context.Background(), DefaultTreeLimits).WalkQueries(func(q Query) bool {
+		tree = append(tree, q)
+
+		return true
+	})
+
+	if _, err = l.WalkPickerQueries(context.Background(), func(q Query) { walked = append(walked, q) }); err != nil {
+		t.Fatal(err)
+	}
+
+	scan, err := l.QueryIDs(context.Background(), DefaultFindLimits)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for what, got := range map[string][]string{"List": queryNames(listing.Queries), "ReadTree": queryNames(tree), "WalkPickerQueries": queryNames(walked)} {
+		if !slices.Equal(got, []string{"a"}) {
+			t.Errorf("%s = %q, want only a", what, got)
+		}
+	}
+
+	if !scan.IDs["a"] || len(scan.IDs) != 1 || scan.Truncated {
+		t.Errorf("QueryIDs = %+v, want only a", scan)
+	}
+
+	for path, want := range map[string]bool{
+		filepath.Join(wb, "a.sql"):               true,
+		filepath.Join(wb, "new.sql"):             true,
+		filepath.Join(wb, "link.sql"):            false,
+		filepath.Join(wb, "linkdir", "y.sql"):    false,
+		filepath.Join(outside.Root, "x.sql"):     false,
+		filepath.Join(wb, "broken.sql"):          false,
+		filepath.Join(wb, "linkdir", "made.sql"): false,
+	} {
+		if _, ok := l.Holds(path); ok != want {
+			t.Errorf("Holds(%s) = %v, want %v", path, ok, want)
+		}
+	}
+}
+
+// TestMoveQueryStaysInLibrary: MoveQuery refuses a file outside the
+// library and a symlinked query, leaving both as they were. A plain
+// rename with its sidecar is the control.
+func TestMoveQueryStaysInLibrary(t *testing.T) {
+	l := findLib(t, map[string]string{"wb/a.sql": "SELECT 1\n", ".git/HEAD": "ref"})
+	outside := findLib(t, map[string]string{"victim.sql": "SELECT 'victim'\n"})
+	victim := filepath.Join(outside.Root, "victim.sql")
+
+	if _, err := l.MoveQuery(Query{Name: "victim", Path: victim}, "wb", "moved"); !errors.Is(err, ErrBadName) {
+		t.Errorf("MoveQuery(outside) = %v, want ErrBadName", err)
+	}
+
+	if b, err := os.ReadFile(victim); err != nil || string(b) != "SELECT 'victim'\n" {
+		t.Errorf("outside file after MoveQuery: %q, %v", b, err)
+	}
+
+	link := filepath.Join(l.Root, "wb", "link.sql")
+	if err := os.Symlink(victim, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := l.MoveQuery(Query{Name: "link", Path: link, Workbook: "wb"}, "wb", "renamed"); !errors.Is(err, ErrBadName) {
+		t.Errorf("MoveQuery(link) = %v, want ErrBadName", err)
+	}
+
+	if info, err := os.Lstat(link); err != nil || info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("link after MoveQuery: %v, %v", info, err)
+	}
+
+	a := filepath.Join(l.Root, "wb", "a.sql")
+	if err := WriteSidecar(a, Sidecar{Chart: []byte(`{"kind":"bar"}`)}); err != nil {
+		t.Fatal(err)
+	}
+
+	moved, err := l.MoveQuery(Query{Name: "a", Path: a, Workbook: "wb"}, "wb", "b")
+	if err != nil || filepath.Base(moved.Path) != "b.sql" {
+		t.Fatalf("control rename = %+v, %v", moved, err)
+	}
+
+	if _, ok, _ := ReadSidecar(moved.Path); !ok {
+		t.Error("the sidecar did not move with the query")
+	}
+}
+
+// TestLibraryHoldsUnderSymlinkedAncestor: a symbolic link above the
+// library root (macOS's /var → /private/var) does not make its queries
+// count as linked; Holds accepts them through either spelling of the
+// root. A link below the root is still refused (control).
+func TestLibraryHoldsUnderSymlinkedAncestor(t *testing.T) {
+	realDir := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+
+	if err := os.Symlink(realDir, alias); err != nil {
+		t.Fatal(err)
+	}
+
+	l := &Library{Name: "t", Root: filepath.Join(alias, "lib")}
+	q := filepath.Join(l.Root, "wb", "a.sql")
+
+	if err := os.MkdirAll(filepath.Dir(q), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(q, []byte("SELECT 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, path := range []string{q, filepath.Join(realDir, "lib", "wb", "a.sql")} {
+		if _, ok := l.Holds(path); !ok {
+			t.Errorf("Holds(%s) = false under a symlinked ancestor of the root", path)
+		}
+	}
+
+	link := filepath.Join(l.Root, "wb", "link.sql")
+	if err := os.Symlink(q, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, ok := l.Holds(link); ok {
+		t.Error("Holds accepted a link below the root")
 	}
 }

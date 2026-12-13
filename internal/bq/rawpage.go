@@ -38,7 +38,10 @@ type rawPageJSON struct {
 }
 
 // ParseRawPage parses a getQueryResults response body. encoding/json
-// validates the whole body, so the rows are well-formed JSON.
+// validates the whole body, so the rows are well-formed JSON. A page's
+// errors list is not read: its entries "do not necessarily mean that the
+// job has completed or was unsuccessful" (BigQuery's docs); a failed job's
+// pages come back as HTTP errors.
 func ParseRawPage(body []byte) (*RawPage, error) {
 	var p rawPageJSON
 	if err := json.Unmarshal(body, &p); err != nil {
@@ -102,7 +105,7 @@ func newRawHTTPClient(ctx context.Context, opts []option.ClientOption) (*http.Cl
 func (c *Client) ResultPageRaw(ctx context.Context, job JobRef, pageToken string, maxRows int64) (*RawPage, error) {
 	body, err := c.getQueryResultsBody(ctx, job, pageToken, maxRows)
 	if err != nil {
-		return nil, fmt.Errorf("bq: result page %s: %w", job.JobID, err)
+		return nil, pageError(job, err)
 	}
 
 	page, err := ParseRawPage(body)

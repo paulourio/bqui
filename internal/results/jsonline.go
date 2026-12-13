@@ -14,18 +14,63 @@ import (
 // one or two passes over it and about 4 × maxRunes bytes. A JSON-typed
 // value is validated and compacted in place, never copied.
 func RowJSONLine(fields []Field, row []any, maxRunes int) (head []byte, more int64) {
-	w := lineWriter{left: max(maxRunes, 0)}
+	left := max(maxRunes, 0)
+	var out []byte
+	if capHint := estimateLineCap(fields, row, left); capHint > 0 {
+		out = make([]byte, 0, capHint)
+	}
+
+	w := lineWriter{head: out, left: left}
 	w.putStruct(fields, row)
 
 	return w.head, w.more
 }
 
+// maxPresizeBytes caps RowJSONLine's upfront head allocation so a caller
+// passing a huge maxRunes on a short row never over-allocates.
+const maxPresizeBytes = 64 << 10
+
+func estimateLineCap(fields []Field, row []any, maxRunes int) int {
+	if maxRunes <= 0 {
+		return 0
+	}
+
+	// Allow 25% UTF-8 headroom over maxRunes when the row's payload exceeds maxRunes.
+	limit := min(maxRunes+maxRunes/4+16, maxPresizeBytes)
+	est := 2 // '{' and '}'
+
+	for i, f := range fields {
+		est += len(f.Name) + 4 // quotes, colon, comma
+		if i < len(row) {
+			switch x := row[i].(type) {
+			case nil:
+				est += 4
+			case string:
+				est += len(x) + 2
+			case []byte:
+				est += base64.StdEncoding.EncodedLen(len(x)) + 2
+			case []any:
+				est += 16 * len(x)
+			default:
+				est += 16
+			}
+		} else {
+			est += 4
+		}
+
+		if est >= limit {
+			return limit
+		}
+	}
+
+	return min(est+16, limit)
+}
+
 // lineWriter keeps the first runes of a JSON line and counts the rest.
 type lineWriter struct {
-	head    []byte
-	left    int   // runes head may still take
-	more    int64 // runes after the cut
-	scratch []byte
+	head []byte
+	left int   // runes head may still take
+	more int64 // runes after the cut
 }
 
 func (w *lineWriter) putByte(c byte) {
@@ -128,24 +173,37 @@ func (w *lineWriter) putValue(f Field, v any) {
 		return
 	}
 
-	w.scratch = appendValue(w.scratch[:0], f, v)
-	w.put(w.scratch)
+	var scratch [64]byte
+	if b, ok := appendScalarJSON(scratch[:0], v); ok {
+		w.put(b)
+
+		return
+	}
+
+	w.put(appendValue(nil, f, v))
 }
 
 // putString encodes s as appendString does. Each input rune encodes to at
 // least one output rune, so the head needs at most its first w.left input
-// runes; those are encoded by the real encoder and the rest only counted.
+// runes; chunking into <= 128 runes keeps scratch on the stack and stops
+// encoding as soon as escapes fill w.left.
 func (w *lineWriter) putString(s string) {
 	w.putByte('"')
 
-	if w.left > 0 {
-		end := runePrefix(s, w.left)
-		w.scratch = appendString(w.scratch[:0], s[:end])
-		w.put(w.scratch[1 : len(w.scratch)-1])
-		s = s[end:]
+	if len(s) > 0 && w.left > 0 {
+		var scratch [1024]byte
+		for len(s) > 0 && w.left > 0 {
+			end := runePrefix(s, min(w.left, 128))
+			b := appendString(scratch[:0], s[:end])
+			w.put(b[1 : len(b)-1])
+			s = s[end:]
+		}
 	}
 
-	w.more += escapedRunes(s)
+	if len(s) > 0 {
+		w.more += escapedRunes(s)
+	}
+
 	w.putByte('"')
 }
 
@@ -184,16 +242,26 @@ func stringBytes(s string) []byte {
 }
 
 // putBytes encodes b as standard base64 in quotes, encoding only the
-// whole 3-byte groups the head needs.
+// whole 3-byte groups the head needs in stack-sized chunks.
 func (w *lineWriter) putBytes(b []byte) {
 	w.putByte('"')
 
 	n := base64.StdEncoding.EncodedLen(len(b))
 	if w.left > 0 {
+		var scratch [1024]byte
 		take := min(len(b), (w.left+3)/4*3)
-		w.scratch = base64.StdEncoding.AppendEncode(w.scratch[:0], b[:take])
-		w.put(w.scratch)
-		n -= len(w.scratch)
+		rem := b[:take]
+		for len(rem) > 0 && w.left > 0 {
+			chunk := min(len(rem), 765) // 765 B -> 1020 B base64 <= 1024 B stack scratch
+			if chunk < len(rem) {
+				chunk = chunk / 3 * 3
+			}
+
+			enc := base64.StdEncoding.AppendEncode(scratch[:0], rem[:chunk])
+			w.put(enc)
+			n -= len(enc)
+			rem = rem[chunk:]
+		}
 	}
 
 	w.more += int64(n)

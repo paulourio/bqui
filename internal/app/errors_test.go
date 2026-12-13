@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/paulourio/bqlang/bqconfig"
+
 	"github.com/paulourio/bqui/internal/bq"
 )
 
@@ -198,5 +200,20 @@ func TestExplainLocalErrors(t *testing.T) {
 	bqDenied := errors.New("googleapi: Error 403: Access Denied: Table x: User does not have permission, accessDenied")
 	if p := Explain(bqDenied); p.Title != "Permission denied" || p.Hint != permissionHint {
 		t.Errorf("BigQuery permission: %+v", p)
+	}
+}
+
+// The byte-limit hint names the key bqlang reads.
+func TestBytesLimitHintNamesTheKey(t *testing.T) {
+	p := Explain(&bq.QueryError{
+		Status: 400, Reason: "bytesBilledLimitExceeded",
+		Message: "Query exceeded limit for bytes billed: 1000000. 10485760 or higher required.",
+	})
+	if !strings.Contains(p.Hint, "max_bytes_billed") || strings.Contains(p.Hint, "maximum_bytes_billed") {
+		t.Errorf("hint %q", p.Hint)
+	}
+
+	if _, ok := bqconfig.SettingFor("cost.max_bytes_billed"); !ok {
+		t.Error("bqconfig does not know cost.max_bytes_billed")
 	}
 }

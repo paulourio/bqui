@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"path/filepath"
 	"sync"
 
 	"github.com/paulourio/bqui/internal/appkit"
@@ -19,6 +20,7 @@ func (s *Shell) showDocument() {
 	key := s.Workspace.DocKey()
 
 	view := s.layout.ViewState(key) // a draft's new key has none
+	s.declined = declinedEdits{}
 
 	prevRun := s.editorRun
 	if s.docPath != "" {
@@ -33,17 +35,32 @@ func (s *Shell) showDocument() {
 	s.resetCostWatch()
 	s.clearEditorRun()
 	s.renderEditorNote()
+
+	access := s.Workspace.Access()
+	s.lockShown = access
+	_, _, lockMsg := lockText(access, s.lockName())
+
 	s.Editor.SetDocument(Document{
 		Key: key, Text: t.SQL, View: view, Path: s.docPath,
 		Line: t.CursorLine, Character: t.CursorCol,
+		Locked: access.Locked, LockMessage: lockMsg,
 	})
+	s.renderLockNote(access)
 	s.followDocument()
 	s.reloadSnippets(false)
 	s.followPanes(prevRun)
 }
 
 func (s *Shell) onEdited(c Change) {
-	s.Workspace.EditedDoc(c.Doc, c.Text, c.Line, c.Character)
+	// Edits the user declined to save stay declined only while the text
+	// is unchanged: any other text, even one later typed back, asks again.
+	if c.Text != nil && c.Doc == s.declined.doc && *c.Text != s.declined.text {
+		s.declined = declinedEdits{}
+	}
+
+	if lost := s.Workspace.EditedDoc(c.Doc, c.Text, c.Line, c.Character); lost != "" {
+		s.warn("The last edits to " + filepath.Base(lost) + " were not saved: this file saves only with ⌘S.")
+	}
 
 	// The title only changes with the text (its edited marker). A draft's
 	// first change of its text makes it a query.
@@ -79,7 +96,7 @@ func (s *Shell) afterEditorReports(fn func()) {
 	done := func() { once.Do(fn) }
 
 	s.Editor.Flush(done)
-	appkit.After(quitFlushTimeout, done)
+	appkit.After(quitFlushTimeout, done) // the guard: callers check closed (quit is app-wide)
 }
 
 // SaveNow saves the open query with the text the editor shows, including

@@ -1,6 +1,8 @@
 package search
 
 import (
+	"bytes"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -203,6 +205,11 @@ func writeFoldASCIIUpper(b *strings.Builder, s string) {
 	}
 }
 
+const (
+	maxStreamNeedle = 256
+	streamBufSize   = 576 // >= 2*maxStreamNeedle + 8*utf8.UTFMax
+)
+
 // ContainsFold reports whether haystack contains needle under case- and
 // accent-insensitive matching.
 func ContainsFold(haystack, needle string) bool {
@@ -212,15 +219,39 @@ func ContainsFold(haystack, needle string) bool {
 	if haystack == "" {
 		return false
 	}
-	if IndexNonASCII(needle) < 0 && IndexNonASCII(haystack) < 0 {
-		return containsFoldASCII(haystack, needle)
+	if len(needle) <= maxStreamNeedle && IndexNonASCII(needle) < 0 {
+		var upperBuf [maxStreamNeedle]byte
+		for i := range len(needle) {
+			c := needle[i]
+			if 'a' <= c && c <= 'z' {
+				c -= 'a' - 'A'
+			}
+			upperBuf[i] = c
+		}
+		return containsFoldUpperASCIIBytes(haystack, upperBuf[:len(needle)])
 	}
 	foldedNeedle := Fold(needle)
 	if foldedNeedle == "" {
 		// Needle consisted only of combining marks; fall back to raw case-fold.
 		return containsFoldRaw(haystack, needle)
 	}
-	return strings.Contains(Fold(haystack), foldedNeedle)
+	return containsFoldPrecomputed(haystack, needle, foldedNeedle, IndexNonASCII(foldedNeedle) < 0)
+}
+
+func containsFoldPrecomputed(haystack, rawNeedle, foldedNeedle string, foldedASCII bool) bool {
+	if foldedNeedle == "" {
+		if rawNeedle == "" {
+			return true
+		}
+		return containsFoldRaw(haystack, rawNeedle)
+	}
+	if haystack == "" {
+		return false
+	}
+	if foldedASCII {
+		return containsFoldUpperASCIIString(haystack, foldedNeedle)
+	}
+	return containsFoldNonASCII(haystack, foldedNeedle)
 }
 
 func containsFoldRaw(haystack, needle string) bool {
@@ -235,40 +266,29 @@ func containsFoldRaw(haystack, needle string) bool {
 	return strings.Contains(string(hf), string(nf))
 }
 
-func containsFoldASCII(haystack, needle string) bool {
-	n := len(needle)
+func containsFoldUpperASCIIString(haystack, upper string) bool {
+	n := len(upper)
+	if n <= maxStreamNeedle {
+		var buf [maxStreamNeedle]byte
+		copy(buf[:n], upper)
+		return containsFoldUpperASCIIBytes(haystack, buf[:n])
+	}
+	if IndexNonASCII(haystack) >= 0 {
+		return strings.Contains(Fold(haystack), upper)
+	}
+	return containsFoldPureASCII(haystack, upper)
+}
+
+func containsFoldPureASCII(haystack, upper string) bool {
+	n := len(upper)
 	if n > len(haystack) {
 		return false
 	}
-	var upperBuf [64]byte
-	var upper []byte
-	if n <= len(upperBuf) {
-		upper = upperBuf[:n]
-	} else {
-		upper = make([]byte, n)
-	}
-	for i := range n {
-		c := needle[i]
-		if 'a' <= c && c <= 'z' {
-			c -= 'a' - 'A'
-		}
-		upper[i] = c
-	}
-	first := upper[0]
-	caseless0 := first < 'A' || first > 'Z'
-	lo0 := first
-	if !caseless0 {
-		lo0 |= 0x20
-	}
+	lo0, caseless0 := anchorOf(upper[0])
 	if n == 1 {
 		return IndexAnchor(haystack, lo0, caseless0, false) >= 0
 	}
-	last := upper[n-1]
-	caseless1 := last < 'A' || last > 'Z'
-	lo1 := last
-	if !caseless1 {
-		lo1 |= 0x20
-	}
+	lo1, caseless1 := anchorOf(upper[n-1])
 	gap := n - 1
 	for off := 0; off+n <= len(haystack); {
 		rel := IndexAnchorPair(haystack[off:], lo0, caseless0, lo1, caseless1, gap, false)
@@ -276,7 +296,7 @@ func containsFoldASCII(haystack, needle string) bool {
 			return false
 		}
 		pos := off + rel
-		if asciiEqualUpperBytes(haystack[pos:pos+n], upper) {
+		if asciiEqualUpperString(haystack[pos:pos+n], upper) {
 			return true
 		}
 		off = pos + 1
@@ -284,11 +304,198 @@ func containsFoldASCII(haystack, needle string) bool {
 	return false
 }
 
-func asciiEqualUpperBytes(sub string, upper []byte) bool {
+// containsFoldUpperASCIIBytes scans ASCII runs of haystack in a single SIMD
+// pass (stopNonASCII=true) and streams across non-ASCII clusters on the stack
+// without allocating Fold(haystack). Require 1 <= len(upper) <= maxStreamNeedle.
+func containsFoldUpperASCIIBytes(haystack string, upper []byte) bool {
+	n := len(upper)
+	if n == 1 {
+		return containsFoldOneASCII(haystack, upper[0])
+	}
+	lo0, caseless0 := anchorOf(upper[0])
+	lo1, caseless1 := anchorOf(upper[n-1])
+	gap := n - 1
+
+	for off := 0; off < len(haystack); {
+		var rel int
+		if off+n <= len(haystack) {
+			rel = IndexAnchorPair(haystack[off:], lo0, caseless0, lo1, caseless1, gap, true)
+		} else {
+			rel = IndexNonASCII(haystack[off:])
+		}
+		if rel < 0 {
+			return false
+		}
+		pos := off + rel
+		if haystack[pos] < utf8.RuneSelf {
+			eq, nonASCII := asciiEqualOrNonASCII(haystack[pos:pos+n], upper)
+			if eq {
+				return true
+			}
+			if nonASCII < 0 {
+				off = pos + 1
+				continue
+			}
+			pos += nonASCII
+		}
+		// haystack[pos] >= 0x80 is the first non-ASCII byte in haystack[off:].
+		start := max(off, pos-gap)
+		hit, resume := streamFoldCluster(haystack, start, pos, upper, true)
+		if hit {
+			return true
+		}
+		off = resume
+	}
+	return false
+}
+
+// anchorOf returns the lowercase anchor byte IndexAnchor expects for the
+// uppercase-ASCII needle byte c, and whether c has no letter case.
+func anchorOf(c byte) (byte, bool) {
+	if c < 'A' || c > 'Z' {
+		return c, true
+	}
+	return c | 0x20, false
+}
+
+// containsFoldOneASCII reports whether haystack folds to a string holding the
+// single uppercase-ASCII byte upper.
+func containsFoldOneASCII(haystack string, upper byte) bool {
+	lo, caseless := anchorOf(upper)
+	var rbuf [8]rune
+	for off := 0; off < len(haystack); {
+		rel := IndexAnchor(haystack[off:], lo, caseless, true)
+		if rel < 0 {
+			return false
+		}
+		pos := off + rel
+		if haystack[pos] < utf8.RuneSelf {
+			return true
+		}
+		hit, w := matchOneNonASCIIByte(haystack[pos:], upper, rbuf[:0])
+		if hit {
+			return true
+		}
+		off = pos + w
+	}
+	return false
+}
+
+func matchOneNonASCIIByte(s string, wantUpper byte, rbuf []rune) (bool, int) {
+	if s[0] == 0xC3 && len(s) > 1 {
+		if lo := s[1]; lo >= 0x80 && lo <= 0xBF {
+			if mapped := latin1Fold[lo-0x80]; mapped != 0 {
+				return mapped == wantUpper, 2
+			}
+		}
+	}
+	r, w := utf8.DecodeRuneInString(s)
+
+	return slices.Contains(AppendFoldRune(rbuf, r), rune(wantUpper)), w
+}
+
+func containsFoldNonASCII(haystack, folded string) bool {
+	n := len(folded)
+	if n > maxStreamNeedle {
+		return strings.Contains(Fold(haystack), folded)
+	}
+	pos := IndexNonASCII(haystack)
+	if pos < 0 {
+		// Pure-ASCII haystack folds solely to ASCII bytes, so a folded needle
+		// containing non-ASCII bytes cannot match.
+		return false
+	}
+	var needleBuf [maxStreamNeedle]byte
+	copy(needleBuf[:n], folded)
+	start := max(0, pos-(n-1))
+	hit, _ := streamFoldCluster(haystack, start, pos, needleBuf[:n], false)
+	return hit
+}
+
+// streamFoldCluster folds haystack starting with known-ASCII haystack[start:pos]
+// and non-ASCII haystack[pos:] into a sliding stack buffer. When returnOnASCII
+// is true, it stops as soon as n-1 pure-ASCII bytes have been folded after the
+// last non-ASCII rune and returns the byte offset where SIMD scanning can resume.
+func streamFoldCluster(haystack string, start, pos int, needle []byte, returnOnASCII bool) (bool, int) {
+	var (
+		buf  [streamBufSize]byte
+		rbuf [8]rune
+	)
+	n := len(needle)
+	keepTail := n - 1
+	m := 0
+	for k := start; k < pos; k++ {
+		buf[m] = upperASCII(haystack[k])
+		m++
+	}
+
+	asciiRun := 0
+	resumeAt := len(haystack)
+	for i := pos; i < len(haystack); {
+		if m > len(buf)-8*utf8.UTFMax {
+			if m >= n && bytes.Contains(buf[:m], needle) {
+				return true, 0
+			}
+			m = slideFoldWindow(buf[:], m, keepTail)
+		}
+		c := haystack[i]
+		if c < utf8.RuneSelf {
+			if asciiRun == 0 {
+				resumeAt = i
+			}
+			buf[m] = upperASCII(c)
+			m++
+			i++
+			asciiRun++
+			if returnOnASCII && asciiRun == keepTail {
+				return m >= n && bytes.Contains(buf[:m], needle), resumeAt
+			}
+			continue
+		}
+		asciiRun = 0
+		m, i = appendFoldOneNonASCII(buf[:], m, haystack, i, rbuf[:0])
+	}
+	return m >= n && bytes.Contains(buf[:m], needle), len(haystack)
+}
+
+// upperASCII maps an ASCII lowercase letter to uppercase and leaves every
+// other byte alone.
+func upperASCII(c byte) byte {
+	if 'a' <= c && c <= 'z' {
+		return c - ('a' - 'A')
+	}
+	return c
+}
+
+// slideFoldWindow keeps the last keep bytes of buf[:m] at the front of buf and
+// returns the new fill length.
+func slideFoldWindow(buf []byte, m, keep int) int {
+	keep = min(m, keep)
+	copy(buf[:keep], buf[m-keep:m])
+	return keep
+}
+
+func appendFoldOneNonASCII(buf []byte, m int, s string, i int, rbuf []rune) (int, int) {
+	if s[i] == 0xC3 && i+1 < len(s) {
+		if lo := s[i+1]; lo >= 0x80 && lo <= 0xBF {
+			if mapped := latin1Fold[lo-0x80]; mapped != 0 {
+				buf[m] = mapped
+				return m + 1, i + 2
+			}
+		}
+	}
+	r, w := utf8.DecodeRuneInString(s[i:])
+	for _, fr := range AppendFoldRune(rbuf, r) {
+		m += utf8.EncodeRune(buf[m:], fr)
+	}
+	return m, i + w
+}
+
+func asciiEqualUpperString(sub, upper string) bool {
 	if len(sub) != len(upper) {
 		return false
 	}
-	for i := range upper {
+	for i := range len(upper) {
 		b := sub[i]
 		if 'a' <= b && b <= 'z' {
 			b -= 'a' - 'A'
@@ -298,4 +505,29 @@ func asciiEqualUpperBytes(sub string, upper []byte) bool {
 		}
 	}
 	return true
+}
+
+// asciiEqualOrNonASCII compares sub against uppercase-ASCII upper. If sub
+// contains a byte >= 0x80 before or at a mismatch, it returns (false, idx)
+// where idx is the first non-ASCII byte offset in sub; otherwise (eq, -1).
+func asciiEqualOrNonASCII(sub string, upper []byte) (bool, int) {
+	if len(sub) != len(upper) {
+		return false, -1
+	}
+	eq := true
+	for i := range upper {
+		b := sub[i]
+		if b >= utf8.RuneSelf {
+			return false, i
+		}
+		if eq {
+			if 'a' <= b && b <= 'z' {
+				b -= 'a' - 'A'
+			}
+			if b != upper[i] {
+				eq = false
+			}
+		}
+	}
+	return eq, -1
 }

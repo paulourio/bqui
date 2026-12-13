@@ -70,6 +70,11 @@ type Document struct {
 	// file's .bqlang/config.toml. "" keeps the current model.
 	Path            string
 	Line, Character int
+	// Locked shows the document read-only: the file is one bqui may not
+	// write and the text is the file's. LockMessage is what Monaco says
+	// at the cursor when an edit is refused.
+	Locked      bool
+	LockMessage string
 }
 
 // RunRequest is what the editor asks to run.
@@ -159,6 +164,9 @@ type EditorOptions struct {
 	// failed (main thread).
 	OnComposeOpen   func(doc string)
 	OnComposeStatus func(doc, kind, text string)
+	// OnLockedEdit hears that the page refused an edit (what: insert,
+	// append, compose, format, …) of locked document doc (main thread).
+	OnLockedEdit func(doc, what string)
 	// OnGhost receives AI completion requests and cancellations on the main thread.
 	OnGhost func(string, ghostRequest)
 	// OnComposeModel hears that the user switched a box to a model and
@@ -170,6 +178,10 @@ type EditorOptions struct {
 	// Post runs deferred work on the main thread (Shell.main; nil:
 	// objc.Main).
 	Post func(func())
+	// Schedule queues the editor bridge's outbox flush on the main thread
+	// and reports whether it was queued (nil: objc.MainQueued). Tests wrap
+	// it to delay delivery to the page.
+	Schedule func(func()) bool
 	// LayoutOptions returns the open query's format options for alignment
 	// while typing (nil result: bqfmt's defaults). It runs on a worker
 	// goroutine and must not block for long: cache the resolution.
@@ -265,6 +277,10 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 		opts.Post = objc.Main // no window: the probe and tests
 	}
 
+	if opts.Schedule == nil {
+		opts.Schedule = objc.MainQueued // app-wide: flush checks Bridge.closed
+	}
+
 	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), tableProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1), undoProbe: make(chan json.RawMessage, 1), keyProbe: make(chan json.RawMessage, 1), searchDone: make(chan json.RawMessage, 1), dropProbe: make(chan json.RawMessage, 1), refProbe: make(chan json.RawMessage, 1), syncProbe: make(chan json.RawMessage, 1), ruleProbe: make(chan json.RawMessage, 1), composeProbe: make(chan json.RawMessage, 1), alignProbe: make(chan json.RawMessage, 1), layoutSlots: make(chan struct{}, maxLayoutsInFlight)}
 
 	web, err := webkit.New(webkit.Options{
@@ -292,7 +308,7 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 	bridge, err := editor.New(editor.Options{
 		LSP:      lsp.ServerOptions{DefaultLSPOptions: lspOpts, Loader: opts.Config, Logger: opts.Logger},
 		Eval:     web.Eval,
-		Schedule: opts.Post,
+		Schedule: opts.Schedule,
 		Stores:   opts.Stores,
 		OnApp:    p.onApp,
 		OnDiagnostics: func(uri string, _ int) {
@@ -416,6 +432,7 @@ func (p *EditorPane) SetDocument(d Document) {
 
 	_ = send("setText", map[string]any{
 		"text": d.Text, "doc": d.Key, "path": d.Path, "view": d.View, "line": d.Line, "character": d.Character,
+		"locked": d.Locked, "lockMessage": d.LockMessage,
 	})
 }
 
@@ -497,7 +514,7 @@ func (p *EditorPane) askResync(doc string) {
 
 	_ = p.Bridge.SendApp("resendText", map[string]string{"doc": doc})
 
-	appkit.After(editor.ResyncRetryAfter.Seconds(), func() {
+	appkit.After(editor.ResyncRetryAfter.Seconds(), func() { // the guard: p.closed below
 		if p.closed {
 			return
 		}
@@ -1198,6 +1215,15 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		deliverProbe(p.selfTest, params)
 	case "editsApplied":
 		p.onEditsApplied(params)
+	case "lockedEdit":
+		var e struct {
+			Doc  string `json:"doc"`
+			What string `json:"what"`
+		}
+
+		if json.Unmarshal(params, &e) == nil && p.opts.OnLockedEdit != nil {
+			p.opts.OnLockedEdit(e.Doc, e.What)
+		}
 	case "runMarkProbe":
 		deliverProbe(p.markProbe, params)
 	case "undoProbe":
@@ -1360,6 +1386,13 @@ func (p *EditorPane) ObjectRequests() (lookups, opens int) {
 	defer p.mu.Unlock()
 
 	return p.objectLookups, p.objectOpens
+}
+
+// SetLock locks (or unlocks) document doc in place: its file's
+// permission changed, or edits unlocked it. The page ignores it when
+// another document shows by then.
+func (p *EditorPane) SetLock(doc string, locked bool, message string) {
+	_ = p.Bridge.SendApp("setLock", map[string]any{"doc": doc, "locked": locked, "message": message})
 }
 
 // SetPath renames the shown document's model after its file moved, keeping

@@ -91,6 +91,13 @@ func TestParseRawPage(t *testing.T) {
 	if _, err := ParseRawPage([]byte(`{"rows":[{"f":[}]}`)); err == nil {
 		t.Error("malformed body parsed")
 	}
+
+	// Entries in errors do not mean the job failed: the page opens.
+	warned := `{"jobComplete":true,"schema":{"fields":[{"name":"a","type":"STRING"}]},"rows":[{"f":[{"v":"x"}]}],` +
+		`"errors":[{"reason":"invalid","message":"Cannot parse row 7; skipped"}]}`
+	if page, err := ParseRawPage([]byte(warned)); err != nil || string(page.Rows) != `[{"f":[{"v":"x"}]}]` {
+		t.Errorf("complete page with warnings: page = %+v, err = %v", page, err)
+	}
 }
 
 func TestRawPageFromMatchesGenerated(t *testing.T) {

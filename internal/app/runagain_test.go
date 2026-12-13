@@ -189,8 +189,10 @@ func TestNewRunQueryLimitAndRollback(t *testing.T) {
 		t.Fatalf("oversized NewRunQuery left workbook behind: %v", err)
 	}
 
-	// Switch failure: make the currently open query dirty and its folder
-	// unwritable so w.Save() inside w.Switch fails, forcing rollback.
+	// Switch failure: make the currently open query dirty and turn its
+	// file into a folder, so the autosave inside w.Switch fails, forcing
+	// rollback. (A read-only folder no longer works: its queries save
+	// only with Save, so Switch does not write them.)
 	open, ok := w.CurrentQuery()
 	if !ok {
 		t.Fatal("expected an open query")
@@ -198,11 +200,13 @@ func TestNewRunQueryLimitAndRollback(t *testing.T) {
 
 	w.Edited("SELECT 'dirty'", 0, 0)
 
-	wbDir := filepath.Dir(open.Path)
-	if err := os.Chmod(wbDir, 0o500); err != nil {
+	if err := os.Remove(open.Path); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(wbDir, 0o700) })
+
+	if err := os.Mkdir(open.Path, 0o700); err != nil {
+		t.Fatal(err)
+	}
 
 	if _, err := w.NewRunQuery("job_fail", "SELECT 1", now); err == nil {
 		t.Fatal("expected Switch failure when open query cannot be saved")

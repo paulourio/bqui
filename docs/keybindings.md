@@ -110,6 +110,10 @@ Insert Reference acts on the explorer's selection while the explorer has focus. 
 
 Save writes the text the editor shows, including keystrokes typed within the last 300 ms, and the status bar confirms it.
 
+Library queries also save themselves within seconds of an edit. Two kinds of file save only with Save: a file opened from outside the library (the command line, Finder, File > Open…) and a file reached through a symbolic link. The title shows "— Edited" until the save. Switching to another query, closing the window or quitting first asks Save, Cancel or Don't Save, and the question covers the keystrokes typed just before. A window that held such a file reopens it at the next launch; edits that were neither saved nor declined come back as unsaved edits. When the file changed on disk in the meantime, the status bar says so and Save asks before replacing the newer file.
+
+A file bqui may not change (no write permission, a read-only folder, Locked in Finder) opens read-only: a note above the editor says so and offers Save As… for an editable copy. Run, copy and search work as usual. Coming back to the window checks again, so a file made writable unlocks in place. Unsaved edits to a file that turned read-only stay editable until you save them elsewhere or discard them.
+
 On a job opened with Open Job, Save creates the query `Copy of <job ID>` from the draft. The retired command `bqui.saveJobToWorkbook` still binds its key, now to Save.
 
 Undo, Redo, Cut, Copy, Paste, Select All, the Find items, Command Palette, Show/Hide Sidebar, Show/Hide Inspector and Full Screen stay outside the keymap: they keep their native or Monaco behavior. A binding can still take their keys (rule 4 below).

@@ -434,7 +434,7 @@ type composeTable struct {
 func pickedTable(info app.ObjectInfo) composeTable {
 	r := info.ObjectRef()
 
-	return composeTable{Ref: r.Project + "." + r.Dataset + "." + r.Table, Label: strings.Trim(info.SQLName(), "`")}
+	return composeTable{Ref: r.Project + "." + r.Dataset + "." + r.Table, Label: info.SQLPath()}
 }
 
 // ComposeWithTable opens the Compose box with info's metadata and schema
@@ -443,11 +443,15 @@ func pickedTable(info app.ObjectInfo) composeTable {
 // takes the table when a box there waits for an instruction; otherwise a
 // new query opens first, in the selected workbook.
 func (s *Shell) ComposeWithTable(info app.ObjectInfo, newQuery bool) {
-	if newQuery && !s.createQuery(s.Workbooks.SelectedWorkbook(), "", "", "Compose in New Query") {
+	compose := func() { s.Editor.ComposeTables([]composeTable{pickedTable(info)}) }
+
+	if newQuery {
+		s.createQuery(s.Workbooks.SelectedWorkbook(), "", "", "Compose in New Query", compose)
+
 		return
 	}
 
-	s.Editor.ComposeTables([]composeTable{pickedTable(info)})
+	compose()
 }
 
 // ComposeTables focuses the editor and opens the Compose box with tables
@@ -457,6 +461,10 @@ func (p *EditorPane) ComposeTables(tables []composeTable) {
 	p.Focus()
 	_ = p.Bridge.SendApp("composeTables", map[string]any{"tables": tables})
 }
+
+// composeHereEnabled enables the Compose commands that edit the open
+// query (Compose…, Compose in Current Query…): off while it is locked.
+func (s *Shell) composeHereEnabled() bool { return s.composeEnabled() && s.controls.Edit }
 
 // composeEnabled keeps Compose… available unless agent = "off": a missing
 // CLI is explained inside the box, which a disabled item cannot do.

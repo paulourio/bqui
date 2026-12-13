@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -464,9 +465,34 @@ type turn struct {
 type toolIdentity struct{ name, server string }
 
 // noteCall records the tool a tool_call event names, up to
-// maxQueuedToolEvents calls. t.mu is held.
+// maxQueuedToolEvents calls. A later tool_call with the same ID replaces
+// it, and one that names no tool clears it. A tool_call_update with a
+// title or input of its own names a known call anew the same way. t.mu
+// is held.
 func (t *turn) noteCall(ev ToolEvent) {
-	if ev.Kind != "tool_call" || ev.ToolCallID == "" || ev.Name == "" || len(t.calls) >= maxQueuedToolEvents {
+	if ev.ToolCallID == "" {
+		return
+	}
+
+	_, known := t.calls[ev.ToolCallID]
+
+	switch ev.Kind {
+	case "tool_call":
+	case "tool_call_update":
+		if !known || (ev.Title == "" && emptyJSON(ev.RawInput)) {
+			return
+		}
+	default:
+		return
+	}
+
+	if ev.Name == "" {
+		delete(t.calls, ev.ToolCallID)
+
+		return
+	}
+
+	if !known && len(t.calls) >= maxQueuedToolEvents {
 		return
 	}
 
@@ -851,15 +877,21 @@ func (a *Agent) noteToolEvent(sessionID string, ev ToolEvent, refused bool) {
 }
 
 // named fills in the tool and server of a permission request that gives
-// only its toolCallId, from the turn's tool_call event with that ID.
+// only its toolCallId, from the turn's tool_call event with that ID. A
+// request with a name, server, title, input, content or locations of its
+// own, or a kind other than "execute", stays as it is, and each call
+// names at most one request.
 func (a *Agent) named(req PermissionRequest) PermissionRequest {
-	if req.ToolName != "" || req.ServerName != "" || req.ToolCallID == "" {
+	if req.ToolName != "" || req.ServerName != "" || req.ToolCallID == "" || req.Title != "" ||
+		(req.Kind != "" && req.Kind != "execute") ||
+		!emptyJSON(req.RawInput) || !emptyJSON(req.Content) || !emptyJSON(req.Locations) {
 		return req
 	}
 
 	if t := a.turnFor(req.SessionID); t != nil {
 		t.mu.Lock()
 		id, ok := t.calls[req.ToolCallID]
+		delete(t.calls, req.ToolCallID)
 		t.mu.Unlock()
 
 		if ok {
@@ -868,6 +900,13 @@ func (a *Agent) named(req PermissionRequest) PermissionRequest {
 	}
 
 	return req
+}
+
+// emptyJSON reports whether raw holds no value.
+func emptyJSON(raw json.RawMessage) bool {
+	v := bytes.TrimSpace(raw)
+
+	return len(v) == 0 || string(v) == "null"
 }
 
 // noteUnknown counts a message bqui does not understand. Beyond MaxUnknown

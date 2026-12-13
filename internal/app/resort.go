@@ -8,6 +8,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/results"
+	"github.com/paulourio/bqui/internal/sqlorder"
 )
 
 // ResortConfirmBytes is the dry-run estimate from which a server sort
@@ -66,16 +67,20 @@ func ResortSQL(job bq.JobRef, table bq.TableRef, col results.Column, desc bool) 
 	path := quotePath(col.Name)
 
 	//nolint:unqueryvet // a re-sort reads back every column the job returned
-	return fmt.Sprintf("%s%s:%s.%s by %s %s\nSELECT * FROM `%s.%s.%s` ORDER BY %s %s",
-		resortPrefix, job.Project, job.Location, job.JobID, col.Name, dir,
-		table.Project, table.Dataset, table.Table, path, dir)
+	return fmt.Sprintf("%s%s:%s.%s by %s %s\nSELECT * FROM %s ORDER BY %s %s",
+		resortPrefix, commentText(job.Project), commentText(job.Location), commentText(job.JobID),
+		commentText(col.Name), dir, table.SQL(), path, dir)
 }
+
+// commentText keeps s on the line of the -- comment it goes into: a line
+// break would end the comment and run the rest as SQL.
+var commentText = strings.NewReplacer("\r", " ", "\n", " ").Replace
 
 // quotePath backticks each part of a dotted leaf name.
 func quotePath(name string) string {
 	parts := strings.Split(name, ".")
 	for i, p := range parts {
-		parts[i] = "`" + strings.NewReplacer("\\", "\\\\", "`", "\\`").Replace(p) + "`"
+		parts[i] = sqlorder.QuoteIdent(p)
 	}
 
 	return strings.Join(parts, ".")

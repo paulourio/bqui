@@ -1501,7 +1501,7 @@ func (t *Table) rowView(tv objc.ID, row int) objc.ID {
 // prepareRowView shows row's separator and record state in rv.
 func (t *Table) prepareRowView(rv objc.ID, row int) {
 	if sep, ok := rowSeparators.Get(rv); ok {
-		objc.Msg(sep, "setHidden:", !t.src.RowSeparator(row))
+		objc.MsgBool(sep, "setHidden:", !t.src.RowSeparator(row))
 	}
 
 	if rs, ok := t.recordSource(); ok {
@@ -1546,7 +1546,7 @@ func (t *Table) cellView(tv, col objc.ID, row int) objc.ID {
 		return t.pillCell(tv, c)
 	}
 
-	return t.gridCellAt(tv, c, row, objc.Send[float64](col, "width"))
+	return t.gridCellCol(tv, col, &c, row)
 }
 
 func (t *Table) handleColumnResize(notif objc.ID) {
@@ -1560,10 +1560,10 @@ func (t *Table) handleColumnResize(notif objc.ID) {
 }
 
 func (t *Table) gridCell(tv objc.ID, c CellText, row int) objc.ID {
-	return t.gridCellAt(tv, c, row, 0)
+	return t.gridCellCol(tv, objc.Nil, &c, row)
 }
 
-func (t *Table) gridCellAt(tv objc.ID, c CellText, row int, colW float64) objc.ID {
+func (t *Table) gridCellCol(tv, col objc.ID, c *CellText, row int) objc.ID {
 	cellID := identifierString(&gridCellNS, gridCellID)
 
 	cell := objc.MsgIDs(tv, "makeViewWithIdentifier:owner:", cellID, objc.Nil)
@@ -1573,12 +1573,12 @@ func (t *Table) gridCellAt(tv objc.ID, c CellText, row int, colW float64) objc.I
 		cell = newGridCell(cellID, t.rowH)
 	}
 
-	t.fillGridCellAt(cell, isNew, c, colW)
+	t.fillGridCellCol(cell, isNew, c, col)
 
 	if c.Fill != objc.Nil {
 		// The row view may not show the selection yet: ask the table.
 		if f, ok := cellFills.Get(cell); ok {
-			showCellFill(f, objc.Send[bool](tv, "isRowSelected:", int64(row)))
+			showCellFill(f, objc.SendBoolInt(tv, "isRowSelected:", int64(row)))
 		}
 	}
 
@@ -1589,10 +1589,10 @@ func (t *Table) gridCellAt(tv objc.ID, c CellText, row int, colW float64) objc.I
 // changed since the cell was last filled. isNew marks a cell just made by
 // newGridCell, whose address may be that of a freed cell still recorded.
 func (t *Table) fillGridCell(cell objc.ID, isNew bool, c CellText) {
-	t.fillGridCellAt(cell, isNew, c, 0)
+	t.fillGridCellCol(cell, isNew, &c, objc.Nil)
 }
 
-func (t *Table) fillGridCellAt(cell objc.ID, isNew bool, c CellText, colW float64) {
+func (t *Table) fillGridCellCol(cell objc.ID, isNew bool, c *CellText, col objc.ID) {
 	st := t.cells[cell]
 	if isNew || st == nil {
 		if t.cells == nil || len(t.cells) >= maxCellStates {
@@ -1648,7 +1648,7 @@ func (t *Table) fillGridCellAt(cell objc.ID, isNew bool, c CellText, colW float6
 	align = c.Align.textAlignment(align)
 
 	if align != st.align {
-		objc.Msg(tf, "setAlignment:", align)
+		objc.MsgInt(tf, "setAlignment:", align)
 		st.align = align
 	}
 
@@ -1663,7 +1663,7 @@ func (t *Table) fillGridCellAt(cell objc.ID, isNew bool, c CellText, colW float6
 	}
 
 	if h := textHeight(font); st.rowH != t.rowH || st.textH != h || st.trailingPad != pad {
-		t.layOutGridCell(cell, tf, h, pad, colW)
+		t.layOutGridCell(cell, tf, h, pad, col)
 		st.rowH, st.textH, st.trailingPad = t.rowH, h, pad
 	}
 }
@@ -1674,13 +1674,16 @@ func (t *Table) fillGridCellAt(cell objc.ID, isNew bool, c CellText, colW float6
 // both margins when the table sets the cell's width. Frames instead of
 // constraints keep the row layout of each prepared row from re-measuring
 // every text field.
-func (t *Table) layOutGridCell(cell, tf objc.ID, h, pad, colW float64) {
+func (t *Table) layOutGridCell(cell, tf objc.ID, h, pad float64, col objc.ID) {
 	w := objc.Send[Rect](cell, "frame").Size.Width
-	if pad > 0 && colW > 0 {
+	if pad > 0 && col != objc.Nil {
 		// Size cell to its column width first so NSViewWidthSizable records
 		// the exact right margin (cellInset + pad) rather than clamping at a
-		// smaller recycled or initial width.
-		w = colW
+		// smaller recycled or initial width. Only decimal-aligned cells pad,
+		// so only they ask the column for its width.
+		if colW := objc.Send[float64](col, "width"); colW > 0 {
+			w = colW
+		}
 	}
 
 	objc.Msg(cell, "setFrameSize:", Size{Width: w, Height: t.rowH})

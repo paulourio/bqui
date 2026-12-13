@@ -133,6 +133,13 @@ type Options struct {
 	ChildPath func() string
 	// RestoreWindows reopens additional windows saved in State.LaunchWindows().
 	RestoreWindows bool
+	// DefaultLibrary opens the default library for a restored window saved
+	// on it, or on a folder that is gone (nil, or nil returned: unavailable).
+	// The App owns and closes what it returns.
+	DefaultLibrary func() *store.Library
+	// MissingLibrary is the folder the first window was saved with but that
+	// could not be opened at launch ("": none).
+	MissingLibrary string
 }
 
 // Shell is one bqui window and its panes. It embeds the App its windows
@@ -183,6 +190,21 @@ type Shell struct {
 	// closePending is set while shouldClose waits for the editor and the
 	// save, so a second close does not skip them.
 	closePending bool
+	// fileAsked is set once the last window's close asked about a file
+	// that only Save writes, for the second performClose: it sends.
+	fileAsked bool
+	// leaveSeq numbers leaveFile's waits, so only the newest goes on;
+	// leaving is set while one runs its switch.
+	leaveSeq int
+	leaving  bool
+	// declined are the open document's edits the user chose Don't Save
+	// for (confirmFileChanges); showDocument and any other text forget them.
+	declined declinedEdits
+	// confirm, when set, answers the questions ask shows (tests).
+	confirm func(message, info string, buttons ...string) int
+	// savePanel, when set, answers SaveQueryAs's save panel (tests):
+	// the path chosen, false for Cancel. nil: appkit.SaveFileIn.
+	savePanel func(title, dir, name string) (string, bool)
 
 	Window    objc.ID
 	Split     objc.ID // outer NSSplitViewController (sidebar | content | inspector)
@@ -194,6 +216,15 @@ type Shell struct {
 	// SQLErrors explains bqls' SQL errors under the editor (hidden when
 	// there are none).
 	SQLErrors *appkit.Banner
+	// LockNote says above the editor that the open file is read-only and
+	// offers Save As… (hidden otherwise); lockBar holds it with its margin.
+	LockNote *appkit.Banner
+	lockBar  objc.ID
+	// lockShown is the access the editor, LockNote and the commands show
+	// (applyLock); accessBusy is set while a re-check runs, accessAgain
+	// when another was asked for meanwhile (recheckAccess).
+	lockShown               app.Access
+	accessBusy, accessAgain bool
 	// runPanes are the bottom tabs that show the current run (Results …
 	// Job info).
 	runPanes
@@ -349,6 +380,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		OnComposeStatus:            s.onComposeStatus,
 		OnComposeModel:             s.onComposeModel,
 		OnComposeWindow:            s.onComposeWindow,
+		OnLockedEdit:               s.onLockedEdit,
 		OnConsole: func(level, msg string) {
 			if level == "error" || level == "warn" {
 				fmt.Fprintf(os.Stderr, "bqui editor [%s] %s\n", level, msg)
@@ -445,6 +477,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		PreviewStorage: opts.PreviewStorage,
 		Post:           s.main,
 		OnUpdate:       s.onRunUpdate,
+		OnLateJob:      s.onLateJob,
 		SpillDir:       opts.SpillDir,
 	})
 	s.Runner.SetPreviewBase(func(bq.TableRef) (bq.QueryRequest, error) { return s.previewRequest("") })
@@ -494,6 +527,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.restoreLayout()
 	s.syncDocTablesVisible()
 	s.watchFrames()
+	s.watchKey()
 	s.watchContent()
 
 	s.Explorer.Model.SetProjects(s.settings.PinnedProjects)
@@ -646,7 +680,7 @@ func (s *Shell) menus() []appkit.Menu {
 			{},
 			s.openQuerySubmenu(),
 			{},
-			{Title: "Compose…", Symbol: "sparkles", ID: "bqui.compose", Run: s.Compose, Enabled: s.composeEnabled},
+			{Title: "Compose…", Symbol: "sparkles", ID: "bqui.compose", Run: s.Compose, Enabled: s.composeHereEnabled},
 			s.composeAgentMenu(),
 			s.ghostMenu(),
 			{},
@@ -851,26 +885,25 @@ func (s *Shell) applyUserSettings() {
 // applyConfig adds the labels and byte limit of the open document's
 // .bqlang/config.toml configuration to a run, and bqui's automatic labels.
 func (s *Shell) applyConfig(req *bq.QueryRequest) error {
-	return s.applyConfigOf(req, s.Workspace.DocPath())
+	return s.applyConfigOf(req, s.Workspace.DocPath(), app.ConfigScope{Doc: s.Workspace.Tab().SQL})
 }
 
 // applyConfigOf is applyConfig for the query file at path, which need not
-// be open. Its workbook labels the job when path is a library query.
-func (s *Shell) applyConfigOf(req *bq.QueryRequest, path string) error {
+// be open, with req.SQL taken from scope (its Doc and Origin). The file's
+// workbook labels the job when path is a library query.
+func (s *Shell) applyConfigOf(req *bq.QueryRequest, path string, scope app.ConfigScope) error {
 	cfg, err := s.opts.Config.ConfigFor(path, path == "")
 	if err != nil {
 		return err
 	}
 
-	var workbook string
-
 	if lib := s.Workspace.Library(); lib != nil && path != "" {
 		if q, ok := lib.Find(path); ok {
-			workbook = q.Workbook
+			scope.Workbook = q.Workbook
 		}
 	}
 
-	return app.ApplyConfig(cfg, req, workbook)
+	return app.ApplyConfig(cfg, req, scope)
 }
 
 func (s *Shell) showRun(r *app.Run) { s.showRunFrom(r, s.chartSource(r)) }
@@ -1407,8 +1440,16 @@ func (s *Shell) HeldRun() *app.Run {
 // Status returns the results pane's run status. Main thread only.
 func (s *Shell) Status() string { return s.Results.StatusText() }
 
-// editorArea stacks the editor over the SQL error bar.
+// editorArea stacks the read-only note, the editor and the SQL error bar.
 func (s *Shell) editorArea() objc.ID {
+	s.LockNote = appkit.NewBanner()
+	s.LockNote.Hide()
+
+	lockBar := appkit.NewView()
+	appkit.AddFilling(lockBar, s.LockNote.View, sqlErrorInset)
+	appkit.SetHidden(lockBar, true)
+	s.lockBar = lockBar
+
 	s.SQLErrors = appkit.NewBanner()
 	s.SQLErrors.Hide()
 
@@ -1421,7 +1462,7 @@ func (s *Shell) editorArea() objc.ID {
 	appkit.SetHuggingPriority(s.Editor.Web.View, appkit.OrientVertical, appkit.PriorityDefaultLow)
 	appkit.SetCompressionResistance(s.Editor.Web.View, appkit.OrientVertical, appkit.PriorityDefaultLow)
 
-	stack := appkit.VStack(0, 0, s.Editor.Web.View, bar)
+	stack := appkit.VStack(0, 0, lockBar, s.Editor.Web.View, bar)
 	objc.Msg(stack, "setDistribution:", int64(0)) // NSStackViewDistributionFill
 
 	area := appkit.NewView()

@@ -7,10 +7,12 @@
 #
 # Each HOST is an ssh destination with its own host-side lock file: LOCK
 # for DEFAULT_HOST (the file that Makefiles without slots take for the
-# Mini), LOCK.<host> for the others. A job waits in LOCK.queue and runs
-# COMMAND VM_HOST=<host> under the lock of the first free HOST once every
-# older job that some free slot fits has started. It exits with
-# COMMAND's status.
+# Mini), LOCK.<host> for the others. DEFAULT_HOST must be the Mini
+# itself (make: VM_MINI): a job stops when a probe finds it to be a
+# guest, or finds another HOST to be bare metal. A job waits in
+# LOCK.queue and runs COMMAND VM_HOST=<host> under the lock of the first
+# free HOST once every older job that some free slot fits has started.
+# It exits with COMMAND's status.
 #
 # NEED (or VM_NEED in the environment) restricts the slots: mini (the
 # Mini itself), macos<N> (a slot on macOS N) or a host. A slot with less
@@ -18,9 +20,10 @@
 # pin: the job waits for it even while others are free.
 #
 # With --all, the job waits until it is the oldest in the queue, then
-# holds every HOST at once and runs COMMAND unchanged: for runs that load
-# the whole Mini (measurements, screen capture), since the other slots
-# are guests on it.
+# holds DEFAULT_HOST and every HOST at once, also when the HOSTs leave
+# DEFAULT_HOST out, and runs COMMAND unchanged: for runs that load the
+# whole Mini (measurements, screen capture), since the other slots are
+# guests on it.
 #
 # --status prints what runs on each slot (folder, command, elapsed) and
 # the waiting jobs in order. Holders record themselves in
