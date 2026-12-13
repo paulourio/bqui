@@ -857,6 +857,7 @@ func (w *Workspace) scheduleTimerLocked() {
 func (w *Workspace) Sibling(tabID, workbook string) (*Workspace, error) {
 	opts := w.opts
 	opts.TabID, opts.NewQueryIn, opts.InitialSQL = tabID, workbook, ""
+	opts.ForgetSession = false // only a launch's restore forgets sessions
 
 	return OpenWorkspace(opts)
 }

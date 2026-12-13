@@ -182,3 +182,47 @@ func TestStateRestoresSession(t *testing.T) {
 
 	reset.Close()
 }
+
+// Only the launch's own restore forgets sessions: a window opened later
+// from a workspace restored with ForgetSession (New Window, Sibling)
+// keeps the session its tab row names. The control: the launch's
+// workspace itself starts outside its session.
+func TestSiblingKeepsSession(t *testing.T) {
+	db, lib, q1, _ := sessionWorkspace(t)
+
+	for _, tab := range []string{"w1", "w2"} {
+		w, err := OpenWorkspace(WorkspaceOptions{DB: db, Library: lib, Delay: time.Hour, TabID: tab})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := w.Open(q1.Path); err != nil {
+			t.Fatal(err)
+		}
+
+		w.SetSessionMode(true)
+		w.Finished(sessionRun(q1.Name, "sess-"+tab, time.Now()), "p", w.FileID())
+
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	launch, err := OpenWorkspace(WorkspaceOptions{DB: db, Library: lib, Delay: time.Hour, TabID: "w1", ForgetSession: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if on, id := launch.SessionMode(); on || id != "" {
+		t.Fatalf("the launch's window: on %v, id %q; want no session", on, id)
+	}
+
+	later, err := launch.Sibling("w2", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if on, id := later.SessionMode(); !on || id != "sess-w2" {
+		t.Fatalf("a window opened later: on %v, id %q; want its session sess-w2", on, id)
+	}
+}
