@@ -3,6 +3,7 @@ package lineageview
 import (
 	"math"
 	"slices"
+	"unsafe"
 
 	"github.com/paulourio/bqui/internal/dag"
 	"github.com/paulourio/bqui/internal/lineage"
@@ -19,6 +20,15 @@ type Paint struct {
 	// Back marks elements that a hidden Back route points at and that
 	// carry no ↻ of their own; the canvas badges them ↻.
 	Back []bool
+
+	// The routes between two lanes of laneScene's layout whose routes
+	// start at laneKey (laneLen of them), and the lane table they came
+	// from: reused until the scene or the layout changes.
+	laneRoutes []int32
+	lane       []int32
+	laneScene  *Scene
+	laneKey    *dag.Route
+	laneLen    int
 }
 
 // routeSlop inflates the dirty rectangle for routes: half the widest
@@ -44,20 +54,52 @@ func PaintList(sc *Scene, lay *dag.Layout, dirty dag.Rect, p *Paint) {
 	wide := dag.Rect{X: dirty.X - routeSlop, Y: dirty.Y - routeSlop, W: dirty.W + 2*routeSlop, H: dirty.H + 2*routeSlop}
 	p.Routes = p.Routes[:0]
 
-	for k, rt := range lay.Routes {
-		if !rt.Back && meets(wide, routeBox(sc, lay, rt)) {
-			p.Routes = append(p.Routes, int32(k))
+	// The ends' box holds every route but one between two lanes, whose
+	// elbow runs past it: those few are checked again with routeBox.
+	p.Routes = lay.RoutesIn(wide, p.Routes)
+	p.Routes = slices.DeleteFunc(p.Routes, func(k int32) bool { return lay.Routes[k].Back })
+	n := len(p.Routes)
+
+	for _, k := range p.laneRoutesOf(sc, lay) {
+		if !meets(wide, endsBox(lay.Routes[k])) && meets(wide, routeBox(sc, lay, lay.Routes[k])) {
+			p.Routes = append(p.Routes, k)
 		}
 	}
 
+	if len(p.Routes) > n {
+		slices.Sort(p.Routes) // in route order, as drawn
+	}
+
 	p.Back = BackTargets(sc, lay, p.Back)
+}
+
+// laneRoutesOf lists the routes of lay that join two lanes (and are no
+// Back route), worked out once per scene and layout and kept in p.
+func (p *Paint) laneRoutesOf(sc *Scene, lay *dag.Layout) []int32 {
+	key := unsafe.SliceData(lay.Routes)
+	if p.laneScene == sc && p.laneKey == key && p.laneLen == len(lay.Routes) {
+		return p.laneRoutes
+	}
+
+	p.lane = sc.lanes(p.lane)
+	p.laneRoutes = p.laneRoutes[:0]
+
+	for k, rt := range lay.Routes {
+		if la, lb := p.lane[rt.From], p.lane[rt.To]; !rt.Back && la >= 0 && lb >= 0 && la != lb {
+			p.laneRoutes = append(p.laneRoutes, int32(k))
+		}
+	}
+
+	p.laneScene, p.laneKey, p.laneLen = sc, key, len(lay.Routes)
+
+	return p.laneRoutes
 }
 
 // routeBox bounds what route rt draws: its ends' box, and for a Lane
 // route the elbow too, which runs past the lanes it joins (up to the far
 // side of the frame that holds them).
 func routeBox(sc *Scene, lay *dag.Layout, rt dag.Route) dag.Rect {
-	box := dag.Rect{X: min(rt.A.X, rt.B.X), Y: min(rt.A.Y, rt.B.Y), W: math.Abs(rt.A.X - rt.B.X), H: math.Abs(rt.A.Y - rt.B.Y)}
+	box := endsBox(rt)
 
 	la, lb, ok := sc.siblingLanes(rt)
 	if !ok {
@@ -76,6 +118,11 @@ func routeBox(sc *Scene, lay *dag.Layout, rt dag.Route) dag.Rect {
 	}
 
 	return box
+}
+
+// endsBox is the box of route rt's two ends, which holds its curve.
+func endsBox(rt dag.Route) dag.Rect {
+	return dag.Rect{X: min(rt.A.X, rt.B.X), Y: min(rt.A.Y, rt.B.Y), W: math.Abs(rt.A.X - rt.B.X), H: math.Abs(rt.A.Y - rt.B.Y)}
 }
 
 // meets reports whether a and b overlap, edges included.
@@ -167,12 +214,20 @@ func EdgeStyle(sc *Scene, r dag.Route) Style {
 func isTable(k lineage.NodeKind) bool { return k == lineage.KindTable || k == lineage.KindTemp }
 
 // laneOf is the innermost lane holding element i, or -1.
-func (sc *Scene) laneOf(i int32) int32 { return sc.lane[i] }
+func (sc *Scene) laneOf(i int32) int32 {
+	for i = sc.D.Parent(i); i >= 0; i = sc.D.Parent(i) {
+		if sc.IsLane(i) {
+			return i
+		}
+	}
 
-// lanes maps each element to the innermost lane holding it, or -1;
-// parents come before their members.
-func (sc *Scene) lanes() []int32 {
-	out := make([]int32, sc.D.Len())
+	return -1
+}
+
+// lanes maps each element to the innermost lane holding it, or -1, in
+// dst (reused); parents come before their members.
+func (sc *Scene) lanes(dst []int32) []int32 {
+	out := slices.Grow(dst[:0], sc.D.Len())[:sc.D.Len()]
 
 	for i := range out {
 		switch p := sc.D.Parent(int32(i)); {
