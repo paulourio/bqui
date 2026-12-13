@@ -55,7 +55,7 @@ func commands() []command {
 		{"query", "query [-dry] [-max-bytes N] [-rows N] [-job] <sql | ->: run a query", runQuery},
 		{"jobs", "jobs [-all] [-n N] [-state pending|running|done]: list recent jobs", runJobs},
 		{"job", "job <job_id>: job details including the query plan summary", runJob},
-		{"read", "read [-rows N] [-fields a,b] [-where expr] [-streams N] <table>: Storage Read API as NDJSON, typed as query prints rows (INT64 and NUMERIC as strings)", runRead},
+		{"read", "read [-rows N] [-fields a,b] [-where expr] [-streams N] <table>: Storage Read API as NDJSON, typed by the table schema (one tables.get) as query prints rows: INT64 and NUMERIC as strings", runRead},
 	}
 }
 
@@ -706,18 +706,55 @@ func sessionFields(schema *bigquery.TableSchema, cols *arrow.Schema) ([]results.
 		return nil, err
 	}
 
-	out := make([]results.Field, 0, cols.NumFields())
+	return projectFields(all, cols.Fields(), 0)
+}
 
-	for _, c := range cols.Fields() {
+// maxProjectDepth bounds the struct nesting projectFields follows.
+const maxProjectDepth = 32
+
+// projectFields picks from the REST fields those the session's Arrow
+// fields name, in the session's order, down to the struct fields a
+// nested selection (-fields s.x) kept.
+func projectFields(all []results.Field, cols []arrow.Field, depth int) ([]results.Field, error) {
+	if depth > maxProjectDepth {
+		return nil, errors.New("read: the schema nests too deep")
+	}
+
+	out := make([]results.Field, 0, len(cols))
+
+	for _, c := range cols {
 		k := slices.IndexFunc(all, func(f results.Field) bool { return strings.EqualFold(f.Name, c.Name) })
 		if k < 0 {
 			return nil, fmt.Errorf("read: column %q is not in the table's schema", c.Name)
 		}
 
-		out = append(out, all[k])
+		f := all[k]
+
+		if st := structOf(c.Type); st != nil && results.IsStructType(f.Type) {
+			kids, err := projectFields(f.Fields, st.Fields(), depth+1)
+			if err != nil {
+				return nil, err
+			}
+
+			f.Fields = kids
+		}
+
+		out = append(out, f)
 	}
 
 	return out, nil
+}
+
+// structOf is the struct type of t, or of its list elements; nil for
+// anything else.
+func structOf(t arrow.DataType) *arrow.StructType {
+	if l, ok := t.(arrow.ListLikeType); ok {
+		t = l.Elem()
+	}
+
+	st, _ := t.(*arrow.StructType)
+
+	return st
 }
 
 // writeRecordJSON writes rec's rows as NDJSON, each as the query command
