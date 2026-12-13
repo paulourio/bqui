@@ -49,6 +49,33 @@ func TestPickHoldsUncheckedSlotForOlderNeed(t *testing.T) {
 	if got, _ := Pick([]Ticket{tk("1", "vm1"), tk("2", "new")}, map[string]Slot{"new": {Host: "new"}}, "2"); got != "new" {
 		t.Errorf("no need: younger got %q, want new", got)
 	}
+
+	// Every slot cold (a fresh spool): the older macos26 ticket holds them
+	// all, since any may be the macOS 26 one, so younger tickets without a
+	// need take none of them, vm26 included (review case).
+	hosts := []string{"mini", "vm1", "vm26"}
+	allCold := map[string]Slot{"mini": {Host: "mini"}, "vm1": {Host: "vm1"}, "vm26": {Host: "vm26"}}
+	q := []Ticket{{ID: "1", Hosts: hosts, Need: "macos26"}, tk("2", hosts...), tk("3", hosts...)}
+
+	for _, id := range []string{"2", "3"} {
+		if got, ok := Pick(q, allCold, id); ok {
+			t.Errorf("every slot cold: younger ticket %s took %q ahead of the older macos26 ticket", id, got)
+		}
+	}
+
+	// Control: once checked, the slots that are not macOS 26 go to the
+	// younger tickets and vm26 waits for the older one.
+	checked := map[string]Slot{
+		"mini": {Host: "mini", Info: &HostInfo{OS: "27.0", FreeMB: 9000, GUI: true, WS: true}},
+		"vm1":  {Host: "vm1", Info: guest("27.0", 9000)},
+		"vm26": {Host: "vm26", Info: guest("26.1", 9000)},
+	}
+
+	for id, want := range map[string]string{"1": "vm26", "2": "mini", "3": "vm1"} {
+		if got, _ := Pick(q, checked, id); got != want {
+			t.Errorf("checked slots: ticket %s got %q, want %q", id, got, want)
+		}
+	}
 }
 
 // TestQueueColdCacheKeepsFIFO: an older --need ticket whose first health

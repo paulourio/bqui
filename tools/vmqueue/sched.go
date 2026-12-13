@@ -113,9 +113,10 @@ func awaitsCheck(t Ticket, s Slot) bool {
 // Pick returns the slot ticket me may take now: walking the queue oldest
 // first, each ticket claims the first free slot of its Hosts that fits
 // it, so me gets a slot only after every older ticket that can run has
-// one. A free slot never checked, which a ticket's need depends on, is
-// held for that ticket until its first check lands (the ticket probes it
-// outside the queue mutex), so a younger ticket cannot take it meanwhile.
+// one. Free slots never checked, which a ticket's need depends on, are
+// held for that ticket until their first checks land (the ticket probes
+// them outside the queue mutex), so a younger ticket cannot take the one
+// it needs meanwhile.
 // An --all ticket claims every slot, free or busy, so younger tickets
 // wait behind it; it starts (taking its locks in order) once it is the
 // oldest.
@@ -139,10 +140,11 @@ func Pick(queue []Ticket, slots map[string]Slot, me string) (host string, ok boo
 }
 
 // claim takes from free the slot ticket t gets in Pick's walk: the first
-// free slot of its Hosts that fits it, returned, or else the first free
-// one awaiting its check, held for it ("" returned).
+// free slot of its Hosts that fits it, returned. Without one, it holds
+// every free slot awaiting t's checks ("" returned): any of them may turn
+// out to be the one t needs, and each hold ends when its check lands.
 func claim(t Ticket, slots map[string]Slot, free map[string]bool) string {
-	pending := ""
+	var pending []string
 
 	for _, h := range t.Hosts {
 		s, known := slots[h]
@@ -156,13 +158,13 @@ func claim(t Ticket, slots map[string]Slot, free map[string]bool) string {
 			return h
 		}
 
-		if pending == "" && awaitsCheck(t, s) {
-			pending = h
+		if awaitsCheck(t, s) {
+			pending = append(pending, h)
 		}
 	}
 
-	if pending != "" {
-		free[pending] = false
+	for _, h := range pending {
+		free[h] = false
 	}
 
 	return ""
