@@ -319,6 +319,15 @@ func migrateStep(ctx context.Context, db *sql.DB) (int, error) {
 		return i, nil
 	}
 
+	// The connection may hold the schema from before another process's
+	// last step (its DROP of view_states, say), and DDL is checked against
+	// that copy when it is prepared, before SQLite notices the change: the
+	// next step's RENAME then fails on a table that is gone. Reading
+	// sqlite_schema checks the schema cookie and reloads a stale copy.
+	if _, err := tx.ExecContext(ctx, `SELECT count(*) FROM sqlite_schema`); err != nil {
+		return 0, fmt.Errorf("store: migrate %d: %w", i, err)
+	}
+
 	if _, err := tx.ExecContext(ctx, schema[i]); err != nil {
 		return 0, fmt.Errorf("store: migrate %d: %w", i, err)
 	}
