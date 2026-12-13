@@ -421,18 +421,7 @@ func (e *Explorer) placeDataset(proj uint64, h catalog.SearchHit) uint64 {
 // in it: the listing shows what is there. A container still loading,
 // failed or never loaded takes hits; its load replaces them.
 func (e *Explorer) listsAll(id uint64) bool {
-	if e.state[id] != loaded {
-		return false
-	}
-
-	kids := e.tree.Children(id)
-	if len(kids) == 0 {
-		return true
-	}
-
-	n, ok := e.tree.Node(kids[len(kids)-1])
-
-	return !ok || n.Kind != KindPlaceholder || !strings.HasSuffix(n.Title, limitReached)
+	return e.state[id] == loaded && !e.cut[id]
 }
 
 // mergeHitTimes adds a hit's times to the node it landed on (mergeTimes).
@@ -544,6 +533,7 @@ func (e *Explorer) removeSearchNode(id uint64) {
 	if _, ok := e.tree.Node(id); !ok {
 		delete(e.info, id)
 		delete(e.state, id)
+		delete(e.cut, id)
 
 		return
 	}
@@ -565,6 +555,7 @@ func (e *Explorer) removeSearchNode(id uint64) {
 
 		delete(e.info, k)
 		delete(e.state, k)
+		delete(e.cut, k)
 		delete(e.search.added, k)
 		delete(e.search.hits, k)
 		delete(e.search.holders, k)

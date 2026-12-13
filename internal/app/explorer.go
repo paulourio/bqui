@@ -23,14 +23,19 @@ const loadTimeout = 60 * time.Second
 // lower it to verify truncation indicators without building 50,000 nodes.
 var maxListedObjects = bq.MaxListedObjects
 
-// limitReached ends the title of the placeholder a listing cut at
-// maxListedObjects ends with (listsAll).
-const limitReached = "(limit reached)"
+// markCut records that id's listing stopped at maxListedObjects.
+func (e *Explorer) markCut(id uint64) {
+	if e.cut == nil {
+		e.cut = make(map[uint64]bool)
+	}
+
+	e.cut[id] = true
+}
 
 func addTruncatedPlaceholder(tree *Tree, parent uint64, kind string, limit int) {
 	n := CountInt(int64(limit))
 	tree.Add(parent, KindPlaceholder,
-		fmt.Sprintf("Showing first %s %s %s", n, kind, limitReached),
+		fmt.Sprintf("Showing first %s %s (limit reached)", n, kind),
 		fmt.Sprintf("Listing stopped at %s %s to bound memory; filter or query directly for others.", n, kind))
 }
 
@@ -164,9 +169,12 @@ type Explorer struct {
 	post    func(func())
 	changed func(id uint64)
 
-	tree   *Tree
-	info   map[uint64]ObjectInfo
-	state  map[uint64]loadState
+	tree  *Tree
+	info  map[uint64]ObjectInfo
+	state map[uint64]loadState
+	// cut holds the loaded containers whose listing stopped at
+	// maxListedObjects: they may lack objects that exist (listsAll).
+	cut    map[uint64]bool
 	filter string
 	query  search.Query // the parsed filter, resolved at queryAt; no terms when none is set
 	// queryAt is the instant the filter's windows resolve at, set once per
@@ -320,6 +328,7 @@ func (e *Explorer) SetProjects(projects []string) {
 	e.tree.Clear(RootID)
 	e.info = make(map[uint64]ObjectInfo)
 	e.state = make(map[uint64]loadState)
+	e.cut = nil
 
 	e.loadedMu.Lock()
 	clear(e.loadedByDS)
@@ -429,6 +438,7 @@ func (e *Explorer) Expand(id uint64) {
 	}
 
 	e.state[id] = loading
+	delete(e.cut, id)
 	e.clearChildren(id)
 	delete(e.search.holders, id)
 	e.tree.Add(id, KindPlaceholder, "Loading…", "")
@@ -503,6 +513,7 @@ func (e *Explorer) clearChildren(id uint64) {
 
 		delete(e.info, k)
 		delete(e.state, k)
+		delete(e.cut, k)
 		delete(e.search.added, k)
 		delete(e.search.hits, k)
 		delete(e.search.holders, k)
@@ -699,6 +710,7 @@ func (e *Explorer) loadProject(ctx context.Context, id uint64, o ObjectInfo, see
 			e.tree.Add(id, KindPlaceholder, "No datasets", "")
 		} else if len(sets) >= maxListedObjects {
 			addTruncatedPlaceholder(e.tree, id, "datasets", maxListedObjects)
+			e.markCut(id)
 		}
 
 		e.state[id] = loaded
@@ -787,6 +799,7 @@ func (e *Explorer) applyDatasetListing(id uint64, o ObjectInfo, l datasetListing
 		e.tree.Add(id, KindPlaceholder, "No tables", "")
 	} else if len(l.tables) >= maxListedObjects || len(l.routines) >= maxListedObjects || len(l.models) >= maxListedObjects {
 		addTruncatedPlaceholder(e.tree, id, "objects", maxListedObjects)
+		e.markCut(id)
 	}
 
 	e.state[id] = loaded
