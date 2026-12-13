@@ -30,9 +30,9 @@ type PickerReader struct{ db *sql.DB }
 
 // PickerRun is one retained local run row scanned for the picker.
 type PickerRun struct {
-	ID                                                  int64
-	FileID, Project, Location, JobID, State, SQL, Error string
-	Taken                                               time.Time
+	ID                                                        int64
+	FileID, Project, Location, JobID, State, User, SQL, Error string
+	Taken                                                     time.Time
 	// Elapsed is how long the run took; zero while it runs.
 	Elapsed time.Duration
 }
@@ -293,25 +293,25 @@ func (r *PickerReader) WalkRuns(ctx context.Context, withSQL, withError bool, vi
 func walkRunsQuery(withSQL, withError bool) string {
 	switch {
 	case withSQL && withError:
-		return `SELECT id, file_id, project, location, job_id, state, started, elapsed_ms,
+		return `SELECT id, file_id, project, location, job_id, state, user_email, started, elapsed_ms,
 			CASE WHEN octet_length(sql) <= ?3 THEN sql ELSE '' END,
 			CASE WHEN octet_length(error) <= ?3 THEN error ELSE '' END,
 			octet_length(sql) > ?3 OR octet_length(error) > ?3
 			FROM runs WHERE id < ?1 ORDER BY id DESC LIMIT ?2`
 	case withSQL:
-		return `SELECT id, file_id, project, location, job_id, state, started, elapsed_ms,
+		return `SELECT id, file_id, project, location, job_id, state, user_email, started, elapsed_ms,
 			CASE WHEN octet_length(sql) <= ?3 THEN sql ELSE '' END,
 			'',
 			octet_length(sql) > ?3
 			FROM runs WHERE id < ?1 ORDER BY id DESC LIMIT ?2`
 	case withError:
-		return `SELECT id, file_id, project, location, job_id, state, started, elapsed_ms,
+		return `SELECT id, file_id, project, location, job_id, state, user_email, started, elapsed_ms,
 			'',
 			CASE WHEN octet_length(error) <= ?3 THEN error ELSE '' END,
 			octet_length(error) > ?3
 			FROM runs WHERE id < ?1 ORDER BY id DESC LIMIT ?2`
 	default:
-		return `SELECT id, file_id, project, location, job_id, state, started, elapsed_ms, '', '', 0
+		return `SELECT id, file_id, project, location, job_id, state, user_email, started, elapsed_ms, '', '', 0
 			FROM runs WHERE id < ?1 ORDER BY id DESC LIMIT ?2`
 	}
 }
@@ -374,7 +374,7 @@ func scanRunPage(
 	for rows.Next() {
 		if err = rows.Scan(
 			&item.ID, &item.FileID, &item.Project, &item.Location, &item.JobID,
-			&item.State, stamp, &elapsedMs, &item.SQL, &item.Error, rowOversized,
+			&item.State, &item.User, stamp, &elapsedMs, &item.SQL, &item.Error, rowOversized,
 		); err != nil {
 			return nil, false, err
 		}

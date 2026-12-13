@@ -130,7 +130,7 @@ func (s *Session) queryText(h Hit) (string, error) {
 }
 
 func (s *Session) snapshotText(ctx context.Context, h Hit) (string, error) {
-	if err := s.validateSnapshot(h); err != nil {
+	if err := s.validateSnapshot(ctx, h); err != nil {
 		return "", err
 	}
 	return s.reader.SnapshotText(ctx, h.FileID, h.Key.ID, s.opts.Workspace.SnapshotKeepCount())
@@ -248,7 +248,7 @@ func (s *Session) Preview(ctx context.Context, h Hit) (string, error) {
 }
 
 func (s *Session) snapshotPreview(ctx context.Context, h Hit) (string, error) {
-	if err := s.validateSnapshot(h); err != nil {
+	if err := s.validateSnapshot(ctx, h); err != nil {
 		return "", err
 	}
 	if h.Field == MetadataField {
@@ -302,7 +302,11 @@ func (s *Session) queryPreview(ctx context.Context, h Hit) (string, error) {
 	return previewMemory(ctx, body, h)
 }
 
-func (s *Session) validateSnapshot(h Hit) error {
+// validateSnapshot checks that the file at h.Path still has the ID h's
+// snapshot was taken under, resolved as the listing resolves it
+// (scanQueryHeaderID, fillSQLiteQueryIDs): the open tab, the sidecars,
+// the file's header, and for a file without one its recorded identity.
+func (s *Session) validateSnapshot(ctx context.Context, h Hit) error {
 	if s.reader == nil {
 		return store.ErrSnapshotGone
 	}
@@ -310,11 +314,26 @@ func (s *Session) validateSnapshot(h Hit) error {
 	if h.Path == tab.File && h.FileID == id {
 		return nil
 	}
+	if sid := s.opts.Workspace.Sidecars().IDOf(h.Path); sid != "" {
+		return snapshotOf(sid, h)
+	}
 	meta, _, _, err := store.ReadPickerQuery(h.Path, store.MaxQueryBytes, true)
 	if err != nil {
 		return err
 	}
-	if meta.ID != h.FileID {
+	if meta.ID != "" {
+		return snapshotOf(meta.ID, h)
+	}
+	mapped, err := s.reader.LookupFileIdentities(ctx, []string{h.Path})
+	if err != nil {
+		return err
+	}
+	return snapshotOf(mapped[h.Path], h)
+}
+
+// snapshotOf reports ErrSnapshotGone unless fileID is h's file.
+func snapshotOf(fileID string, h Hit) error {
+	if fileID == "" || fileID != h.FileID {
 		return store.ErrSnapshotGone
 	}
 	return nil

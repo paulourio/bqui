@@ -265,7 +265,9 @@ func (g *grammar) apply(r Request, rest string) Request {
 	}
 
 	if g.dropQueries {
-		r.Sources &^= Queries | Snapshots
+		// -w: drops workbooks and library queries (docs/search-grammar.md
+		// 2.2); snapshots stay.
+		r.Sources &^= Queries
 	}
 
 	if g.greps() {
