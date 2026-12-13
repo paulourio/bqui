@@ -15,7 +15,11 @@ import (
 )
 
 // smokeSearch answers every catalog search with two results the demo
-// tree lacks, and records prefetches.
+// tree lacks, and records prefetches. The pinned project's result sits in
+// a dataset its listing holds and no flow opens (new_york_taxi_trips has
+// no table fixture): an earlier flow may have loaded the project, and a
+// complete listing that lacks a hit's dataset drops the hit (the catalog
+// index is the staler of the two), while an unopened dataset takes it.
 type smokeSearch struct {
 	mu       sync.Mutex
 	prefetch []catalog.IndexScope
@@ -24,11 +28,14 @@ type smokeSearch struct {
 const (
 	searchPinned   = "bigquery-public-data" // pinned in fake sessions
 	searchUnpinned = "smoke-search-project"
+	// searchPinnedDataset is in the pinned project's listing; no flow
+	// opens it.
+	searchPinnedDataset = "new_york_taxi_trips"
 )
 
 func (f *smokeSearch) Search(_ context.Context, _ catalog.SearchRequest, on func(catalog.SearchUpdate)) catalog.SearchUpdate {
 	hits := []catalog.SearchHit{
-		{Kind: catalog.SearchKindTable, Project: searchPinned, Dataset: "smoke_search", Name: "orders_index", TableType: catalog.TableTypeTable},
+		{Kind: catalog.SearchKindTable, Project: searchPinned, Dataset: searchPinnedDataset, Name: "orders_index", TableType: catalog.TableTypeTable},
 		{Kind: catalog.SearchKindTable, Project: searchUnpinned, Dataset: "shop", Name: "order_items", TableType: catalog.TableTypeView},
 	}
 	cov := catalog.IndexCoverage{KnownDatasets: 9, IndexedDatasets: 4}
@@ -79,7 +86,7 @@ func catalogSearchFlow(s *ui.Shell, _ string) catalogSearchResult {
 
 	r.Placed = waitMain(loadTimeout, func() bool {
 		var ok1, ok2 bool
-		table, ok1 = m.Find(searchPinned, "smoke_search", "orders_index")
+		table, ok1 = m.Find(searchPinned, searchPinnedDataset, "orders_index")
 		view, ok2 = m.Find(searchUnpinned, "shop", "order_items")
 
 		return ok1 && ok2
@@ -99,7 +106,7 @@ func catalogSearchFlow(s *ui.Shell, _ string) catalogSearchResult {
 	onMain(func() { s.Explorer.SetFilter("") })
 
 	r.Cleared = waitMain(loadTimeout, func() bool {
-		_, ok1 := m.Find(searchPinned, "smoke_search", "orders_index")
+		_, ok1 := m.Find(searchPinned, searchPinnedDataset, "orders_index")
 		_, ok2 := m.Find(searchUnpinned, "", "")
 
 		return !ok1 && !ok2
