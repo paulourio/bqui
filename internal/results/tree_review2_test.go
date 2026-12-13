@@ -2,8 +2,10 @@ package results
 
 import (
 	"encoding/base64"
+	"runtime"
 	"strings"
 	"testing"
+	"unsafe"
 )
 
 // TestTreeBytesPreview: a BYTES value whose base64 text passes
@@ -15,9 +17,22 @@ func TestTreeBytesPreview(t *testing.T) {
 	big := make([]byte, 6<<20)
 	big[len(big)-1] = 0xff
 
+	var before, after runtime.MemStats
+
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+
 	n := Tree(fields, []any{big})[0]
-	if n.Full != "" || len(n.Display) > MaxInspectorRunes+128 {
-		t.Errorf("retained %d bytes of Full and %d of Display for 6 MiB", len(n.Full), len(n.Display))
+
+	runtime.ReadMemStats(&after)
+
+	// Full shares the row's bytes; only the preview is new.
+	if grew := after.TotalAlloc - before.TotalAlloc; grew > 1<<20 || len(n.Display) > MaxInspectorRunes+128 {
+		t.Errorf("Tree allocated %d bytes and kept %d of Display for 6 MiB", grew, len(n.Display))
+	}
+
+	if n.Full != "" && unsafe.StringData(n.Full) != &big[0] {
+		t.Error("Full holds a copy of the value")
 	}
 
 	if !strings.Contains(n.Display, "6291456 bytes") {

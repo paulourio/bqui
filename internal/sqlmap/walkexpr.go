@@ -67,7 +67,7 @@ func (w *walker) lambda(l *googlesql.ASTLambda, b int32, cl Clause) {
 	for _, a := range args {
 		if pe, ok := a.(*googlesql.ASTPathExpression); ok {
 			if names := w.names(pe); len(names) == 1 {
-				w.lambdaArgs = append(w.lambdaArgs, strings.ToLower(names[0]))
+				w.lambdaArgs = append(w.lambdaArgs, names[0])
 			}
 		}
 	}
@@ -98,10 +98,27 @@ func isType(n node) bool {
 	return ok && err == nil
 }
 
+// isLambdaArg reports whether name is an argument of a lambda being
+// walked.
+func (w *walker) isLambdaArg(name string) bool {
+	return slices.ContainsFunc(w.lambdaArgs, func(a string) bool { return strings.EqualFold(a, name) })
+}
+
+// quotedDotted is a path's name when it is one quoted identifier holding
+// dots (n names) in a clause where it may name a select item; it reads
+// the identifier only then.
+func (w *walker) quotedDotted(pe *googlesql.ASTPathExpression, n int, aliasClause bool) (string, bool) {
+	if n < 2 || !aliasClause {
+		return "", false
+	}
+
+	return w.oneIdent(pe)
+}
+
 // ref records a column reference.
 func (w *walker) ref(pe *googlesql.ASTPathExpression, b int32, cl Clause) {
 	names := w.names(pe)
-	if len(names) == 0 || slices.Contains(w.lambdaArgs, strings.ToLower(names[0])) {
+	if len(names) == 0 || len(w.lambdaArgs) > 0 && w.isLambdaArg(names[0]) {
 		return
 	}
 
@@ -111,7 +128,7 @@ func (w *walker) ref(pe *googlesql.ASTPathExpression, b int32, cl Clause) {
 
 	// A quoted dotted name (`t.word_count`) that a select item is called
 	// is that item, not a path.
-	if one, ok := w.oneIdent(pe); ok && len(names) > 1 && aliasClause && w.isItemName(b, one) {
+	if one, ok := w.quotedDotted(pe, len(names), aliasClause); ok && w.isItemName(b, one) {
 		r.Col, r.Alias = strings.ToLower(one), true
 		w.d.Refs = append(w.d.Refs, r)
 		w.collect(r.Path())

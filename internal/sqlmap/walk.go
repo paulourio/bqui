@@ -23,7 +23,7 @@ type walker struct {
 	ctes  []map[string]cte // WITH scopes, innermost last
 	colls []*[]string      // column collectors open in the current query
 
-	lambdaArgs []string // argument names of the lambdas being walked, lower case
+	lambdaArgs []string // argument names of the lambdas being walked
 }
 
 // cte is a visible WITH entry.
