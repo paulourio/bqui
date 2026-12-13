@@ -93,3 +93,34 @@ func BenchmarkFormatterDecimalFraction(b *testing.B) {
 		})
 	}
 }
+
+// TestDecimalFractionMinusSign: the minus sign U+2212, which CLDR
+// negative patterns (and so numfmt) write, aligns like "-"; two signs
+// still do not (control).
+func TestDecimalFractionMinusSign(t *testing.T) {
+	loc, err := numfmt.ParseLocale(",", " ", "#,##0.00 ¤", "−#,##0.00 ¤")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fm, err := NewFormatter(loc, datefmt.Style{}, time.UTC, "kr")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cur := Format{Kind: FormatCurrency}
+	sep, _ := fm.DecimalSeparator(cur, results.TypeFloat64)
+	text, _ := fm.Text(cur, results.TypeFloat64, -1234.5)
+
+	if frac, _, ok := fm.DecimalFraction(text, sep); !ok || frac != 2 {
+		t.Errorf("DecimalFraction(%q) = %d, %v; want 2, true", text, frac, ok)
+	}
+
+	if frac, _, ok := DecimalFraction("−1,234.50", "."); !ok || frac != 2 {
+		t.Errorf("package DecimalFraction(−1,234.50) = %d, %v", frac, ok)
+	}
+
+	if _, _, ok := DecimalFraction("−-1,234.50", "."); ok {
+		t.Error("control: two signs align")
+	}
+}

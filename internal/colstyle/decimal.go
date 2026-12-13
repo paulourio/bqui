@@ -242,25 +242,40 @@ func splitAffixSign(s string) (sym string, hasSign, ok bool) {
 		return "", false, true
 	}
 
-	if s[0] == '-' || s[0] == '+' {
+	if rest, cut := cutSign(s, strings.CutPrefix); cut {
 		hasSign = true
-		s = strings.TrimSpace(s[1:])
+		s = strings.TrimSpace(rest)
 	}
 
-	if s != "" && (s[len(s)-1] == '-' || s[len(s)-1] == '+') {
+	if rest, cut := cutSign(s, strings.CutSuffix); cut {
 		if hasSign {
 			return "", false, false
 		}
 
 		hasSign = true
-		s = strings.TrimSpace(s[:len(s)-1])
+		s = strings.TrimSpace(rest)
 	}
 
-	if strings.ContainsAny(s, "-+") {
+	if strings.ContainsAny(s, signs) {
 		return "", false, false
 	}
 
 	return s, hasSign, true
+}
+
+// signs are the sign characters an affix may carry: ASCII minus and
+// plus, and the minus sign U+2212 that CLDR negative patterns write.
+const signs = "-+\u2212"
+
+// cutSign cuts one sign from s with cut (strings.CutPrefix or CutSuffix).
+func cutSign(s string, cut func(s, sign string) (string, bool)) (string, bool) {
+	for _, sign := range [...]string{"-", "+", "\u2212"} {
+		if rest, ok := cut(s, sign); ok {
+			return rest, true
+		}
+	}
+
+	return s, false
 }
 
 func validSuffix(suf string, preSign bool) bool {
