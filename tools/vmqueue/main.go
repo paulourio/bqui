@@ -664,9 +664,12 @@ func (w activityWriter) Write(p []byte) (int, error) {
 	return w.q.out.Write(p)
 }
 
-// start runs argv in its own process group, passing it the lock files so
-// the locks outlive this process if it dies, forwards signals, ends it
-// when it runs too long or goes quiet, and returns its exit status.
+// start runs argv in its own process group while this process holds the
+// lock files, forwards signals, ends the group when it runs too long or
+// goes quiet, and returns the command's exit status once the whole group
+// has exited. The files are not passed on (Go opens them close-on-exec):
+// a child inheriting one would hold the slot after the job, unrecorded,
+// as long as that child lived (an ssh connection master, a stray app).
 func (q *queue) start(argv []string, host string, files []*os.File, sigs chan os.Signal) int {
 	last := time.Now()
 	w := activityWriter{q, &last}
@@ -675,7 +678,6 @@ func (q *queue) start(argv []string, host string, files []*os.File, sigs chan os
 	cmd := exec.CommandContext(context.Background(), argv[0], argv[1:]...)
 	cmd.Dir = q.o.cwd
 	cmd.Stdout, cmd.Stderr = w, w
-	cmd.ExtraFiles = files
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	if err := cmd.Start(); err != nil {
@@ -694,6 +696,7 @@ func (q *queue) start(argv []string, host string, files []*os.File, sigs chan os
 	go q.watch(cmd.Process.Pid, &last, sigs, done, stuck)
 
 	err := cmd.Wait()
+	q.waitGroup(cmd.Process.Pid, host)
 	close(done)
 
 	select {
@@ -707,6 +710,30 @@ func (q *queue) start(argv []string, host string, files []*os.File, sigs chan os
 	}
 
 	return exitCode(err)
+}
+
+// waitGroup returns once process group pgid has no process left, so the
+// slot's lock outlives every process the job left behind in its group;
+// watch still forwards signals and ends the group when it runs too long
+// or goes quiet. Processes that start their own session (ssh -f, a
+// daemon) leave the group and hold no lock.
+func (q *queue) waitGroup(pgid int, host string) {
+	said := false
+
+	for syscall.Kill(-pgid, 0) == nil {
+		if !said {
+			said = true
+
+			what := host
+			if what == "" {
+				what = "the test Macs"
+			}
+
+			q.say("the job ended; waiting for the processes it left in its group before freeing %s", what)
+		}
+
+		time.Sleep(q.tm.poll)
+	}
 }
 
 // watch forwards signals to the job's process group and ends the group

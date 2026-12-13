@@ -209,9 +209,8 @@ func (sp Spool) HolderOf(host string) (Holder, bool) {
 	return h, true
 }
 
-// TryLock takes host's lock without waiting; the file stays open (and
-// the lock held) until it is closed, also in child processes it is
-// passed to.
+// TryLock takes host's lock without waiting; the lock is held until the
+// file is closed. The file is close-on-exec, so no child holds it.
 func (sp Spool) TryLock(host string) (*os.File, bool, error) {
 	return tryLock(sp.Lockfile(host))
 }

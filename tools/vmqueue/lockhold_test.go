@@ -1,0 +1,88 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+)
+
+// TestQueueLockNotInheritedByJobChildren: the slot's lock stays with the
+// queue process. A child that leaves the job's process group (an ssh
+// connection master, a daemon) does not keep the slot busy after the job;
+// a child left in the group keeps the queue waiting until it ends, so the
+// slot never shows busy without a recorded holder.
+func TestQueueLockNotInheritedByJobChildren(t *testing.T) {
+	setsid, err := exec.LookPath("setsid")
+	if err != nil {
+		t.Skip("needs setsid")
+	}
+
+	h := newHarness(t)
+	h.file("vm1.health", healthy)
+	sp := Spool{Dir: h.lock + ".queue", Lock: h.lock, Default: "mini"}
+
+	readPID := func(name string) int {
+		b, err := os.ReadFile(filepath.Join(h.fake, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+
+		pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() {
+			_ = syscall.Kill(pid, syscall.SIGKILL)
+		})
+
+		return pid
+	}
+
+	// A child in its own session outlives the job.
+	pidFile := filepath.Join(h.fake, "detached.pid")
+	script := setsid + " sleep 30 </dev/null >/dev/null 2>&1 & echo $! > " + pidFile
+
+	if out, err := h.cmd(nil, "vm1", "--", "sh", "-c", script).CombinedOutput(); err != nil {
+		t.Fatalf("vmqueue: %v\n%s", err, out)
+	}
+
+	// setsid may fork: wait for the sleep itself.
+	_ = readPID("detached.pid")
+
+	if sp.Busy("vm1") {
+		t.Errorf("slot busy after the job ended, held by its detached child; status:\n%s", h.status())
+	}
+
+	// A child left in the job's group: the queue waits for it.
+	script = "sleep 0.5 </dev/null >/dev/null 2>&1 & echo $! > " + filepath.Join(h.fake, "group.pid")
+	start := time.Now()
+
+	out, err := h.cmd(nil, "vm1", "--", "sh", "-c", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("vmqueue: %v\n%s", err, out)
+	}
+
+	pid := readPID("group.pid")
+
+	if took := time.Since(start); took < 400*time.Millisecond {
+		t.Errorf("vmqueue returned after %s, before its group's child ended", took)
+	}
+
+	if syscall.Kill(pid, 0) == nil {
+		t.Errorf("group child %d still runs after vmqueue returned", pid)
+	}
+
+	if sp.Busy("vm1") {
+		t.Errorf("slot busy after the job and its group ended")
+	}
+
+	if !strings.Contains(string(out), "waiting for the processes it left in its group") {
+		t.Errorf("no note about the wait:\n%s", out)
+	}
+}
