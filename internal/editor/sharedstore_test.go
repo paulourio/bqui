@@ -361,3 +361,66 @@ func TestSharedStoresWrapperHoldsForTheCall(t *testing.T) {
 		t.Fatalf("after the search: %d stores open, want 0", ss.Len())
 	}
 }
+
+// A store's Close waits for its goroutines, and the one notifying index
+// status subscribers calls back into SharedStores (notifyIndex takes
+// ss.mu). Closing a store while holding ss.mu deadlocked the main thread
+// when the last window closed during indexing. The fake Close here does
+// what that goroutine does, a call that takes ss.mu, and waits for it.
+func TestSharedStoresCloseOutsideTheirLock(t *testing.T) {
+	ss := NewSharedStores(nil)
+
+	var notified, closedStores atomic.Int64
+
+	orig := closeStore
+	closeStore = func(st *catalog.Store) error {
+		done := make(chan struct{})
+
+		go func() {
+			defer close(done)
+
+			ss.notifyIndex() // as the store's status goroutine does
+			notified.Add(1)
+		}()
+
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Error("Close waited on a notifier blocked on SharedStores' lock")
+		}
+
+		closedStores.Add(1)
+
+		return orig(st)
+	}
+
+	t.Cleanup(func() { closeStore = orig })
+
+	a := newSharedBridge(t, ss, projectOptions("p1"))
+	b := newSharedBridge(t, ss, projectOptions("p2")) // p1's store turns unused once a closes
+
+	_ = a.Close()
+	_ = b.Close() // the last bridge: p2's store closes too
+
+	done := make(chan struct{})
+
+	go func() {
+		ss.closing.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		// Leave the deadlocked goroutines behind rather than hang the run.
+		t.Fatal("stores still closing after 10 s")
+	}
+
+	if n := closedStores.Load(); n != 2 || notified.Load() != 2 {
+		t.Errorf("closed %d stores, %d notifications ran; want 2 and 2", n, notified.Load())
+	}
+
+	if ss.Len() != 0 {
+		t.Errorf("%d stores open, want 0", ss.Len())
+	}
+}

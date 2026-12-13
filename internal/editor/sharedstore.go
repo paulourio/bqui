@@ -41,6 +41,8 @@ type SharedStores struct {
 	// idle is set when the last bridge closes: the current store then
 	// closes as soon as no handle holds it. The next acquire clears it.
 	idle bool
+	// closing counts the goroutines closing stores (closed).
+	closing sync.WaitGroup
 
 	index    catalog.IndexConfig
 	subs     map[int]func() // SubscribeIndex
@@ -111,12 +113,13 @@ func (ss *SharedStores) use(opts *bqconfig.LSPOptions) (*sharedStore, error) {
 
 	e.users++
 	ss.idle = false
-	_ = ss.closeUnusedLocked() // e stays open, so no unsubscribe
+	u := ss.closeUnusedLocked()
 	ss.mu.Unlock()
 
 	// The current store coordinates the index; the one it replaces turns
 	// passive, as every other store was made.
 	ss.syncCoordinator(false)
+	ss.closed(u)
 
 	return e, nil
 }
@@ -258,10 +261,10 @@ func (ss *SharedStores) hold() *sharedStore {
 func (ss *SharedStores) unhold(e *sharedStore) {
 	ss.mu.Lock()
 	e.holds--
-	unsub := ss.closeUnusedLocked()
+	u := ss.closeUnusedLocked()
 	ss.mu.Unlock()
 
-	ss.closed(unsub)
+	ss.closed(u)
 }
 
 // SubscribeIndex calls fn whenever the coordinator's index status changes,
@@ -311,18 +314,29 @@ func (ss *SharedStores) release(e *sharedStore, bridge bool) {
 		ss.idle = true
 	}
 
-	unsub := ss.closeUnusedLocked()
+	u := ss.closeUnusedLocked()
 	ss.mu.Unlock()
 
-	ss.closed(unsub)
+	ss.closed(u)
 }
 
-// closeUnusedLocked closes the stores no bridge uses and no handle holds,
-// except the current one, which the next bridge reuses until the last
-// bridge closes (idle). When it closes the last store, it returns the
-// index status subscription to cancel, which closed does after ss.mu is
-// released.
-func (ss *SharedStores) closeUnusedLocked() (unsub func()) {
+// unused is what closeUnusedLocked took out of the set, for closed to
+// finish once ss.mu is released.
+type unused struct {
+	stores []*catalog.Store
+	// unsub cancels the status subscription of the last store (nil: a
+	// store is still open).
+	unsub func()
+}
+
+// closeUnusedLocked takes out the stores no bridge uses and no handle
+// holds, except the current one, which the next bridge reuses until the
+// last bridge closes (idle). It closes none: a store's Close waits for its
+// goroutines, one of which may be calling notifyIndex, which takes ss.mu.
+// closed does that after ss.mu is released.
+func (ss *SharedStores) closeUnusedLocked() unused {
+	var u unused
+
 	kept := ss.entries[:0]
 
 	for i, e := range ss.entries {
@@ -332,35 +346,48 @@ func (ss *SharedStores) closeUnusedLocked() (unsub func()) {
 			continue
 		}
 
-		if err := e.store.Close(); err != nil {
-			ss.log.Warn("editor: closing a shared catalog store", slog.Any("error", err))
-		}
+		u.stores = append(u.stores, e.store)
 	}
 
 	clear(ss.entries[len(kept):])
 	ss.entries = kept
 
 	if len(kept) == 0 && ss.watched != nil {
-		unsub, ss.unsubCur, ss.watched = ss.unsubCur, nil, nil
-		if unsub == nil {
-			unsub = func() {}
+		u.unsub, ss.unsubCur, ss.watched = ss.unsubCur, nil, nil
+		if u.unsub == nil {
+			u.unsub = func() {}
 		}
 	}
 
-	return unsub
+	return u
 }
 
-// closed finishes closing the last store: it cancels the closed
-// coordinator's status subscription and tells the index subscribers,
-// whose status now reads no store. A nil unsub means a store is still
-// open. Called without ss.mu.
-func (ss *SharedStores) closed(unsub func()) {
-	if unsub == nil {
+// closeStore closes a store taken out of the set (tests replace it).
+var closeStore = (*catalog.Store).Close
+
+// closed finishes what closeUnusedLocked took out, without ss.mu: it
+// cancels the last store's status subscription and tells the index
+// subscribers, whose status now reads no store, then closes the stores on
+// a goroutine, since Close waits for the store's goroutines and the caller
+// may be the main thread.
+func (ss *SharedStores) closed(u unused) {
+	if u.unsub != nil {
+		u.unsub()
+		ss.notifyIndex()
+	}
+
+	if len(u.stores) == 0 {
 		return
 	}
 
-	unsub()
-	ss.notifyIndex()
+	closeFn := closeStore
+	ss.closing.Go(func() {
+		for _, st := range u.stores {
+			if err := closeFn(st); err != nil {
+				ss.log.Warn("editor: closing a shared catalog store", slog.Any("error", err))
+			}
+		}
+	})
 }
 
 // SharedStore returns the default catalog store the server was given (nil:
