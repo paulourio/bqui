@@ -162,7 +162,34 @@ func checkRegion(before, after string, opts *formatter.PrintOptions, format bool
 		return "", "", false
 	}
 
-	return fitFormatted(after, fmtAfter), "", true
+	text = fitFormatted(after, fmtAfter)
+	if !keepsTerminator(after, text, opts) {
+		return "", "", false // the answer stays as written
+	}
+
+	return text, "", true
+}
+
+// keepsTerminator reports whether fitted still ends its last statement
+// where the answer did. fitFormatted restores a final semicolon only when
+// it is the answer's last character; one followed by a comment, as in
+// "SELECT 2; -- note", is lost by the formatter, which fuses the region
+// with the statement after it. Only such answers pay for the two parses.
+func keepsTerminator(answer, fitted string, opts *formatter.PrintOptions) bool {
+	trimmed := strings.TrimRight(answer, " \t\r\n")
+	if strings.HasSuffix(trimmed, ";") || !strings.Contains(trimmed[strings.LastIndexByte(trimmed, '\n')+1:], ";") {
+		return true
+	}
+
+	return !terminated(answer, opts) || terminated(fitted, opts)
+}
+
+// terminated reports whether another statement may follow text, which
+// holds when its last statement ends with a semicolon.
+func terminated(text string, opts *formatter.PrintOptions) bool {
+	_, err := formatter.Format(text+"\nSELECT 1", opts)
+
+	return err == nil
 }
 
 // wholeFormatBytes caps the query Check formats whole. Formatting parses
