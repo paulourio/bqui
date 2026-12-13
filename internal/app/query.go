@@ -263,12 +263,19 @@ func (r *Run) Cancel() {
 	// stopped is set before the context is cancelled: once it is, the run
 	// may end at once and leave RunRunning.
 	r.mu.Lock()
-	if r.snap.State == RunRunning {
+	first := r.snap.State == RunRunning && !r.stopped
+	if first {
 		r.stopped = true
 	}
 
 	job := r.snap.Job
 	r.mu.Unlock()
+
+	if first {
+		// Until the query returns, it may still hand its request over to
+		// a detached one (execute's OnDetached): the stop is under way.
+		r.runner.opts.Stops.holdUntil(r, r.done)
+	}
 
 	r.cancel()
 
@@ -323,8 +330,11 @@ func (r *Run) cancelJob(job bq.JobRef) {
 	}
 
 	backend, log := r.runner.opts.Backend, r.runner.log
+	release := r.runner.opts.Stops.hold(r)
 
 	go func() {
+		defer release()
+
 		ctx, cancel := context.WithTimeout(context.Background(), cancelTimeout)
 		defer cancel()
 
@@ -410,6 +420,8 @@ type RunnerOptions struct {
 	// MaxSpillBytes caps the spill file per run.
 	MaxSpillBytes int64
 	Logger        *slog.Logger
+	// Stops tracks stops not yet known to BigQuery (nil: ProcessStops).
+	Stops *StopTracker
 }
 
 const (
@@ -432,7 +444,8 @@ type Runner struct {
 
 	mu      sync.Mutex
 	nextID  int
-	loads   rowLoads // CTAS jobs whose rows were asked for
+	live    map[*Run]struct{} // runs not yet finished (StopAll)
+	loads   rowLoads          // CTAS jobs whose rows were asked for
 	lastUI  map[int]time.Time
 	trailer map[int]bool // a throttled update is scheduled
 
@@ -444,6 +457,30 @@ type Runner struct {
 	// copy: PartitionsQueryTimeout, shorter in tests.
 	partitionsTimeout time.Duration
 }
+
+// StopAll stops every run not yet finished (Run.Cancel), as quitting
+// does: their jobs' cancels enter the stop tracker (PendingStops).
+func (rn *Runner) StopAll() {
+	rn.mu.Lock()
+	runs := make([]*Run, 0, len(rn.live))
+	for r := range rn.live {
+		runs = append(runs, r)
+	}
+	rn.mu.Unlock()
+
+	for _, r := range runs {
+		r.Cancel()
+	}
+}
+
+// PendingStops returns how many runs still have a stop under way: the
+// runner's tracker (RunnerOptions.Stops), which other runners may share.
+func (rn *Runner) PendingStops() int { return rn.opts.Stops.Pending() }
+
+// FinishStops waits until BigQuery has every stop the tracker holds (a
+// request left running to name its job, then the job's cancel), or ctx
+// ends first, whose error it returns.
+func (rn *Runner) FinishStops(ctx context.Context) error { return rn.opts.Stops.Wait(ctx) }
 
 // SetMaxSpillBytes changes the per-run spill cap (<= 0 restores the default).
 func (rn *Runner) SetMaxSpillBytes(n int64) {
@@ -493,6 +530,10 @@ func NewRunner(opts RunnerOptions) *Runner {
 		opts.PreviewStorage = opts.Storage
 	}
 
+	if opts.Stops == nil {
+		opts.Stops = ProcessStops()
+	}
+
 	log := opts.Logger
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
@@ -500,6 +541,7 @@ func NewRunner(opts RunnerOptions) *Runner {
 
 	rn := &Runner{
 		opts: opts, log: log, lastUI: make(map[int]time.Time), trailer: make(map[int]bool),
+		live:              make(map[*Run]struct{}),
 		estimates:         NewPreviewEstimates(opts.Backend, opts.Metadata, nil),
 		partitionsTimeout: PartitionsQueryTimeout,
 	}
@@ -547,6 +589,10 @@ func (rn *Runner) newRun(kind, title string) (*Run, context.Context) {
 		pager: newPager(rn.opts.FetchWindow, windowBytes), owners: 1,
 	}
 	r.snap = RunSnapshot{ID: id, Kind: kind, Title: title, State: RunRunning, Started: time.Now()}
+
+	rn.mu.Lock()
+	rn.live[r] = struct{}{}
+	rn.mu.Unlock()
 
 	if kind == RunKindPreview {
 		r.maxRows = rn.previewRows.Load()
@@ -641,6 +687,12 @@ func (rn *Runner) PreviewTable(ref bq.TableRef, t *bigquery.Table) *Run {
 }
 
 func (r *Run) finish(ctx context.Context, err error) {
+	defer func() {
+		r.runner.mu.Lock()
+		delete(r.runner.live, r)
+		r.runner.mu.Unlock()
+	}()
+
 	r.update(func(s *RunSnapshot) {
 		s.Elapsed = time.Since(s.Started)
 
@@ -665,6 +717,7 @@ func (r *Run) finish(ctx context.Context, err error) {
 
 func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) error {
 	req.OnJob = r.noteJob
+	req.OnDetached = func(done <-chan struct{}) { rn.opts.Stops.holdUntil(r, done) }
 	req.OnProgress = func(j *bigquery.Job) {
 		r.update(func(s *RunSnapshot) { s.progress(j) })
 	}
