@@ -66,22 +66,11 @@ func (t Token) String() string {
 // GoString keeps %#v from printing the credential.
 func (t Token) GoString() string { return t.String() }
 
-// Usable reports whether the token is still valid for at least margin.
-//
-// An API key never expires. A login whose expiry is unknown (an IDE file
-// without expiresAt) counts as expiring now: it is usable with no margin,
-// so it is sent as it is, but never for margin > 0, so a caller that
-// checks ahead of time reloads it before each use and learns of its end
-// from the service's 401 rather than trusting it forever.
+// Usable reports whether the token is still valid for at least margin. A
+// token without an expiry (an API key, or an IDE login without expiresAt)
+// counts as valid until the service rejects it.
 func (t Token) Usable(now time.Time, margin time.Duration) bool {
-	switch {
-	case t.Access == "":
-		return false
-	case !t.Expires.IsZero():
-		return now.Add(margin).Before(t.Expires)
-	default:
-		return t.Source == SourceAPIKey || margin <= 0
-	}
+	return t.Access != "" && (t.Expires.IsZero() || now.Add(margin).Before(t.Expires))
 }
 
 // Sources says where Kiro keeps its logins.
@@ -159,9 +148,12 @@ func LoadToken(ctx context.Context, src Sources) (Token, error) {
 		switch {
 		case err != nil && !errors.Is(err, os.ErrNotExist):
 			return Token{}, err
-		case tok.Usable(now, 0):
+		case tok.Usable(now, 0) && !tok.Expires.IsZero():
 			return tok, nil
-		case tok.Access != "" && fallback.Access == "":
+		case tok.Access != "" && (fallback.Access == "" || tok.Expires.IsZero() && fallback.Expires.Before(now)):
+			// A login without expiresAt may be stale: it goes after the API
+			// key, but before an expired CLI login, and is sent until the
+			// service rejects it.
 			fallback = tok
 		}
 	}

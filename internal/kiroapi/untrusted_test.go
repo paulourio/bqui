@@ -89,34 +89,46 @@ func TestCompleteRejectsUnexpectedOK(t *testing.T) {
 	}
 }
 
-// TestIDETokenWithoutExpiryIsReloadedBeforeUse: an IDE login without
-// expiresAt is sent as is (usable with no margin) but never counts as
-// valid ahead of time, so the caller reloads it before each use instead of
-// trusting it forever. An API key, and a dated login, keep their rules.
-func TestIDETokenWithoutExpiryIsReloadedBeforeUse(t *testing.T) {
+// TestIDETokenWithoutExpiryIsLastResort: an IDE login without expiresAt
+// may be stale, so it does not shadow KIRO_API_KEY; alone it is still
+// returned (sent until the service's first 401), and it goes before a CLI
+// login known to be expired. Control: a dated IDE login keeps its place
+// before the API key.
+func TestIDETokenWithoutExpiryIsLastResort(t *testing.T) {
 	dir := t.TempDir()
-	idePath := filepath.Join(dir, "kiro-auth-token.json")
+	undated := filepath.Join(dir, "undated.json")
+	dated := filepath.Join(dir, "dated.json")
+	exp := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
 
-	if err := os.WriteFile(idePath, []byte(`{"accessToken":"ide-tok","profileArn":"`+testARN+`"}`), 0o600); err != nil {
-		t.Fatal(err)
+	for path, body := range map[string]string{
+		undated: `{"accessToken":"ide-undated","profileArn":"` + testARN + `"}`,
+		dated:   `{"accessToken":"ide-dated","expiresAt":"` + exp + `","profileArn":"` + testARN + `"}`,
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
-	tok, err := LoadToken(t.Context(), Sources{CLIStore: filepath.Join(dir, "missing.sqlite3"), IDEFile: idePath})
-	if err != nil {
-		t.Fatal(err)
-	}
+	expiredCLI := newStore(t, map[string]string{"kirocli:social:token": cliTokenJSON(t, time.Now().Add(-time.Hour), testARN)},
+		map[string]string{profileStateKey: `{"arn":"` + testARN + `"}`})
+	profileOnly := newStore(t, map[string]string{}, map[string]string{profileStateKey: `{"arn":"` + testARN + `"}`})
 
-	now := time.Now()
-	if tok.Source != SourceIDE || !tok.Expires.IsZero() || !tok.Usable(now, 0) || tok.Usable(now, 5*time.Minute) {
-		t.Fatalf("IDE token without expiry: %v, usable now %v, with margin %v; want usable now only",
-			tok, tok.Usable(now, 0), tok.Usable(now, 5*time.Minute))
-	}
-
-	key := Token{Access: "k", Source: SourceAPIKey}
-	dated := Token{Access: "d", Source: SourceIDE, Expires: now.Add(time.Hour)}
-
-	if !key.Usable(now.Add(100*365*24*time.Hour), 5*time.Minute) || !dated.Usable(now, 5*time.Minute) || dated.Usable(now, 2*time.Hour) {
-		t.Fatal("API key or dated token changed its rule")
+	for _, tc := range []struct {
+		name string
+		src  Sources
+		want string
+	}{
+		{"API key wins", Sources{CLIStore: profileOnly, IDEFile: undated, APIKey: "key"}, "key"},
+		{"alone", Sources{CLIStore: filepath.Join(dir, "missing.sqlite3"), IDEFile: undated}, "ide-undated"},
+		{"before an expired CLI login", Sources{CLIStore: expiredCLI, IDEFile: undated}, "ide-undated"},
+		{"control: dated", Sources{CLIStore: profileOnly, IDEFile: dated, APIKey: "key"}, "ide-dated"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tok, err := LoadToken(t.Context(), tc.src)
+			if err != nil || tok.Access != tc.want {
+				t.Fatalf("LoadToken = %q, %v; want %q", tok.Access, err, tc.want)
+			}
+		})
 	}
 }
 
