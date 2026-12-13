@@ -202,7 +202,7 @@ func fontsMeasure(s *ui.Shell, editor string) fontsShown {
 		z.Inspector = s.Inspector.ValueFontFamily(0)
 
 		if objc.Send[int64](t.View, "numberOfRows") > 0 && objc.Send[int64](t.View, "numberOfColumns") > 1 {
-			cell := objc.Msg(t.View, "viewAtColumn:row:makeIfNecessary:", int64(1), int64(0), true)
+			cell := cellAfterLayout(t.View, 1, 0)
 			font := objc.Msg(objc.Msg(cell, "textField"), "font")
 			z.Cell = objc.GoString(objc.Msg(font, "familyName"))
 		}

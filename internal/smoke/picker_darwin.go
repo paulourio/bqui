@@ -148,7 +148,7 @@ func pickerRowTitle(table objc.ID) string {
 	if table == objc.Nil || objc.Send[int64](table, "numberOfRows") == 0 {
 		return ""
 	}
-	cell := objc.Msg(table, "viewAtColumn:row:makeIfNecessary:", int64(0), int64(0), true)
+	cell := cellAfterLayout(table, 0, 0)
 	value, _, _ := strings.Cut(objc.GoString(objc.Msg(objc.Msg(cell, "textField"), "stringValue")), "    ")
 	return value
 }

@@ -183,7 +183,7 @@ func openCellFilled(s *ui.Shell, path string) bool {
 
 	ov := s.SidebarOutline().View
 	row := objc.Send[int64](ov, "rowForItem:", objc.Number(id))
-	cell := objc.Msg(ov, "viewAtColumn:row:makeIfNecessary:", int64(0), row, true)
+	cell := cellAfterLayout(ov, 0, row)
 
 	if cell == objc.Nil {
 		return false
