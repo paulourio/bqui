@@ -14,7 +14,6 @@ import (
 	"runtime"
 	"runtime/debug"
 	"runtime/pprof"
-	"strings"
 	"sync"
 	"time"
 
@@ -893,11 +892,11 @@ func startLoginShellPath(store *guiPathStore, onUpdated func()) {
 // named managed library under librariesDir; the default library adopts the old
 // saved-queries folder (M10) once, as the "imported" folder.
 func openLibrary(librariesDir, spec, oldQueries string, importOld bool) *store.Library {
-	spec = strings.TrimSpace(spec)
-	if strings.HasPrefix(spec, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			spec = filepath.Join(home, spec[2:])
-		}
+	spec, specErr := launchLibrarySpec(spec)
+	if specErr != nil {
+		slog.Default().Warn("library unavailable", "err", specErr)
+
+		return nil
 	}
 
 	if isLibraryPathSpec(spec) {
