@@ -130,39 +130,42 @@ func Pick(queue []Ticket, slots map[string]Slot, me string) (host string, ok boo
 			return "", t.ID == me && i == 0
 		}
 
-		claimed, pending := false, ""
-
-		for _, h := range t.Hosts {
-			s, known := slots[h]
-			if !known || !free[h] {
-				continue
-			}
-
-			if ok, _ := fits(t, s); ok {
-				free[h], claimed = false, true
-
-				if t.ID == me {
-					return h, true
-				}
-
-				break
-			}
-
-			if pending == "" && awaitsCheck(t, s) {
-				pending = h
-			}
-		}
-
-		if !claimed && pending != "" {
-			free[pending] = false
-		}
-
-		if t.ID == me {
-			return "", false
+		if h := claim(t, slots, free); t.ID == me {
+			return h, h != ""
 		}
 	}
 
 	return "", false
+}
+
+// claim takes from free the slot ticket t gets in Pick's walk: the first
+// free slot of its Hosts that fits it, returned, or else the first free
+// one awaiting its check, held for it ("" returned).
+func claim(t Ticket, slots map[string]Slot, free map[string]bool) string {
+	pending := ""
+
+	for _, h := range t.Hosts {
+		s, known := slots[h]
+		if !known || !free[h] {
+			continue
+		}
+
+		if ok, _ := fits(t, s); ok {
+			free[h] = false
+
+			return h
+		}
+
+		if pending == "" && awaitsCheck(t, s) {
+			pending = h
+		}
+	}
+
+	if pending != "" {
+		free[pending] = false
+	}
+
+	return ""
 }
 
 // Position is me's 1-based place in the queue, 0 when it is not queued.
