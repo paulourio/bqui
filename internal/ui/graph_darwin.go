@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/colorscale"
 	"github.com/paulourio/bqui/internal/dag"
@@ -177,13 +178,38 @@ func (g *GraphPane) placeGraph() {
 	}
 }
 
-// Menu implements appkit.CanvasMenuHandler: Copy Image.
-func (g *GraphPane) Menu(appkit.Point) []appkit.MenuItem {
+// Menu implements appkit.CanvasMenuHandler: stage copy actions on a stage node,
+// plus Copy Image.
+func (g *GraphPane) Menu(p appkit.Point) []appkit.MenuItem {
 	if g.plan == nil {
 		return nil
 	}
 
-	return []appkit.MenuItem{{Title: graphCopyTitle, Symbol: copyIcon.Symbol, Run: g.CopyImage}}
+	var items []appkit.MenuItem
+
+	if id := g.stageAt(p); id >= 0 {
+		if st, ok := g.plan.Stage(id); ok {
+			if raw := app.FormatStageSteps(st); raw != "" {
+				items = append(items, appkit.MenuItem{
+					Title: "Copy Stage Steps", Symbol: copyIcon.Symbol,
+					Run: func() { appkit.CopyToPasteboard(raw) },
+				})
+			}
+
+			if st.Name != "" {
+				items = append(items, appkit.MenuItem{
+					Title: "Copy Stage Name", Symbol: copyIcon.Symbol,
+					Run: func() { appkit.CopyToPasteboard(st.Name) },
+				})
+			}
+
+			if len(items) > 0 {
+				items = append(items, appkit.MenuItem{})
+			}
+		}
+	}
+
+	return append(items, appkit.MenuItem{Title: graphCopyTitle, Symbol: copyIcon.Symbol, Run: g.CopyImage})
 }
 
 // CopyImage copies the whole graph, not just the part in view, to the

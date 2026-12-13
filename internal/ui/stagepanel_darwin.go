@@ -153,6 +153,30 @@ func (s *detailsSource) stepItems() []uint64 {
 	return out
 }
 
+// stepItem returns the outline handle of step i and its section header, or
+// (0, 0, false) when step i is not shown.
+func (s *detailsSource) stepItem(i int) (sec, item uint64, ok bool) {
+	if i < 0 {
+		return 0, 0, false
+	}
+
+	n := 0
+
+	for _, sid := range s.children[0] {
+		for _, id := range s.children[sid] {
+			if s.rows[id].Step != nil {
+				if n == i {
+					return sid, id, true
+				}
+
+				n++
+			}
+		}
+	}
+
+	return 0, 0, false
+}
+
 // onLink handles a click on a chip: it marks every use of the variable,
 // or clears the mark when it was marked already.
 func (p *InspectorPane) onLink(_ uint64, link string) {
@@ -295,31 +319,46 @@ func (s *Shell) SetStepNames(names bool) {
 // Tests lower it to reach the goroutine path.
 var stageSyncBytes = 32 << 10
 
-// stageJob is one request to show a stage: the plan, the stage, and the
-// inspector's request count and generation when it was made.
+// stageJob is one request to show a stage: the plan, the stage, the
+// step to focus (-1 for none), and the inspector's request count and
+// generation when it was made.
 type stageJob struct {
 	pl       *plan.Plan
 	st       plan.Stage
+	step     int
 	req, gen uint64
 	// types types the stage's columns from the catalog's memory (nil:
 	// no catalog); its Missing tables are loaded after the stage shows.
 	types *app.CatalogColumnTypes
 }
 
-// showStage shows stage id of pl in the Details tab. A large plan's
-// stage renders off the main thread, one at a time: a request made while
-// one renders waits, and only the newest waiting one runs next, so
-// clicks through many stages never start more than one render. A result
-// shows only if no later stage, and nothing else, was shown meanwhile.
-func (p *InspectorPane) showStage(pl *plan.Plan, id int64, post func(func())) {
+// showStageStep shows stage id of pl in the Details tab and focuses step
+// (step < 0 shows the stage from the top with no step selected). When the
+// inspector is already showing that stage and no render is queued, it focuses
+// the step in place without reloading. A large plan's stage renders off the
+// main thread, one at a time: a request made while one renders waits, and only
+// the newest waiting one runs next, so clicks through many stages never start
+// more than one render. A result shows only if no later stage, and nothing
+// else, was shown meanwhile.
+func (p *InspectorPane) showStageStep(pl *plan.Plan, id int64, step int, post func(func())) {
 	st, ok := pl.Stage(id)
 	if !ok {
 		return
 	}
 
+	if step >= len(st.Steps) {
+		step = -1
+	}
+
+	if p.stageShown && p.stagePlan == pl && p.stageID == id && p.stageGen == p.gen && !p.stageBusy && p.stageNext == nil {
+		p.focusStageStep(step)
+
+		return
+	}
+
 	p.stopStageTypes()
 	p.stageReq++
-	job := stageJob{pl: pl, st: st, req: p.stageReq, gen: p.gen, types: app.NewCatalogColumnTypes(p.catalogStore())}
+	job := stageJob{pl: pl, st: st, step: step, req: p.stageReq, gen: p.gen, types: app.NewCatalogColumnTypes(p.catalogStore())}
 
 	if pl.StepBytes() <= stageSyncBytes {
 		p.finishStage(job, app.StageSections(pl, st, job.types.Lookup()), post)
@@ -370,18 +409,63 @@ func (p *InspectorPane) runStage(post func(func())) {
 }
 
 // finishStage shows a rendered stage if it is still the one asked for,
-// then loads the tables its column types still lack.
+// focuses its requested step, then loads the tables its column types still
+// lack.
 func (p *InspectorPane) finishStage(job stageJob, secs []app.Section, post func(func())) {
 	if job.req != p.stageReq || job.gen != p.gen {
 		return
 	}
 
 	p.ShowSections(job.st.Name, "plan stage · "+strings.ToLower(job.st.Status), secs)
+	p.stagePlan = job.pl
+	p.stageID = job.st.ID
+	p.stageGen = p.gen
+	p.focusStageStep(job.step)
 
 	if len(job.types.Missing()) > 0 {
 		job.gen = p.gen // ShowSections bumped it
 		p.fillStageTypes(job, post)
 	}
+}
+
+// focusStageStep selects and scrolls to step i in the stage's Details outline,
+// or clears the selection and scrolls to the top when step < 0.
+func (p *InspectorPane) focusStageStep(step int) {
+	if p.seg.Selected() != segDetails {
+		p.seg.Select(segDetails)
+		p.showSegment(segDetails)
+	}
+
+	if step < 0 {
+		p.details.Deselect()
+
+		if p.details.Rows() > 0 {
+			objc.Msg(p.details.View, "scrollRowToVisible:", int64(0))
+		}
+
+		return
+	}
+
+	sec, item, ok := p.detailsSrc.stepItem(step)
+	if !ok {
+		return
+	}
+
+	p.details.Expand(sec, false)
+	p.details.Select(item)
+
+	// Re-scroll once after layout and column-fit settle (e.g. when the
+	// inspector was just uncollapsed or body heights changed on resize).
+	gen := p.gen
+	p.post(func() {
+		if p.gen != gen || p.details.Selected() != item {
+			return
+		}
+
+		if row := objc.Send[int64](p.details.View, "rowForItem:", objc.Number(item)); row >= 0 {
+			objc.Msg(p.details.View, "scrollRowToVisible:", row)
+		}
+	})
 }
 
 // fillStageTypes waits, off the main thread and at most app.StageTypesWait,
