@@ -139,12 +139,12 @@ func (lq *lastQuery) plan(path []string, ordinal, byOrd int, desc bool) ([]Edit,
 		case *googlesql.ASTPipeOrderBy:
 			for _, c := range children(p) {
 				if ob, ok := c.(*googlesql.ASTOrderBy); ok {
-					return lq.rewrite(lq.keysOf(ob), name, path, ordinal, desc, kw)
+					return lq.rewrite(lq.keysOf(ob), name, path, ordinal, byOrd, desc, kw)
 				}
 			}
 		case *googlesql.ASTPipeAggregate:
 			if keys, cuts := lq.aggregateOrder(p); len(keys) > 0 {
-				return lq.reorderAggregate(keys, cuts, key, path, kw)
+				return lq.reorderAggregate(keys, cuts, key, path, byOrd, kw)
 			}
 		}
 
@@ -156,7 +156,7 @@ func (lq *lastQuery) plan(path []string, ordinal, byOrd int, desc bool) ([]Edit,
 		// A SELECT without FROM cannot have an ORDER BY; a pipe step can.
 		return []Edit{lq.appendStep(kw.word("|> ORDER BY ") + key)}, nil
 	case lq.orderBy != nil:
-		return lq.rewrite(lq.keysOf(lq.orderBy), name, path, ordinal, desc, kw)
+		return lq.rewrite(lq.keysOf(lq.orderBy), name, path, ordinal, byOrd, desc, kw)
 	default:
 		return []Edit{lq.appendStep(kw.word("ORDER BY ") + key)}, nil
 	}
@@ -182,7 +182,7 @@ func (lq *lastQuery) selectWithoutFrom() bool {
 // rewrite puts the clicked column (written name) first in an ORDER BY's
 // keys, dropping its old key (by name or ordinal, keeping that key's
 // COLLATE) and keeping the others byte for byte.
-func (lq *lastQuery) rewrite(keys []keyNode, name string, path []string, ordinal int, desc bool, kw keywords) ([]Edit, error) {
+func (lq *lastQuery) rewrite(keys []keyNode, name string, path []string, ordinal, byOrd int, desc bool, kw keywords) ([]Edit, error) {
 	if len(keys) == 0 {
 		return nil, errUnplaced
 	}
@@ -190,7 +190,7 @@ func (lq *lastQuery) rewrite(keys []keyNode, name string, path []string, ordinal
 	parts := []string{name + kw.dir(desc)}
 
 	for _, k := range keys {
-		if lq.sameKey(k, path, ordinal) {
+		if lq.sameKey(k, path, ordinal, byOrd) {
 			if k.collate != "" {
 				parts[0] = name + " " + k.collate + kw.dir(desc)
 			}
@@ -206,7 +206,13 @@ func (lq *lastQuery) rewrite(keys []keyNode, name string, path []string, ordinal
 
 // sameKey reports whether an existing ORDER BY key refers to the column
 // being sorted (path, and optional 1-based top-level position ordinal).
-func (lq *lastQuery) sameKey(k keyNode, path []string, ordinal int) bool {
+// A column named by its position (byOrd, because its name is not unique)
+// matches only the key at that position.
+func (lq *lastQuery) sameKey(k keyNode, path []string, ordinal, byOrd int) bool {
+	if byOrd > 0 {
+		return k.Ordinal == byOrd
+	}
+
 	if samePath(k.Path, path) {
 		return true
 	}
@@ -225,8 +231,10 @@ func (lq *lastQuery) sameKey(k keyNode, path []string, ordinal int) bool {
 // reorderAggregate drops a pipe AGGREGATE's ordering and appends a |>
 // ORDER BY with key first and the AGGREGATE's former keys after it, each
 // with its direction and NULLS as written. An unnamed ordered item (an
-// expression without alias) cannot move, so it refuses the edit.
-func (lq *lastQuery) reorderAggregate(keys []keyNode, cuts [][2]int, key string, path []string, kw keywords) ([]Edit, error) {
+// expression without alias) cannot move, so it refuses the edit. A
+// column named by position (byOrd) drops no key by name: the name is
+// not unique, so keys that repeat it are refused as ambiguous.
+func (lq *lastQuery) reorderAggregate(keys []keyNode, cuts [][2]int, key string, path []string, byOrd int, kw keywords) ([]Edit, error) {
 	parts := []string{key}
 	seen := make(map[string]bool, len(keys))
 
@@ -234,7 +242,7 @@ func (lq *lastQuery) reorderAggregate(keys []keyNode, cuts [][2]int, key string,
 		switch {
 		case k.Path == nil:
 			return nil, &RefusalError{"the AGGREGATE orders by an expression without a name"}
-		case samePath(k.Path, path):
+		case byOrd == 0 && samePath(k.Path, path):
 		default:
 			lower := strings.ToLower(k.Path[0])
 			if seen[lower] {

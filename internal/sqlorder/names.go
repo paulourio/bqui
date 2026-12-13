@@ -500,7 +500,7 @@ func (lq *lastQuery) rangeNames(n googlesql.ASTNode) []string {
 
 	for _, c := range children(n) {
 		switch t := c.(type) {
-		case *googlesql.ASTFromClause, *googlesql.ASTJoin:
+		case *googlesql.ASTFromClause, *googlesql.ASTJoin, *googlesql.ASTParenthesizedJoin:
 			out = append(out, lq.rangeNames(t)...)
 		case *googlesql.ASTTablePathExpression, *googlesql.ASTTableSubquery:
 			out = append(out, lq.rangeName(t))

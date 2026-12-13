@@ -31,7 +31,8 @@ func (lq *lastQuery) keyFor(path []string, ordinal int) (ord int, err error) {
 	// A listed SELECT has as many columns as items.
 	inRange := !o.known || o.star || ordinal <= len(o.names)+o.unnamed
 
-	if ordinal > 0 && len(path) == 1 && inRange {
+	// A value table (SELECT AS VALUE, AS STRUCT) has no columns to number.
+	if ordinal > 0 && len(path) == 1 && inRange && !lq.isValueTable() {
 		return ordinal, nil
 	}
 
@@ -74,8 +75,10 @@ func (lq *lastQuery) nameStatus(o outputs, name string) (sure bool, err error) {
 		return false, errUnnamed
 	case lq.starsExcept(o.stars, name):
 		return false, errHidden
-	case o.unnamed > 0 && anonName.MatchString(name):
-		return false, errUnnamed // f0_ names the expression, not a table's column
+	case anonName.MatchString(name):
+		// f0_ is most likely an unaliased expression, here or in a subquery or
+		// CTE the * reads: its name works in no ORDER BY.
+		return false, errUnnamed
 	default:
 		return true, nil // a table's columns: unknown here, and unique
 	}
@@ -253,12 +256,14 @@ func fromClauseJoins(from googlesql.ASTNode) bool {
 // maxExprDepth bounds the walk of an ORDER BY expression's nodes.
 const maxExprDepth = 64
 
-// rangeRefsAfterPipe reports whether expr names a FROM range variable
-// (o in o.created_at) that a pipe step appended after the query would
-// not see: a classic SELECT's range variables end with it, and so do a
-// FROM query's after its first |> SELECT or |> AGGREGATE. An output
-// column of the same name (a struct) is no range reference. A walk
-// deeper than maxExprDepth counts as one.
+// rangeRefsAfterPipe reports whether expr names something a pipe step
+// appended after the query would not see: a classic SELECT's FROM names
+// end with it, and so do a FROM query's after its first |> SELECT or |>
+// AGGREGATE. When the query's output columns are all listed, every name
+// whose head is no output column counts (o.created_at, a column the
+// SELECT does not project); after a *, only a FROM range variable does
+// (o, u in UNNEST(…) AS u). Function names and types are no names here.
+// A walk deeper than maxExprDepth counts as one.
 func (lq *lastQuery) rangeRefsAfterPipe(expr googlesql.ASTNode) bool {
 	if expr == nil {
 		return false
@@ -278,26 +283,70 @@ func (lq *lastQuery) rangeRefsAfterPipe(expr googlesql.ASTNode) bool {
 		return false
 	}
 
-	names := lq.outputs().names
+	o := lq.outputs()
+	listed := o.known && !o.star
 
-	var walk func(n googlesql.ASTNode, depth int) bool
-
-	walk = func(n googlesql.ASTNode, depth int) bool {
-		if depth > maxExprDepth {
-			return true
+	outOfScope := func(p []string) bool {
+		isOutput := slices.ContainsFunc(o.names, func(n string) bool { return strings.EqualFold(n, p[0]) })
+		if isOutput || len(p) == 1 && dateParts[strings.ToUpper(p[0])] {
+			return false
 		}
 
-		if pe, ok := n.(*googlesql.ASTPathExpression); ok {
-			p := lq.pathNames(pe)
-
-			return len(p) >= 2 && lq.isRange(p[0]) &&
-				!slices.ContainsFunc(names, func(o string) bool { return strings.EqualFold(o, p[0]) })
-		}
-
-		return slices.ContainsFunc(children(n), func(c googlesql.ASTNode) bool { return walk(c, depth+1) })
+		return listed || lq.isRange(p[0])
 	}
 
-	return walk(expr, 0)
+	return lq.anyName(expr, 0, outOfScope)
+}
+
+// anyName reports whether some name in n (no function name or type) is
+// one bad reports; past maxExprDepth it reports true.
+func (lq *lastQuery) anyName(n googlesql.ASTNode, depth int, bad func([]string) bool) bool {
+	if depth > maxExprDepth {
+		return true
+	}
+
+	if pe, ok := n.(*googlesql.ASTPathExpression); ok {
+		p := lq.pathNames(pe)
+
+		return len(p) > 0 && bad(p)
+	}
+
+	if isType(n) {
+		return false
+	}
+
+	return slices.ContainsFunc(argKids(n), func(c googlesql.ASTNode) bool { return lq.anyName(c, depth+1, bad) })
+}
+
+// argKids are n's children without a function call's name.
+func argKids(n googlesql.ASTNode) []googlesql.ASTNode {
+	kids := children(n)
+
+	switch n.(type) {
+	case *googlesql.ASTFunctionCall, *googlesql.ASTAnalyticFunctionCall:
+		if len(kids) > 0 {
+			if _, named := kids[0].(*googlesql.ASTPathExpression); named {
+				return kids[1:]
+			}
+		}
+	}
+
+	return kids
+}
+
+// dateParts are the date parts functions take as bare names
+// (DATE_TRUNC(d, MONTH)), which name no column.
+var dateParts = map[string]bool{
+	"NANOSECOND": true, "MICROSECOND": true, "MILLISECOND": true, "SECOND": true, "MINUTE": true, "HOUR": true,
+	"DAY": true, "DAYOFWEEK": true, "DAYOFYEAR": true, "WEEK": true, "ISOWEEK": true, "MONTH": true,
+	"QUARTER": true, "YEAR": true, "ISOYEAR": true, "DATE": true, "TIME": true, "DATETIME": true,
+}
+
+// isType reports a type node (INT64 in CAST(x AS INT64)).
+func isType(n googlesql.ASTNode) bool {
+	ok, err := n.IsType()
+
+	return ok && err == nil
 }
 
 // collapseDotted reads a path the grid split on dots back as the one
