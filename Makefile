@@ -91,6 +91,7 @@ ALL_TEST_PKGS = GOOS=darwin go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.I
 # arm64 commands. vet type-checks darwin code but never links it, so a bad
 # go:linkname or a missing symbol would only show up on macOS.
 XTEST := $(DIST)/xtest
+$(call check_rel,$(XTEST),XTEST)
 test-build: puregomod
 	rm -rf -- '$(XTEST)'
 	pkgs="$$($(DARWIN_TEST_PKGS))"; \
@@ -358,6 +359,7 @@ vm-profile-locked:
 # value with a single quote is refused: it could not be quoted for the
 # remote shell.
 VMTEST := $(DIST)/vmtest
+$(call check_rel,$(VMTEST),VMTEST)
 VMTEST_TIMEOUT ?= 10m
 # The internal/ui binary gets longer: its suite alone took 569 s of the
 # 600 at v1.6.0 on a guest, so a loaded test Mac pushed it over.
@@ -438,12 +440,14 @@ vm-test-bin:
 # VM_SLOTS, holding every slot's lock so it never pulls the bundle from
 # under a run of this worktree. Run it when a worktree is done with. (The
 # queue also removes guests' copies untouched for 12 hours when a guest
-# runs low on disk.)
+# runs low on disk.) It refuses the main checkout's VM_DIR (bqui-dev):
+# on the Mini that folder holds the user's own builds.
+VM_CLEAN_GUARD = $(if $(filter bqui-dev,$(VM_DIR)),$(error vm-clean refuses VM_DIR=bqui-dev: on the Mini that folder holds the user's own builds))
 vm-clean:
-	tools/vmslot.sh --all '$(VM_LOCK)' '$(VM_MINI)' $(VM_SLOTS) -- $(MAKE) --no-print-directory vm-clean-locked
+	$(VM_CLEAN_GUARD)tools/vmslot.sh --all '$(VM_LOCK)' '$(VM_MINI)' $(VM_SLOTS) -- $(MAKE) --no-print-directory vm-clean-locked
 
 vm-clean-locked:
-	for h in $(VM_SLOTS); do \
+	$(VM_CLEAN_GUARD)for h in $(VM_SLOTS); do \
 		ssh -p $(VM_PORT) -o BatchMode=yes $$h 'if [ -d "$(VM_DIR)/corpus" ]; then chmod -R u+w -- "$(VM_DIR)/corpus"; fi; rm -rf -- "$(VM_DIR)"' || exit 1; \
 		echo "removed $(VM_DIR) on $$h"; \
 	done

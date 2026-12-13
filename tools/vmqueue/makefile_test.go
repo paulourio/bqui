@@ -107,6 +107,42 @@ func TestMakeVMTestRunKeepsDollar(t *testing.T) {
 	})
 }
 
+// TestMakeRefusesUnsafeDeletePaths: the folders that recipes delete with
+// rm -rf (XTEST, VMTEST) refuse ., .. and absolute values, and
+// vm-clean-locked refuses the folder that holds the user's own builds on
+// the Mini. (vm-clean itself is not run: make runs its $(MAKE) line even
+// under -n, which would queue a real job.)
+func TestMakeRefusesUnsafeDeletePaths(t *testing.T) {
+	cases := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-n", "test-build", "XTEST=."}, "XTEST must be a relative path"},
+		{[]string{"-n", "test-build", "XTEST=/tmp/x"}, "XTEST must be a relative path"},
+		{[]string{"-n", "vm-test", "VMTEST=.."}, "VMTEST must be a relative path"},
+		{[]string{"-n", "vm-test", "VMTEST=a/../.."}, "VMTEST must be a relative path"},
+		{[]string{"-n", "vm-clean-locked", "VM_DIR=bqui-dev", "VM_SLOTS=none"}, "VM_DIR=bqui-dev"},
+	}
+
+	for _, c := range cases {
+		out, err := makeFile(t, nil, c.args...)
+		if err == nil || !strings.Contains(out, c.want) {
+			t.Errorf("make %s: want a refusal naming %q, got err=%v\n%s", strings.Join(c.args, " "), c.want, err, out)
+		}
+	}
+
+	// Controls just inside the bound: the default folders and another
+	// worktree's VM_DIR pass the checks.
+	for _, args := range [][]string{
+		{"-n", "vm-clean-locked", "VM_DIR=bqui-dev-wt1", "VM_SLOTS=none"},
+		{"-n", "vm-test-bin", "VMTEST_BIN=x.test", "VMTEST=dist/vmtest2"},
+	} {
+		if out, err := makeFile(t, nil, args...); err != nil {
+			t.Errorf("make %s: %v\n%s", strings.Join(args, " "), err, out)
+		}
+	}
+}
+
 // cleanMakeEnv is the environment without the caller's VM_*, VMTEST* and
 // MAKE* settings.
 func cleanMakeEnv() []string {
