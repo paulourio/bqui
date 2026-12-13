@@ -400,6 +400,14 @@ func pad(dst []byte, v, width int) []byte {
 		v = -v
 	}
 
+	if v >= 0 && v < 100 && width <= 2 { // days, hours, minutes, seconds
+		if v >= 10 || width == 2 {
+			dst = append(dst, byte('0'+v/10))
+		}
+
+		return append(dst, byte('0'+v%10))
+	}
+
 	var raw [20]byte
 	s := strconv.AppendInt(raw[:0], int64(v), 10)
 	for range width - len(s) {
