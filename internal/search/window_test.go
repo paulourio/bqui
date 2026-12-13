@@ -31,12 +31,14 @@ func TestParseAgeAndWindows(t *testing.T) {
 		{"1.5h", 0, false},
 		{"-3d", 0, false},
 		{"+3d", 0, false},
-		// The bound: just under it stays, past it is cut to MaxAge, and
-		// digits that overflow are malformed.
-		{"399d", 399 * day, true},
-		{"400d", MaxAge, true},
-		{"401d", MaxAge, true},
-		{"99999999m", MaxAge, true},
+		// The bound, 100 years: spans up to it work as typed (no cut at
+		// 400 days); past it, and digits that overflow, are malformed.
+		{"730d", 730 * day, true},
+		{"36525d", MaxAge, true},
+		{"5217w", 5217 * 7 * day, true},
+		{"36526d", 0, false},
+		{"5218w", 0, false},
+		{"99999999m", 0, false},
 		{"99999999999999999999d", 0, false},
 	}
 	for _, tc := range ages {
@@ -66,6 +68,13 @@ func TestParseAgeAndWindows(t *testing.T) {
 		{"between:30d-", Window{}, 0},
 		{"between:30d", Window{}, 0},
 		{"between:0d-0d", Window{}, 0},
+		// A point (equal ends) is a span no time fits: no term.
+		{"between:15d-15d", Window{}, 0},
+		{"between:2w-14d", Window{}, 0},
+		// Past MaxAge: no term rather than a silent cut.
+		{"past:730d", Window{Since: 730 * day}, 1},
+		{"past:36526d", Window{}, 0},
+		{"between:730d-500d", Window{Since: 730 * day, Until: 500 * day}, 1},
 		{"-between:30d-15d", Window{}, 1}, // a hide window, not the positive one
 	}
 	for _, tc := range windows {
@@ -118,9 +127,10 @@ func TestWindowMatchesCreatedOrModified(t *testing.T) {
 		{"past:30d", []string{"new", "changed", "saved"}},
 		{"between:30d-15d", []string{"changed", "saved"}},
 		{"between:30d-15d changed", []string{"changed"}},
-		// -past: is an upper bound on the positive window, so rows without
-		// times drop out as for any window.
+		// -past: shows what past: hides, among rows with a time: rows
+		// without times drop out as for any window.
 		{"-past:7d", []string{"changed", "old", "saved"}},
+		{"-past:30d", []string{"old"}},
 		// -between: hides a row whose primary time (created, else
 		// modified) is in it; rows without times stay.
 		{"-between:30d-15d", []string{"new", "changed", "old", "timeless", "untimed"}},
@@ -247,15 +257,18 @@ func TestTextAndInWindowSplitMatch(t *testing.T) {
 
 func TestKeepsUnmatched(t *testing.T) {
 	for q, want := range map[string]bool{
-		"":                     true,
-		"orders":               true,
-		"-between:3d-1d":       true,
-		"past:1d":              false,
-		"ds:sales past:1d":     false,
-		"-orders past:1d":      false,
-		"orders past:1d":       true,
-		"between:1d-1d":        false,
-		"orders between:1d-1d": false,
+		"":                 true,
+		"orders":           true,
+		"-between:3d-1d":   true,
+		"past:1d":          false,
+		"ds:sales past:1d": false,
+		"-orders past:1d":  false,
+		"orders past:1d":   true,
+		// A point span adds no term; an intersection no time fits keeps
+		// nothing.
+		"between:1d-1d":           true,
+		"orders between:1d-1d":    true,
+		"past:1d between:30d-15d": false,
 	} {
 		if got := Parse(q, grammar).KeepsUnmatched(); got != want {
 			t.Errorf("%q KeepsUnmatched = %v, want %v", q, got, want)

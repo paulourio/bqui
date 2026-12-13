@@ -100,7 +100,7 @@ func TestExplorerSearchSendsWindow(t *testing.T) {
 	}
 
 	// A window no time fits searches nothing.
-	l.do(func() { e.SetFilter("between:1d-1d") })
+	l.do(func() { e.SetFilter("past:1d between:30d-15d") })
 	time.Sleep(2 * searchDelay)
 
 	if n := len(fs.requests()); n != 2 {

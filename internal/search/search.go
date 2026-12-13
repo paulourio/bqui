@@ -84,9 +84,21 @@ type Query struct {
 	// and of -past: as an upper bound; hide holds the -between: windows.
 	window Window
 	hide   []Window
+	// recent is the longest -past: span: a row created or changed within
+	// it is hidden, so -past:1d shows what past:1d does not.
+	recent time.Duration
 	// now resolves the windows; zero means time.Now() at each match.
 	now time.Time
+	// cut reports input past MaxInputBytes, which Parse ignored.
+	cut bool
 }
+
+// MaxInputBytes bounds the text Parse reads; the rest is ignored and
+// Query.Cut reports it. A search box shows that in its note (Box.Note).
+const MaxInputBytes = 4 << 10
+
+// Cut reports whether Parse ignored input past MaxInputBytes.
+func (q Query) Cut() bool { return q.cut }
 
 // Term is one parsed clause of a Query.
 type Term struct {
@@ -103,7 +115,8 @@ func (q Query) Terms() []Term { return slices.Clone(q.terms) }
 // always yields a usable result.
 func Parse(input string, s Schema) Query {
 	q := Query{defaults: append([]string(nil), s.Default...)}
-	rest := input
+	rest, cut := capInput(input)
+	q.cut = cut
 	for {
 		rest = strings.TrimLeftFunc(rest, unicode.IsSpace)
 		if rest == "" {
@@ -132,9 +145,11 @@ func (q Query) with(t Term) Query {
 		case !t.Negated:
 			q.window = q.window.intersect(w)
 		case w.Until == 0:
-			// -past:1d hides the last day: an upper bound, which jobs.list
-			// takes.
+			// -past:1d hides what past:1d shows: rows created or changed
+			// in the last day. The upper bound is what jobs.list takes;
+			// recent hides a row changed since although created before.
 			q.window = q.window.intersect(Window{Until: w.Since})
+			q.recent = max(q.recent, w.Since)
 		default:
 			q.hide = append(q.hide, w)
 		}
@@ -169,7 +184,7 @@ func (q Query) Instant() time.Time { return q.now }
 // Keep returns q with only the terms keep accepts, its windows recomputed
 // from them.
 func (q Query) Keep(keep func(Term) bool) Query {
-	out := Query{defaults: q.defaults, now: q.now}
+	out := Query{defaults: q.defaults, now: q.now, cut: q.cut}
 	for _, t := range q.terms {
 		if keep(t) {
 			out = out.with(t)
@@ -192,7 +207,7 @@ func (q Query) Text() Query {
 // q.Match(row); a surface that applies text to a subtree and windows to
 // each object splits a query this way.
 func (q Query) InWindow(row Row) bool {
-	if q.window.IsZero() && len(q.hide) == 0 {
+	if q.window.IsZero() && !hasHide(&q) {
 		return true
 	}
 
@@ -233,18 +248,27 @@ func (q Query) KeepsUnmatched() bool {
 }
 
 // Hides reports whether a -between: window of q holds the primary time,
-// created or else modified, of an object with these times. An object with
-// neither time is never hidden. It serves objects that are not Rows, such
-// as catalog search hits.
+// created or else modified, of an object with these times, or whether a
+// -past: span holds either time. An object with neither time is never
+// hidden. It serves objects that are not Rows, such as catalog search hits.
 func (q Query) Hides(created, modified time.Time) bool {
-	if len(q.hide) == 0 {
+	if !hasHide(&q) {
 		return false
 	}
 
 	return hidesAt(&q, created, modified, resolveNow(&q))
 }
 
+// hasHide reports whether q has a -between: window or a -past: span.
+func hasHide(q *Query) bool { return len(q.hide) > 0 || q.recent > 0 }
+
 func hidesAt(q *Query, created, modified, now time.Time) bool {
+	if q.recent > 0 {
+		if w := (Window{Since: q.recent}); !created.IsZero() && w.contains(created, now) || !modified.IsZero() && w.contains(modified, now) {
+			return true
+		}
+	}
+
 	primary := created
 	if primary.IsZero() {
 		primary = modified
@@ -278,7 +302,7 @@ func (q Query) Excludes(row Row) bool { return excludes(&q, row, resolveNow(&q))
 // resolveNow returns the instant the windows resolve at: q's own, or the
 // current time when q has windows and no instant.
 func resolveNow(q *Query) time.Time {
-	if q.now.IsZero() && (!q.window.IsZero() || len(q.hide) > 0) {
+	if q.now.IsZero() && (!q.window.IsZero() || hasHide(q)) {
 		return time.Now()
 	}
 
@@ -308,7 +332,7 @@ func includes(q *Query, row Row, now time.Time) bool {
 }
 
 func excludes(q *Query, row Row, now time.Time) bool {
-	if len(q.hide) > 0 {
+	if hasHide(q) {
 		if t, ok := row.(Timed); ok {
 			created, modified := t.RowTimes()
 			if hidesAt(q, created, modified, now) {
@@ -368,7 +392,10 @@ func readTerm(s string, schema Schema) (Term, string) {
 		return Term{Text: strings.ToLower(text), Negated: negated}, rest
 	}
 
-	if name, after, ok := strings.Cut(s, ":"); ok {
+	// A qualifier's name ends at a colon in the first word: looking past
+	// the word would rescan the rest of the input for every term.
+	if i := strings.IndexByte(s[:wordEnd(s)], ':'); i >= 0 {
+		name, after := s[:i], s[i+1:]
 		if field, known := lookup(schema, name); known {
 			var text, rest string
 			if after != "" && after[0] == '"' {
@@ -396,11 +423,39 @@ func readPhrase(s string) (text, rest string) {
 
 // splitWord reads a bare word up to the next space.
 func splitWord(s string) (word, rest string) {
+	i := wordEnd(s)
+	return s[:i], s[i:]
+}
+
+// wordEnd is the index of the first space in s, or len(s). Every scan of
+// the input for a term's end or its colon reads at most the bytes up to it.
+func wordEnd(s string) int {
 	i := strings.IndexFunc(s, unicode.IsSpace)
 	if i < 0 {
-		return s, ""
+		i = len(s)
 	}
-	return s[:i], s[i:]
+	if scanned != nil {
+		scanned(i)
+	}
+	return i
+}
+
+// scanned, when set (tests), counts the bytes each word scan reads.
+var scanned func(n int)
+
+// capInput returns input cut to MaxInputBytes on a rune boundary, and
+// whether anything but space was cut.
+func capInput(input string) (string, bool) {
+	if len(input) <= MaxInputBytes {
+		return input, false
+	}
+
+	n := MaxInputBytes
+	for n > 0 && !utf8.RuneStart(input[n]) {
+		n--
+	}
+
+	return input[:n], strings.TrimSpace(input[n:]) != ""
 }
 
 func startsWithSpace(s string) bool {
@@ -428,8 +483,13 @@ func lookup(s Schema, name string) (string, bool) {
 // commands, such as excluding a kind of result. Parse(rest, s) yields the
 // terms take did not accept.
 func Extract(input string, s Schema, take func(Term) bool) (rest string, taken []Term) {
+	// Only the text Parse reads is searched for terms; the rest is kept
+	// as typed for Parse to ignore.
+	head, _ := capInput(input)
+	tail := input[len(head):]
+
 	var b strings.Builder
-	cur := input
+	cur := head
 	for {
 		trimmed := strings.TrimLeftFunc(cur, unicode.IsSpace)
 		b.WriteString(cur[:len(cur)-len(trimmed)])
@@ -437,6 +497,7 @@ func Extract(input string, s Schema, take func(Term) bool) (rest string, taken [
 			if len(taken) == 0 {
 				return input, nil
 			}
+			b.WriteString(tail)
 			return b.String(), taken
 		}
 		t, after := readTerm(trimmed, s)
