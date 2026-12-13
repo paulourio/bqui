@@ -515,18 +515,33 @@ func (c *Chart) Bands(widthPx float64) Bands {
 	return b
 }
 
-// At is the group under px, ok false outside the laid-out groups. O(1).
+// At is the group under px, ok false outside the laid-out groups: group
+// g holds [g·Step, (g+1)·Step), computed as Bar computes its edges, so
+// Bar(g, 0)'s left edge is in g whatever px/Step rounds to. O(1).
 func (b Bands) At(px float64) (group int, ok bool) {
 	if b.Shown <= 0 || !(b.Step > 0) || !(px >= 0) {
 		return 0, false
 	}
 
 	q := px / b.Step
-	if !(q >= 0 && q < float64(b.Shown)) {
+	if !(q < float64(b.Shown)+1) {
 		return 0, false
 	}
 
-	return int(q), true
+	g := int(q)
+
+	switch {
+	case px < float64(g)*b.Step:
+		g--
+	case px >= float64(g+1)*b.Step:
+		g++
+	}
+
+	if g < 0 || g >= b.Shown {
+		return 0, false
+	}
+
+	return g, true
 }
 
 // Bar is the horizontal extent of bar bar of group group. O(1).

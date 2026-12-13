@@ -2,6 +2,7 @@ package chartdata
 
 import (
 	"math"
+	"math/big"
 	"math/bits"
 	"strconv"
 	"strings"
@@ -15,10 +16,11 @@ import (
 type yKind uint8
 
 const (
-	yFloat yKind = iota // FLOAT64: float64 arithmetic, shown as it is
-	yInt                // INT64: exact in int64
-	yDec                // NUMERIC, BIGNUMERIC: exact as int64 units of 10^-9 when they fit
-	yAny                // any other type: only NULL or not (Count)
+	yFloat  yKind = iota // FLOAT64: float64 arithmetic, shown as it is
+	yInt                 // INT64: exact in int64
+	yDec                 // NUMERIC: exact as int64 units of 10^-9 when they fit
+	yBigDec              // BIGNUMERIC: as NUMERIC, but its average keeps every digit
+	yAny                 // any other type: only NULL or not (Count)
 )
 
 // decScale is the fixed scale of exact decimals: NUMERIC's 9 digits.
@@ -33,8 +35,10 @@ func kindOf(typ string) yKind {
 		return yFloat
 	case results.TypeInt64:
 		return yInt
-	case results.TypeNumeric, results.TypeBigNumeric:
+	case results.TypeNumeric:
 		return yDec
+	case results.TypeBigNumeric:
+		return yBigDec
 	}
 
 	return yAny
@@ -42,7 +46,10 @@ func kindOf(typ string) yKind {
 
 // exactKind reports whether k aggregates exactly (and so shows "≈" when
 // a value could not be kept exact).
-func (k yKind) exactKind() bool { return k == yInt || k == yDec }
+func (k yKind) exactKind() bool { return k == yInt || k.decimal() }
+
+// decimal reports NUMERIC and BIGNUMERIC, kept in units of 10^-9.
+func (k yKind) decimal() bool { return k == yDec || k == yBigDec }
 
 // Column storage. Every table column grows in blocks of blockRows
 // values allocated whole, so a column's heap is exactly its blocks (no
@@ -113,7 +120,7 @@ func (c *yvals) blockBytes() int64 {
 		n += blockRows*8 + sliceHeader
 	}
 
-	if c.kind == yDec {
+	if c.kind.decimal() {
 		n += blockWords*8 + sliceHeader
 	}
 
@@ -131,7 +138,7 @@ func (c *yvals) push(typ string, v any) {
 	case yInt:
 		n, _ := v.(int64)
 		c.w.push(i, uint64(n)) //nolint:gosec // the int64's bits
-	case yDec:
+	case yDec, yBigDec:
 		s, _ := v.(string)
 		n, ok := parseScaled(s)
 		c.flt.push(i, v != nil && !ok)
@@ -159,7 +166,7 @@ func (c *yvals) at(i int) (num, bool) {
 		n := int64(c.w.at(i)) //nolint:gosec // the int64's bits
 
 		return num{f: float64(n), i: n, exact: true}, true
-	case yDec:
+	case yDec, yBigDec:
 		if c.flt.has(i) {
 			return num{f: math.Float64frombits(c.w.at(i))}, true
 		}
@@ -238,7 +245,8 @@ func digits(s string) bool {
 
 // acc aggregates the values of one series at one X: f in float64
 // always, i exactly while every value was exact and nothing overflowed
-// (approx says when not).
+// (approx says when not). For Min and Max, i is exact while the extreme
+// itself is an exact value.
 type acc struct {
 	f      float64 // sum, minimum or maximum
 	i      int64   // the same, exactly
@@ -248,9 +256,6 @@ type acc struct {
 
 func (a *acc) add(v num, agg Agg) {
 	a.n++
-	if !v.exact {
-		a.approx = true
-	}
 
 	switch agg {
 	case Count:
@@ -258,6 +263,10 @@ func (a *acc) add(v num, agg Agg) {
 		a.addExtreme(v, agg == Min)
 	case Sum, Avg:
 		a.f += v.f
+
+		if !v.exact {
+			a.approx = true
+		}
 
 		if !a.approx {
 			a.i, a.approx = addInt(a.i, v.i)
@@ -275,21 +284,31 @@ func addInt(a, b int64) (int64, bool) {
 	return s, false
 }
 
+// addExtreme keeps the minimum (low) or maximum: two exact values compare
+// exactly, so a value kept as a float elsewhere in the group (over 2^63
+// units) no longer rounds an exact winner.
 func (a *acc) addExtreme(v num, low bool) {
 	if a.n == 1 {
-		a.f, a.i = v.f, v.i
+		a.f, a.i, a.approx = v.f, v.i, !v.exact
 
 		return
 	}
 
-	if low {
-		a.f = min(a.f, v.f)
-	} else {
-		a.f = max(a.f, v.f)
-	}
-
-	if v.exact && (low && v.i < a.i || !low && v.i > a.i) {
-		a.i = v.i
+	switch {
+	case v.exact && !a.approx:
+		if low && v.i < a.i || !low && v.i > a.i {
+			a.f, a.i = v.f, v.i
+		}
+	case !v.exact && a.approx: // as min and max compare floats (NaN wins)
+		if low {
+			a.f = min(a.f, v.f)
+		} else {
+			a.f = max(a.f, v.f)
+		}
+	case low && v.f < a.f || !low && v.f > a.f:
+		a.f, a.i, a.approx = v.f, v.i, !v.exact
+	case v.f == a.f:
+		a.approx = true // an exact and a float value tie: either may be the extreme
 	}
 }
 
@@ -326,7 +345,7 @@ func (a *acc) value(agg Agg, k yKind) out {
 		return out{f: a.f}
 	case a.approx:
 		return out{f: a.f, state: stApprox}
-	case k == yDec:
+	case k.decimal():
 		return out{f: float64(a.i) / decUnit, i: a.i, state: stExact}
 	default:
 		return out{f: float64(a.i), i: a.i, state: stExact}
@@ -334,19 +353,27 @@ func (a *acc) value(agg Agg, k yKind) out {
 }
 
 // average follows BigQuery: AVG of INT64 or FLOAT64 is a FLOAT64, AVG of
-// a decimal is a decimal rounded half away from zero.
+// NUMERIC is a NUMERIC rounded half away from zero, and AVG of BIGNUMERIC
+// keeps its 38 fraction digits: a mean past 9 digits is computed exactly
+// and shown rounded ("≈").
 func (a *acc) average(k yKind) out {
 	n := float64(a.n)
 
 	switch {
-	case k == yDec && !a.approx:
+	case k.decimal() && !a.approx:
 		q, r := a.i/a.n, a.i%a.n
+		if k == yBigDec && r != 0 {
+			f, _ := new(big.Rat).SetFrac(big.NewInt(a.i), new(big.Int).Mul(big.NewInt(a.n), big.NewInt(decUnit))).Float64()
+
+			return out{f: f, state: stApprox}
+		}
+
 		if 2*abs(r) >= uint64(a.n) { //nolint:gosec // a.n >= 1 here; never overflows: |r| < n <= 2^62
 			q += sign(a.i)
 		}
 
 		return out{f: float64(q) / decUnit, i: q, state: stExact}
-	case k == yDec:
+	case k.decimal():
 		return out{f: a.f / n, state: stApprox}
 	case k == yInt && !a.approx && abs(a.i) <= 1<<53:
 		return out{f: float64(a.i) / n}
@@ -394,7 +421,7 @@ func formatValue(f numfmt.Spec, v out, k yKind) string {
 	)
 
 	switch {
-	case v.state == stExact && k == yDec:
+	case v.state == stExact && k.decimal():
 		var d numfmt.Value
 		if d, err = numfmt.Decimal(scaledText(v.i)); err == nil {
 			s, err = f.Format(d)
