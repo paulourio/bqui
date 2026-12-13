@@ -18,9 +18,10 @@ var credentialEnv = struct {
 	names:    []string{"GOOGLE_APPLICATION_CREDENTIALS", "GH_TOKEN", "GITHUB_TOKEN"},
 	suffixes: []string{"_API_KEY"},
 	keep: map[Kind][]string{
-		KindCodex:       {"CODEX_API_KEY", "OPENAI_API_KEY"},
-		KindKiro:        {"KIRO_API_KEY"},
-		KindAntigravity: {"GEMINI_API_KEY"},
+		KindCodex: {"CODEX_API_KEY", "OPENAI_API_KEY"},
+		KindKiro:  {"KIRO_API_KEY"},
+		// Antigravity's Vertex AI and Agent Platform logins read Google's.
+		KindAntigravity: {"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_APPLICATION_CREDENTIALS", "CLOUDSDK_CONFIG"},
 	},
 }
 
