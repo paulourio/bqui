@@ -12,7 +12,7 @@ import (
 // The test binaries run the argument shape check on every purego message.
 func TestArgShapeCheckOnInTests(t *testing.T) {
 	if !checkShapes {
-		t.Fatal("the argument shape check is off in a test binary")
+		t.Fatal("the argument shape check is off in the objc test binary (TestMain)")
 	}
 }
 
@@ -37,12 +37,20 @@ func TestArm64ArgShapes(t *testing.T) {
 		args []any
 		bad  string // "" accepts
 	}{
-		{"int32 spilled to the stack", append(words(9), int32(5)), "argument 9 (int32) spills"},
-		{"bool spilled to the stack", append(words(6), true), "argument 6 (bool) spills"},
-		{"float32 past d7", []any{1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, float32(9)}, "argument 8 (float32) spills"},
+		// NSEvent's isARepeat: then keyCode: on the stack: Apple packs the
+		// uint16 at offset 2, purego writes it at 8 (NewKeyEvent packs
+		// both into one word instead).
+		{"isARepeat then keyCode on the stack", append(words(6), false, uint16(36)), "argument 7 (uint16) goes at stack offset 2, where purego writes it at 8"},
+		{"two int32 on the stack", append(words(6), int32(1), int32(2)), "argument 7 (int32) goes at stack offset 4"},
+		{"two float32 past d7", []any{1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, float32(9), float32(10)}, "argument 9 (float32) goes at stack offset 4"},
 		{"Rect from d5", []any{1.0, 2.0, 3.0, 4.0, 5.0, rect{}}, "starts at float register 5"},
 		{"Rect from d6", []any{point{}, point{}, point{}, rect{}}, "starts at float register 6"},
 		{"8 words, the last two on the stack", words(8), ""},
+		{"a narrow last argument on the stack", append(words(9), int32(5)), ""},
+		{"a bool then a pointer on the stack", append(words(6), true, ID(0)), ""},
+		// RenderImage's initWithBitmapDataPlanes:…: isPlanar (a BOOL) is
+		// the first stack argument and a pointer and two words follow.
+		{"initWithBitmapDataPlanes: (image_darwin.go)", []any{uintptr(0), int64(1), int64(1), int64(8), int64(4), true, false, ID(0), int64(0), int64(0)}, ""},
 		{"int32 in a register", append(words(5), int32(5)), ""},
 		{"Rect in d4-d7", []any{1.0, 2.0, 3.0, 4.0, rect{}}, ""},
 		{"Rect after d7, all on the stack", []any{1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, rect{}}, ""},
@@ -86,10 +94,10 @@ func TestMsgPanicsOnMisplacedArgument(t *testing.T) {
 		args[i] = uint64(i)
 	}
 
-	args[9] = int32(9)
+	args[8], args[9] = false, uint16(9) // isARepeat:, keyCode:
 
-	if got := send(args...); !strings.Contains(got, sel) || !strings.Contains(got, "argument 9 (int32)") {
-		t.Fatalf("10 arguments with an int32 last: panic %q, want one naming %s and argument 9", got, sel)
+	if got := send(args...); !strings.Contains(got, sel) || !strings.Contains(got, "argument 9 (uint16)") {
+		t.Fatalf("a BOOL then a uint16 on the stack: panic %q, want one naming %s and argument 9", got, sel)
 	}
 
 	if got := send(args[:8]...); got != "" {
@@ -107,7 +115,7 @@ func TestMsgPanicsOnMisplacedArgument(t *testing.T) {
 
 		return ""
 	}(); !strings.Contains(got, "argument 9") {
-		t.Fatalf("Send with an int32 last: panic %q, want the shape check", got)
+		t.Fatalf("Send with a BOOL then a uint16 on the stack: panic %q, want the shape check", got)
 	}
 }
 

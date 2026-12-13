@@ -16,6 +16,8 @@ type rect struct {
 }
 
 func TestMain(m *testing.M) {
+	SetArgShapeCheck(true) // every purego message of the tests runs the check
+
 	if err := Load(); err != nil {
 		panic(err)
 	}

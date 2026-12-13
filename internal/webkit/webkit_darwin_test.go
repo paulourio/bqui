@@ -18,6 +18,10 @@ import (
 func TestMain(m *testing.M) {
 	runtime.LockOSThread()
 
+	// Every purego message of the tests runs the arm64 argument shape
+	// check (objc.SetArgShapeCheck).
+	objc.SetArgShapeCheck(true)
+
 	if err := objc.Load(); err != nil {
 		panic(err)
 	}
