@@ -486,3 +486,81 @@ func TestWorkspaceRevertToFileSurvivesRelaunch(t *testing.T) {
 		t.Errorf("relaunch: tab %q %q, unsaved %v; want the file's own text", tab.File, tab.SQL, w2.Unsaved())
 	}
 }
+
+// TestSafeLaunchKeepsTheLink: a safe launch shows a restored outside
+// file's cached edits unlinked, but its tab row stays linked to the
+// file, so the next normal launch reopens the file with those edits (or
+// with edits made meanwhile), and no query is made from them.
+func TestSafeLaunchKeepsTheLink(t *testing.T) {
+	for _, edit := range []string{"", "SELECT 'edited in safe mode'"} {
+		t.Run("edit="+edit, func(t *testing.T) {
+			dir := t.TempDir()
+			ext := filepath.Join(t.TempDir(), "report.sql")
+
+			if err := os.WriteFile(ext, []byte("SELECT 'disk'\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			open := func(safe bool) (*Workspace, *store.DB, *store.Library) {
+				t.Helper()
+
+				db, err := store.Open(filepath.Join(dir, "bqui.db"))
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				lib, err := store.OpenLibrary(filepath.Join(dir, "libraries"), store.DefaultLibrary)
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				w, err := OpenWorkspace(WorkspaceOptions{DB: db, Library: lib, Delay: time.Hour, InitialSQL: "SELECT 1", SkipOutsideFile: safe})
+				if err != nil {
+					t.Fatal(err)
+				}
+
+				return w, db, lib
+			}
+
+			w, db, _ := open(false)
+			if _, err := w.Open(ext); err != nil {
+				t.Fatal(err)
+			}
+
+			w.Edited("SELECT 'crash edits'", 0, 0)
+			_ = w.Flush()
+			_ = db.Close()
+
+			w, db, _ = open(true)
+			if w.Tab().File != "" || w.Tab().SQL != "SELECT 'crash edits'" {
+				t.Fatalf("safe launch: tab %q %q", w.Tab().File, w.Tab().SQL)
+			}
+
+			want := "SELECT 'crash edits'"
+			if edit != "" {
+				w.Edited(edit, 0, 0)
+				want = edit
+			}
+
+			_ = w.Flush()
+			_ = db.Close()
+
+			w, db, lib := open(false)
+			defer db.Close()
+
+			if tab := w.Tab(); tab.File != ext || tab.SQL != want || !w.Unsaved() {
+				t.Errorf("next launch: tab %q %q, unsaved %v; want %s with %q", tab.File, tab.SQL, w.Unsaved(), ext, want)
+			}
+
+			_ = filepath.WalkDir(lib.Root, func(p string, d fs.DirEntry, err error) error {
+				if err == nil && !d.IsDir() {
+					if b, _ := os.ReadFile(p); strings.Contains(string(b), "edits") {
+						t.Errorf("the edits were made into a query: %s", p)
+					}
+				}
+
+				return nil
+			})
+		})
+	}
+}

@@ -127,6 +127,11 @@ type Workspace struct {
 	// edits started from, which the tab row keeps until a save.
 	changedOnDisk bool
 	baseHash      string
+	// safeRow is the tab row a safe launch did not reopen, and safeKey
+	// the unlinked document showing its text: while that document is
+	// shown, Flush keeps the row linked to safeRow.File.
+	safeRow store.Tab
+	safeKey string
 }
 
 // SetOnWrite makes fn run after every successful write of the open
@@ -198,6 +203,7 @@ func OpenWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 		// stays, unlinked, and no query is made from it.
 		w.restoreErr = &RestoreSkippedError{File: w.tab.File}
 		w.restoreKeepsText = true
+		w.safeRow = w.tab
 		w.tab.File = ""
 	}
 
@@ -278,6 +284,7 @@ func (w *Workspace) adopt() error {
 		if w.restoreKeepsText {
 			w.mu.Lock()
 			w.tab.SQL = text
+			w.safeKey = w.docKeyLocked()
 			w.mu.Unlock()
 		}
 
@@ -859,11 +866,18 @@ func (w *Workspace) Flush() error {
 	w.pending = false
 	tab, cursorOnly := w.tab, w.cursorOnly
 	onDisk, baseHash := w.fileText, w.baseHash
+	safe := w.safeKey != "" && w.docKeyLocked() == w.safeKey
 	w.mu.Unlock()
 
 	// The row says whether its text held unsaved edits, and which file
 	// text they started from, for the next launch's restore.
-	if tab.File != "" {
+	switch {
+	case safe:
+		// The unlinked buffer of a safe launch keeps its file's link in
+		// the row, so the next launch reopens the file with these edits.
+		tab.File, tab.FileHash = w.safeRow.File, w.safeRow.FileHash
+		tab.FileDirty = w.safeRow.FileDirty || tab.SQL != w.safeRow.SQL
+	case tab.File != "":
 		tab.FileDirty = strings.TrimRight(tab.SQL, "\n") != strings.TrimRight(onDisk, "\n")
 		tab.FileHash = baseHash
 
