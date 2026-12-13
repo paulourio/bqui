@@ -386,6 +386,7 @@ Archived round histories live in [roadmap-v0.md](roadmap-v0.md); unresolved feat
 - **Cost-change warning pending flicker:** during a pending dry run the status text briefly shows the offline bound (`Est. <= 2.30 GiB (…, offline)`) or flashes empty after some edits.
 - **Word wrap in the results grid** (2026-11-30, round 4): evaluate enabling optional line wrapping in grid cells.
 - **Export chart to Vega-Lite** (2026-12-02, unspecified): define data scope and file vs. clipboard output.
+- **Decimal alignment in number columns** (proposed 2026-12-01, deferred 2026-12-02). **Done 2026-12-08** (`125fc0a0`): a column's Align › Decimal (`colstyle.AlignDecimal`) lines up the decimal separators of a numeric column. It sizes the fraction from the first 200 lines (`decimalSampleRows`, as auto-fit does), so later pages do not shift it.
 - **Results formatting & backgrounds** (2026-11-28 polish backlog): optional `Export Formatted` (grid-formatted export) and checkable `Reverse Colours` option on column backgrounds.
 - **Shared snippets for bqlang CLI tools** (2026-11-28): bqpls-side enhancement if CLI tools should share bqui snippets.
 - **User feedback (2026-12-07)** (requests, not yet built; one shared query grammar is the common thread of the first, eighth and ninth items):
@@ -419,10 +420,6 @@ Archived round histories live in [roadmap-v0.md](roadmap-v0.md); unresolved feat
      **Done 2026-12-10** (merged for v1.6.0): a Refresh icon in the inspector's action row, docked and in inspector windows, shown for objects and jobs; `InspectorPane.Refresh` is what `InspectorWindow.Refresh` now calls.
 
 ### Deferred features
-- **Decimal alignment in number columns** (proposed 2026-12-01, deferred 2026-12-02): line up the decimal points of a FLOAT64 or NUMERIC column, since the grid prints the shortest digits like the console and right-aligns them, so `12345.6` and `123.45` end at the same edge. Deferred because it is harder than it looks. The scale of a column is unknown until its rows arrive, and alignment would have to grow as pages load. It would also be a formatting rule outside the Format menu's column formats, so it needs a design that fits them. Floats print as before. Notes from the first design:
-  - Pad only the drawing (copy, export and the inspector keep the exact text), and never with zeros, which suggest precision FLOAT64 does not have.
-  - Pad with a measured digit width, not U+2007: SF Mono's figure space is narrower than its digits (7.225 against 7.418 points at 12 pt, measured on macOS 26 and 27).
-  - It needs a cell font whose digits have one width. The system grid fonts have them at 8–32 pt, and the results font picker lists only such families.
 - **Editor:**
   - Multiple editor tabs and named workspaces. The schema is ready, but the UI has one tab.
   - A keybinding editor and Vim mode.

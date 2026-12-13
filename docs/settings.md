@@ -302,7 +302,7 @@ the `[labels]` and `[billing_labels]` of the configuration:
 | `bqui-workbook` | The workbook of the query that ran |
 
 A query that is not in a workbook, such as a job opened from Job History
-or a table or view preview, gets `run-by` alone. The Workbooks tree's
+or a table or view preview, gets `run-by` alone. The Folders section's
 Run labels the job with the workbook of the query it runs, which need not
 be the open one. BigQuery accepts only lowercase letters, digits,
 underscores and dashes in a label value, at most 63 characters, so
@@ -334,8 +334,8 @@ bqui takes a snapshot of the open query after a run from the editor
 succeeds and after File ▸ Save (⌘S), whenever the text differs from the
 newest snapshot. Only the newest is compared, so saving A, then B, then A
 again keeps three. Autosaves, failed or cancelled runs, previews, the Runs
-tab's rerun and the Workbooks tree's Run take none. Right-click a
-query in Workbooks and open Snapshots to restore one. A restore replaces the
+tab's rerun and the Folders section's Run take none. Right-click a
+query in Folders and open Snapshots to restore one. A restore replaces the
 editor text as one edit, so Edit ▸ Undo brings back the replaced text.
 
 With `keep = 0`, bqui takes no new snapshots, and the menu says snapshots
@@ -392,8 +392,8 @@ a letter code such as `EUR` gets a space). The editor's estimates take it
 from the query's own configuration, as bqlang does for every `[cost]` key: a
 `.bqlang/config.toml` in the query's folder decides them on its own, so it
 must set `currency_symbol` too if it should show `R$`. The results grid's
-Format › Currency and Short Currency column formats, whose menu items name it
-(`Currency (R$)`, `Short Currency (R$)`).
+Format › Currency and Short Currency column formats also use it, and their menu
+items name it (`Currency (R$)`, `Short Currency (R$)`).
 Those formats take the separators and the symbol's place from the Mac's region
 settings (`R$ 1.234,50` and `R$ 1,2k` on a Brazilian Mac). Changing the symbol
 changes the text of every column already formatted as Currency or Short
