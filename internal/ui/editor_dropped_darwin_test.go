@@ -21,7 +21,9 @@ func TestEditorDroppedMessageAsksForTheWholeText(t *testing.T) {
 		t.Fatal("editor page not ready")
 	}
 
-	// The page reports the shown document once it is open.
+	// An edit makes the page report the document; Go's copy then holds it.
+	onMain(t, func() { s.Editor.AppendText("\n-- edited") })
+
 	if !waitFor(10*time.Second, func() bool {
 		var doc string
 
