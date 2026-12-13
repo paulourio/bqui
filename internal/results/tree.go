@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+	"unsafe"
 )
 
 // MaxInspectorRunes caps a single value shown in the value inspector.
@@ -20,15 +21,16 @@ var maxTreeNodes = MaxTreeNodes
 
 // ValueNode is one node of a row's value tree (value inspector).
 type ValueNode struct {
-	Name     string // field name or "[i]"
-	Path     string // dotted path with indexes, e.g. "items[2].sku"
-	Type     string // GoogleSQL type ("ARRAY<STRUCT>", "STRING", ...)
-	Display  string // formatted value or a summary ("3 items", "4 fields"), cut at MaxInspectorRunes
-	Full     string // the whole formatted value when Display is cut ("" otherwise; see Value)
+	Name    string // field name or "[i]"
+	Path    string // dotted path with indexes, e.g. "items[2].sku"
+	Type    string // GoogleSQL type ("ARRAY<STRUCT>", "STRING", ...)
+	Display string // formatted value or a summary ("3 items", "4 fields"), cut at MaxInspectorRunes
+	// Full is the whole formatted value when Display is cut ("" otherwise),
+	// except in a BYTES node, where it holds the raw bytes (shared with the
+	// row, not copied) for Value to encode: read the value with Value.
+	Full     string
 	Null     bool
 	Children []ValueNode
-
-	raw []byte // a long BYTES value, shared with the row; Value encodes it
 }
 
 // Tree builds the value tree of one row, stopping at MaxTreeNodes with an
@@ -151,7 +153,7 @@ func (b *treeBuilder) elemNode(f Field, name, path string, v any) ValueNode {
 	if raw, ok := v.([]byte); ok && base64.StdEncoding.EncodedLen(len(raw)) > MaxInspectorRunes {
 		preview := base64.StdEncoding.EncodeToString(raw[:MaxInspectorRunes/4*3])
 		n.Display = preview + "… (" + strconv.Itoa(len(raw)) + " bytes, truncated; copy the value for all of it)"
-		n.raw = raw
+		n.Full = unsafe.String(unsafe.SliceData(raw), len(raw)) // the row's bytes, not a copy
 
 		return n
 	}
@@ -168,8 +170,8 @@ func (b *treeBuilder) elemNode(f Field, name, path string, v any) ValueNode {
 // all of it when Display is cut.
 func (n *ValueNode) Value() string {
 	switch {
-	case n.raw != nil:
-		return base64.StdEncoding.EncodeToString(n.raw)
+	case n.Type == TypeBytes && n.Full != "":
+		return base64.StdEncoding.EncodeToString(stringBytes(n.Full))
 	case n.Full != "":
 		return n.Full
 	default:
@@ -179,8 +181,8 @@ func (n *ValueNode) Value() string {
 
 // valueLen is len(n.Value()), without encoding a long BYTES value.
 func (n *ValueNode) valueLen() int {
-	if n.raw != nil {
-		return base64.StdEncoding.EncodedLen(len(n.raw))
+	if n.Type == TypeBytes && n.Full != "" {
+		return base64.StdEncoding.EncodedLen(len(n.Full))
 	}
 
 	return len(n.Value())

@@ -3,7 +3,18 @@ package results
 import (
 	"runtime"
 	"testing"
+	"unsafe"
 )
+
+// TestValueNodeSize: the long-BYTES preview adds no field to ValueNode
+// (its bytes ride in Full), so trees of any value cost what they did:
+// five strings, a bool and the children.
+func TestValueNodeSize(t *testing.T) {
+	const want = 5*unsafe.Sizeof("") + unsafe.Sizeof(uintptr(0)) + unsafe.Sizeof([]ValueNode(nil))
+	if got := unsafe.Sizeof(ValueNode{}); got > want {
+		t.Errorf("ValueNode is %d bytes, want at most %d", got, want)
+	}
+}
 
 // TestValuesSizeLongBytes: sizing a tree with a long BYTES value, or
 // cutting its text before that value, does not base64-encode it; the size
