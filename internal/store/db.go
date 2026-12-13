@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	sqlite "modernc.org/sqlite" // pure-Go SQLite driver ("sqlite")
@@ -506,6 +507,10 @@ func (d *DB) Meta(ctx context.Context, key string) (string, error) {
 	return v, nil
 }
 
+// ErrNegativeLimit is returned for a negative row limit or keep count,
+// which SQLite would read as no limit.
+var ErrNegativeLimit = errors.New("store: negative limit")
+
 // Run is one local run-history entry.
 type Run struct {
 	ID       int64
@@ -704,6 +709,11 @@ func (d *DB) RunUser(ctx context.Context) (string, error) {
 }
 
 func (d *DB) queryRuns(ctx context.Context, q string, args []any, limit int) ([]Run, error) {
+	if limit < 0 {
+		// SQLite reads LIMIT -1 as no limit.
+		return nil, fmt.Errorf("store: search runs: %w (%d)", ErrNegativeLimit, limit)
+	}
+
 	q += ` ORDER BY started DESC, id DESC LIMIT ?`
 	args = append(args, limit)
 
@@ -733,7 +743,9 @@ func (d *DB) queryRuns(ctx context.Context, q string, args []any, limit int) ([]
 }
 
 // ftsQuery turns free text into an FTS5 query of quoted prefix terms, so
-// user input can never be FTS syntax.
+// user input can never be FTS syntax. A word with no letter or digit ("--",
+// "_", "—") holds no token for the unicode61 tokenizer and is dropped, so
+// text with no searchable token is the empty query and lists every run.
 func ftsQuery(s string) string {
 	var terms []string
 
@@ -742,8 +754,18 @@ func ftsQuery(s string) string {
 
 		return !word
 	}) {
+		if strings.IndexFunc(w, ftsTokenRune) < 0 {
+			continue
+		}
+
 		terms = append(terms, `"`+strings.ReplaceAll(w, `"`, `""`)+`"*`)
 	}
 
 	return strings.Join(terms, " ")
+}
+
+// ftsTokenRune reports whether unicode61 keeps r in a token: letters,
+// numbers, marks and private-use characters; everything else separates.
+func ftsTokenRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) || unicode.Is(unicode.Co, r)
 }

@@ -84,6 +84,10 @@ const (
 // state) in one transaction and keeps only the keep most recently updated
 // rows.
 func (d *DB) SaveViewStates(ctx context.Context, states map[ViewKey]string, keep int) error {
+	if keep < 0 {
+		return fmt.Errorf("store: view states: %w (keep %d)", ErrNegativeLimit, keep)
+	}
+
 	tx, err := d.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("store: view states: %w", err)
