@@ -258,6 +258,9 @@ func main() {
 				usage.Wait(time.Second)
 				state.Started() // a quick quit is not a failed launch
 				state.Close()
+				// A catalog store whose last window just closed may still
+				// be closing; let it flush before the process ends.
+				bqui.WaitCatalogStores(2 * time.Second)
 				closeDB()
 				closeLogs()
 			},

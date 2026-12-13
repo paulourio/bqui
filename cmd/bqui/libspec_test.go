@@ -12,8 +12,11 @@ import (
 // A launch's library spec: a path is kept as typed (a folder name's
 // trailing space stays) with "~" and "~/x" read as the home folder; a
 // library name is trimmed, so --library "Q4 Revenue " opens the library
-// "Q4 Revenue"; a control character is refused. Controls: "~name" stays
-// a path as typed, a blank spec is the default library.
+// "Q4 Revenue". The forward's rules (resolveForwardTarget,
+// instance.OpenCommand) hold too: a line break or tab in a path is kept,
+// only a NUL is refused, and a name that becomes a path once trimmed is
+// refused. Controls: "~name" stays a path as typed, a blank spec is the
+// default library.
 func TestLaunchLibrarySpec(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -31,7 +34,10 @@ func TestLaunchLibrarySpec(t *testing.T) {
 		{spec: "~alice/queries", want: "~alice/queries"},
 		{spec: "  ", want: ""},
 		{spec: "", want: ""},
-		{spec: "/tmp/a\nb", fails: true},
+		{spec: "/tmp/a\nb", want: "/tmp/a\nb"},
+		{spec: "/tmp/a\tb", want: "/tmp/a\tb"},
+		{spec: " ~", fails: true},
+		{spec: " . ", fails: true},
 		{spec: "lib\x00", fails: true},
 	} {
 		got, err := launchLibrarySpec(tc.spec)
