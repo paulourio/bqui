@@ -132,6 +132,8 @@ type Workspace struct {
 	// shown, Flush keeps the row linked to safeRow.File.
 	safeRow store.Tab
 	safeKey string
+	// access is the open file's write access as last checked (Access).
+	access Access
 }
 
 // SetOnWrite makes fn run after every successful write of the open
@@ -318,6 +320,8 @@ func (w *Workspace) adopt() error {
 // shows them; when the file changed on disk since those edits began
 // (its hash differs from the row's), the window also says so
 // (FileChangedError) and Save asks before replacing the newer file.
+// Those edits stay editable when the file is read-only now (Access), until
+// Save As or a discard.
 func (w *Workspace) reopenOutsideFile() error {
 	row := w.tab
 	path := row.File
@@ -337,6 +341,7 @@ func (w *Workspace) reopenOutsideFile() error {
 	}
 
 	w.tab.SQL = row.SQL
+	w.access.Locked = false
 	w.scheduleLocked()
 
 	if row.FileHash != textHash(body) {
@@ -672,6 +677,14 @@ func (w *Workspace) Edited(text string, line, col int) {
 	defer w.mu.Unlock()
 
 	w.tab.SQL, w.tab.CursorLine, w.tab.CursorCol = text, line, col
+
+	// The page refuses edits while the file is locked; text that still
+	// arrives (keystrokes in its debounce when the lock was decided)
+	// unlocks, so unsaved text is never locked.
+	if w.access.Locked && w.dirtyLocked() {
+		w.access.Locked = false
+	}
+
 	w.scheduleLocked() // nothing for a draft: it is never autosaved
 }
 
@@ -808,6 +821,7 @@ func (w *Workspace) leaveLocked() {
 	}
 
 	w.shown++
+	w.access = Access{}
 }
 
 func (w *Workspace) scheduleLocked() {
@@ -938,6 +952,10 @@ func (w *Workspace) Dirty() bool {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
+	return w.dirtyLocked()
+}
+
+func (w *Workspace) dirtyLocked() bool {
 	if w.draft != nil {
 		return false // never saved; Materialize creates its file
 	}
@@ -979,7 +997,8 @@ func (w *Workspace) Autosaves() bool { return w.savesItself(w.Tab().File) }
 // query of the open library, reached without a symbolic link, that is
 // not read-only. A file opened from elsewhere (the command line, Finder,
 // Open…), through a link, or read-only saves only with Save; so does
-// every file without a library.
+// every file without a library. It checks the file at each decision; the
+// editor's lock (Access) is a snapshot of the same rule.
 func (w *Workspace) savesItself(path string) bool {
 	if w.opts.Library == nil || path == "" {
 		return false
@@ -994,8 +1013,9 @@ func (w *Workspace) savesItself(path string) bool {
 
 // RevertToFile sets the open file's text back to what the file holds:
 // the user chose Don't Save and the window goes away (the last window's
-// close, the quit). The tab row then stores the file's text, so the
-// declined edits do not come back at the next launch.
+// close, the quit), or Discard Edits on a read-only file, which locks it
+// again. The tab row then stores the file's text, so the declined edits
+// do not come back at the next launch.
 func (w *Workspace) RevertToFile() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -1005,7 +1025,58 @@ func (w *Workspace) RevertToFile() {
 	}
 
 	w.tab.SQL = w.fileText
+	w.access.Locked = w.access.ReadOnly
 	w.scheduleLocked()
+}
+
+// Access is whether the editor may change the open file.
+type Access struct {
+	ReadOnly bool // bqui may not write the file (store.WriteDenied)
+	Folder   bool // ReadOnly because of the file's folder
+	// Locked: ReadOnly and the text is the file's, so the editor takes
+	// no edits; Save As makes an editable copy. A read-only file with
+	// unsaved edits (restored, or made before it turned read-only)
+	// stays unlocked until Save As or a discard.
+	Locked bool
+}
+
+// Access is the open file's access as last checked: when it opened,
+// saved, or by RecordAccess. It is zero while a draft or unlinked text
+// shows.
+func (w *Workspace) Access() Access {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.draft != nil || w.tab.File == "" {
+		return Access{}
+	}
+
+	return w.access
+}
+
+// RecordAccess applies a write-access check of path (store.WriteDenied,
+// run off the main thread) made while doc showed. It is ignored when
+// another document or file shows by now. It may lock a clean file and
+// unlocks a writable one; changed reports whether Access changed.
+func (w *Workspace) RecordAccess(doc, path string, denied *store.ReadOnlyError) (changed bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.docKeyLocked() != doc || w.tab.File != path || w.draft != nil {
+		return false
+	}
+
+	old := w.access
+	w.setAccessLocked(denied)
+
+	return w.access != old
+}
+
+// setAccessLocked records a check's answer; the file locks when it is
+// read-only and holds no unsaved edits.
+func (w *Workspace) setAccessLocked(denied *store.ReadOnlyError) {
+	w.access = Access{ReadOnly: denied != nil, Folder: denied != nil && denied.Folder}
+	w.access.Locked = w.access.ReadOnly && !w.dirtyLocked()
 }
 
 // DocTitle is how a window names its document.
@@ -1085,6 +1156,8 @@ func (w *Workspace) Open(path string) (string, error) {
 		return "", err
 	}
 
+	denied := store.WriteDenied(path)
+
 	id := q.ID
 	if id == "" {
 		id = w.opts.Sidecars.IDOf(path)
@@ -1114,6 +1187,7 @@ func (w *Workspace) Open(path string) (string, error) {
 	w.tab.SQL, w.tab.File, w.tab.Title, w.tab.CursorLine, w.tab.CursorCol = body, path, title, 0, 0
 	w.tab.LastJob = ""
 	w.fileText, w.fileID = body, id
+	w.setAccessLocked(denied)
 	w.changedOnDisk, w.baseHash = false, ""
 	w.opts.Sidecars.Bind(id, path)
 	w.scheduleLocked()
@@ -1156,7 +1230,18 @@ func (w *Workspace) saveTab(t store.Tab) error {
 
 	meta.Path = t.File
 
-	return w.write(meta, t.SQL, t.File)
+	err = w.write(meta, t.SQL, t.File)
+
+	// A Save that found the file read-only updates the window's note.
+	if ro, ok := errors.AsType[*store.ReadOnlyError](err); ok {
+		w.mu.Lock()
+		if w.tab.File == t.File && w.draft == nil {
+			w.access.ReadOnly, w.access.Folder = true, ro.Folder
+		}
+		w.mu.Unlock()
+	}
+
+	return err
 }
 
 // SaveAs writes the tab to a new file and links it. An empty title derives
@@ -1203,6 +1288,7 @@ func (w *Workspace) write(q store.SavedQuery, sql, from string) error {
 	}
 
 	w.tab.File, w.tab.Title, w.fileText = q.Path, title, sql
+	w.access = Access{} // the write proved the file and its folder writable
 	w.changedOnDisk, w.baseHash = false, ""
 	w.scheduleLocked()
 	done := w.onWrite
