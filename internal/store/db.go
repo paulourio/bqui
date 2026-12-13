@@ -764,8 +764,9 @@ func ftsQuery(s string) string {
 	return strings.Join(terms, " ")
 }
 
-// ftsTokenRune reports whether unicode61 keeps r in a token: letters,
-// numbers, marks and private-use characters; everything else separates.
+// ftsTokenRune reports whether r makes unicode61 emit a token: a letter, a
+// number or a private-use character. Combining marks alone make none: the
+// tokenizer strips diacritics, so a word of marks only would find nothing.
 func ftsTokenRune(r rune) bool {
-	return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsMark(r) || unicode.Is(unicode.Co, r)
+	return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.Is(unicode.Co, r)
 }

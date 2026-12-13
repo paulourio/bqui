@@ -45,6 +45,9 @@ func TestSearchRunsTextWithoutTokens(t *testing.T) {
 		{"—", all},
 		{"(((", all},
 		{"*", all},
+		{"\u0301", all},       // a lone combining mark: unicode61 strips it
+		{"\u0301\u0308", all}, // marks only
+		{"m\u0301ystery", []string{"job_4"}},
 		{"“quotes”", []string{"job_3"}},
 		{"my-", []string{"job_4", "job_1"}}, // my… prefix, as before
 		{"proj-prod.sales", []string{"job_2"}},
