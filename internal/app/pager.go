@@ -84,13 +84,16 @@ func (r *Run) FetchMore(n int64) {
 
 // waitDemand pauses the fetcher, which has rows rows and bytes bytes,
 // until another window is wanted. It returns false when the run is
-// cancelled or closed.
-func (r *Run) waitDemand(ctx context.Context, rows, bytes int64) bool {
+// cancelled or closed. ready (fetchInBackground's) runs once the
+// snapshot says more rows remain, so the run that ends on it never
+// reads a partial window as the whole result.
+func (r *Run) waitDemand(ctx context.Context, rows, bytes int64, ready func()) bool {
 	if !r.pager.satisfied(rows, bytes) {
 		return true
 	}
 
 	r.update(func(s *RunSnapshot) { s.More, s.LoadingMore = true, false })
+	ready()
 
 	for r.pager.satisfied(rows, bytes) {
 		select {

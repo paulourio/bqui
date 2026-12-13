@@ -782,8 +782,12 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 
 	r.update(func(s *RunSnapshot) { s.TotalRows = int64(res.TotalRows) }) //nolint:gosec // row counts fit int64
 
+	// An answer that leaves totalRows out but names a next page is not
+	// the whole result.
+	whole := uint64(inline) >= res.TotalRows && (res.TotalRows > 0 || res.PageToken == "") //nolint:gosec // a count is never negative
+
 	switch {
-	case !res.RowsSkipped && uint64(inline) >= res.TotalRows: //nolint:gosec // a count is never negative
+	case !res.RowsSkipped && whole:
 		return rn.inlineResult(r, fields, res)
 	case rn.opts.Storage != nil && res.Destination != nil && !r.restRows:
 		return rn.storageResult(ctx, r, fields, *res.Destination, 0)
@@ -985,12 +989,8 @@ func (rn *Runner) pageREST(ctx context.Context, r *Run, sink restSink, next page
 			return nil
 		}
 
-		if r.pager.satisfied(loaded, fetched) {
-			ready()
-
-			if !r.waitDemand(ctx, loaded, fetched) {
-				return nil
-			}
+		if !r.waitDemand(ctx, loaded, fetched, ready) {
+			return nil
 		}
 
 		page, err := next(ctx, token, min(restPageRows, max(1, r.pager.want.Load()-loaded)))
@@ -1086,12 +1086,8 @@ func (rn *Runner) streamBatches(ctx context.Context, r *Run, sess StorageSession
 			return nil
 		}
 
-		if rows, _, _ := g.Size(); r.pager.satisfied(rows, spill.Bytes()) {
-			ready()
-
-			if !r.waitDemand(ctx, rows, spill.Bytes()) {
-				return nil
-			}
+		if rows, _, _ := g.Size(); !r.waitDemand(ctx, rows, spill.Bytes(), ready) {
+			return nil
 		}
 	}
 
