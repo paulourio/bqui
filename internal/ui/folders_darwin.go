@@ -190,7 +190,10 @@ func (s *Shell) recordLibrary() {
 	s.layout.SetLibrary(libraryLayoutPath(s.Workspace.Library()))
 }
 
-func (a *App) openWorkspaceForLibrary(tabID string, lib *store.Library) (*app.Workspace, error) {
+// openWorkspaceForLibrary opens the workspace of tab row tabID on lib.
+// launch marks a window restored at launch: only that open forgets the
+// row's BigQuery session when the launch restores only part of its state.
+func (a *App) openWorkspaceForLibrary(tabID string, lib *store.Library, launch bool) (*app.Workspace, error) {
 	var (
 		db     *store.DB
 		sc     *app.Sidecars
@@ -225,6 +228,7 @@ func (a *App) openWorkspaceForLibrary(tabID string, lib *store.Library) (*app.Wo
 		ChartPicks: picks,
 		// A safe launch reads no file outside the library at restore.
 		SkipOutsideFile: a.State != nil && a.State.Mode() == app.RestoreSafe,
+		ForgetSession:   launch && !a.State.RestoresSession(),
 	})
 }
 
@@ -300,7 +304,7 @@ func (a *App) restoreAdditionalWindows(primaryID string) {
 			tabID = lw.ID
 		}
 
-		ws, err := a.openWorkspaceForLibrary(tabID, lib)
+		ws, err := a.openWorkspaceForLibrary(tabID, lib, true)
 		if err != nil {
 			a.releaseLibrary(lib)
 
@@ -384,7 +388,7 @@ func (s *Shell) switchLibraryInPlace(lib *store.Library) error {
 	oldWS := s.workspace()
 	oldLib := oldWS.Library()
 
-	newWS, err := s.openWorkspaceForLibrary(s.id, lib)
+	newWS, err := s.openWorkspaceForLibrary(s.id, lib, false)
 	if err != nil {
 		return err
 	}
@@ -523,7 +527,7 @@ func (a *App) openNewFolderWindow(cur *Shell, canon string) *Shell {
 	}
 
 	id := newWindowID()
-	ws, err := a.openWorkspaceForLibrary(id, lib)
+	ws, err := a.openWorkspaceForLibrary(id, lib, false)
 	if err != nil {
 		a.releaseLibrary(lib)
 		if cur != nil {

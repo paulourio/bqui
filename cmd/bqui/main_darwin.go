@@ -14,7 +14,6 @@ import (
 	"runtime"
 	"runtime/debug"
 	"runtime/pprof"
-	"strings"
 	"sync"
 	"time"
 
@@ -163,7 +162,7 @@ func main() {
 	// The loader comes first: the launch library lists the user file's
 	// query extensions from its first read.
 	config := configLoader(*smokeDir)
-	workspace, missingLib := openPrimaryWorkspace(db, queriesDir, librariesDir, *library, explicitLib, !*fake && *smokeDir == "", state, userQueryExts(config))
+	workspace, missingLib, launchWarning := openPrimaryWorkspace(db, queriesDir, librariesDir, *library, explicitLib, !*fake && *smokeDir == "", state, userQueryExts(config))
 	step("local state open")
 
 	// Result column styles: queries' in their sidecars, previews' in the
@@ -228,6 +227,7 @@ func main() {
 				return openLibrary(librariesDir, store.DefaultLibrary, queriesDir, false)
 			},
 			MissingLibrary: missingLib,
+			LaunchWarning:  launchWarning,
 		})
 		if err != nil {
 			fatal(err)
@@ -242,7 +242,7 @@ func main() {
 			// view state, which the page sends debounced.
 			ShouldTerminate: bqui.PrepareQuit,
 			// Unsaved Settings TOML edits ask first; Cancel keeps the app.
-			CanTerminate: bqui.CanQuit,
+			CanTerminate: bqui.CanTerminate,
 			WillTerminate: func() {
 				instHost.Close()
 				pathGate.markTerminating()
@@ -250,6 +250,7 @@ func main() {
 				bqui.StopProjectList()
 				bqui.StopUserUsage()
 				_ = bqui.Flush()
+				finishStops(time.Second)
 				workspace.FinishSnapshots(time.Second)
 				workspace.FinishRuns(time.Second)
 				workspace.ChartPicks().Wait(time.Second)
@@ -769,10 +770,17 @@ func userQueryExts(config *bqconfig.Loader) []string {
 
 func openPrimaryWorkspace(
 	db *store.DB, queries, libraries, librarySpec string, explicitLib, importOld bool, state *app.State, exts []string,
-) (w *app.Workspace, missing string) {
+) (w *app.Workspace, missing, warning string) {
 	tabID, targetSpec := store.FirstWindow, librarySpec
 	if !explicitLib {
 		tabID, targetSpec, missing = savedPrimaryLaunch(state, librarySpec)
+	}
+
+	// A spec no folder can have is refused where the user sees it: the
+	// window's status line, over the default library.
+	if _, err := launchLibrarySpec(targetSpec); err != nil {
+		warning = fmt.Sprintf("Could not open %q (%v); this window shows the default library.", targetSpec, err)
+		targetSpec = store.DefaultLibrary
 	}
 
 	lib := openLibrary(libraries, targetSpec, queries, importOld && targetSpec == store.DefaultLibrary)
@@ -783,6 +791,7 @@ func openPrimaryWorkspace(
 	opts := app.WorkspaceOptions{
 		DB: db, QueriesDir: queries, InitialSQL: ui.SampleSQL, Library: lib, TabID: tabID,
 		SkipOutsideFile: state != nil && state.Mode() == app.RestoreSafe,
+		ForgetSession:   !state.RestoresSession(),
 	}
 	if lib != nil {
 		opts.QueriesDir = lib.Root
@@ -796,7 +805,7 @@ func openPrimaryWorkspace(
 		w, _ = app.OpenWorkspace(opts)
 	}
 
-	return w, missing
+	return w, missing, warning
 }
 
 // savedPrimaryLaunch returns the first saved window's tab and library spec;
@@ -891,11 +900,11 @@ func startLoginShellPath(store *guiPathStore, onUpdated func()) {
 // named managed library under librariesDir; the default library adopts the old
 // saved-queries folder (M10) once, as the "imported" folder.
 func openLibrary(librariesDir, spec, oldQueries string, importOld bool) *store.Library {
-	spec = strings.TrimSpace(spec)
-	if strings.HasPrefix(spec, "~/") {
-		if home, err := os.UserHomeDir(); err == nil {
-			spec = filepath.Join(home, spec[2:])
-		}
+	spec, specErr := launchLibrarySpec(spec)
+	if specErr != nil {
+		slog.Default().Warn("library unavailable", "err", specErr)
+
+		return nil
 	}
 
 	if isLibraryPathSpec(spec) {
@@ -929,4 +938,23 @@ func openLibrary(librariesDir, spec, oldQueries string, importOld bool) *store.L
 	}
 
 	return lib
+}
+
+// finishStops waits up to d for BigQuery to have the cancels of stopped
+// runs (app.StopTracker). PrepareQuit already waited for them, so this
+// is a backstop for a quit that came another way; jobs still stopping
+// are logged.
+func finishStops(d time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+
+	// A run that slipped past PrepareQuit's stop is stopped here too, and
+	// no new one starts.
+	stops := app.ProcessStops()
+	stops.BeginQuit()
+
+	if err := stops.Wait(ctx); err != nil {
+		slog.Warn("quit before BigQuery had every cancel; these jobs may still run",
+			"jobs", stops.Jobs(), "pending", stops.Pending())
+	}
 }

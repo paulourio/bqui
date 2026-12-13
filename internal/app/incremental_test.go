@@ -130,3 +130,57 @@ func TestRefreshNumbersWithStaleTotal(t *testing.T) {
 		}
 	}
 }
+
+// An older child BigQuery still reports running after a newer one
+// finished is read again on the next refresh, which settles the script
+// once BigQuery reports it done: the newer finished child no longer ends
+// the read early. The control: once every child settled, a refresh reads
+// only the new ones.
+func TestRefreshScriptRereadsOlderRunningChild(t *testing.T) {
+	ctx := context.Background()
+	ref := bq.JobRef{Project: "p", JobID: "parent"}
+	child := func(id, state string, created int64) *bigquery.JobListJobs {
+		st := &bigquery.JobStatistics{CreationTime: created, StartTime: created}
+		if state == "DONE" {
+			st.EndTime = created + 100
+		}
+
+		return &bigquery.JobListJobs{JobReference: &bigquery.JobReference{ProjectId: "p", JobId: id}, State: state, Statistics: st}
+	}
+
+	be := &childJobs{parent: scriptParent(), children: []*bigquery.JobListJobs{ // newest first
+		child("c1", "DONE", 2000), child("c0", "RUNNING", 1000),
+	}}
+
+	s1, err := RefreshScript(ctx, be, Script{}, ref, false, MaxChildJobs)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if s1.Settled() {
+		t.Fatal("the first listing is settled while c0 runs")
+	}
+
+	be.children[1] = child("c0", "DONE", 1000)
+
+	s2, err := RefreshScript(ctx, be, s1, ref, false, MaxChildJobs)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := listedIDs(s2); !s2.Settled() || !slices.Equal(got, []string{"c0#1:" + StatementDone, "c1#2:" + StatementDone}) {
+		t.Fatalf("after c0 finished: settled %v, statements %v", s2.Settled(), got)
+	}
+
+	be.children = append([]*bigquery.JobListJobs{child("c2", "RUNNING", 3000)}, be.children...)
+	pages := &pageCounter{childJobs: be}
+
+	s3, err := RefreshScript(ctx, pages, s2, ref, false, MaxChildJobs)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := listedIDs(s3); len(got) != 3 || got[2] != "c2#3:"+StatementRunning || pages.pages != 1 {
+		t.Fatalf("after c2 started: %v in %d pages", got, pages.pages)
+	}
+}

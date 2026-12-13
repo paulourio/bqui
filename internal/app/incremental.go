@@ -15,7 +15,9 @@ import (
 // A script runs its statements one after another: once a child job is
 // finished, every older child is too. So a refresh reads the listing,
 // newest first, only down to the newest child the previous listing knew
-// as finished, and keeps the older ones from it.
+// as finished, and keeps the older ones from it. BigQuery may still
+// report an older child running after a newer one finished, so the read
+// goes down past every child the previous listing knew as unfinished.
 
 // finishedState reports a statement that no longer changes.
 func finishedState(state string) bool {
@@ -34,11 +36,21 @@ func RefreshScript(ctx context.Context, be JobsBackend, prev Script, parent bq.J
 		return LoadScript(ctx, be, parent, final, total)
 	}
 
-	known := make(map[string]int, len(prev.Statements)) // finished job → index in prev
+	// Only a finished child older than every unfinished one may end the
+	// read: BigQuery can report an older child finished after a newer
+	// one, and a child still running in prev must be read again.
+	settled := len(prev.Statements)
 	for i, st := range prev.Statements {
-		if finishedState(st.State) {
-			known[st.Ref.JobID] = i
+		if !finishedState(st.State) {
+			settled = i
+
+			break
 		}
+	}
+
+	known := make(map[string]int, settled) // finished job → index in prev
+	for i, st := range prev.Statements[:settled] {
+		known[st.Ref.JobID] = i
 	}
 
 	var (

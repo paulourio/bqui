@@ -53,14 +53,21 @@ func (w *CostWatcher) Reset() {
 }
 
 // SetDocument switches the tracked document and resets the jump baseline and
-// partition-filter state.
+// partition-filter state. The same document again, in any letter case,
+// keeps them.
 func (w *CostWatcher) SetDocument(doc string) {
+	doc = costDocKey(doc)
 	if doc == w.doc {
 		return
 	}
 
 	*w = CostWatcher{doc: doc}
 }
+
+// costDocKey is the key a document URI is tracked under, lowercased, so
+// the editor's spelling (file:///Users/…) and every report's compare
+// equal (macOS volumes ignore letter case).
+func costDocKey(uri string) string { return strings.ToLower(uri) }
 
 // AcknowledgeRun advances the baseline to the latest estimate when the user
 // runs the query, clearing an active >10× jump warning. A missing required
@@ -79,7 +86,7 @@ func (w *CostWatcher) AcknowledgeRun() CostDisplay {
 // the updated status-bar display.
 func (w *CostWatcher) OnCost(c DocCost) CostDisplay {
 	if c.URI != "" {
-		norm := strings.ToLower(c.URI)
+		norm := costDocKey(c.URI)
 		if w.doc == "" {
 			w.doc = norm
 		} else if norm != w.doc {
@@ -217,7 +224,7 @@ func (w *CostWatcher) clearJump() {
 // messages for uri and returns the updated display. Updates for another
 // document are ignored.
 func (w *CostWatcher) OnPartitionFilter(uri string, messages []string) (CostDisplay, bool) {
-	norm := strings.ToLower(uri)
+	norm := costDocKey(uri)
 	if w.doc != "" && norm != "" && norm != w.doc {
 		return CostDisplay{}, false
 	}

@@ -656,3 +656,46 @@ func TestCostWatcherShownCostNegativeControls(t *testing.T) {
 		t.Fatalf("settled final offline estimate blocked: %+v", d)
 	}
 }
+
+// A document whose URI has capitals (file:///Users/…) keeps its partition
+// filter warning and its jump baseline: setting the same document again
+// changes nothing, whatever the case of the URIs the reports carry. The
+// control: another document resets both.
+func TestCostWatcherMixedCaseURI(t *testing.T) {
+	const uri = "file:///Users/Alice/Queries/report.sql"
+
+	cost := func(v int, gib int64) DocCost {
+		label := "Est. " + strings.Repeat("x", v)
+
+		return DocCost{
+			URI: uri, Version: v, Source: "dry_run", TotalBytesProcessed: gib << 30,
+			Statements: []CostStatement{{Label: label, Source: "dry_run", BytesProcessed: gib << 30}},
+		}
+	}
+
+	var w CostWatcher
+
+	w.SetDocument(uri)
+
+	if _, ok := w.OnPartitionFilter(uri, []string{"Table events requires a partition filter"}); !ok {
+		t.Fatal("the partition filter warning was dropped for a mixed-case URI")
+	}
+
+	w.OnCost(cost(1, 1))
+
+	if d := w.OnCost(cost(2, 20)); !d.Jump {
+		t.Fatalf("no jump warning from 1 GiB to 20 GiB: %+v", d)
+	}
+
+	w.SetDocument(uri)
+
+	if d := w.Display(); !d.Jump || !d.MissingPartitionFilter {
+		t.Fatalf("setting the same document again cleared the warnings: %+v", d)
+	}
+
+	w.SetDocument("file:///Users/Alice/Queries/other.sql")
+
+	if d := w.Display(); d.Jump || d.MissingPartitionFilter || d.Text != "" {
+		t.Fatalf("another document kept the warnings: %+v", d)
+	}
+}

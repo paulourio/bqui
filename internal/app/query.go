@@ -162,17 +162,20 @@ func (s RunState) String() string {
 
 // RunSnapshot is a consistent view of a run for the UI.
 type RunSnapshot struct {
-	ID         int
-	Kind       string // RunKindQuery, RunKindPreview or RunKindJob
-	Title      string
-	SQL        string // full query text (queries only)
-	State      RunState
-	Err        error
-	Started    time.Time
-	Elapsed    time.Duration
-	Job        *bq.JobRef
-	Result     *bq.QueryResult
-	JobDetails *bigquery.Job // latest job snapshot (plan, statistics)
+	ID    int
+	Kind  string // RunKindQuery, RunKindPreview or RunKindJob
+	Title string
+	SQL   string // full query text (queries only)
+	// CreatedSession: the run's request created a BigQuery session
+	// (bq.QueryRequest.CreateSession), whose ID its result names.
+	CreatedSession bool
+	State          RunState
+	Err            error
+	Started        time.Time
+	Elapsed        time.Duration
+	Job            *bq.JobRef
+	Result         *bq.QueryResult
+	JobDetails     *bigquery.Job // latest job snapshot (plan, statistics)
 	// ResultTable holds the full results (destination or previewed table).
 	ResultTable *bq.TableRef
 	Grid        *results.Grid
@@ -263,12 +266,19 @@ func (r *Run) Cancel() {
 	// stopped is set before the context is cancelled: once it is, the run
 	// may end at once and leave RunRunning.
 	r.mu.Lock()
-	if r.snap.State == RunRunning {
+	first := r.snap.State == RunRunning && !r.stopped
+	if first {
 		r.stopped = true
 	}
 
 	job := r.snap.Job
 	r.mu.Unlock()
+
+	if first {
+		// Until the query returns, it may still hand its request over to
+		// a detached one (execute's OnDetached): the stop is under way.
+		r.runner.opts.Stops.holdUntil(r, r.done)
+	}
 
 	r.cancel()
 
@@ -323,8 +333,11 @@ func (r *Run) cancelJob(job bq.JobRef) {
 	}
 
 	backend, log := r.runner.opts.Backend, r.runner.log
+	release := r.runner.opts.Stops.hold(r)
 
 	go func() {
+		defer release()
+
 		ctx, cancel := context.WithTimeout(context.Background(), cancelTimeout)
 		defer cancel()
 
@@ -410,6 +423,8 @@ type RunnerOptions struct {
 	// MaxSpillBytes caps the spill file per run.
 	MaxSpillBytes int64
 	Logger        *slog.Logger
+	// Stops tracks stops not yet known to BigQuery (nil: ProcessStops).
+	Stops *StopTracker
 }
 
 const (
@@ -444,6 +459,22 @@ type Runner struct {
 	// copy: PartitionsQueryTimeout, shorter in tests.
 	partitionsTimeout time.Duration
 }
+
+// StopAll stops every run of this runner not yet finished (Run.Cancel):
+// their jobs' cancels enter the stop tracker (PendingStops).
+func (rn *Runner) StopAll() { rn.opts.Stops.stopRuns(rn) }
+
+// Busy reports a run of this runner not yet finished.
+func (rn *Runner) Busy() bool { return len(rn.opts.Stops.liveRuns(rn)) > 0 }
+
+// PendingStops returns how many runs still have a stop under way: the
+// runner's tracker (RunnerOptions.Stops), which other runners may share.
+func (rn *Runner) PendingStops() int { return rn.opts.Stops.Pending() }
+
+// FinishStops waits until BigQuery has every stop the tracker holds (a
+// request left running to name its job, then the job's cancel), or ctx
+// ends first, whose error it returns.
+func (rn *Runner) FinishStops(ctx context.Context) error { return rn.opts.Stops.Wait(ctx) }
 
 // SetMaxSpillBytes changes the per-run spill cap (<= 0 restores the default).
 func (rn *Runner) SetMaxSpillBytes(n int64) {
@@ -491,6 +522,10 @@ func NewRunner(opts RunnerOptions) *Runner {
 
 	if opts.PreviewStorage == nil {
 		opts.PreviewStorage = opts.Storage
+	}
+
+	if opts.Stops == nil {
+		opts.Stops = ProcessStops()
 	}
 
 	log := opts.Logger
@@ -541,12 +576,16 @@ func (rn *Runner) newRun(kind, title string) (*Run, context.Context) {
 	id := rn.nextID
 	rn.mu.Unlock()
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancelCause(context.Background())
 	r := &Run{
-		runner: rn, cancel: cancel, done: make(chan struct{}), closed: make(chan struct{}),
+		runner: rn, cancel: func() { cancel(context.Canceled) }, done: make(chan struct{}), closed: make(chan struct{}),
 		pager: newPager(rn.opts.FetchWindow, windowBytes), owners: 1,
 	}
 	r.snap = RunSnapshot{ID: id, Kind: kind, Title: title, State: RunRunning, Started: time.Now()}
+
+	if !rn.opts.Stops.admit(r) {
+		cancel(ErrQuitting) // the run ends at once, failed with ErrQuitting (finish)
+	}
 
 	if kind == RunKindPreview {
 		r.maxRows = rn.previewRows.Load()
@@ -607,7 +646,7 @@ func (rn *Runner) notify(r *Run) {
 // Start runs a query asynchronously.
 func (rn *Runner) Start(req bq.QueryRequest) *Run {
 	r, ctx := rn.newRun(RunKindQuery, firstLine(req.SQL))
-	r.snap.SQL = req.SQL
+	r.snap.SQL, r.snap.CreatedSession = req.SQL, req.CreateSession
 
 	go func() {
 		defer close(r.done)
@@ -641,10 +680,14 @@ func (rn *Runner) PreviewTable(ref bq.TableRef, t *bigquery.Table) *Run {
 }
 
 func (r *Run) finish(ctx context.Context, err error) {
+	defer r.runner.opts.Stops.retire(r)
+
 	r.update(func(s *RunSnapshot) {
 		s.Elapsed = time.Since(s.Started)
 
 		switch {
+		case errors.Is(context.Cause(ctx), ErrQuitting):
+			s.State, s.Err = RunFailed, ErrQuitting
 		case err == nil:
 			s.State = RunDone
 		case ctx.Err() != nil:
@@ -665,6 +708,7 @@ func (r *Run) finish(ctx context.Context, err error) {
 
 func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) error {
 	req.OnJob = r.noteJob
+	req.OnDetached = func(done <-chan struct{}) { rn.opts.Stops.holdUntil(r, done) }
 	req.OnProgress = func(j *bigquery.Job) {
 		r.update(func(s *RunSnapshot) { s.progress(j) })
 	}
@@ -730,7 +774,7 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 	r.update(func(s *RunSnapshot) { s.TotalRows = int64(res.TotalRows) }) //nolint:gosec // row counts fit int64
 
 	switch {
-	case !res.RowsSkipped && uint64(inline) >= res.TotalRows: //nolint:gosec // a count is never negative
+	case !res.RowsSkipped && wholeInline(res, inline):
 		return rn.inlineResult(r, fields, res)
 	case rn.opts.Storage != nil && res.Destination != nil && !r.restRows:
 		return rn.storageResult(ctx, r, fields, *res.Destination, 0)
@@ -747,6 +791,13 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 	default:
 		return rn.inlineResult(r, fields, res)
 	}
+}
+
+// wholeInline reports whether the first page's inline rows are the
+// whole result. An answer that leaves totalRows out but names a next
+// page is not.
+func wholeInline(res *bq.QueryResult, inline int) bool {
+	return uint64(inline) >= res.TotalRows && (res.TotalRows > 0 || res.PageToken == "") //nolint:gosec // a count is never negative
 }
 
 // inlineSpillBytes is the largest raw JSON payload an inline result keeps in
@@ -932,12 +983,8 @@ func (rn *Runner) pageREST(ctx context.Context, r *Run, sink restSink, next page
 			return nil
 		}
 
-		if r.pager.satisfied(loaded, fetched) {
-			ready()
-
-			if !r.waitDemand(ctx, loaded, fetched) {
-				return nil
-			}
+		if !r.waitDemand(ctx, loaded, fetched, ready) {
+			return nil
 		}
 
 		page, err := next(ctx, token, min(restPageRows, max(1, r.pager.want.Load()-loaded)))
@@ -1033,12 +1080,8 @@ func (rn *Runner) streamBatches(ctx context.Context, r *Run, sess StorageSession
 			return nil
 		}
 
-		if rows, _, _ := g.Size(); r.pager.satisfied(rows, spill.Bytes()) {
-			ready()
-
-			if !r.waitDemand(ctx, rows, spill.Bytes()) {
-				return nil
-			}
+		if rows, _, _ := g.Size(); !r.waitDemand(ctx, rows, spill.Bytes(), ready) {
+			return nil
 		}
 	}
 

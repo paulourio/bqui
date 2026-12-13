@@ -230,6 +230,7 @@ func (a *App) openInspectorWindow(spec inspectorOpenSpec) *InspectorWindow {
 			w.pane.PartitionsPane().Update(r)
 		},
 		SpillDir: a.opts.SpillDir,
+		Stops:    a.opts.Stops,
 	})
 	w.runner.SetMaxSpillBytes(a.userSpillLimit())
 	w.runner.SetPreviewBase(func(bq.TableRef) (bq.QueryRequest, error) { return a.previewRequest("") })
