@@ -211,12 +211,15 @@ func (s *Shell) loadPastRuns() {
 
 	s.pastListGen++
 	gen := s.pastListGen
+	// Read on the main thread, which alone replaces s.Workspace (a library
+	// switch); the read below then needs no lock.
+	ws := s.Workspace
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), runsTimeout)
 		defer cancel()
 
-		runs, cut, err := s.Workspace.RecentRuns(ctx, time.Now())
+		runs, cut, err := ws.RecentRuns(ctx, time.Now())
 
 		s.main(func() {
 			switch {
