@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"slices"
 	"sync"
 )
 
@@ -95,4 +96,27 @@ func (t *StopTracker) holdUntil(r *Run, done <-chan struct{}) {
 		<-done
 		release()
 	}()
+}
+
+// Jobs returns the IDs of the jobs whose stop is under way, as far as
+// BigQuery has named them, for a quit that cannot wait (a log line).
+func (t *StopTracker) Jobs() []string {
+	t.mu.Lock()
+	runs := make([]*Run, 0, len(t.holds))
+	for r := range t.holds {
+		runs = append(runs, r)
+	}
+	t.mu.Unlock()
+
+	var ids []string
+
+	for _, r := range runs {
+		if job := r.Snapshot().Job; job != nil {
+			ids = append(ids, job.JobID)
+		}
+	}
+
+	slices.Sort(ids)
+
+	return ids
 }

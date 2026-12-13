@@ -68,6 +68,7 @@ type App struct {
 	fonts           appFonts               // the user file's font families, resolved
 	appliedIcon     appicon.Variant        // Dock icon last applied at runtime ("" before any override)
 	billing         atomic.Pointer[string] // readable from any goroutine
+	quitStops       quitStops              // a quit that stops running work
 	all             []string               // the user's projects (picker)
 
 	columnStyles *app.ColumnStyles // every window's saved result column styles
@@ -461,15 +462,28 @@ func (a *App) watchAppearance() {
 }
 
 // PrepareQuit collects every window's last editor reports (each window
-// waits at most quitFlushTimeout, all at once), asks about unsaved files
-// that only Save writes (confirmUnsavedFiles), then calls reply once:
-// true quits, false cancels the quit.
+// waits at most quitFlushTimeout, all at once), asks whether to stop
+// running queries and exports (confirmStopQuit), asks about unsaved files
+// that only Save writes (confirmUnsavedFiles), then stops every run and
+// waits, off the main thread and bounded, until BigQuery has their
+// cancels (finishStopsThen). It calls reply once: true quits, false
+// cancels the quit. A quit request while that wait goes on quits at once.
 func (a *App) PrepareQuit(reply func(quit bool)) {
+	if a.quitStops.reply != nil {
+		stops := app.ProcessStops()
+		slog.Default().Warn("quitting again before BigQuery had every cancel; these jobs may still run",
+			"jobs", stops.Jobs(), "pending", stops.Pending())
+		a.quitNow()
+		reply(true)
+
+		return
+	}
+
 	wins := a.Windows()
 	left := len(wins)
 
 	if left == 0 {
-		reply(true)
+		a.finishStopsThen(reply)
 
 		return
 	}
@@ -479,7 +493,15 @@ func (a *App) PrepareQuit(reply func(quit bool)) {
 			if left--; left == 0 {
 				// The alerts are modal: show them on a later main-loop
 				// turn, not inside WebKit's message callback.
-				objc.Main(func() { reply(a.confirmQuit()) }) // app-wide: every window
+				objc.Main(func() { // app-wide: every window
+					if !a.confirmStopQuit() || !a.confirmQuit() {
+						reply(false)
+
+						return
+					}
+
+					a.finishStopsThen(reply)
+				})
 			}
 		})
 	}

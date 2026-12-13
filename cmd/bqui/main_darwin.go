@@ -250,6 +250,7 @@ func main() {
 				bqui.StopProjectList()
 				bqui.StopUserUsage()
 				_ = bqui.Flush()
+				finishStops(time.Second)
 				workspace.FinishSnapshots(time.Second)
 				workspace.FinishRuns(time.Second)
 				workspace.ChartPicks().Wait(time.Second)
@@ -929,4 +930,19 @@ func openLibrary(librariesDir, spec, oldQueries string, importOld bool) *store.L
 	}
 
 	return lib
+}
+
+// finishStops waits up to d for BigQuery to have the cancels of stopped
+// runs (app.StopTracker). PrepareQuit already waited for them, so this
+// is a backstop for a quit that came another way; jobs still stopping
+// are logged.
+func finishStops(d time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), d)
+	defer cancel()
+
+	stops := app.ProcessStops()
+	if err := stops.Wait(ctx); err != nil {
+		slog.Warn("quit before BigQuery had every cancel; these jobs may still run",
+			"jobs", stops.Jobs(), "pending", stops.Pending())
+	}
 }
