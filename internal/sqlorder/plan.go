@@ -3,6 +3,7 @@ package sqlorder
 import (
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/goccy/go-googlesql"
@@ -61,16 +62,22 @@ func planWithOrdinal(sql string, path []string, ordinal int, desc bool) ([]Edit,
 		return nil, errUnplaced
 	}
 
-	var edits []Edit
+	var (
+		edits []Edit
+		byOrd int
+	)
 
 	err := withLast(sql, func(lq *lastQuery) error {
-		if err := lq.checkNamed(path[0]); err != nil {
-			return err
-		}
+		path = lq.collapseDotted(path)
 
 		var err error
 
-		edits, err = lq.plan(path, ordinal, desc)
+		byOrd, err = lq.keyFor(path, ordinal)
+		if err != nil {
+			return err
+		}
+
+		edits, err = lq.plan(path, ordinal, byOrd, desc)
 
 		return err
 	})
@@ -80,7 +87,7 @@ func planWithOrdinal(sql string, path []string, ordinal int, desc bool) ([]Edit,
 
 	slices.SortFunc(edits, func(a, b Edit) int { return a.Start - b.Start })
 
-	if !leadsWith(Apply(sql, edits), path, desc) {
+	if !leadsWith(Apply(sql, edits), path, byOrd, desc) {
 		return nil, errUnplaced
 	}
 
@@ -88,8 +95,9 @@ func planWithOrdinal(sql string, path []string, ordinal int, desc bool) ([]Edit,
 }
 
 // leadsWith reports whether sql surely returns its rows ordered first by
-// path, descending or not (whatever its COLLATE or NULLS).
-func leadsWith(sql string, path []string, desc bool) bool {
+// path (by the 1-based position byOrd when it is not 0), descending or
+// not (whatever its COLLATE or NULLS).
+func leadsWith(sql string, path []string, byOrd int, desc bool) bool {
 	var lead *Key
 
 	if err := withLast(sql, func(lq *lastQuery) error {
@@ -102,12 +110,28 @@ func leadsWith(sql string, path []string, desc bool) bool {
 		return false
 	}
 
-	return lead != nil && samePath(lead.Path, path) && lead.Desc == desc
+	if lead == nil || lead.Desc != desc {
+		return false
+	}
+
+	if byOrd > 0 {
+		return lead.Path == nil && lead.Ordinal == byOrd
+	}
+
+	return samePath(lead.Path, path)
 }
 
-func (lq *lastQuery) plan(path []string, ordinal int, desc bool) ([]Edit, error) {
+// plan writes the key by name, or by its position byOrd when that is not
+// 0 (keyFor).
+func (lq *lastQuery) plan(path []string, ordinal, byOrd int, desc bool) ([]Edit, error) {
 	kw := lq.keywordCase()
-	key := quotePath(path) + kw.dir(desc)
+
+	name := quotePath(path)
+	if byOrd > 0 {
+		name = strconv.Itoa(byOrd)
+	}
+
+	key := name + kw.dir(desc)
 	_, fromQuery := lq.expr.(*googlesql.ASTFromQuery)
 
 	if n := len(lq.pipes); n > 0 {
@@ -115,7 +139,7 @@ func (lq *lastQuery) plan(path []string, ordinal int, desc bool) ([]Edit, error)
 		case *googlesql.ASTPipeOrderBy:
 			for _, c := range children(p) {
 				if ob, ok := c.(*googlesql.ASTOrderBy); ok {
-					return lq.rewrite(lq.keysOf(ob), path, ordinal, desc, kw)
+					return lq.rewrite(lq.keysOf(ob), name, path, ordinal, desc, kw)
 				}
 			}
 		case *googlesql.ASTPipeAggregate:
@@ -128,29 +152,47 @@ func (lq *lastQuery) plan(path []string, ordinal int, desc bool) ([]Edit, error)
 	}
 
 	switch {
-	case fromQuery || lq.limit != nil:
+	case fromQuery || lq.limit != nil || lq.selectWithoutFrom():
+		// A SELECT without FROM cannot have an ORDER BY; a pipe step can.
 		return []Edit{lq.appendStep(kw.word("|> ORDER BY ") + key)}, nil
 	case lq.orderBy != nil:
-		return lq.rewrite(lq.keysOf(lq.orderBy), path, ordinal, desc, kw)
+		return lq.rewrite(lq.keysOf(lq.orderBy), name, path, ordinal, desc, kw)
 	default:
 		return []Edit{lq.appendStep(kw.word("ORDER BY ") + key)}, nil
 	}
 }
 
-// rewrite puts the clicked column first in an ORDER BY's keys, dropping
-// its old key (by name or ordinal, keeping that key's COLLATE) and keeping
-// the others byte for byte.
-func (lq *lastQuery) rewrite(keys []keyNode, path []string, ordinal int, desc bool, kw keywords) ([]Edit, error) {
+// selectWithoutFrom reports a query that is one SELECT with no FROM
+// clause.
+func (lq *lastQuery) selectWithoutFrom() bool {
+	sel, ok := lq.expr.(*googlesql.ASTSelect)
+	if !ok {
+		return false
+	}
+
+	for _, c := range children(sel) {
+		if _, ok := c.(*googlesql.ASTFromClause); ok {
+			return false
+		}
+	}
+
+	return true
+}
+
+// rewrite puts the clicked column (written name) first in an ORDER BY's
+// keys, dropping its old key (by name or ordinal, keeping that key's
+// COLLATE) and keeping the others byte for byte.
+func (lq *lastQuery) rewrite(keys []keyNode, name string, path []string, ordinal int, desc bool, kw keywords) ([]Edit, error) {
 	if len(keys) == 0 {
 		return nil, errUnplaced
 	}
 
-	parts := []string{quotePath(path) + kw.dir(desc)}
+	parts := []string{name + kw.dir(desc)}
 
 	for _, k := range keys {
 		if lq.sameKey(k, path, ordinal) {
 			if k.collate != "" {
-				parts[0] = quotePath(path) + " " + k.collate + kw.dir(desc)
+				parts[0] = name + " " + k.collate + kw.dir(desc)
 			}
 
 			continue

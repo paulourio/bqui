@@ -103,7 +103,7 @@ func TestPlan(t *testing.T) {
 		{"line break in a name", "SELECT `a\\nb` FROM t", p("a\nb"), true, "SELECT `a\\nb` FROM t ORDER BY `a\\nb` DESC"},
 		{
 			"SET (a, b) is not control flow", "DECLARE a, b INT64;\nSET (a, b) = (1, 2);\nSELECT a AS total", total, true,
-			"DECLARE a, b INT64;\nSET (a, b) = (1, 2);\nSELECT a AS total ORDER BY total DESC",
+			"DECLARE a, b INT64;\nSET (a, b) = (1, 2);\nSELECT a AS total |> ORDER BY total DESC",
 		},
 		{"keyword case", "select id, total from t", total, true, "select id, total from t order by total desc"},
 		{"before ; and comment", "SELECT id, total FROM t; -- done", total, true, "SELECT id, total FROM t ORDER BY total DESC; -- done"},
@@ -118,7 +118,7 @@ func TestPlan(t *testing.T) {
 		},
 		{
 			"DECLARE is not control flow", "DECLARE n INT64 DEFAULT 1;\nSELECT n AS total", total, true,
-			"DECLARE n INT64 DEFAULT 1;\nSELECT n AS total ORDER BY total DESC",
+			"DECLARE n INT64 DEFAULT 1;\nSELECT n AS total |> ORDER BY total DESC",
 		},
 		{
 			"indented multi-line", "  SELECT id,\n         total\n    FROM t", total, true,

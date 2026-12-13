@@ -11,43 +11,8 @@ var (
 	errUnnamed   = &RefusalError{"the column has no name in the query"}
 	errAmbiguous = &RefusalError{"the column name appears more than once in the query"}
 	errStarJoin  = &RefusalError{"the query selects * from a join, where names can clash"}
+	errHidden    = &RefusalError{"the query's * EXCEPT drops a column of that name"}
 )
-
-// checkNamed refuses an edit whose column the query does not name: the
-// edit writes the column's name, so it must be an output name of the
-// step that produced the result's columns. An unaliased expression (that
-// BigQuery calls f0_) has none, duplicate output names are ambiguous, and
-// * over a join can clash. When bqui cannot list the names (a set
-// operation, a pipe step that adds or renames columns), the edit goes
-// ahead.
-func (lq *lastQuery) checkNamed(name string) error {
-	list, includeGroupBy, hasJoin := lq.namingList()
-	if list == nil {
-		return nil
-	}
-
-	names, star := lq.outputNames(list, includeGroupBy)
-
-	matches := 0
-	for _, n := range names {
-		if strings.EqualFold(n, name) {
-			matches++
-		}
-	}
-
-	switch {
-	case matches > 1:
-		return errAmbiguous
-	case star && hasJoin:
-		return errStarJoin
-	case matches == 1:
-		return nil
-	case star:
-		return nil // a table's columns: unknown here, and unique
-	default:
-		return errUnnamed
-	}
-}
 
 // namingList finds the select list that names the result's columns: the
 // last |> SELECT or |> AGGREGATE, looking through steps that keep the
@@ -92,12 +57,8 @@ func (lq *lastQuery) namingList() (list googlesql.ASTNode, includeGroupBy, hasJo
 // fromJoins reports a join in a SELECT's FROM clause.
 func fromJoins(sel *googlesql.ASTSelect) bool {
 	for _, c := range children(sel) {
-		if from, ok := c.(*googlesql.ASTFromClause); ok {
-			for _, t := range children(from) {
-				if _, ok := t.(*googlesql.ASTJoin); ok {
-					return true
-				}
-			}
+		if from, ok := c.(*googlesql.ASTFromClause); ok && fromClauseJoins(from) {
+			return true
 		}
 	}
 
@@ -459,12 +420,8 @@ func (lq *lastQuery) starDropsCol(mod *googlesql.ASTStarModifiers, col string) b
 		return false
 	}
 
-	if except, err := mod.ExceptList(); err == nil && except != nil {
-		for _, c := range children(except) {
-			if strings.EqualFold(lq.ident(c), col) {
-				return true
-			}
-		}
+	if lq.exceptsCol(mod, col) {
+		return true
 	}
 
 	for _, c := range children(mod) {
@@ -507,12 +464,8 @@ func (lq *lastQuery) fromHasJoin() bool {
 
 	if fq, ok := lq.expr.(*googlesql.ASTFromQuery); ok {
 		for _, c := range children(fq) {
-			if from, ok := c.(*googlesql.ASTFromClause); ok {
-				for _, t := range children(from) {
-					if _, ok := t.(*googlesql.ASTJoin); ok {
-						return true
-					}
-				}
+			if from, ok := c.(*googlesql.ASTFromClause); ok && fromClauseJoins(from) {
+				return true
 			}
 		}
 	}
