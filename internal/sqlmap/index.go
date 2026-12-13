@@ -98,25 +98,32 @@ type Doc struct {
 	Cut     Cut // CutNone, or the bound that stopped the walk
 	Nodes   int // syntax nodes visited
 
-	// branches are the operands of each set operation (UNION, …), by
-	// operation; text in two operands of one operation never meets in a
-	// stage's join or LIMIT.
-	branches [][]Span
+	// operands are the operands of the set operations (UNION, …), in
+	// one slice, each with its operation's index; text in two operands of
+	// one operation never meets in a stage's join or LIMIT.
+	operands []operand
+}
+
+// operand is one operand's span in set operation op.
+type operand struct {
+	op   int32
+	span Span
 }
 
 // apart reports whether a and b lie in different operands of one set
 // operation.
 func (d *Doc) apart(a, b Span) bool {
-	for _, op := range d.branches {
+	for i := 0; i < len(d.operands); {
+		op := d.operands[i].op
 		ia, ib := -1, -1
 
-		for k, s := range op {
-			if s.Start <= a.Start && a.End <= s.End {
-				ia = k
+		for ; i < len(d.operands) && d.operands[i].op == op; i++ {
+			if s := d.operands[i].span; s.Start <= a.Start && a.End <= s.End {
+				ia = i
 			}
 
-			if s.Start <= b.Start && b.End <= s.End {
-				ib = k
+			if s := d.operands[i].span; s.Start <= b.Start && b.End <= s.End {
+				ib = i
 			}
 		}
 

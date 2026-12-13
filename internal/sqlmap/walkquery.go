@@ -85,21 +85,27 @@ func (w *walker) body(n node, parent int32) (int32, bool) {
 
 		first := int32(-1)
 
-		var operands []Span
+		kids := sqlorder.Children(x)
 
-		for _, c := range sqlorder.Children(x) {
+		// This operation's operands go in one run, before any nested
+		// operation's.
+		op := int32(len(w.d.operands)) //nolint:gosec // bounded by MaxIndexNodes
+
+		for _, c := range kids {
+			if _, meta := c.(*googlesql.ASTSetOperationMetadataList); !meta {
+				w.d.operands = append(w.d.operands, operand{op: op, span: w.span(c)})
+			}
+		}
+
+		for _, c := range kids {
 			if _, meta := c.(*googlesql.ASTSetOperationMetadataList); meta {
 				continue
 			}
-
-			operands = append(operands, w.span(c))
 
 			if b, _ := w.body(c, parent); first < 0 {
 				first = b
 			}
 		}
-
-		w.d.branches = append(w.d.branches, operands)
 
 		return first, false
 	}
