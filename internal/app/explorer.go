@@ -23,10 +23,14 @@ const loadTimeout = 60 * time.Second
 // lower it to verify truncation indicators without building 50,000 nodes.
 var maxListedObjects = bq.MaxListedObjects
 
+// limitReached ends the title of the placeholder a listing cut at
+// maxListedObjects ends with (listsAll).
+const limitReached = "(limit reached)"
+
 func addTruncatedPlaceholder(tree *Tree, parent uint64, kind string, limit int) {
 	n := CountInt(int64(limit))
 	tree.Add(parent, KindPlaceholder,
-		fmt.Sprintf("Showing first %s %s (limit reached)", n, kind),
+		fmt.Sprintf("Showing first %s %s %s", n, kind, limitReached),
 		fmt.Sprintf("Listing stopped at %s %s to bound memory; filter or query directly for others.", n, kind))
 }
 

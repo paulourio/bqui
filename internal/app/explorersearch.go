@@ -357,16 +357,9 @@ func (e *Explorer) placeHit(h catalog.SearchHit) []uint64 {
 		return nil
 	}
 
-	ds := e.child(proj, func(o ObjectInfo) bool { return o.Kind == KindDataset && o.Dataset == h.Dataset })
+	ds := e.placeDataset(proj, h)
 	if ds == 0 {
-		info := ObjectInfo{Kind: KindDataset, Project: h.Project, Dataset: h.Dataset}
-		if h.Kind == catalog.SearchKindDataset {
-			info.Labels, info.Created, info.Modified = h.Labels, h.CreationTime, h.ModifiedTime
-		}
-
-		ds = e.addSearchNode(proj, h.Dataset, h.Location, info)
-	} else if h.Kind == catalog.SearchKindDataset {
-		e.mergeHitTimes(ds, h)
+		return nil
 	}
 
 	if h.Kind == catalog.SearchKindDataset {
@@ -387,13 +380,59 @@ func (e *Explorer) placeHit(h catalog.SearchHit) []uint64 {
 		}
 	}
 
-	if obj == 0 {
+	switch {
+	case obj == 0 && e.listsAll(ds):
+		return nil // the dataset's real listing lacks it
+	case obj == 0:
 		obj = e.addSearchNode(ds, title, detail, info)
-	} else {
+	default:
 		e.mergeHitTimes(obj, h)
 	}
 
 	return []uint64{proj, ds, obj}
+}
+
+// placeDataset finds or adds h's dataset under proj and returns it (0:
+// proj's real listing lacks it). A dataset hit's times and labels go on it.
+func (e *Explorer) placeDataset(proj uint64, h catalog.SearchHit) uint64 {
+	ds := e.child(proj, func(o ObjectInfo) bool { return o.Kind == KindDataset && o.Dataset == h.Dataset })
+
+	switch {
+	case ds != 0:
+		if h.Kind == catalog.SearchKindDataset {
+			e.mergeHitTimes(ds, h)
+		}
+
+		return ds
+	case e.listsAll(proj):
+		return 0
+	}
+
+	info := ObjectInfo{Kind: KindDataset, Project: h.Project, Dataset: h.Dataset}
+	if h.Kind == catalog.SearchKindDataset {
+		info.Labels, info.Created, info.Modified = h.Labels, h.CreationTime, h.ModifiedTime
+	}
+
+	return e.addSearchNode(proj, h.Dataset, h.Location, info)
+}
+
+// listsAll reports whether id holds its real listing in full: loaded, and
+// not cut at maxListedObjects. A hit such a container lacks is not placed
+// in it: the listing shows what is there. A container still loading,
+// failed or never loaded takes hits; its load replaces them.
+func (e *Explorer) listsAll(id uint64) bool {
+	if e.state[id] != loaded {
+		return false
+	}
+
+	kids := e.tree.Children(id)
+	if len(kids) == 0 {
+		return true
+	}
+
+	n, ok := e.tree.Node(kids[len(kids)-1])
+
+	return !ok || n.Kind != KindPlaceholder || !strings.HasSuffix(n.Title, limitReached)
 }
 
 // mergeHitTimes adds a hit's times to the node it landed on (mergeTimes).
@@ -514,6 +553,14 @@ func (e *Explorer) removeSearchNode(id uint64) {
 	forget = func(k uint64) {
 		for _, c := range e.tree.Children(k) {
 			forget(c)
+		}
+
+		// A dataset the search added and the user then opened holds
+		// loaded tables; with its node gone nothing shows them.
+		if o, ok := e.info[k]; ok && o.Kind == KindDataset {
+			e.loadedMu.Lock()
+			delete(e.loadedByDS, o.Project+"."+o.Dataset)
+			e.loadedMu.Unlock()
 		}
 
 		delete(e.info, k)

@@ -25,7 +25,11 @@ func windowExplorer(t *testing.T, fs *fakeSearch) (*Explorer, *uiLoop, chan Sear
 	t.Helper()
 
 	be := &truncBackend{
-		datasets: []bq.Dataset{{Ref: bq.DatasetRef{Project: "p1", Dataset: "d1"}, Location: "US"}},
+		// d9 is listed but never opened: hits are placed in it.
+		datasets: []bq.Dataset{
+			{Ref: bq.DatasetRef{Project: "p1", Dataset: "d1"}, Location: "US"},
+			{Ref: bq.DatasetRef{Project: "p1", Dataset: "d9"}, Location: "US"},
+		},
 		tables: []bq.TableEntry{
 			{Ref: bq.TableRef{Project: "p1", Dataset: "d1", Table: "t_recent"}, Type: "TABLE", CreationTime: windowAgo(20 * windowDay).UnixMilli()},
 			{Ref: bq.TableRef{Project: "p1", Dataset: "d1", Table: "t_old"}, Type: "TABLE", CreationTime: windowAgo(40 * windowDay).UnixMilli()},

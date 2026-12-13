@@ -23,6 +23,9 @@ func labeledExplorer(t *testing.T) (*Explorer, *uiLoop, *fakeSearch, chan Search
 
 	be := seedBackend()
 	be.datasets[0].Labels = map[string]string{"env": "prod"}
+	// d9 is listed, without labels; the catalog's hit carries them. A
+	// dataset p1's listing lacked would not be placed in loaded p1.
+	be.datasets = append(be.datasets, bq.Dataset{Ref: bq.DatasetRef{Project: "p1", Dataset: "d9"}, Location: "US"})
 	be.tables[0].Labels = map[string]string{"tier": "gold"}
 
 	fs := &fakeSearch{hits: map[string][]catalog.SearchHit{"": {{

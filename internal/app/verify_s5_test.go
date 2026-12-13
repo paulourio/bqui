@@ -263,7 +263,9 @@ func TestReproExplorerLoadWipesSearchOverlayAndLeaksMaps(t *testing.T) {
 	fs := &fakeSearch{hits: map[string][]catalog.SearchHit{
 		"ordr": {
 			// "ordr" is NOT a substring of "orders", so only catalog search overlay keeps it visible!
-			{Kind: catalog.SearchKindTable, Project: "p1", Dataset: "sales", Name: "orders", TableType: catalog.TableTypeTable},
+			// d2 is in p1's listing and stays unloaded, so the hit is placed again after the load
+			// (a dataset the listing lacks would not be: TestExplorerSearchHitsStayOutOfLoadedListings).
+			{Kind: catalog.SearchKindTable, Project: "p1", Dataset: "d2", Name: "orders", TableType: catalog.TableTypeTable},
 		},
 	}}
 
@@ -286,7 +288,7 @@ func TestReproExplorerLoadWipesSearchOverlayAndLeaksMaps(t *testing.T) {
 	if st := waitSearch(t, done); st.Matches != 1 {
 		t.Fatalf("matches = %d, want 1", st.Matches)
 	}
-	_ = find(t, e, l, "p1", "sales", "orders")
+	_ = find(t, e, l, "p1", "d2", "orders")
 
 	// Now loadProject(p1) finishes and applies on UI loop.
 	close(gate.dsRelease)
@@ -301,9 +303,9 @@ func TestReproExplorerLoadWipesSearchOverlayAndLeaksMaps(t *testing.T) {
 	}
 
 	var foundAfterLoad bool
-	l.do(func() { _, foundAfterLoad = e.Find("p1", "sales", "orders") })
+	l.do(func() { _, foundAfterLoad = e.Find("p1", "d2", "orders") })
 	if !foundAfterLoad {
-		t.Errorf("active catalog search hit p1.sales.orders vanished when in-flight loadProject(p1) completed while filter %q remained active", "ordr")
+		t.Errorf("active catalog search hit p1.d2.orders vanished when in-flight loadProject(p1) completed while filter %q remained active", "ordr")
 	}
 
 	// Now clear the filter and inspect Explorer internal maps for permanently leaked zombie node IDs.
