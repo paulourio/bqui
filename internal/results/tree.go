@@ -177,6 +177,15 @@ func (n *ValueNode) Value() string {
 	}
 }
 
+// valueLen is len(n.Value()), without encoding a long BYTES value.
+func (n *ValueNode) valueLen() int {
+	if n.raw != nil {
+		return base64.StdEncoding.EncodedLen(len(n.raw))
+	}
+
+	return len(n.Value())
+}
+
 // ValuesText writes a value tree as text, one "path<TAB>value" line per
 // node without children (values whole, nulls as "null", empty arrays and
 // structs as their summary), in tree order. It stops before the line
@@ -197,14 +206,13 @@ func ValuesText(tree []ValueNode, limit int) (text string, cut bool) {
 				continue
 			}
 
-			v := n.Value()
-			if b.Len()+len(n.Path)+len(v)+2 > limit {
+			if b.Len()+len(n.Path)+n.valueLen()+2 > limit {
 				return false
 			}
 
 			b.WriteString(n.Path)
 			b.WriteByte('\t')
-			b.WriteString(v)
+			b.WriteString(n.Value())
 			b.WriteByte('\n')
 		}
 
@@ -228,7 +236,7 @@ func ValuesSize(tree []ValueNode) int {
 			continue
 		}
 
-		n += len(tree[i].Path) + len(tree[i].Value()) + 2
+		n += len(tree[i].Path) + tree[i].valueLen() + 2
 	}
 
 	return n
