@@ -632,8 +632,12 @@ func TestKillScriptMatchesOnlyItsFolder(t *testing.T) {
 	}
 
 	home := t.TempDir()
+
+	// The stand-ins sleep far longer than the test can take on a loaded
+	// host (runs of 43-88 s were seen): one that ended by itself would look
+	// like one the script ended. Cleanup kills them.
 	app := func(dir string) string {
-		c := exec.Command("bash", "-c", `exec -a "$0" sleep 30`, filepath.Join(home, dir, "bqui.app/Contents/MacOS/bqui"))
+		c := exec.Command("bash", "-c", `exec -a "$0" sleep 3600`, filepath.Join(home, dir, "bqui.app/Contents/MacOS/bqui"))
 		if err := c.Start(); err != nil {
 			t.Fatal(err)
 		}
@@ -646,12 +650,18 @@ func TestKillScriptMatchesOnlyItsFolder(t *testing.T) {
 	user, own, nested := app("bqui-dev"), app("bqui-dev-x"), app("old/bqui-dev-x")
 
 	// Wait until bash has exec'd: the stand-ins then show their app path.
-	deadline := time.Now().Add(5 * time.Second)
+	// A stand-in that never does fails the test here, rather than making
+	// the checks below pass or fail for the wrong reason.
+	deadline := time.Now().Add(2 * time.Minute)
 	for _, pid := range []string{user, own, nested} {
 		for {
 			out, _ := exec.Command("ps", "-o", "command=", "-p", pid).Output()
-			if strings.HasPrefix(string(out), home) || time.Now().After(deadline) {
+			if strings.HasPrefix(string(out), home) {
 				break
+			}
+
+			if time.Now().After(deadline) {
+				t.Fatalf("stand-in %s never showed its app path: %q", pid, out)
 			}
 
 			time.Sleep(20 * time.Millisecond)
