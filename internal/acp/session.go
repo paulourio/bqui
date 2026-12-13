@@ -111,6 +111,12 @@ func (a *Agent) newSession(ctx context.Context, p SessionParams, reserved bool) 
 		params.SystemPrompt = &systemPrompt{Mode: "append", Content: []ContentBlock{Text(p.SystemPrompt)}}
 	}
 
+	a.mu.Lock()
+	a.newCalls++
+	a.mu.Unlock()
+
+	defer a.settleHeld()
+
 	var res newSessionResult
 	if err := a.call(ctx, "session/new", params, &res); err != nil {
 		a.releaseOpening(reserved)
@@ -449,10 +455,14 @@ type turn struct {
 	// for a permission request that gives only the ID (codex-acp). It
 	// holds at most maxQueuedToolEvents; a call past that stays unnamed,
 	// so its request is refused.
-	calls    map[string]toolIdentity
-	start    time.Time
-	firstAt  time.Time
-	lastAt   time.Time
+	calls   map[string]toolIdentity
+	start   time.Time
+	firstAt time.Time
+	lastAt  time.Time
+	// refused holds the toolCallIds of the turn's refused calls, at most
+	// maxQueuedToolEvents: their updates show no progress and do not
+	// count as activity.
+	refused  map[string]struct{}
 	tools    int
 	messages int
 	unknown  int
@@ -768,6 +778,89 @@ func (a *Agent) turnFor(sessionID string) *turn {
 	return nil
 }
 
+// isOpen reports whether sessionID names a session bqui opened.
+func (a *Agent) isOpen(sessionID string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	return a.open[sessionID] != nil
+}
+
+// maxHeldUnknown bounds the notifications held while a session/new is in
+// flight; one past it counts as unknown at once.
+const maxHeldUnknown = MaxUnknown
+
+// hold sets aside a notification for the unregistered sessionID while a
+// session/new is in flight: an agent may send a new session's first
+// updates before its reply, or the reader may see them before the caller
+// registers the session. It reports false when nothing is in flight or
+// the buffer is full.
+func (a *Agent) hold(sessionID string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if a.newCalls == 0 || len(a.held) >= maxHeldUnknown {
+		return false
+	}
+
+	a.held = append(a.held, sessionID)
+
+	return true
+}
+
+// settleHeld ends a session/new call: held notifications for a session
+// that is now open are dropped, and once no call is in flight the rest
+// count as unknown.
+func (a *Agent) settleHeld() {
+	a.mu.Lock()
+	a.newCalls--
+
+	a.held = slices.DeleteFunc(a.held, func(id string) bool { return a.open[id] != nil })
+
+	var stray []string
+	if a.newCalls == 0 {
+		stray, a.held = a.held, nil
+	}
+	a.mu.Unlock()
+
+	for _, id := range stray {
+		a.noteUnknown(id, "notification for unknown session")
+	}
+}
+
+// unattributed returns the turns a message that names no running turn
+// counts against: every running turn when it names no session or one bqui
+// never opened (a stray response, a made-up session), none when its
+// session is open but idle (late messages of a finished turn).
+func (a *Agent) unattributed(sessionID string) []*turn {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if sessionID != "" && a.open[sessionID] != nil {
+		return nil
+	}
+
+	out := make([]*turn, 0, len(a.turns))
+	for _, t := range a.turns {
+		out = append(out, t)
+	}
+
+	return out
+}
+
+// refuse records the turn's refused call id. t.mu is held.
+func (t *turn) refuse(id string) {
+	if id == "" || len(t.refused) >= maxQueuedToolEvents {
+		return
+	}
+
+	if t.refused == nil {
+		t.refused = map[string]struct{}{}
+	}
+
+	t.refused[id] = struct{}{}
+}
+
 // count adds one message to the turn and enforces MaxMessages; it reports
 // whether the turn still accepts updates.
 func (a *Agent) count(t *turn) bool {
@@ -834,11 +927,12 @@ func (a *Agent) noteText(sessionID, text string) {
 	t.signal()
 }
 
-func (a *Agent) noteTool(sessionID string) {
+func (a *Agent) noteTool(sessionID, toolCallID string) {
 	if t := a.turnFor(sessionID); t != nil {
 		t.mu.Lock()
 		if a.count(t) {
 			t.tools++
+			t.refuse(toolCallID)
 		}
 		t.mu.Unlock()
 	}
@@ -851,10 +945,16 @@ func (a *Agent) noteToolEvent(sessionID string, ev ToolEvent, refused bool) {
 		t.mu.Lock()
 		t.noteCall(ev)
 
+		_, wasRefused := t.refused[ev.ToolCallID]
+
 		if a.count(t) {
-			if refused {
+			switch {
+			case refused:
 				t.tools++
-			} else {
+				t.refuse(ev.ToolCallID)
+			case wasRefused:
+				// An update of a refused call: no progress, no activity.
+			default:
 				if !t.firstAt.IsZero() {
 					t.lastAt = time.Now()
 				}
@@ -914,28 +1014,32 @@ func emptyJSON(raw json.RawMessage) bool {
 func (a *Agent) noteUnknown(sessionID, what string) {
 	a.log.Debug("acp unknown message", "agent", a.name, "what", what)
 
-	t := a.turnFor(sessionID)
-	if t == nil {
-		return
+	turns := a.unattributed(sessionID)
+	if t := a.turnFor(sessionID); t != nil {
+		turns = []*turn{t}
 	}
 
-	t.mu.Lock()
-	over := false
-
-	if a.count(t) {
-		t.unknown++
-		over = t.unknown > MaxUnknown
-	}
-	t.mu.Unlock()
-
-	if over {
-		e := &Error{Kind: KindMalformed, Agent: a.name, Message: fmt.Sprintf("over %d unknown messages", MaxUnknown)}
-
+	for _, t := range turns {
 		t.mu.Lock()
-		t.fail = e
-		t.signal()
+		over := false
+
+		if a.count(t) {
+			t.unknown++
+			over = t.unknown > MaxUnknown
+		}
 		t.mu.Unlock()
 
-		a.stop(e)
+		if over {
+			e := &Error{Kind: KindMalformed, Agent: a.name, Message: fmt.Sprintf("over %d unknown messages", MaxUnknown)}
+
+			t.mu.Lock()
+			t.fail = e
+			t.signal()
+			t.mu.Unlock()
+
+			a.stop(e)
+
+			return
+		}
 	}
 }

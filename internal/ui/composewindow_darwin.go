@@ -99,6 +99,12 @@ func (s *Shell) newComposeWindow(id int, doc string) *composeWindow {
 	title := "Compose"
 	if _, name, ok := s.resolveComposeDoc(doc); ok && name != "" {
 		title += " · " + name
+	} else if !ok {
+		s.resolveComposeDocLater(doc, func(_, name string) {
+			if s.composeWin == w && name != "" {
+				objc.Msg(w.window, "setTitle:", objc.String("Compose · "+name))
+			}
+		})
 	}
 
 	w.window = appkit.NewPlainWindow(title, appkit.MakeRect(0, 0, composeWinWidth, composeWinHeight))

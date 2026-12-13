@@ -140,9 +140,14 @@ func decodeBase64Mirrored(s string) string {
 }
 
 // NewClient returns a client with the default HTTP timeout and endpoint.
+// It never follows a redirect: the request carries the bearer token and
+// the user's SQL, and the service has no reason to send it elsewhere.
 func NewClient() *Client {
 	return &Client{
-		http:     &http.Client{Timeout: DefaultTimeout},
+		http: &http.Client{
+			Timeout:       DefaultTimeout,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 		endpoint: func(region string) string { return "https://runtime." + region + ".kiro.dev/generatecompletions" },
 	}
 }
@@ -164,11 +169,12 @@ type (
 	}
 	wireResponse struct {
 		Completions *[]struct {
-			Content    string `json:"content"`
-			References []struct {
-				LicenseName string `json:"licenseName"`
-			} `json:"references"`
+			Content    *string         `json:"content"`
+			References []wireReference `json:"references"`
 		} `json:"completions"`
+	}
+	wireReference struct {
+		LicenseName string `json:"licenseName"`
 	}
 	wireError struct {
 		Type    string `json:"__type"`
@@ -298,8 +304,9 @@ func parseSuggestions(raw []byte) ([]Suggestion, error) {
 	}
 
 	var (
-		out     []Suggestion
-		tooLong int
+		out       []Suggestion
+		tooLong   int
+		noContent int
 	)
 
 	for _, c := range *w.Completions {
@@ -307,27 +314,32 @@ func parseSuggestions(raw []byte) ([]Suggestion, error) {
 			break
 		}
 
-		if len(c.Content) > MaxSuggestionBytes {
-			tooLong = len(c.Content)
+		if c.Content == nil {
+			noContent++
 
 			continue
 		}
 
-		s := Suggestion{Text: Clean(c.Content)}
+		if len(*c.Content) > MaxSuggestionBytes {
+			tooLong = len(*c.Content)
+
+			continue
+		}
+
+		s := Suggestion{Text: Clean(*c.Content), Licenses: licenses(c.References)}
 		if s.Text == "" || slices.ContainsFunc(out, func(o Suggestion) bool { return o.Text == s.Text }) {
 			continue
-		}
-
-		for _, r := range c.References {
-			if r.LicenseName != "" {
-				s.Licenses = append(s.Licenses, r.LicenseName)
-			}
 		}
 
 		out = append(out, s)
 	}
 
-	if len(out) == 0 && tooLong > 0 {
+	switch {
+	case len(out) > 0:
+		return out, nil
+	case noContent > 0:
+		return nil, &Error{Kind: KindProtocol, Status: http.StatusOK, Message: "completion has no content field"}
+	case tooLong > 0:
 		return nil, &Error{
 			Kind: KindTooLarge, Status: http.StatusOK,
 			Message: fmt.Sprintf("suggestion of %d bytes, over the %d-byte limit", tooLong, MaxSuggestionBytes),
@@ -335,6 +347,19 @@ func parseSuggestions(raw []byte) ([]Suggestion, error) {
 	}
 
 	return out, nil
+}
+
+// licenses returns the non-empty license names of refs.
+func licenses(refs []wireReference) []string {
+	var out []string
+
+	for _, r := range refs {
+		if r.LicenseName != "" {
+			out = append(out, r.LicenseName)
+		}
+	}
+
+	return out
 }
 
 // errorFor classifies a non-200 response.
@@ -357,6 +382,9 @@ func errorFor(resp *http.Response) error {
 	}
 
 	switch {
+	case resp.StatusCode >= 300 && resp.StatusCode < 400:
+		e.Kind = KindProtocol
+		e.Message = "unexpected redirect, not followed"
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
 		e.Kind = KindAuth
 	case resp.StatusCode == http.StatusTooManyRequests || strings.HasSuffix(e.Type, "ThrottlingException"):

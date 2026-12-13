@@ -35,9 +35,11 @@ func DefaultDir() (string, error) {
 // Setup makes dir/bqui.log the default slog destination and returns the
 // func that closes it (call it on exit).
 //
-//   - The file takes every record from Debug up, with its source line.
-//     Multi-line values, such as stacks, follow their line as an
-//     indented block. It rotates at 5 MiB, during the run too, and
+//   - The file takes every record from Info up (from Debug in verbose
+//     mode), with its source line: debug records carry SQL, Compose
+//     prompts and replies, schemas and agent stderr, kept only on a run
+//     with --verbose. Multi-line values, such as stacks, follow their
+//     line as an indented block. It rotates at 5 MiB, during the run too, and
 //     keeps 3 older files.
 //   - The terminal, when stderr goes somewhere, shows warnings and
 //     errors only (everything in verbose mode), with a short time
@@ -57,7 +59,8 @@ func Setup(dir string, opts Options) (closeFn func(), err error) {
 
 // Options are what the log records about this run.
 type Options struct {
-	// Verbose shows every level on the terminal too.
+	// Verbose keeps debug records in the file and shows every level on
+	// the terminal too.
 	Verbose bool
 	// Build describes the binary (see Build); it goes on the first
 	// record and at the top of crash.log.
@@ -81,7 +84,7 @@ func setup(dir string, opts Options, stderr *os.File) (func(), error) {
 		return func() {}, err
 	}
 
-	sinks := []sink{{out: file, level: slog.LevelDebug, blocks: true}}
+	sinks := []sink{{out: file, level: fileLevel(opts.Verbose), blocks: true}}
 
 	var term *queuedWriter
 
@@ -119,6 +122,14 @@ func setup(dir string, opts Options, stderr *os.File) (func(), error) {
 			term.Close(termDrain)
 		}
 	}, nil
+}
+
+func fileLevel(verbose bool) slog.Level {
+	if verbose {
+		return slog.LevelDebug
+	}
+
+	return slog.LevelInfo
 }
 
 func termLevel(verbose bool) slog.Level {

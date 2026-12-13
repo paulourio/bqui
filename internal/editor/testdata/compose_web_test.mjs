@@ -118,6 +118,8 @@ class TextModel {
     this.disposed = false;
     this.decos = new Map();
     this.listeners = [];
+    // undoStack holds the inverse of each one-edit change, for undo().
+    this.undoStack = [];
   }
   isDisposed() { return this.disposed; }
   dispose() { this.disposed = true; }
@@ -175,6 +177,10 @@ class TextModel {
       return { range: e.range, startOff, endOff, rangeLength: endOff - startOff, ins };
     }).sort((a, b) => b.startOff - a.startOff);
 
+    if (!this.undoing && normalized.length === 1) {
+      const op = normalized[0];
+      this.undoStack.push({ off: op.startOff, len: op.ins.length, text: this.text.slice(op.startOff, op.endOff) });
+    }
     for (const op of normalized) {
       this.text = this.text.slice(0, op.startOff) + op.ins + this.text.slice(op.endOff);
       const delta = op.ins.length - (op.endOff - op.startOff);
@@ -196,12 +202,21 @@ class TextModel {
     }
     this.version++;
     const ev = {
-      versionId: this.version, isFlush: false, isEolChange: false,
+      versionId: this.version, isFlush: false, isEolChange: false, isUndoing: !!this.undoing, isRedoing: false,
       changes: normalized.map(op => ({ range: op.range, rangeOffset: op.startOff, rangeLength: op.rangeLength, text: op.ins })),
     };
     this.listeners.forEach(fn => fn(ev));
   }
   pushEditOperations(_before, edits) { this.applyEdits(edits); }
+  // undo reverts the last one-edit change, as ⌘Z does: an edit through
+  // the same decoration tracking.
+  undo() {
+    const u = this.undoStack.pop();
+    if (!u) return;
+    this.undoing = true;
+    this.applyEdits([{ range: Range.fromPositions(this.getPositionAt(u.off), this.getPositionAt(u.off + u.len)), text: u.text }]);
+    this.undoing = false;
+  }
   deltaDecorations(oldIds, newDecos) {
     for (const id of oldIds || []) this.decos.delete(id);
     return (newDecos || []).map(d => {
@@ -552,13 +567,134 @@ const typeAt = (line, col, text) => activeEditor.getModel().applyEdits([{ range:
   assert.equal(activeEditor.getModel().getValue(), 'SELECT 1;\n\nSELECT 2;\n');
 }
 
-// Control: typing inside the change still accepts it.
+// Control: typing inside the change accepts it; the review stays open
+// for Accept, Discard or closing the box (FU-5).
 {
   openReview('edge-inside', 'SELECT 1;\nL2\n', [{ line: 0, oldLines: 1, old: 'SELECT 1;\n', text: dropSQL }]);
   typeAt(1, 5, 'x');
   flush(53);
-  assert.ok(!reviewOpen(), 'CC4 control: typing inside the only change accepts it');
-  assert.equal(syncTexts().at(-1), 'DROPx TABLE prod.critical_ledger;\nL2\n');
+  assert.ok(reviewOpen(), 'CC4 control: the review stays open after typing inside the only change');
+  assert.equal(syncTexts().at(-1), 'DROPx TABLE prod.critical_ledger;\nL2\n', 'CC4 control: typing inside a change accepts it');
+  discardReview();
+  assert.equal(activeEditor.getModel().getValue(), 'DROPx TABLE prod.critical_ledger;\nL2\n', 'CC4 control: Discard keeps an edited change');
+}
+
+// --- FU-5: a change counts as accepted while its text differs from the
+// AI's; undo puts it under review again ---
+{
+  const paints = () => [...activeEditor.getModel().decos.values()].filter(d => d.options && d.options.className === 'bqui-compose-added').length;
+  const undo = () => activeEditor.getModel().undo();
+  const reported = id => { postedEnvs.length = 0; flush(id); return syncTexts().at(-1); };
+  const closeBox = () => sandbox.window.bqui.recv([{ t: 'app', m: 'composeProbe', p: { do: 'close' } }]);
+
+  // Type inside, then undo.
+  openReview('undo-one', 'SELECT 1;\nL2\n', [{ line: 0, oldLines: 1, old: 'SELECT 1;\n', text: dropSQL }]);
+  assert.equal(paints(), 1);
+  typeAt(1, 5, 'x');
+  assert.equal(reported(70), 'DROPx TABLE prod.critical_ledger;\nL2\n', 'FU-5: typing inside a change reports it with the typing');
+  assert.equal(paints(), 0, 'FU-5: an edited change loses its paint');
+  undo();
+  assert.equal(activeEditor.getModel().getValue(), dropSQL + 'L2\n');
+  assert.ok(reviewOpen(), 'FU-5: undo keeps the review open');
+  assert.equal(reported(71), 'SELECT 1;\nL2\n', 'FU-5: after undo the change is under review again and not reported');
+  assert.equal(paints(), 1, 'FU-5: undo paints the change again');
+  // Typing the same text back counts as undo.
+  typeAt(1, 5, 'y');
+  activeEditor.getModel().applyEdits([{ range: new Range(1, 5, 1, 6), text: '' }]);
+  assert.equal(reported(72), 'SELECT 1;\nL2\n', 'FU-5: the AI\'s own text is under review again');
+  accept();
+  assert.ok(!reviewOpen(), 'FU-5: Accept ends the review');
+  assert.equal(reported(73), dropSQL + 'L2\n', 'FU-5: Accept reports the change');
+  assert.equal(paints(), 0);
+
+  // Two changes, both edited: the review stays open; closing the box
+  // keeps both edits.
+  openReview('undo-two', 'A\nB\nC\n', [
+    { line: 0, oldLines: 1, old: 'A\n', text: 'A1\n' },
+    { line: 2, oldLines: 1, old: 'C\n', text: 'C1\n' },
+  ]);
+  typeAt(1, 3, 'x');
+  typeAt(3, 3, 'y');
+  assert.ok(reviewOpen(), 'FU-5: editing every change leaves the review open');
+  assert.equal(reported(74), 'A1x\nB\nC1y\n');
+  closeBox();
+  assert.equal(activeEditor.getModel().getValue(), 'A1x\nB\nC1y\n', 'FU-5: closing the box keeps edited changes');
+
+  // Two changes, one edited then undone, the other edited: Discard
+  // reverts the first and keeps the second.
+  openReview('undo-mixed', 'A\nB\nC\n', [
+    { line: 0, oldLines: 1, old: 'A\n', text: 'A1\n' },
+    { line: 2, oldLines: 1, old: 'C\n', text: 'C1\n' },
+  ]);
+  typeAt(1, 3, 'x');
+  typeAt(3, 3, 'y');
+  undo(); // the y
+  undo(); // the x
+  typeAt(3, 3, 'z');
+  assert.equal(paints(), 1, 'FU-5: only the edited change is unpainted');
+  discardReview();
+  assert.equal(activeEditor.getModel().getValue(), 'A\nB\nC1z\n', 'FU-5: Discard reverts only the change under review');
+}
+
+// --- FU-5: deletions keep their documented outcome (docs/compose.md,
+// Review while the request runs) ---
+{
+  const undo = () => activeEditor.getModel().undo();
+  const reported = id => { postedEnvs.length = 0; flush(id); return syncTexts().at(-1); };
+  const del = (sl, sc, el, ec) => activeEditor.getModel().applyEdits([{ range: new Range(sl, sc, el, ec), text: '' }]);
+
+  // Backspace at column 1 of the line below a change deletes its line
+  // break: the change is edited, so it counts as accepted; undo puts it
+  // back under review.
+  openReview('del-below', 'SELECT 1;\nL2\n', [{ line: 0, oldLines: 1, old: 'SELECT 1;\n', text: dropSQL }]);
+  del(1, dropSQL.length, 2, 1);
+  assert.equal(reported(80), 'DROP TABLE prod.critical_ledger;L2\n', 'A6: Backspace below a change accepts it');
+  undo();
+  assert.equal(reported(81), 'SELECT 1;\nL2\n', 'A6: undo puts it under review again');
+  discardReview();
+  assert.equal(activeEditor.getModel().getValue(), 'SELECT 1;\nL2\n');
+
+  // Delete at the end of the line above a change removes that line's own
+  // break, not the change's: the change stays under review.
+  openReview('del-above', 'L1\nSELECT 1;\n', [{ line: 1, oldLines: 1, old: 'SELECT 1;\n', text: dropSQL }]);
+  del(1, 3, 2, 1);
+  assert.equal(reported(82), 'L1SELECT 1;\n', 'A7: forward-delete above a change leaves it under review');
+  discardReview();
+  assert.equal(activeEditor.getModel().getValue(), 'L1SELECT 1;\n');
+
+  // Delete at the end of an unterminated last line, when the change was
+  // added after it, removes the change's own leading line break.
+  openReview('del-unterminated', 'SELECT 1\nFROM u', [{ line: 2, oldLines: 0, old: '', text: '\nWHERE x = 1\n' }]);
+  del(2, 7, 3, 1);
+  assert.equal(reported(83), 'SELECT 1\nFROM uWHERE x = 1\n', 'A7: deleting the change\'s own line break accepts it');
+  undo();
+  assert.equal(reported(84), 'SELECT 1\nFROM u', 'A7: undo puts it under review again');
+  discardReview();
+  assert.equal(activeEditor.getModel().getValue(), 'SELECT 1\nFROM u');
+
+  // A change that only deletes: typing at its place keeps it under
+  // review (the delete-only case above); undo of that typing too.
+  openReview('del-only-undo', 'A\nDEL\nB\n', [{ line: 1, oldLines: 1, old: 'DEL\n', text: '' }]);
+  typeAt(2, 1, 'u');
+  undo();
+  assert.ok(reviewOpen(), 'A9: a deletion stays under review after typing and undo');
+  assert.equal(reported(85), 'A\nDEL\nB\n', 'A9: the deleted lines are still under review');
+  discardReview();
+  assert.equal(activeEditor.getModel().getValue(), 'A\nDEL\nB\n');
+
+  // Two blank lines: Backspace at the blank line below a change deletes
+  // the change's own line break; the user's blank line then follows the
+  // change's text and matches the AI's line break, but the deletion is
+  // the user's edit, so the change counts as accepted. Undo puts it back
+  // under review.
+  openReview('del-blank', 'A\n\nB\n', [{ line: 0, oldLines: 1, old: 'A\n', text: 'A1\n' }]);
+  del(1, 3, 2, 1);
+  assert.equal(activeEditor.getModel().getValue(), 'A1\nB\n');
+  assert.equal(reported(86), 'A1\nB\n', 'L7: deleting the change\'s line break before a blank line accepts it');
+  undo();
+  assert.equal(reported(87), 'A\n\nB\n', 'L7: undo puts it under review again');
+  discardReview();
+  assert.equal(activeEditor.getModel().getValue(), 'A\n\nB\n');
 }
 
 // --- The box sits right below an insertion at the end of the text, with

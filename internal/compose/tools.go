@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -34,6 +33,13 @@ const (
 	maxToolArgBytes = 1024
 	maxMCPConns     = 8
 	maxSunPathBytes = 96
+	// maxToolSessions caps the live session tokens: one per open Compose
+	// box, so the cap is never reached in use; past it a new session runs
+	// without tools.
+	maxToolSessions = 256
+	// closeGrace bounds how long Close waits for handlers once their
+	// connections and contexts are cut.
+	closeGrace = 100 * time.Millisecond
 )
 
 // Polling cadence for describe_table on a cache miss; tests shorten both.
@@ -60,19 +66,28 @@ type toolTurn struct {
 }
 
 // toolServer serves describe_table and search_tables over a user-private Unix
-// socket authenticated with a random per-process token.
+// socket. Each agent session gets its own random token in its MCP server's
+// environment (mint); a call is served only for the turn bound to its
+// token, so a late call from a stopped box's agent never reaches another
+// box's turn, and a token is revoked when its box closes.
 type toolServer struct {
 	ln       net.Listener
 	sockPath string
 	tempDir  string // non-empty if we fell back to a short temp dir for sun_path
-	token    string
 	log      *slog.Logger
 
 	sem chan struct{}
 	wg  sync.WaitGroup
 
-	mu    sync.RWMutex
-	turns []*toolTurn
+	// done is cancelled by Close, which ends every handler's wait.
+	done   context.Context
+	cancel context.CancelFunc
+
+	mu sync.RWMutex
+	// sessions maps each live token to its session's bound turns, the
+	// newest last; a turn is bound for the length of one prompt.
+	sessions map[string][]*toolTurn
+	conns    map[net.Conn]struct{}
 
 	closeOnce sync.Once
 }
@@ -86,24 +101,21 @@ func newToolServer(dir string, log *slog.Logger) (*toolServer, error) {
 		return nil, err
 	}
 
-	var tokBytes [32]byte
-	if _, err := rand.Read(tokBytes[:]); err != nil {
+	name, err := randomToken()
+	if err != nil {
 		return nil, err
 	}
 
-	token := hex.EncodeToString(tokBytes[:])
-	sockName := "mcp-" + token[:12] + ".sock"
+	sockName := "mcp-" + name[:12] + ".sock"
 	sockPath := filepath.Join(dir, sockName)
 
 	var tempDir string
 	if len(sockPath) > maxSunPathBytes {
-		td, err := os.MkdirTemp("", "bqimcp-")
-		if err != nil {
+		if tempDir, err = os.MkdirTemp("", "bqimcp-"); err != nil {
 			return nil, err
 		}
 
-		tempDir = td
-		sockPath = filepath.Join(td, sockName)
+		sockPath = filepath.Join(tempDir, sockName)
 	}
 
 	_ = os.Remove(sockPath)
@@ -130,9 +142,14 @@ func newToolServer(dir string, log *slog.Logger) (*toolServer, error) {
 		return nil, err
 	}
 
+	done, cancel := context.WithCancel(context.Background())
+
 	s := &toolServer{
-		ln: ln, sockPath: sockPath, tempDir: tempDir, token: token, log: log,
-		sem: make(chan struct{}, maxMCPConns),
+		ln: ln, sockPath: sockPath, tempDir: tempDir, log: log,
+		sem:  make(chan struct{}, maxMCPConns),
+		done: done, cancel: cancel,
+		sessions: map[string][]*toolTurn{},
+		conns:    map[net.Conn]struct{}{},
 	}
 
 	s.wg.Go(s.acceptLoop)
@@ -140,12 +157,20 @@ func newToolServer(dir string, log *slog.Logger) (*toolServer, error) {
 	return s, nil
 }
 
+func randomToken() (string, error) {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+
+	return hex.EncodeToString(b[:]), nil
+}
+
+// mcpServer is the MCP server entry for the agent's sessions, without a
+// token: withToken adds one per session.
 func (s *toolServer) mcpServer(execPath string, extraArgs []string, extraEnv []acp.EnvVar) acp.MCPServer {
 	args := append(slices.Clone(extraArgs), MCPFlag)
-	env := append(slices.Clone(extraEnv),
-		acp.EnvVar{Name: EnvMCPSock, Value: s.sockPath},
-		acp.EnvVar{Name: EnvMCPToken, Value: s.token},
-	)
+	env := append(slices.Clone(extraEnv), acp.EnvVar{Name: EnvMCPSock, Value: s.sockPath})
 
 	return acp.MCPServer{
 		Name:    MCPServerName,
@@ -155,51 +180,157 @@ func (s *toolServer) mcpServer(execPath string, extraArgs []string, extraEnv []a
 	}
 }
 
-func (s *toolServer) setTurn(t *toolTurn) {
+// mint returns a new session token, or "" at maxToolSessions.
+func (s *toolServer) mint() string {
+	tok, err := randomToken()
+	if err != nil {
+		return ""
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if len(s.sessions) >= maxToolSessions {
+		s.log.Warn("compose: too many agent sessions with tools; this one runs without them", "limit", maxToolSessions)
+
+		return ""
+	}
+
+	s.sessions[tok] = nil
+
+	return tok
+}
+
+// revoke ends a session token; its calls are refused from then on.
+func (s *toolServer) revoke(tok string) {
+	s.mu.Lock()
+	delete(s.sessions, tok)
+	s.mu.Unlock()
+}
+
+// withToken returns p with tok in the bqui MCP server's environment, or
+// without that server when tok is "".
+func withToken(p acp.SessionParams, tok string) acp.SessionParams {
+	servers := make([]acp.MCPServer, 0, len(p.MCPServers))
+
+	for _, srv := range p.MCPServers {
+		if srv.Name == MCPServerName {
+			if tok == "" {
+				continue
+			}
+
+			srv.Env = append(slices.Clone(srv.Env), acp.EnvVar{Name: EnvMCPToken, Value: tok})
+		}
+
+		servers = append(servers, srv)
+	}
+
+	p.MCPServers = servers
+
+	return p
+}
+
+// setTurn binds t to the session token tok for the length of a turn; a
+// revoked or unknown token binds nothing.
+func (s *toolServer) setTurn(tok string, t *toolTurn) {
 	if t == nil {
 		return
 	}
 
 	s.mu.Lock()
-	s.turns = append(s.turns, t)
-	s.mu.Unlock()
-}
-
-func (s *toolServer) clearTurn(t *toolTurn) {
-	s.mu.Lock()
-	for i, cur := range s.turns {
-		if cur == t {
-			s.turns = slices.Delete(s.turns, i, i+1)
-
-			break
-		}
+	if turns, ok := s.sessions[tok]; ok {
+		s.sessions[tok] = append(turns, t)
 	}
 	s.mu.Unlock()
 }
 
-func (s *toolServer) activeTurn() *toolTurn {
+func (s *toolServer) clearTurn(tok string, t *toolTurn) {
+	s.mu.Lock()
+	if turns, ok := s.sessions[tok]; ok {
+		s.sessions[tok] = slices.DeleteFunc(turns, func(cur *toolTurn) bool { return cur == t })
+	}
+	s.mu.Unlock()
+}
+
+// activeTurn returns the live turn bound to tok; ok is false for a token
+// that was never minted or is revoked.
+func (s *toolServer) activeTurn(tok string) (turn *toolTurn, ok bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
-	for _, t := range slices.Backward(s.turns) {
-		if t != nil && (t.ctx == nil || t.ctx.Err() == nil) {
-			return t
+	turns, ok := s.sessions[tok]
+	if !ok || tok == "" {
+		return nil, false
+	}
+
+	for _, t := range slices.Backward(turns) {
+		if t.ctx == nil || t.ctx.Err() == nil {
+			return t, true
 		}
 	}
 
-	return nil
+	return nil, true
 }
 
+// Close stops the listener, cuts open connections and ends handlers'
+// waits, then waits at most closeGrace for the handlers. It never blocks
+// on a client.
 func (s *toolServer) Close() {
 	s.closeOnce.Do(func() {
 		_ = s.ln.Close()
-		s.wg.Wait()
+		s.cancel()
+
+		s.mu.Lock()
+		for c := range s.conns {
+			_ = c.SetDeadline(time.Now())
+			_ = c.Close()
+		}
+		s.mu.Unlock()
+
+		waited := make(chan struct{})
+
+		go func() {
+			s.wg.Wait()
+			close(waited)
+		}()
+
+		select {
+		case <-waited:
+		case <-time.After(closeGrace):
+			s.log.Warn("compose: tool socket handlers still running after close", "grace", closeGrace)
+		}
+
 		_ = os.Remove(s.sockPath)
 
 		if s.tempDir != "" {
 			_ = os.RemoveAll(s.tempDir)
 		}
 	})
+}
+
+// track records conn for Close; false means the server is closing and
+// conn was closed.
+func (s *toolServer) track(conn net.Conn) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.done.Err() != nil {
+		_ = conn.Close()
+
+		return false
+	}
+
+	s.conns[conn] = struct{}{}
+
+	return true
+}
+
+func (s *toolServer) untrack(conn net.Conn) {
+	s.mu.Lock()
+	delete(s.conns, conn)
+	s.mu.Unlock()
+
+	_ = conn.Close()
 }
 
 func (s *toolServer) acceptLoop() {
@@ -227,7 +358,10 @@ func (s *toolServer) acceptLoop() {
 }
 
 func (s *toolServer) serveConn(conn net.Conn) {
-	defer conn.Close()
+	if !s.track(conn) {
+		return
+	}
+	defer s.untrack(conn)
 
 	_ = conn.SetDeadline(time.Now().Add(ipcIOTimeout))
 
@@ -243,13 +377,14 @@ func (s *toolServer) serveConn(conn net.Conn) {
 		return
 	}
 
-	if subtle.ConstantTimeCompare([]byte(req.Token), []byte(s.token)) != 1 {
+	turn, ok := s.activeTurn(req.Token)
+	if !ok {
 		s.log.Warn("compose: rejected unauthorized tool socket client")
 
 		return
 	}
 
-	resp := s.dispatch(req.Name, req.Arguments)
+	resp := s.dispatch(turn, req.Name, req.Arguments)
 	b, err := json.Marshal(resp)
 	if err != nil {
 		return
@@ -258,8 +393,7 @@ func (s *toolServer) serveConn(conn net.Conn) {
 	_, _ = conn.Write(append(b, '\n'))
 }
 
-func (s *toolServer) dispatch(name string, rawArgs json.RawMessage) ipcResponse {
-	turn := s.activeTurn()
+func (s *toolServer) dispatch(turn *toolTurn, name string, rawArgs json.RawMessage) ipcResponse {
 	if turn == nil || turn.host == nil {
 		return ipcResponse{Text: "No active Compose turn.", IsError: true}
 	}
@@ -293,6 +427,9 @@ func (s *toolServer) describeTable(turn *toolTurn, rawArgs json.RawMessage) ipcR
 
 	ctx, cancel := context.WithTimeout(turn.ctx, describeWaitTimeout)
 	defer cancel()
+
+	stop := context.AfterFunc(s.done, cancel) // Close ends the wait
+	defer stop()
 
 	var (
 		meta        *lsp.TableMetaInfo
@@ -385,6 +522,9 @@ func (s *toolServer) searchTables(turn *toolTurn, rawArgs json.RawMessage) ipcRe
 
 	ctx, cancel := context.WithTimeout(turn.ctx, 3*time.Second)
 	defer cancel()
+
+	stop := context.AfterFunc(s.done, cancel) // Close ends the wait
+	defer stop()
 
 	hits := turn.host.SearchTables(ctx, words)
 

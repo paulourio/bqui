@@ -79,7 +79,7 @@ func PrepareWithMCP(p Profile, path, dir string, b Briefs, mcp *acp.MCPServer) (
 			args = append(args, "--gemini-dir", home)
 		}
 
-		l.Command = acp.Command{Path: path, Args: args, Dir: ws, Env: agentEnv(nil, searchPath(path, p.Path))}
+		l.Command = acp.Command{Path: path, Args: args, Dir: ws, Env: agentEnv(p.Kind, os.Environ(), nil, searchPath(path, p.Path))}
 		l.Session = acp.SessionParams{Cwd: ws, Meta: agyMeta(b.Compose)}
 		l.Complete = acp.SessionParams{Cwd: ws, Meta: agyMeta(b.Complete)}
 	case KindKiro:
@@ -105,7 +105,7 @@ func PrepareWithMCP(p Profile, path, dir string, b Briefs, mcp *acp.MCPServer) (
 			return Launch{}, err
 		}
 
-		l.Command = acp.Command{Path: path, Args: args, Dir: ws, Env: agentEnv(nil, searchPath(path, p.Path))}
+		l.Command = acp.Command{Path: path, Args: args, Dir: ws, Env: agentEnv(p.Kind, os.Environ(), nil, searchPath(path, p.Path))}
 		l.Session = acp.SessionParams{Cwd: ws}
 		l.Complete = acp.SessionParams{Cwd: ws}
 		l.BriefInPrompt = true
@@ -181,7 +181,7 @@ func prepareKiro(path string, args, dirs []string, dir string, b Briefs, tools b
 		set[1] += filepath.Join(home, ".local", "share")
 	}
 
-	env := agentEnv(set, searchPath(path, append(slices.Clone(dirs), bin)))
+	env := agentEnv(KindKiro, os.Environ(), set, searchPath(path, append(slices.Clone(dirs), bin)))
 
 	return acp.Command{Path: path, Args: args, Dir: ws, Env: env},
 		acp.SessionParams{Cwd: ws, Meta: map[string]any{"kiro": map[string]any{"modeId": kiroAgent}}},
@@ -262,7 +262,7 @@ func prepareCodex(path string, args, dirs []string, dir string) (acp.Command, er
 		return acp.Command{}, err
 	}
 
-	env := agentEnv([]string{
+	env := agentEnv(KindCodex, os.Environ(), []string{
 		"CODEX_HOME=" + codexHome, "HOME=" + home,
 		// bqui cannot open codex-acp's browser login; codex login can.
 		"NO_BROWSER=1",
@@ -313,28 +313,6 @@ func searchPath(path string, setting []string) string {
 	}
 
 	return strings.Join(out, string(filepath.ListSeparator))
-}
-
-// agentEnv is bqui's environment with set's variables and PATH replaced.
-// A variable set to "" is removed.
-func agentEnv(set []string, path string) []string {
-	set = append(slices.Clone(set), "PATH="+path)
-	env := make([]string, 0, len(set))
-
-	for _, kv := range set {
-		if !strings.HasSuffix(kv, "=") {
-			env = append(env, kv)
-		}
-	}
-
-	for _, kv := range os.Environ() {
-		name, _, _ := strings.Cut(kv, "=")
-		if !slices.ContainsFunc(set, func(s string) bool { return strings.HasPrefix(s, name+"=") }) {
-			env = append(env, kv)
-		}
-	}
-
-	return env
 }
 
 // kiroDataDirs returns Kiro's real data folder and where its link goes in

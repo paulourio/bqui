@@ -106,11 +106,17 @@ type Agent struct {
 
 	wmu sync.Mutex // serializes writes
 
-	mu       sync.Mutex
-	nextID   int64
-	pending  map[int64]chan *message
-	turns    map[string]*turn    // session ID → the running turn
-	open     map[string]*Session // session ID → the open session, for config updates
+	mu      sync.Mutex
+	nextID  int64
+	pending map[int64]chan *message
+	turns   map[string]*turn    // session ID → the running turn
+	open    map[string]*Session // session ID → the open session, for config updates
+	// newCalls counts session/new calls in flight. While one is, a
+	// notification for an unregistered session is held in held (it may be
+	// the new session's first update), at most maxHeldUnknown; heldDrop
+	// settles them when a call ends.
+	newCalls int
+	held     []string
 	lastUse  time.Time
 	active   int  // turns in progress, including cancelled ones still draining
 	sessions int  // sessions open or opening
@@ -405,7 +411,7 @@ func (a *Agent) copyStderr(r *os.File) {
 
 	for {
 		for sc.Scan() {
-			a.log.Info("acp stderr", "agent", a.name, "line", cleanText(sc.Text()))
+			a.log.Debug("acp stderr", "agent", a.name, "line", cleanText(sc.Text()))
 		}
 
 		if !errors.Is(sc.Err(), bufio.ErrTooLong) {
@@ -528,10 +534,10 @@ func (a *Agent) handleRequest(m *message) {
 			}
 		}
 
-		a.noteTool(p.SessionID)
+		a.noteTool(p.SessionID, p.ToolCall.ToolCallID)
 		a.respond(m.ID, refusal(p), nil)
 	case strings.HasPrefix(m.Method, "fs/"), strings.HasPrefix(m.Method, "terminal/"):
-		a.noteTool(sid.SessionID)
+		a.noteTool(sid.SessionID, "")
 		a.respond(m.ID, nil, &rpcError{Code: codeMethodNotFound, Message: "bqui does not offer " + m.Method})
 	default:
 		if !strings.HasPrefix(m.Method, "_") {
@@ -547,6 +553,16 @@ func (a *Agent) handleRequest(m *message) {
 func (a *Agent) handleNotification(m *message) {
 	var n sessionNotification
 	_ = json.Unmarshal(m.Params, &n)
+
+	// A session bqui never opened gets nothing; its messages count
+	// against the running turns' bounds.
+	if n.SessionID != "" && !a.isOpen(n.SessionID) {
+		if !a.hold(n.SessionID) {
+			a.noteUnknown(n.SessionID, "notification for unknown session")
+		}
+
+		return
+	}
 
 	switch {
 	case m.Method == "session/update":

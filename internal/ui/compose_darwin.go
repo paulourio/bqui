@@ -121,7 +121,7 @@ func (h composeHost) PrintOptions(uri string) *formatter.PrintOptions {
 
 	if h.ws != nil {
 		if doc := h.idx.docFor(path); doc != "" {
-			if live, _, ok := resolveLibraryDoc(h.ws(), doc); ok && live != "" {
+			if live, ok := resolveLibraryDoc(h.ws(), doc); ok && live != "" {
 				path = live
 			}
 		}
@@ -170,7 +170,7 @@ func (h composeHost) dryRunTarget(uri string) (project, dataset string, apiEnabl
 
 		if h.ws != nil {
 			if doc := h.idx.docFor(path); doc != "" {
-				if live, _, ok := resolveLibraryDoc(h.ws(), doc); ok && live != "" {
+				if live, ok := resolveLibraryDoc(h.ws(), doc); ok && live != "" {
 					path = live
 				}
 			}
@@ -246,21 +246,48 @@ func (h composeHost) DryRun(ctx context.Context, uri, sql string) (string, error
 }
 
 // resolveLibraryDoc resolves a query's stable file ID dynamically through ws's
-// sidecars and Library (safe off the main thread).
-func resolveLibraryDoc(ws *app.Workspace, doc string) (path, name string, ok bool) {
-	if ws == nil || doc == "" || strings.HasPrefix(doc, "untitled:") || strings.HasPrefix(doc, "job:") {
-		return "", "", false
+// sidecars and Library to its path (off the main thread only).
+func resolveLibraryDoc(ws *app.Workspace, doc string) (path string, ok bool) {
+	lib := docLibrary(ws, doc)
+	if lib == nil {
+		return "", false
 	}
 
-	lib := ws.Library()
+	if p, _, found := statLibraryDoc(lib, ws.Sidecars().PathOf(doc)); found {
+		return p, true
+	}
+
+	p, _, found := lookupLibraryDoc(ws, lib, doc)
+
+	return p, found
+}
+
+// docLibrary is ws's library when doc can name one of its queries, else
+// nil: untitled and job documents never do.
+func docLibrary(ws *app.Workspace, doc string) *store.Library {
+	if ws == nil || doc == "" || strings.HasPrefix(doc, "untitled:") || strings.HasPrefix(doc, "job:") {
+		return nil
+	}
+
+	return ws.Library()
+}
+
+// quickLibraryDoc is resolveLibraryDoc's main-thread part: the sidecar
+// binding and one stat. A miss needs lookupLibraryDoc, off the main
+// thread.
+func quickLibraryDoc(ws *app.Workspace, doc string) (path, name string, ok bool) {
+	lib := docLibrary(ws, doc)
 	if lib == nil {
 		return "", "", false
 	}
 
-	if p, n, found := statLibraryDoc(lib, ws.Sidecars().PathOf(doc)); found {
-		return p, n, true
-	}
+	return statLibraryDoc(lib, ws.Sidecars().PathOf(doc))
+}
 
+// lookupLibraryDoc finds doc through the state database (up to 500 ms)
+// and then a walk of the library (up to maxTreeEntries queries, reading
+// each one's head). Never on the main thread.
+func lookupLibraryDoc(ws *app.Workspace, lib *store.Library, doc string) (path, name string, ok bool) {
 	if db := ws.DB(); db != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 		dbPath, err := db.PathByFileIdentity(ctx, doc)
@@ -541,17 +568,15 @@ func (s *Shell) onComposeOpen(doc string) {
 
 	_, d.name = s.Workspace.Heading()
 
-	s.composeDocs = slices.DeleteFunc(s.composeDocs, func(x composeDoc) bool { return x.key == doc })
-	s.composeDocs = append(s.composeDocs, d)
-
-	if n := len(s.composeDocs); n > maxComposeDocs {
-		s.composeDocs = slices.Delete(s.composeDocs, 0, n-maxComposeDocs)
-	}
+	s.rememberComposeDoc(d)
 }
 
 // resolveComposeDoc returns doc's live path and display name, resolving
 // library queries dynamically so banners and question dialogs follow renames
-// and moves.
+// and moves. It runs on the main thread and only takes the quick paths:
+// open windows, the sidecar binding and the remembered queries. On a miss
+// it returns "another query" and ok false; resolveComposeDocLater then
+// finds the query off the main thread.
 func (s *Shell) resolveComposeDoc(doc string) (path, name string, ok bool) {
 	if s.Workspace.DocKey() == doc {
 		if s.Workspace.Tab().File != "" {
@@ -575,7 +600,7 @@ func (s *Shell) resolveComposeDoc(doc string) (path, name string, ok bool) {
 		}
 	}
 
-	if p, n, found := resolveLibraryDoc(s.Workspace, doc); found {
+	if p, n, found := quickLibraryDoc(s.Workspace, doc); found {
 		return p, n, true
 	}
 
@@ -584,6 +609,43 @@ func (s *Shell) resolveComposeDoc(doc string) (path, name string, ok bool) {
 	}
 
 	return "", "another query", false
+}
+
+// resolveComposeDocLater looks doc up in the library off the main thread
+// and, when found, remembers it in composeDocs and calls fn on the main
+// thread with its path and name. Nothing is called on a miss.
+func (s *Shell) resolveComposeDocLater(doc string, fn func(path, name string)) {
+	ws := s.Workspace
+	if ws == nil {
+		return
+	}
+
+	go func() {
+		lib := docLibrary(ws, doc)
+		if lib == nil {
+			return
+		}
+
+		path, name, ok := lookupLibraryDoc(ws, lib, doc)
+		if !ok {
+			return
+		}
+
+		s.main(func() { // a closed window takes nothing
+			s.rememberComposeDoc(composeDoc{key: doc, path: path, name: name})
+			fn(path, name)
+		})
+	}()
+}
+
+// rememberComposeDoc keeps d as the newest of the remembered queries.
+func (s *Shell) rememberComposeDoc(d composeDoc) {
+	s.composeDocs = slices.DeleteFunc(s.composeDocs, func(x composeDoc) bool { return x.key == d.key })
+	s.composeDocs = append(s.composeDocs, d)
+
+	if n := len(s.composeDocs); n > maxComposeDocs {
+		s.composeDocs = slices.Delete(s.composeDocs, 0, n-maxComposeDocs)
+	}
 }
 
 // closeComposeDocs cancels any active Compose turn and closes question dialogs
@@ -606,8 +668,35 @@ func (s *Shell) closeComposeDocs(keys ...string) {
 // clicking the message opens that query, where the box shows the answer
 // or the failure.
 func (s *Shell) onComposeStatus(doc, kind, text string) {
-	path, name, _ := s.resolveComposeDoc(doc)
+	if s.Bar == nil {
+		return
+	}
 
+	path, name, ok := s.resolveComposeDoc(doc)
+
+	if s.Results != nil {
+		s.Results.ClearProblem()
+	}
+
+	shown := s.postComposeStatus(path, name, kind, text)
+	if ok {
+		return
+	}
+
+	// The late name replaces only this message, while it still shows and
+	// nothing was posted after it.
+	posted := s.Bar.Posted()
+
+	s.resolveComposeDocLater(doc, func(path, name string) {
+		if s.Bar.Posted() == posted && s.Bar.Message().Text == shown {
+			s.postComposeStatus(path, name, kind, text)
+		}
+	})
+}
+
+// postComposeStatus shows onComposeStatus's message for the query at path
+// and returns its text.
+func (s *Shell) postComposeStatus(path, name, kind, text string) string {
 	var open func()
 	if path != "" {
 		open = func() { s.OpenQuery(path) }
@@ -618,15 +707,9 @@ func (s *Shell) onComposeStatus(doc, kind, text string) {
 		m = app.NewStatus(app.StatusWarning, "Compose failed in "+name+": "+text)
 	}
 
-	if s.Bar == nil {
-		return
-	}
-
-	if s.Results != nil {
-		s.Results.ClearProblem()
-	}
-
 	s.Bar.PostAction(m, open)
+
+	return m.Text
 }
 
 // DidBecomeActive runs each time bqui comes to the front. Settings edited

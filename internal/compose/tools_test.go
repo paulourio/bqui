@@ -177,8 +177,9 @@ func TestToolServerAuthBoundsAndPolling(t *testing.T) {
 	}
 
 	turn := &toolTurn{ctx: t.Context(), uri: "file:///q.sql", host: host}
-	ts.setTurn(turn)
-	defer ts.clearTurn(turn)
+	tok := ts.mint()
+	ts.setTurn(tok, turn)
+	defer ts.clearTurn(tok, turn)
 
 	// 1. Bad token is rejected (socket closes without response).
 	if _, authErr := callToolSocket(ts.sockPath, ipcRequest{Token: "wrong", Name: "describe_table"}); authErr == nil {
@@ -187,7 +188,7 @@ func TestToolServerAuthBoundsAndPolling(t *testing.T) {
 
 	// 2. describe_table polls until metadata loads and resolves 2-part ref.
 	resp, err := callToolSocket(ts.sockPath, ipcRequest{
-		Token: ts.token, Name: "describe_table", Arguments: json.RawMessage(`{"table":"ds.slow"}`),
+		Token: tok, Name: "describe_table", Arguments: json.RawMessage(`{"table":"ds.slow"}`),
 	})
 	if err != nil {
 		t.Fatalf("describe_table slow: %v", err)
@@ -199,7 +200,7 @@ func TestToolServerAuthBoundsAndPolling(t *testing.T) {
 
 	// 3. describe_table missing schema times out with "schema not loaded".
 	resp, err = callToolSocket(ts.sockPath, ipcRequest{
-		Token: ts.token, Name: "describe_table", Arguments: json.RawMessage(`{"table":"proj.ds.missing"}`),
+		Token: tok, Name: "describe_table", Arguments: json.RawMessage(`{"table":"proj.ds.missing"}`),
 	})
 	if err != nil {
 		t.Fatalf("describe_table missing: %v", err)
@@ -211,7 +212,7 @@ func TestToolServerAuthBoundsAndPolling(t *testing.T) {
 
 	// 4. describe_table result is capped at 16 KiB.
 	resp, err = callToolSocket(ts.sockPath, ipcRequest{
-		Token: ts.token, Name: "describe_table", Arguments: json.RawMessage(`{"table":"proj.ds.wide"}`),
+		Token: tok, Name: "describe_table", Arguments: json.RawMessage(`{"table":"proj.ds.wide"}`),
 	})
 	if err != nil {
 		t.Fatalf("describe_table wide: %v", err)
@@ -223,7 +224,7 @@ func TestToolServerAuthBoundsAndPolling(t *testing.T) {
 
 	// 5. search_tables caps at 30 tables with omission note.
 	resp, err = callToolSocket(ts.sockPath, ipcRequest{
-		Token: ts.token, Name: "search_tables", Arguments: json.RawMessage(`{"words":"tbl"}`),
+		Token: tok, Name: "search_tables", Arguments: json.RawMessage(`{"words":"tbl"}`),
 	})
 	if err != nil {
 		t.Fatalf("search_tables: %v", err)
@@ -237,7 +238,7 @@ func TestToolServerAuthBoundsAndPolling(t *testing.T) {
 	// 6. Calls 5 and 6 still work; call 7 hits the per-turn 6-call limit.
 	for i := 5; i <= MaxToolCalls; i++ {
 		r, callErr := callToolSocket(ts.sockPath, ipcRequest{
-			Token: ts.token, Name: "search_tables", Arguments: json.RawMessage(`{"words":"tbl"}`),
+			Token: tok, Name: "search_tables", Arguments: json.RawMessage(`{"words":"tbl"}`),
 		})
 		if callErr != nil || strings.Contains(r.Text, "Tool limit reached") {
 			t.Fatalf("call %d unexpectedly failed/limited: %v %q", i, callErr, r.Text)
@@ -245,7 +246,7 @@ func TestToolServerAuthBoundsAndPolling(t *testing.T) {
 	}
 
 	r7, err := callToolSocket(ts.sockPath, ipcRequest{
-		Token: ts.token, Name: "search_tables", Arguments: json.RawMessage(`{"words":"tbl"}`),
+		Token: tok, Name: "search_tables", Arguments: json.RawMessage(`{"words":"tbl"}`),
 	})
 	if err != nil || r7.Text != "Tool limit reached; answer with what you have" {
 		t.Fatalf("call 7 = (%q, %v), want tool limit message", r7.Text, err)

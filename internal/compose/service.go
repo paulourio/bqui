@@ -55,6 +55,8 @@ type Service struct {
 	// gen counts settings changes, resets and stops: a ghost-text session
 	// or failure from an older generation is dropped.
 	gen int
+	// stopDone is closed when the latest background stop (stopLater) ends.
+	stopDone chan struct{}
 
 	claimMu sync.Mutex
 	active  *activeClaim
@@ -175,13 +177,7 @@ func (s *Service) Configure(set Settings, rules string) {
 		s.finder.Reset()
 	}
 
-	for _, r := range old {
-		r.sup.Stop()
-	}
-
-	if oldTools != nil {
-		oldTools.Close()
-	}
+	s.stopLater(old, oldTools)
 
 	if off {
 		go debug.FreeOSMemory()
@@ -262,11 +258,53 @@ func (s *Service) StopAgents() {
 	s.gen++
 	s.mu.Unlock()
 
-	for _, r := range old {
-		r.sup.Stop()
-	}
+	s.stopLater(old, nil)
 
 	go debug.FreeOSMemory()
+}
+
+// stopLater stops old's CLIs and closes tools in the background: a CLI
+// gets up to acp.TermGrace to exit, too long for the main thread, where
+// Configure and StopAgents run. prepared waits for these stops, so a
+// profile's folder is laid out again only after its old CLI is gone.
+func (s *Service) stopLater(old map[string]*running, tools *toolServer) {
+	if len(old) == 0 && tools == nil {
+		return
+	}
+
+	done := make(chan struct{})
+
+	s.mu.Lock()
+	prev := s.stopDone
+	s.stopDone = done
+	s.mu.Unlock()
+
+	go func() {
+		defer close(done)
+
+		if prev != nil {
+			<-prev
+		}
+
+		for _, r := range old {
+			r.sup.Stop()
+		}
+
+		if tools != nil {
+			tools.Close()
+		}
+	}()
+}
+
+// waitStops waits for the background stops started so far.
+func (s *Service) waitStops() {
+	s.mu.Lock()
+	done := s.stopDone
+	s.mu.Unlock()
+
+	if done != nil {
+		<-done
+	}
 }
 
 // rulesText is the user's rules file's text.
@@ -303,15 +341,13 @@ func (s *Service) Reset() {
 	s.mu.Unlock()
 
 	s.finder.Reset()
-
-	for _, r := range old {
-		r.sup.Stop()
-	}
+	s.stopLater(old, nil) // Retry runs on the main thread
 }
 
 // Stop stops every CLI and closes the MCP tool socket, at quit.
 func (s *Service) Stop() {
 	s.Reset()
+	s.waitStops()
 
 	s.mu.Lock()
 	ts := s.tools
@@ -323,22 +359,19 @@ func (s *Service) Stop() {
 	}
 }
 
-// BindTurn connects the active Compose turn's host, URI and context to the
-// MCP tool server with a fresh per-turn call counter. The returned function
-// clears the binding when the turn finishes.
-func (s *Service) BindTurn(ctx context.Context, uri string, host Host) func() {
-	s.mu.Lock()
-	ts := s.tools
-	s.mu.Unlock()
-
-	if ts == nil || host == nil {
+// BindTurn connects the box's turn host, URI and context to the MCP tool
+// server with a fresh per-turn call counter, for calls carrying the box's
+// session token. The returned function clears the binding when the turn
+// finishes; calls between turns find no turn.
+func (b *Box) BindTurn(ctx context.Context, uri string, host Host) func() {
+	if b.tools == nil || b.toolToken == "" || host == nil {
 		return func() {}
 	}
 
 	t := &toolTurn{ctx: ctx, uri: uri, host: host}
-	ts.setTurn(t)
+	b.tools.setTurn(b.toolToken, t)
 
-	return func() { ts.clearTurn(t) }
+	return func() { b.tools.clearTurn(b.toolToken, t) }
 }
 
 func (s *Service) mcpExecutable() string {
@@ -484,12 +517,39 @@ func failureText(p Profile, err error) string {
 }
 
 func (s *Service) open(ctx context.Context, key string) (*Box, Profile, error) {
-	sess, l, warning, err := s.openSession(ctx, key, func(l Launch) acp.SessionParams { return l.Session }, nil)
+	// The session's MCP server gets its own token (toolServer.mint), revoked
+	// when the box closes or the session fails to open.
+	var (
+		ts  *toolServer
+		tok string
+	)
+
+	pick := func(l Launch) acp.SessionParams {
+		if len(l.Session.MCPServers) == 0 {
+			return l.Session
+		}
+
+		s.mu.Lock()
+		ts = s.tools
+		s.mu.Unlock()
+
+		if ts != nil {
+			tok = ts.mint()
+		}
+
+		return withToken(l.Session, tok)
+	}
+
+	sess, l, warning, err := s.openSession(ctx, key, pick, nil)
 	if err != nil {
+		if tok != "" {
+			ts.revoke(tok)
+		}
+
 		return nil, l.Profile, err
 	}
 
-	b := &Box{svc: s, launch: l, sess: sess, Warning: warning}
+	b := &Box{svc: s, launch: l, sess: sess, Warning: warning, tools: ts, toolToken: tok}
 	p := l.Profile
 
 	s.mu.Lock()
@@ -633,6 +693,8 @@ func (s *Service) SetOnChange(fn func()) {
 // prepared returns the profile's supervisor, laying out its folder on
 // first use. The folder is not touched again while the CLI may run.
 func (s *Service) prepared(p Profile, path string) (*running, error) {
+	s.waitStops()
+
 	s.mu.Lock()
 
 	if r, ok := s.running[p.Key]; ok && r.launch.Command.Path == path {
@@ -678,6 +740,10 @@ type Box struct {
 	svc    *Service
 	launch Launch
 	sess   *acp.Session
+	// tools and toolToken are the tool server and the session's token
+	// there; nil and "" when the session has no tools.
+	tools     *toolServer
+	toolToken string
 	// Warning is a problem that did not stop the box, such as a model the
 	// agent does not offer.
 	Warning string
@@ -874,6 +940,8 @@ func (b *Box) turn(ctx context.Context, p Prompt, text string, progress func(Pro
 	b.modelMu.Lock()   // a model switch under way ends first
 	b.modelMu.Unlock() //nolint:staticcheck // waits only; nothing to guard
 
+	rules := b.svc.rulesText() // read before b.mu: the service lock is never taken under a box's
+
 	b.mu.Lock()
 
 	if b.turns >= MaxTurns {
@@ -886,7 +954,7 @@ func (b *Box) turn(ctx context.Context, p Prompt, text string, progress func(Pro
 	b.prompt = p
 
 	if b.launch.BriefInPrompt && !b.briefSent {
-		text = BriefWithTools(b.svc.rules, len(b.launch.Session.MCPServers) > 0) + "\n" + text
+		text = BriefWithTools(rules, len(b.launch.Session.MCPServers) > 0) + "\n" + text
 		b.briefSent = true
 	}
 
@@ -957,6 +1025,10 @@ func (b *Box) Close() {
 
 	b.closed = true
 	b.mu.Unlock()
+
+	if b.tools != nil && b.toolToken != "" {
+		b.tools.revoke(b.toolToken)
+	}
 
 	closeSession(b.sess)
 }

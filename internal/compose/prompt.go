@@ -336,10 +336,15 @@ func (p Prompt) Apply(e Edit) string {
 }
 
 // glue inserts a space where the inserted text would fuse with a word on
-// either side of the cursor.
+// either side of the cursor, and a newline where the cursor sits in a
+// line comment, which would otherwise swallow the inserted SQL.
 func glue(doc string, at int, body string) string {
 	if body == "" {
 		return body
+	}
+
+	if inLineComment(doc[:at]) {
+		return commentGlue(doc[at:], body)
 	}
 
 	if prev, _ := utf8.DecodeLastRuneInString(doc[:at]); isWord(prev) {
@@ -355,6 +360,77 @@ func glue(doc string, at int, body string) string {
 	}
 
 	return body
+}
+
+// commentGlue starts body on a new line, since the cursor sits in a line
+// comment. When the comment goes on after the cursor, the rest goes on a
+// line of its own, still a comment, so it does not become SQL.
+func commentGlue(after, body string) string {
+	if !strings.HasPrefix(body, "\n") {
+		body = "\n" + body
+	}
+
+	rest, _, _ := strings.Cut(after, "\n")
+	if strings.TrimSpace(rest) == "" {
+		return body
+	}
+
+	if !strings.HasSuffix(body, "\n") {
+		body += "\n"
+	}
+
+	body += "--"
+	if r, _ := utf8.DecodeRuneInString(rest); !unicode.IsSpace(r) {
+		body += " "
+	}
+
+	return body
+}
+
+// inLineComment reports whether text ends inside a -- or # comment. It
+// reads only the last line, skipping quoted strings and /* */ comments
+// that open on it; a string or block comment carried over from an earlier
+// line is not tracked.
+func inLineComment(text string) bool {
+	line := text[strings.LastIndexByte(text, '\n')+1:]
+
+	for i := 0; i < len(line); i++ {
+		switch c := line[i]; {
+		case c == '#', c == '-' && strings.HasPrefix(line[i:], "--"):
+			return true
+		case c == '/' && strings.HasPrefix(line[i:], "/*"):
+			end := strings.Index(line[i+2:], "*/")
+			if end < 0 {
+				return false
+			}
+
+			i += end + 3
+		case c == '\'' || c == '"' || c == '`':
+			i = closingQuote(line, i)
+			if i < 0 {
+				return false
+			}
+		}
+	}
+
+	return false
+}
+
+// closingQuote returns the index of the quote that closes the one at
+// line[open], skipping backslash escapes, or -1 when the line ends first.
+func closingQuote(line string, open int) int {
+	q := line[open]
+
+	for i := open + 1; i < len(line); i++ {
+		switch line[i] {
+		case '\\':
+			i++
+		case q:
+			return i
+		}
+	}
+
+	return -1
 }
 
 func isWord(r rune) bool {
