@@ -109,11 +109,11 @@ func TestNewSumsKeepsPinsOfAssetsLeftAlone(t *testing.T) {
 
 	put("monaco/vs/loader.js.gz", "tampered")
 
-	if _, err := newSums(web, old, map[string]bool{}); err == nil || !strings.Contains(err.Error(), forceHint) {
-		t.Errorf("changed file under an asset left alone: err=%v, want a refusal naming %q", err, forceHint)
+	if _, terr := newSums(web, old, map[string]bool{}); terr == nil || !strings.Contains(terr.Error(), forceHint) {
+		t.Errorf("changed file under an asset left alone: err=%v, want a refusal naming %q", terr, forceHint)
 	}
 
-	if _, err := newSums(web, nil, map[string]bool{}); err == nil {
+	if _, nerr := newSums(web, nil, map[string]bool{}); nerr == nil {
 		t.Error("no recorded files: accepted")
 	}
 
