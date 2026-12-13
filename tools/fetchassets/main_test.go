@@ -118,8 +118,8 @@ func TestDiffSums(t *testing.T) {
 	put("monaco/vs/loader.js.gz", "loadeR")
 	put("monaco/vs/extra.js.gz", "x")
 
-	if err := os.Remove(filepath.Join(web, "fonts", "LICENSE.gz")); err != nil {
-		t.Fatal(err)
+	if rerr := os.Remove(filepath.Join(web, "fonts", "LICENSE.gz")); rerr != nil {
+		t.Fatal(rerr)
 	}
 
 	got, err := treeSums(web)

@@ -537,3 +537,14 @@ func writeGzip(dst string, r io.Reader) (int64, error) {
 
 	return int64(buf.Len()), nil
 }
+
+// writeSums records the tree under web in the sums file at dst (see
+// sumsFile), with git's checkout mode like the vendored files.
+func writeSums(web, dst string) error {
+	sums, err := treeSums(web)
+	if err != nil {
+		return err
+	}
+
+	return os.WriteFile(dst, formatSums(sums), filePerm)
+}

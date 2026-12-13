@@ -27,14 +27,14 @@ func TestQueueLockNotInheritedByJobChildren(t *testing.T) {
 	sp := Spool{Dir: h.lock + ".queue", Lock: h.lock, Default: "mini"}
 
 	readPID := func(name string) int {
-		b, err := os.ReadFile(filepath.Join(h.fake, name))
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
+		b, rerr := os.ReadFile(filepath.Join(h.fake, name))
+		if rerr != nil {
+			t.Fatalf("read %s: %v", name, rerr)
 		}
 
-		pid, err := strconv.Atoi(strings.TrimSpace(string(b)))
-		if err != nil {
-			t.Fatal(err)
+		pid, perr := strconv.Atoi(strings.TrimSpace(string(b)))
+		if perr != nil {
+			t.Fatal(perr)
 		}
 
 		t.Cleanup(func() {
@@ -48,8 +48,8 @@ func TestQueueLockNotInheritedByJobChildren(t *testing.T) {
 	pidFile := filepath.Join(h.fake, "detached.pid")
 	script := setsid + " sleep 30 </dev/null >/dev/null 2>&1 & echo $! > " + pidFile
 
-	if out, err := h.cmd(nil, "vm1", "--", "sh", "-c", script).CombinedOutput(); err != nil {
-		t.Fatalf("vmqueue: %v\n%s", err, out)
+	if out, cerr := h.cmd(nil, "vm1", "--", "sh", "-c", script).CombinedOutput(); cerr != nil {
+		t.Fatalf("vmqueue: %v\n%s", cerr, out)
 	}
 
 	// setsid may fork: wait for the sleep itself.

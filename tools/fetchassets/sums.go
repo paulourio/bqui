@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
-	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -131,14 +130,4 @@ func diffSums(want, got map[string]string) []string {
 	})
 
 	return out
-}
-
-// writeSums records the tree under web in the sums file at dst.
-func writeSums(web, dst string) error {
-	sums, err := treeSums(web)
-	if err != nil {
-		return err
-	}
-
-	return os.WriteFile(dst, formatSums(sums), filePerm)
 }
