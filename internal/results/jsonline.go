@@ -212,6 +212,10 @@ func (w *lineWriter) putString(s string) {
 // byte (Compact escapes nothing). The runs between whitespace go to put
 // as they are; each split falls on an ASCII byte, a rune boundary.
 func (w *lineWriter) putCompact(s string) {
+	if !utf8.ValidString(s) { // AppendRowJSON writes U+FFFD for each invalid byte
+		s = string(validUTF8From([]byte(s), 0))
+	}
+
 	inStr, esc, start := false, false, 0
 
 	for i := range len(s) {
