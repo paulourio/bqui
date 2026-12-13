@@ -194,6 +194,12 @@ func launchState(saved store.UIState, mode RestoreMode) store.UIState {
 // Mode is how much this launch restores.
 func (s *State) Mode() RestoreMode { return s.mode }
 
+// RestoresSession reports whether this launch's windows rejoin the
+// BigQuery sessions they last used: only a full restore does, so a safe
+// or reset launch starts outside any session (WorkspaceOptions.
+// ForgetSession). A nil State restores everything it has.
+func (s *State) RestoresSession() bool { return s == nil || s.mode == RestoreAll }
+
 // FromAutosave reports that the saved layout predates per-window frames
 // (layout version 1): this launch reads the first window's frame and
 // split sizes once from AppKit's autosave, then forgets those keys.

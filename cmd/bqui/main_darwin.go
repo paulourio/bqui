@@ -784,6 +784,7 @@ func openPrimaryWorkspace(
 	opts := app.WorkspaceOptions{
 		DB: db, QueriesDir: queries, InitialSQL: ui.SampleSQL, Library: lib, TabID: tabID,
 		SkipOutsideFile: state != nil && state.Mode() == app.RestoreSafe,
+		ForgetSession:   !state.RestoresSession(),
 	}
 	if lib != nil {
 		opts.QueriesDir = lib.Root

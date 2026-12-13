@@ -66,6 +66,10 @@ type WorkspaceOptions struct {
 	// file saves only with Save (outside the library, a link, read-only):
 	// the window opens on the row's cached text, unlinked (RestoreSafe).
 	SkipOutsideFile bool
+	// ForgetSession starts the restored tab outside any BigQuery session
+	// (session mode off, no session ID), for a launch that restores only
+	// part of its state (State.RestoresSession).
+	ForgetSession bool
 	// Delay is the autosave debounce (0 = 2s).
 	Delay  time.Duration
 	Logger *slog.Logger
@@ -193,6 +197,10 @@ func OpenWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 		return nil, err
 	} else if ok {
 		w.tab = t
+	}
+
+	if opts.ForgetSession {
+		w.tab.SessionMode, w.tab.SessionID = false, ""
 	}
 
 	if w.tab.SQLDropped {
@@ -1362,13 +1370,17 @@ func (w *Workspace) Finished(snap RunSnapshot, project, fileID string) {
 	}
 
 	w.mu.Lock()
+	// The session belongs to the window, whichever query it shows now: a
+	// run started before a switch still names the session the next run
+	// joins.
+	if snap.Result != nil && snap.Result.SessionID != "" && w.tab.SessionMode &&
+		(w.sessionAt.IsZero() || !snap.Started.Before(w.sessionAt)) {
+		w.tab.SessionID = snap.Result.SessionID
+		w.scheduleLocked()
+	}
+
 	sameDoc := w.draft == nil && fileID == w.fileID
 	if sameDoc {
-		if snap.Result != nil && snap.Result.SessionID != "" && w.tab.SessionMode &&
-			(w.sessionAt.IsZero() || !snap.Started.Before(w.sessionAt)) {
-			w.tab.SessionID = snap.Result.SessionID
-		}
-
 		// A server sort's or derived-column's job is not the query's last job (LatestQueryRun).
 		if snap.Job != nil && !IsResort(snap.SQL) && !IsDerive(snap.SQL) {
 			w.tab.LastJob = snap.Job.Project + ":" + snap.Job.Location + "." + snap.Job.JobID
