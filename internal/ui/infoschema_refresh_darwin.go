@@ -24,8 +24,10 @@ const informationSchemaTimeout = 10 * time.Minute
 // information_schema_locations; without them, every location the catalog
 // knows. Main thread.
 func (s *Shell) RefreshInformationSchema() {
-	cs := s.stores.Current()
+	cs, release := s.stores.AcquireCurrent() // held until the refresh ends
 	if cs == nil || !s.opts.Live {
+		release()
+
 		// Offline, the outcome is known at once; it is recorded all the
 		// same, as a finished refresh is.
 		msg := app.InfoSchemaRefreshMessage(catalog.InfoSchemaRefresh{}, catalog.ErrInfoSchemaRefreshOffline)
@@ -49,6 +51,8 @@ func (s *Shell) RefreshInformationSchema() {
 	}
 
 	go func() {
+		defer release()
+
 		ctx, cancel := context.WithTimeout(context.Background(), informationSchemaTimeout)
 		defer cancel()
 

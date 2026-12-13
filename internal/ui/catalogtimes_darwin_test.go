@@ -276,7 +276,7 @@ func TestTelescopeOpenRefreshesTimes(t *testing.T) {
 		s.closePicker()
 		s.opts.Live = false
 
-		if s.telescopeTimesRefresh(nil) != nil {
+		if s.telescopeTimesRefresh(nil, nil) != nil {
 			t.Error("demo mode has a refresh")
 		}
 
