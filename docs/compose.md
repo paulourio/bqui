@@ -180,7 +180,7 @@ Defensive details:
 - **Process group:** each CLI runs in its own process group, so killing it also kills its children. At quit bqui sends SIGTERM, then SIGKILL after 2 s.
 - **Replies are cleaned before use:** CRLF becomes LF, and NUL and other control characters except tab and newline are removed. A reply with no valid scope tag is never applied, and the parse check still runs.
 - **Unknown data is ignored:** notification types bqui does not know, and responses to IDs it never sent, are ignored and counted in the log. Over 100 of them in one request is treated as a malformed stream.
-- **Logs:** each start logs the CLI's name, version (`agentInfo` from `initialize`) and command line, so a CLI update that changes behavior can be traced; the Kiro `set_model` failure above is that kind of change. Prompt text is logged only at debug level.
+- **Logs:** each start logs the CLI's name, version (`agentInfo` from `initialize`) and command line, so a CLI update that changes behavior can be traced; the Kiro `set_model` failure above is that kind of change. Prompt text, replies and the CLI's stderr are logged only at debug level, which bqui.log keeps only when bqui runs with `--verbose`.
 - **Prompt injection:** a query or a table description can contain text aimed at the model. Tools are refused and every edit goes through the review, so injected text can at worst produce a bad suggestion.
 
 ### What the user sees on failure

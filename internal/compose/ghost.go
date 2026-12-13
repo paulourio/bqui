@@ -633,7 +633,7 @@ func (g *Ghost) turn(ctx context.Context, s *ghostSession, text string, r GhostR
 	texts := ParseGhost(res.Text, r.Before, r.After, ghostCount(r.Alternatives))
 	if len(texts) == 0 && strings.TrimSpace(res.Text) != "" && !strings.Contains(res.Text, "<"+ghostTag+">") {
 		g.svc.log.InfoContext(ctx, "compose: ghost reply without a completion tag", "agent", s.launch.Profile.Key,
-			"reply", cutRunes(oneLine(res.Text), 200))
+			"reply_bytes", len(res.Text))
 
 		return nil, errGhostNoTag
 	}

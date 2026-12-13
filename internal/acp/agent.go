@@ -405,7 +405,7 @@ func (a *Agent) copyStderr(r *os.File) {
 
 	for {
 		for sc.Scan() {
-			a.log.Info("acp stderr", "agent", a.name, "line", cleanText(sc.Text()))
+			a.log.Debug("acp stderr", "agent", a.name, "line", cleanText(sc.Text()))
 		}
 
 		if !errors.Is(sc.Err(), bufio.ErrTooLong) {

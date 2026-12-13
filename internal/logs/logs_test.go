@@ -61,9 +61,12 @@ func TestSetupSplitsFileAndTerminal(t *testing.T) {
 	closeFn()
 
 	file := read(t, filepath.Join(dir, logName))
+	if strings.Contains(file, "debug record") {
+		t.Errorf("file has a debug record without --verbose:\n%s", file)
+	}
+
 	for _, want := range []string{
-		"level=DEBUG source=logs/logs_test.go:",
-		`msg="debug record"`,
+		"level=INFO source=logs/logs_test.go:",
 		`msg="info record"`,
 		`stacks="(3 lines below)"` + "\n\t[stacks]\n\tgoroutine 1 [running]:\n\tmain.main()\n\t\tmain.go:3\n",
 		`msg="error record" window=2 grid.rows=7`,
