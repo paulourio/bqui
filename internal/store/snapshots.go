@@ -247,9 +247,13 @@ func deleteSnapshots(ctx context.Context, tx *sql.Tx, ids []int64) error {
 }
 
 // Snapshots lists fileID's snapshots newest first, at most limit. It never
-// reads the text.
+// reads the text. A negative limit is ErrNegativeLimit, as for the runs.
 func (d *DB) Snapshots(ctx context.Context, fileID string, limit int) ([]Snapshot, error) {
-	if limit <= 0 || fileID == "" {
+	if limit < 0 {
+		return nil, fmt.Errorf("store: snapshots: %w (%d)", ErrNegativeLimit, limit)
+	}
+
+	if limit == 0 || fileID == "" {
 		return nil, nil
 	}
 
