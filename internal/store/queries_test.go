@@ -12,6 +12,92 @@ import (
 	"github.com/paulourio/bqui/internal/fsbound"
 )
 
+func TestWriteDenied(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes any file")
+	}
+
+	dir := t.TempDir()
+
+	write := func(path string, perm fs.FileMode) {
+		t.Helper()
+
+		if err := os.WriteFile(path, []byte("SELECT 1\n"), perm); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ro := filepath.Join(dir, "ro_file.sql")
+	write(ro, 0o444)
+
+	rw := filepath.Join(dir, "rw.sql")
+	write(rw, 0o644)
+
+	lockedDir := filepath.Join(dir, "locked")
+	if err := os.Mkdir(lockedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	inLocked := filepath.Join(lockedDir, "q.sql")
+	write(inLocked, 0o644)
+
+	if err := os.Chmod(lockedDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.Chmod(lockedDir, 0o755) })
+
+	// A link in a writable folder to a file in a read-only folder: the
+	// write replaces the target, so the target's folder decides.
+	link := filepath.Join(dir, "link.sql")
+	if err := os.Symlink(inLocked, link); err != nil {
+		t.Fatal(err)
+	}
+
+	dangling := filepath.Join(dir, "dangling.sql")
+	if err := os.Symlink(filepath.Join(dir, "gone.sql"), dangling); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range []struct {
+		name, path     string
+		denied, folder bool
+	}{
+		{"read-only file", ro, true, false},
+		{"read-only folder", inLocked, true, true},
+		{"link into a read-only folder", link, true, true},
+		{"writable file", rw, false, false},
+		{"missing file", filepath.Join(dir, "missing.sql"), false, false},
+		{"folder", dir, false, false},
+		{"dangling link", dangling, false, false},
+	} {
+		got := WriteDenied(c.path)
+		if (got != nil) != c.denied || ReadOnly(c.path) != c.denied {
+			t.Errorf("%s: WriteDenied = %v, ReadOnly = %v, want denied %v", c.name, got, ReadOnly(c.path), c.denied)
+
+			continue
+		}
+
+		if got == nil {
+			continue
+		}
+
+		if got.Folder != c.folder || !errors.Is(got, fs.ErrPermission) {
+			t.Errorf("%s: Folder = %v (want %v), wraps ErrPermission %v", c.name, got.Folder, c.folder, errors.Is(got, fs.ErrPermission))
+		}
+	}
+
+	err := WriteQuery(SavedQuery{Path: ro}, "SELECT 2")
+	if _, ok := errors.AsType[*ReadOnlyError](err); !ok || err.Error() != "store: ro_file.sql is read-only: permission denied" {
+		t.Errorf("WriteQuery on a read-only file: %v", err)
+	}
+
+	err = WriteQuery(SavedQuery{Path: inLocked}, "SELECT 2")
+	if _, ok := errors.AsType[*ReadOnlyError](err); !ok || err.Error() != "store: the folder of q.sql is read-only: permission denied" {
+		t.Errorf("WriteQuery in a read-only folder: %v", err)
+	}
+}
+
 // writeSparse writes header followed by zeros up to size bytes, without
 // using the disk space.
 func writeSparse(t *testing.T, path, header string, size int64) {
