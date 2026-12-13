@@ -395,6 +395,7 @@ func TestReadOnlyLockFollowsPermission(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(c, 0o644) })
 	becomeKey(t, s)
 	waitLock(t, s, true)
+	diagsFixFollowsLock(t, s)
 
 	// A read-only folder locks a writable file, and the note says why.
 	a := qs[0].Path
@@ -414,6 +415,61 @@ func TestReadOnlyLockFollowsPermission(t *testing.T) {
 
 	if !strings.Contains(hint, "folder") {
 		t.Errorf("hint %q, want the folder named", hint)
+	}
+}
+
+// diagsFixFollowsLock checks that the Diags pane's Fix All button agrees
+// with the menu's Fix All once the lock changed in place: off while the
+// file is locked.
+func diagsFixFollowsLock(t *testing.T, s *Shell) {
+	t.Helper()
+
+	var button, menu, locked bool
+
+	onMain(t, func() {
+		button = objc.Send[bool](s.Diags.fixBtn, "isEnabled")
+		menu = s.fixAllEnabled()
+		locked = s.lockShown.Locked
+	})
+
+	if button != menu || locked && button {
+		t.Errorf("Diags Fix All enabled %v, menu %v, locked %v: want them equal, off while locked", button, menu, locked)
+	}
+}
+
+// TestReadOnlyLockRename: renaming a locked file in the sidebar keeps it
+// locked, and the note and Monaco's message name the new file.
+func TestReadOnlyLockRename(t *testing.T) {
+	skipRoot(t)
+
+	s, _, qs := newLibraryShell(t, "SELECT 'a'\n", "SELECT 'b'\n")
+	b := qs[1]
+
+	chmod(t, b.Path, 0o444)
+
+	openWait(t, s, b.Path)
+	waitLock(t, s, true)
+
+	onMain(t, func() { s.MoveQuery(b, b.Workbook, "renamedq") })
+
+	var title string
+
+	if !waitFor(5*time.Second, func() bool {
+		onMain(t, func() { title, _, _ = s.LockNote.Text() })
+
+		return strings.HasPrefix(title, "renamedq")
+	}) {
+		t.Fatalf("note title %q, want the new name", title)
+	}
+
+	t.Cleanup(func() { _ = os.Chmod(s.Workspace.Tab().File, 0o644) })
+
+	msg := ghostPage(t, s)(`
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const o = ed.getOption(monaco.editor.EditorOption.readOnlyMessage);
+  return (ed.getOption(monaco.editor.EditorOption.readOnly) ? 'locked ' : 'open ') + (o && o.value || '');`)
+	if !strings.HasPrefix(msg, "locked renamedq") {
+		t.Errorf("Monaco: %q, want locked with the new name", msg)
 	}
 }
 

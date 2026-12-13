@@ -43,11 +43,22 @@ func (s *Shell) applyLock() {
 		return
 	}
 
+	s.showLock(a)
+}
+
+// showLock shows access a: the editor's lock and its message, the note
+// and the commands, the Diags pane's Fix All included. syncDocPath calls
+// it after a rename, whose access is unchanged but whose name is not.
+func (s *Shell) showLock(a app.Access) {
 	s.lockShown = a
 	_, _, msg := lockText(a, s.lockName())
 	s.Editor.SetLock(s.Workspace.DocKey(), a.Locked, msg)
 	s.renderLockNote(a)
 	s.syncControls()
+
+	if s.Diags != nil {
+		s.Diags.syncControls()
+	}
 }
 
 // renderLockNote shows the read-only note above the editor: Save As… for

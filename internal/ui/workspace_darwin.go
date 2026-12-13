@@ -118,7 +118,8 @@ func (s *Shell) syncDocPath() {
 		s.Editor.SetPath(path)
 		s.followDocument()
 		s.reloadSnippets(false)
-		s.recheckAccess() // a rename or move may change the file's access
+		s.showLock(s.Workspace.Access()) // the note and Monaco name the file
+		s.recheckAccess()                // a rename or move may change the file's access
 	}
 }
 
