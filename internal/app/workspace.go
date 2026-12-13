@@ -891,7 +891,7 @@ func (w *Workspace) Flush() error {
 	w.pending = false
 	tab, cursorOnly := w.tab, w.cursorOnly
 	onDisk, baseHash := w.fileText, w.baseHash
-	safe := w.safeKey != "" && w.docKeyLocked() == w.safeKey
+	safe := tab.File == "" && w.safeKey != "" && w.docKeyLocked() == w.safeKey // until Save As links it
 	w.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)

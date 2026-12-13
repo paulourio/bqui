@@ -608,3 +608,68 @@ func TestWorkspaceSaveThenEditRestoresWithoutWarning(t *testing.T) {
 		})
 	}
 }
+
+// TestSafeLaunchSaveAsKeepsTheNewFile: once a safe launch's unlinked
+// text is saved under a new name, the tab row follows the new file, not
+// the one the safe launch did not reopen: the next launch opens the
+// saved-as file with its later edits and leaves the original alone.
+func TestSafeLaunchSaveAsKeepsTheNewFile(t *testing.T) {
+	dir := t.TempDir()
+	ext := filepath.Join(t.TempDir(), "report.sql")
+
+	if err := os.WriteFile(ext, []byte("SELECT 'disk'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	open := func(safe bool) (*Workspace, *store.DB) {
+		t.Helper()
+
+		db, err := store.Open(filepath.Join(dir, "bqui.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		lib, err := store.OpenLibrary(filepath.Join(dir, "libraries"), store.DefaultLibrary)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		w, err := OpenWorkspace(WorkspaceOptions{DB: db, Library: lib, Delay: time.Hour, SkipOutsideFile: safe})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return w, db
+	}
+
+	w, db := open(false)
+	if _, err := w.Open(ext); err != nil {
+		t.Fatal(err)
+	}
+
+	w.Edited("SELECT 'crash edits'", 0, 0)
+	_ = w.Flush()
+	_ = db.Close()
+
+	w, db = open(true)
+	other := filepath.Join(t.TempDir(), "saved-as.sql")
+
+	if err := w.SaveAs(other, "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	w.Edited("SELECT 'crash edits', 'more'", 0, 0)
+	_ = w.Flush()
+	_ = db.Close()
+
+	w, db = open(false)
+	defer db.Close()
+
+	if tab := w.Tab(); tab.File != other || tab.SQL != "SELECT 'crash edits', 'more'" || !w.Unsaved() {
+		t.Errorf("next launch: tab %q %q, unsaved %v; want %s with its later edits", tab.File, tab.SQL, w.Unsaved(), other)
+	}
+
+	if b, _ := os.ReadFile(ext); string(b) != "SELECT 'disk'\n" {
+		t.Errorf("the original file changed: %q", b)
+	}
+}
