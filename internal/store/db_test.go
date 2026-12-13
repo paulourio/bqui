@@ -553,8 +553,8 @@ func TestOpenConcurrentMigrations(t *testing.T) {
 		}
 
 		var n int
-		if err := db.db.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('runs') WHERE name = 'script'`).Scan(&n); err != nil || n != 1 {
-			t.Errorf("one step behind, trial %d: runs.script columns = %d (%v)", trial, n, err)
+		if err := db.db.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('tabs') WHERE name = 'file_hash'`).Scan(&n); err != nil || n != 1 {
+			t.Errorf("one step behind, trial %d: tabs.file_hash columns = %d (%v)", trial, n, err)
 		}
 
 		_ = db.Close()
@@ -722,5 +722,50 @@ func TestTabTextLimit(t *testing.T) {
 
 	if err := db.SaveTab(ctx, Tab{ID: "big", SQL: at}); err != nil {
 		t.Errorf("SaveTab at the limit = %v", err)
+	}
+}
+
+// TestTabFileStateMigrates opens a database written before the tabs
+// table kept file_dirty and file_hash: its rows read as clean with an
+// unknown hash, and both round-trip once saved.
+func TestTabFileStateMigrates(t *testing.T) {
+	ctx := context.Background()
+	full := schema
+
+	t.Cleanup(func() { schema = full })
+
+	path := filepath.Join(t.TempDir(), "old.db")
+	schema = full[:len(full)-2]
+
+	old, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = old.db.ExecContext(ctx, `INSERT INTO tabs (id, position, title, sql, file, updated) VALUES ('main', 0, 'q', 'SELECT 1', '/x/q.sql', 0)`); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = old.Close()
+	schema = full
+
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	defer db.Close()
+
+	if tab, ok, terr := db.Tab(ctx, "main"); terr != nil || !ok || tab.SQL != "SELECT 1" || tab.FileDirty || tab.FileHash != "" {
+		t.Fatalf("migrated row = %+v, %v, %v", tab, ok, terr)
+	}
+
+	want := Tab{ID: "main", SQL: "SELECT 2", File: "/x/q.sql", FileDirty: true, FileHash: "abc"}
+	if err = db.SaveTab(ctx, want); err != nil {
+		t.Fatal(err)
+	}
+
+	if tab, _, _ := db.Tab(ctx, "main"); !tab.FileDirty || tab.FileHash != "abc" {
+		t.Errorf("saved row = %+v", tab)
 	}
 }

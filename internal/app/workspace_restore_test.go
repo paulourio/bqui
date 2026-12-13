@@ -270,23 +270,34 @@ func dirNames(t *testing.T, dir string) []string {
 
 // TestWorkspaceRestoresOutsideFile relaunches on a tab row linked to a
 // file that saves only with Save. The file reopens as that linked
-// document, never as a library query: the row's cached text, when it
-// differs, shows as unsaved edits. A safe launch (SkipOutsideFile) reads
-// no file and shows the cached text unlinked. A file that is gone still
-// turns the cached text into a new query (control).
+// document, never as a library query:
+//   - a row stored clean reopens the file as it is now, even when the
+//     file changed elsewhere since (its cached text is older);
+//   - a row with unsaved edits shows them; when the file changed on disk
+//     since they began, the restore says so and Save must ask;
+//   - a safe launch (SkipOutsideFile) reads no file and shows the cached
+//     text unlinked;
+//   - a file that is gone still turns the cached text into a new query
+//     (control).
 func TestWorkspaceRestoresOutsideFile(t *testing.T) {
 	const disk = "SELECT 'disk'\n"
 
 	cases := []struct {
-		name   string
-		cached string
-		gone   bool
-		safe   bool
+		name    string
+		cached  string
+		dirty   bool
+		base    string // the file text the edits started from
+		gone    bool
+		safe    bool
+		edits   bool // the cached text shows as unsaved edits
+		changed bool // and the file changed on disk since
 	}{
-		{name: "cached edits", cached: "SELECT 'unsaved edit'"},
-		{name: "cached text equal to the file", cached: disk},
-		{name: "safe launch", cached: "SELECT 'unsaved edit'", safe: true},
-		{name: "file gone", cached: "SELECT 'unsaved edit'", gone: true},
+		{name: "unsaved edits", cached: "SELECT 'unsaved edit'", dirty: true, base: disk, edits: true},
+		{name: "unsaved edits, file changed since", cached: "SELECT 'unsaved edit'", dirty: true, base: "SELECT 'older'\n", edits: true, changed: true},
+		{name: "clean at quit, file changed since", cached: "SELECT 'older'\n", base: "SELECT 'older'\n"},
+		{name: "cached text equal to the file", cached: disk, dirty: true, base: disk},
+		{name: "safe launch", cached: "SELECT 'unsaved edit'", dirty: true, base: disk, safe: true},
+		{name: "file gone", cached: "SELECT 'unsaved edit'", dirty: true, base: disk, gone: true},
 	}
 
 	for _, c := range cases {
@@ -321,7 +332,8 @@ func TestWorkspaceRestoresOutsideFile(t *testing.T) {
 				}
 			}
 
-			if err = db.SaveTab(t.Context(), store.Tab{ID: DefaultTabID, File: ext, SQL: c.cached, CursorLine: 1}); err != nil {
+			row := store.Tab{ID: DefaultTabID, File: ext, SQL: c.cached, CursorLine: 1, FileDirty: c.dirty, FileHash: textHash(c.base)}
+			if err = db.SaveTab(t.Context(), row); err != nil {
 				t.Fatal(err)
 			}
 
@@ -347,14 +359,23 @@ func TestWorkspaceRestoresOutsideFile(t *testing.T) {
 						tab.File, tab.SQL, w.RestoreErr(), after)
 				}
 			default:
-				wantEdited := c.cached != disk
-				if tab.File != ext || w.Autosaves() || w.Unsaved() != wantEdited || !slices.Equal(after, before) || tab.CursorLine != 1 {
+				if tab.File != ext || w.Autosaves() || w.Unsaved() != c.edits || !slices.Equal(after, before) || tab.CursorLine != 1 {
 					t.Errorf("tab %q (autosaves %v, unsaved %v, line %d), workbook %v; want %s linked, unsaved %v, no query made",
-						tab.File, w.Autosaves(), w.Unsaved(), tab.CursorLine, after, ext, wantEdited)
+						tab.File, w.Autosaves(), w.Unsaved(), tab.CursorLine, after, ext, c.edits)
 				}
 
-				if wantEdited && (tab.SQL != c.cached || w.DocTitle().Title != "report — Edited") {
-					t.Errorf("text %q, title %q: want the cached edits, edited", tab.SQL, w.DocTitle().Title)
+				wantText := disk
+				if c.edits {
+					wantText = c.cached
+				}
+
+				if tab.SQL != wantText || c.edits && w.DocTitle().Title != "report — Edited" {
+					t.Errorf("text %q, title %q: want %q", tab.SQL, w.DocTitle().Title, wantText)
+				}
+
+				var changed *FileChangedError
+				if w.ChangedOnDisk() != c.changed || errors.As(w.RestoreErr(), &changed) != c.changed {
+					t.Errorf("changed on disk %v, RestoreErr %v; want %v", w.ChangedOnDisk(), w.RestoreErr(), c.changed)
 				}
 
 				if b, _ := os.ReadFile(ext); string(b) != disk {
@@ -362,6 +383,75 @@ func TestWorkspaceRestoresOutsideFile(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestWorkspaceRowRecordsUnsavedEdits: the tab row says whether its text
+// held unsaved edits and which file text they started from; a save makes
+// it clean again. A restore that found the file changed keeps the older
+// base in the row until a save, so the next launch still warns.
+func TestWorkspaceRowRecordsUnsavedEdits(t *testing.T) {
+	dir := t.TempDir()
+	ext := filepath.Join(t.TempDir(), "report.sql")
+
+	if err := os.WriteFile(ext, []byte("SELECT 'disk'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	w, db := openLibraryWorkspace(t, dir)
+
+	if _, err := w.Open(ext); err != nil {
+		t.Fatal(err)
+	}
+
+	row := func() store.Tab {
+		t.Helper()
+
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+
+		tab, _, err := db.Tab(t.Context(), DefaultTabID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return tab
+	}
+
+	if r := row(); r.FileDirty || r.FileHash != textHash("SELECT 'disk'\n") {
+		t.Errorf("clean: %+v", r)
+	}
+
+	w.Edited("SELECT 'edit'", 0, 0)
+
+	if r := row(); !r.FileDirty || r.FileHash != textHash("SELECT 'disk'\n") {
+		t.Errorf("edited: %+v", r)
+	}
+
+	// Another editor changes the file; the relaunch warns, and the next
+	// launch still would.
+	if err := os.WriteFile(ext, []byte("SELECT 'newer'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = db.Close()
+
+	w, db = openLibraryWorkspace(t, dir)
+	if !w.ChangedOnDisk() || w.Tab().SQL != "SELECT 'edit'" {
+		t.Fatalf("relaunch: changed %v, text %q", w.ChangedOnDisk(), w.Tab().SQL)
+	}
+
+	if r := row(); !r.FileDirty || r.FileHash != textHash("SELECT 'disk'\n") {
+		t.Errorf("after the warning: %+v, want the older base kept", r)
+	}
+
+	if err := w.Save(); err != nil {
+		t.Fatal(err)
+	}
+
+	if r := row(); r.FileDirty || w.ChangedOnDisk() {
+		t.Errorf("after Save: %+v, changed %v", r, w.ChangedOnDisk())
 	}
 }
 

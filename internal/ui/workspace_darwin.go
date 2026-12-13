@@ -84,10 +84,13 @@ func (s *Shell) restoreWorkspace() {
 	s.showDocument()
 	s.updateTitle()
 
-	var skipped *app.RestoreSkippedError
+	var (
+		skipped *app.RestoreSkippedError
+		changed *app.FileChangedError
+	)
 
 	switch err := s.Workspace.RestoreErr(); {
-	case errors.As(err, &skipped):
+	case errors.As(err, &skipped), errors.As(err, &changed):
 		s.warn(err.Error() + ".")
 	case err != nil:
 		s.fail("Could not reopen the query", err)
@@ -331,6 +334,13 @@ func (s *Shell) SaveQuery() bool {
 	}
 
 	path := s.Workspace.Tab().File
+
+	// The file changed on disk since these edits began: saving replaces
+	// the newer text, so ask first.
+	if s.Workspace.ChangedOnDisk() && s.ask("“"+filepath.Base(path)+"” changed on disk since these edits began.",
+		"Saving replaces the newer text in the file with the editor's.", "Save Anyway", "Cancel") != appkit.AlertFirst {
+		return false
+	}
 
 	err := s.Workspace.Save()
 	if errors.Is(err, app.ErrNoFile) {
