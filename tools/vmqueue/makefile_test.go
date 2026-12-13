@@ -128,6 +128,9 @@ func TestMakeRefusesUnsafeDeletePaths(t *testing.T) {
 		{[]string{"-n", "vm-test", "VMTEST=dist/"}, "VMTEST must be a plain relative path"},
 		{[]string{"-n", "test-build", "XTEST=dist/x'y"}, "XTEST must be a plain relative path"},
 		{[]string{"-n", "vm-clean-locked", "VM_DIR=bqui-dev", "VM_SLOTS=none"}, "VM_DIR=bqui-dev"},
+		// The Mini's file system ignores case.
+		{[]string{"-n", "vm-clean-locked", "VM_DIR=BQUI-DEV", "VM_SLOTS=none"}, "vm-clean refuses VM_DIR=BQUI-DEV"},
+		{[]string{"-n", "vm-clean-locked", "VM_DIR=Bqui-dev", "VM_SLOTS=none"}, "vm-clean refuses VM_DIR=Bqui-dev"},
 		// Other spellings of the user's folder.
 		{[]string{"-n", "vm-clean-locked", "VM_DIR=./bqui-dev", "VM_SLOTS=none"}, "VM_DIR must be a plain relative path"},
 		{[]string{"-n", "vm-clean-locked", "VM_DIR=bqui-dev/", "VM_SLOTS=none"}, "VM_DIR must be a plain relative path"},

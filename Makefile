@@ -452,8 +452,11 @@ vm-test-bin:
 # under a run of this worktree. Run it when a worktree is done with. (The
 # queue also removes guests' copies untouched for 12 hours when a guest
 # runs low on disk.) It refuses the main checkout's VM_DIR (bqui-dev):
-# on the Mini that folder holds the user's own builds.
-VM_CLEAN_GUARD = $(if $(filter bqui-dev,$(VM_DIR)),$(error vm-clean refuses VM_DIR=bqui-dev: on the Mini that folder holds the user's own builds))
+# on the Mini that folder holds the user's own builds. The comparison
+# ignores case, as the Mini's file system does (BQUI-DEV is the same
+# folder).
+lowercase = $(subst A,a,$(subst B,b,$(subst C,c,$(subst D,d,$(subst E,e,$(subst F,f,$(subst G,g,$(subst H,h,$(subst I,i,$(subst J,j,$(subst K,k,$(subst L,l,$(subst M,m,$(subst N,n,$(subst O,o,$(subst P,p,$(subst Q,q,$(subst R,r,$(subst S,s,$(subst T,t,$(subst U,u,$(subst V,v,$(subst W,w,$(subst X,x,$(subst Y,y,$(subst Z,z,$(1)))))))))))))))))))))))))))
+VM_CLEAN_GUARD = $(if $(filter bqui-dev,$(call lowercase,$(VM_DIR))),$(error vm-clean refuses VM_DIR=$(VM_DIR): on the Mini that folder is bqui-dev, which holds the user's own builds))
 vm-clean:
 	$(VM_CLEAN_GUARD)tools/vmslot.sh --all '$(VM_LOCK)' '$(VM_MINI)' $(VM_SLOTS) -- $(MAKE) --no-print-directory vm-clean-locked
 
