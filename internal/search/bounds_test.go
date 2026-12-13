@@ -139,21 +139,3 @@ func TestParseCapsInput(t *testing.T) {
 		t.Errorf("Extract past the cap: taken %v, rest ends %q", taken, rest[len(rest)-12:])
 	}
 }
-
-func BenchmarkParse(b *testing.B) {
-	for _, bc := range []struct {
-		name, input string
-	}{
-		{"typical", "orders tb:daily -stg"},
-		{"adversarial4KiB", strings.Repeat("a: ", MaxInputBytes/3)},
-	} {
-		b.Run(bc.name, func(b *testing.B) {
-			b.ReportAllocs()
-			b.SetBytes(int64(len(bc.input)))
-
-			for b.Loop() {
-				Parse(bc.input, grammar)
-			}
-		})
-	}
-}
