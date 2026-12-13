@@ -821,7 +821,7 @@
       var types = (e.dataTransfer && e.dataTransfer.types) || [];
       return Array.prototype.indexOf.call(types, 'text/plain') >= 0;
     }
-    function writable() { return !ed.getOption(monaco.editor.EditorOption.readOnly); }
+    function writable() { return !locked(); }
     function dropPosition(e) {
       var t = ed.getTargetAtClientPoint(e.clientX, e.clientY);
       return (t && t.position) || null;
@@ -860,6 +860,28 @@
     });
   }
 
+  // locked reports whether the shown document takes no edits (a file bqui
+  // may not write, Go's setText/setLock).
+  function locked() { return !!state.editor.getOption(monaco.editor.EditorOption.readOnly); }
+
+  // refuseLocked tells Go an edit (what: insert, append, compose, …) was
+  // refused because the document is locked; the status bar says why.
+  state.refuseLocked = function (what) { app('lockedEdit', { doc: state.doc, what: what }); };
+
+  // mdEscape escapes Markdown so a file name shows literally in Monaco's
+  // read-only message.
+  function mdEscape(s) { return String(s).replace(/[\\`*_{}[\]()#+\-.!|<>]/g, '\\$&'); }
+
+  // applyLock makes the editor read-only (on) or editable. Ghost text and
+  // a Compose box go first: the box's Discard needs a writable editor.
+  function applyLock(ed, on, message) {
+    if (on) {
+      if (state.ghost) state.ghost.leaving();
+      if (state.compose) state.compose.lock();
+    }
+    ed.updateOptions({ readOnly: !!on, readOnlyMessage: on ? { value: mdEscape(message || '') } : undefined });
+  }
+
   // setValueKeepingUndo replaces a model's text unless it is unchanged.
   function setValueKeepingUndo(model, text) {
     if (model.getValue() !== text) model.setValue(text);
@@ -887,6 +909,9 @@
         if (p.doc !== undefined && p.doc !== state.doc) state.keepOutgoing();
         clearRunMark(true);
         if (p.doc !== undefined) state.doc = p.doc;
+        // p.locked: the file is read-only and unedited. A message without
+        // it (tests' SetText) leaves the mode alone.
+        if ('locked' in p) applyLock(ed, p.locked, p.lockMessage);
         state.quiet = true; // restoring text is not an edit
         if (p.path) showModel(ed, p.path, p.text || '');
         else setValueKeepingUndo(ed.getModel(), p.text || '');
@@ -908,6 +933,11 @@
         if (state.compose) state.compose.shown();
         break;
       }
+      case 'setLock':
+        // p: { doc, locked, message }. The open file's permission changed
+        // (or edits unlocked it). A stale document is ignored.
+        if (p.doc === state.doc) applyLock(ed, p.locked, p.message);
+        break;
       case 'flush':
         // Go is about to quit or save (⌘S): send pending reports now.
         // During a Compose review they carry the text without the change
@@ -1016,7 +1046,7 @@
         var focused = document.activeElement;
         if (focused && focused.closest && focused.closest(EDITOR_WIDGET_INPUTS)) {
           document.execCommand(p.cmd);
-        } else if (!ed.getOption(monaco.editor.EditorOption.readOnly)) {
+        } else if (!locked()) {
           if (p.cmd === 'redo') ed.getModel().redo(); else ed.getModel().undo();
         }
         break;
@@ -1093,6 +1123,7 @@
         break;
       case 'insertText': {
         // Its own undo step, not merged with the typing around it.
+        if (locked()) { state.refuseLocked('insert'); break; }
         var sel = ed.getSelection();
         ed.pushUndoStop();
         ed.executeEdits('bqui', [{ range: sel, text: p.text, forceMoveMarkers: true }]);
@@ -1102,7 +1133,8 @@
       }
       case 'insertReference':
         // p: { id, table } (Telescope's ⌘I; referenceEdit).
-        if (p.id && !ed.getOption(monaco.editor.EditorOption.readOnly)) {
+        if (locked()) state.refuseLocked('insert');
+        else if (p.id) {
           insertReference(ed, p.id, !!p.table);
           takeFocus();
         }
@@ -1112,7 +1144,9 @@
         break;
       case 'appendText': {
         // Append a statement after the current text (or replace an empty
-        // buffer), select it and reveal it. Undoable as one edit.
+        // buffer), select it and reveal it. Undoable as one edit. The
+        // model's own edits bypass readOnly, so a locked file refuses here.
+        if (locked()) { state.refuseLocked('append'); break; }
         var model = ed.getModel();
         var text = p.text || '';
         var current = model.getValue();
@@ -1143,7 +1177,7 @@
         };
         if (p.doc !== state.doc) {
           reply.reason = 'another query is open';
-        } else if (ed.getOption(monaco.editor.EditorOption.readOnly)) {
+        } else if (locked()) {
           reply.reason = 'the editor is read-only';
         } else {
           var cands = p.candidates || [];
@@ -1169,7 +1203,8 @@
       case 'replaceText': {
         // p: { doc, text }. Replace the whole text (a snapshot restore) as
         // one undoable edit, reported and autosaved like typing.
-        if (p.doc !== state.doc || ed.getOption(monaco.editor.EditorOption.readOnly)) break;
+        if (p.doc !== state.doc) break;
+        if (locked()) { state.refuseLocked('restore'); break; }
         var rmodel = ed.getModel();
         ed.pushUndoStop();
         rmodel.pushEditOperations([], [{ range: rmodel.getFullModelRange(), text: p.text || '' }], function () { return null; });
@@ -1190,7 +1225,8 @@
         // p: { tables: [{ref, label}] }, from a table's menu (Compose in
         // Current Query… / Compose in New Query…). It follows the setText
         // of a query opened for it in the app queue.
-        if (state.compose && !ed.getOption(monaco.editor.EditorOption.readOnly)) {
+        if (locked()) state.refuseLocked('compose');
+        else if (state.compose) {
           takeFocus();
           state.compose.openTables(p.tables || []);
         }
@@ -1294,8 +1330,16 @@
       if (!state.editor || (state.compose && state.compose.runGuard(true))) return;
       app('run', runPayload(atCursor));
     },
-    format: function () { if (state.editor) state.editor.getAction('editor.action.formatDocument').run(); },
-    fixAll: function () { if (state.editor) state.editor.getAction('bqui.fixAll').run(); },
+    format: function () {
+      if (!state.editor) return;
+      if (locked()) { state.refuseLocked('format'); return; }
+      state.editor.getAction('editor.action.formatDocument').run();
+    },
+    fixAll: function () {
+      if (!state.editor) return;
+      if (locked()) { state.refuseLocked('fix'); return; }
+      state.editor.getAction('bqui.fixAll').run();
+    },
     cancelFocus: cancelFocus,
     action: function (id) {
       var ed = state.editor;
@@ -2090,6 +2134,7 @@
         label: 'Compose…',
         contextMenuGroupId: '1_modification',
         contextMenuOrder: 1,
+        precondition: '!editorReadonly',
         run: function () { state.compose.open(); },
       });
     }
@@ -2141,6 +2186,7 @@
       label: 'Fix All Lint Problems',
       contextMenuGroupId: '1_modification',
       contextMenuOrder: 2,
+      precondition: '!editorReadonly',
       run: function (e) {
         e.trigger('bqui', 'editor.action.codeAction', { kind: 'source.fixAll', apply: 'first' });
       },

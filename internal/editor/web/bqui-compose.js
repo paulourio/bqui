@@ -35,6 +35,9 @@
       return val;
     }
 
+    // readOnly reports whether the editor takes no edits (a locked file).
+    function readOnly() { return !!ed.getOption(monaco.editor.EditorOption.readOnly); }
+
     function setDraft(doc, val) {
       if (!val) {
         drafts.delete(doc);
@@ -652,6 +655,10 @@
     // tables, from a table's menu ({ref, label}), go into the prompt with
     // their schemas; a box already open on the query takes them.
     function open(agent, tables) {
+      if (readOnly()) {
+        if (state.refuseLocked) state.refuseLocked('compose');
+        return;
+      }
       tables = tables || [];
       if (box && box.doc === state.doc && box.node) {
         if (tables.length) addTables(box, tables);
@@ -1132,7 +1139,13 @@
           b.dryRunPending = !!m.dryRunPending;
           b.dryRunError = m.dryRunError || '';
           b.elapsed = m.elapsed || 0;
-          if (m.conflict) {
+          if (readOnly()) {
+            // The file locked while the answer was coming (lock closes
+            // the box of the shown query, so this is the defensive case).
+            b.phase = 'stopped';
+            b.error = { text: 'The query is read-only', kind: 'request' };
+            send({ op: 'done', id: b.id });
+          } else if (m.conflict) {
             b.phase = 'conflict';
             b.conflict = m.conflict;
             b.deleted = !!m.deleted;
@@ -1207,6 +1220,20 @@
       }
       if (b.phase === 'typing' && b.input) setDraft(b.doc, b.input.value);
       unmount(b);
+    }
+
+    // lock is called before the shown query turns read-only: its box
+    // closes, a change under review is discarded (Discard needs a
+    // writable editor), and a typed instruction is kept as the draft.
+    // No takeFocus: it can run inside setText.
+    function lock() {
+      var b = box;
+      if (!b || b.doc !== state.doc) return;
+      if (b.review) discard(b);
+      if (b.phase === 'typing' && b.input) setDraft(b.doc, b.input.value);
+      send({ op: 'close', id: b.id });
+      unmount(b);
+      box = null;
     }
 
     // shown is called after a document is shown: the box of that document
@@ -1285,6 +1312,7 @@
     // type puts text in the instruction field and sends it (smoke checks).
     function typeAndSend(text) {
       if (!box) open();
+      if (!box) return; // refused: the query is read-only
       setInput(box, text);
       submit(box);
     }
@@ -1298,14 +1326,14 @@
           return range && range.containsPosition(position);
         });
       },
-      open: open, recv: recv, beforeSetPath: beforeSetPath, leaving: leaving, shown: shown, runGuard: runGuard,
+      open: open, recv: recv, beforeSetPath: beforeSetPath, leaving: leaving, shown: shown, runGuard: runGuard, lock: lock,
       textWithoutReview: textWithoutReview,
       probe: probe, typeAndSend: typeAndSend,
       // openTables opens the box with tables picked from a table's menu.
       openTables: function (tables) { open('', tables); },
       // selectModel switches the box's model, as its picker does (smoke).
       selectModel: function (id) { if (box) switchModel(box, id); },
-      typeText: function (text) { if (!box) open(); setInput(box, text); },
+      typeText: function (text) { if (!box) open(); if (box) setInput(box, text); },
       accept: function () { if (box) accept(box); },
       discard: function () { if (box) { discard(box); close(box, false); } },
       fix: function () { if (box && box.phase === 'review' && box.dryRunError) fixDryRun(box); },
