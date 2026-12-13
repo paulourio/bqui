@@ -63,7 +63,11 @@ func TestReproExplorerStaleLoadCorruptsRootAndInjectsShards(t *testing.T) {
 		tblStarted: make(chan struct{}, 1),
 		tblRelease: make(chan struct{}),
 	}
-	e, l := newTestExplorer(t, gate)
+	// applied signals each posted callback once it has run on the UI loop.
+	l := newUILoop(t)
+	applied := make(chan struct{}, 16)
+	e := NewExplorer(gate, func(fn func()) { l.post(func() { fn(); applied <- struct{}{} }) }, l.changed)
+	t.Cleanup(e.Close)
 
 	l.do(func() { e.SetProjects([]string{"bigquery-public-data", FakeProject}) })
 	pub := find(t, e, l, "bigquery-public-data", "", "")
@@ -76,17 +80,18 @@ func TestReproExplorerStaleLoadCorruptsRootAndInjectsShards(t *testing.T) {
 	// While loadDataset(ga) is in flight, SetProjects refreshes the project list
 	// (as happens on every launch when ListProjects finishes, or on UnpinProject).
 	l.do(func() { e.SetProjects([]string{FakeProject}) })
+
+	// Forget the callbacks that ran so far; the next one is ga's apply.
+	for len(applied) > 0 {
+		<-applied
+	}
+
 	close(gate.tblRelease)
 
-	// Wait for the posted apply callback to execute on the UI loop.
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		var n int
-		l.do(func() { n = len(e.Children(RootID)) })
-		if n > 1 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
+	select {
+	case <-applied:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stale load never posted its apply")
 	}
 
 	var (
