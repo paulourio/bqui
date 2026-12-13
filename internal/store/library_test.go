@@ -437,3 +437,42 @@ func TestMoveQueryStaysInLibrary(t *testing.T) {
 		t.Error("the sidecar did not move with the query")
 	}
 }
+
+// TestLibraryHoldsUnderSymlinkedAncestor: a symbolic link above the
+// library root (macOS's /var → /private/var) does not make its queries
+// count as linked; Holds accepts them through either spelling of the
+// root. A link below the root is still refused (control).
+func TestLibraryHoldsUnderSymlinkedAncestor(t *testing.T) {
+	realDir := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+
+	if err := os.Symlink(realDir, alias); err != nil {
+		t.Fatal(err)
+	}
+
+	l := &Library{Name: "t", Root: filepath.Join(alias, "lib")}
+	q := filepath.Join(l.Root, "wb", "a.sql")
+
+	if err := os.MkdirAll(filepath.Dir(q), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(q, []byte("SELECT 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, path := range []string{q, filepath.Join(realDir, "lib", "wb", "a.sql")} {
+		if _, ok := l.Holds(path); !ok {
+			t.Errorf("Holds(%s) = false under a symlinked ancestor of the root", path)
+		}
+	}
+
+	link := filepath.Join(l.Root, "wb", "link.sql")
+	if err := os.Symlink(q, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, ok := l.Holds(link); ok {
+		t.Error("Holds accepted a link below the root")
+	}
+}

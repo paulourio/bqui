@@ -223,6 +223,8 @@ func (a *App) openWorkspaceForLibrary(tabID string, lib *store.Library) (*app.Wo
 		TabID:      tabID,
 		Sidecars:   sc,
 		ChartPicks: picks,
+		// A safe launch reads no file outside the library at restore.
+		SkipOutsideFile: a.State != nil && a.State.Mode() == app.RestoreSafe,
 	})
 }
 

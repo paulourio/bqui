@@ -535,8 +535,8 @@ func TestOutsideFileLastWindowAsks(t *testing.T) {
 	waitMain(t, "the close after Don't Save", func() bool { return asked > 1 && !objc.Send[bool](s.Window, "isVisible") })
 
 	onMain(t, func() {
-		if s.fileAsked || !s.Workspace.Unsaved() {
-			t.Errorf("Don't Save: asked flag %v, unsaved %v; want the edits kept in the closed window, unwritten", s.fileAsked, s.Workspace.Unsaved())
+		if s.fileAsked || s.Workspace.Unsaved() || s.Workspace.Tab().SQL != orig {
+			t.Errorf("Don't Save: asked flag %v, unsaved %v, text %q; want the file's text, for the tab row the quit stores", s.fileAsked, s.Workspace.Unsaved(), s.Workspace.Tab().SQL)
 		}
 	})
 
@@ -896,4 +896,140 @@ func TestOutsideFileDeclinedEditsAskAgainAfterChange(t *testing.T) {
 	if quit() || asked != 2 {
 		t.Errorf("edited to other text and back: asked %d; want the quit to ask again (and Cancel to stop it)", asked)
 	}
+}
+
+// A window whose tab row links to a file outside the library reopens
+// that file, linked and saved only with ⌘S, with the row's cached text
+// as unsaved edits: the title says " — Edited" and no query is made.
+func TestRestoreReopensOutsideFile(t *testing.T) {
+	tmp := t.TempDir()
+
+	lib, err := store.OpenLibrary(filepath.Join(tmp, "libraries"), store.DefaultLibrary)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wb, err := lib.CreateWorkbook("wb", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = lib.CreateNamedQuery(wb.Name, "a", "SELECT 1"); err != nil {
+		t.Fatal(err)
+	}
+
+	path, orig := outsideFile(t)
+
+	db, err := store.Open(filepath.Join(tmp, "bqui.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	if err = db.SaveTab(t.Context(), store.Tab{ID: app.DefaultTabID, File: path, SQL: "SELECT 'cached edit'"}); err != nil {
+		t.Fatal(err)
+	}
+
+	w, err := app.OpenWorkspace(app.WorkspaceOptions{DB: db, Library: lib, Delay: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fake := &app.FakeBackend{}
+
+	onMain(t, func() {
+		s, err := NewShell(Options{
+			Deterministic: true, Backend: fake, Queries: fake, Jobs: fake, Workspace: w,
+			SpillDir: t.TempDir(), Settings: &store.Settings{BillingProject: "bqui-test"},
+		})
+		if err != nil {
+			t.Error(err)
+
+			return
+		}
+
+		if tab, d := s.Workspace.Tab(), s.Workspace.DocTitle(); tab.File != path || tab.SQL != "SELECT 'cached edit'" || d.Title != "report — Edited" {
+			t.Errorf("tab %q %q, title %q: want %s with its cached edits, edited", tab.File, tab.SQL, d.Title, path)
+		}
+	})
+
+	if names := dirNamesOf(t, filepath.Join(lib.Root, wb.Name)); len(names) != 1 {
+		t.Errorf("workbook = %v: want no query made", names)
+	}
+
+	if got := fileText(t, path); got != orig {
+		t.Errorf("the file changed: %q", got)
+	}
+}
+
+// Don't Save at the quit leaves the tab with the file's own text, so
+// the tab row the quit stores does not bring the declined edits back.
+// Cancel keeps them (control).
+func TestOutsideFileQuitDontSaveStoresFileText(t *testing.T) {
+	s, _, _ := newLibraryShell(t, "SELECT 1")
+	path, orig := outsideFile(t)
+
+	if !s.Editor.WaitReady(20 * time.Second) {
+		t.Fatal("editor not ready")
+	}
+
+	editOutside(t, s, path, "SELECT 'declined'")
+
+	quit := func(button int) bool {
+		t.Helper()
+
+		asked := 0
+		done := make(chan bool, 1)
+
+		onMain(t, func() {
+			answerWith(s, &asked, button)
+			s.App.PrepareQuit(func(ok bool) { done <- ok })
+		})
+
+		select {
+		case ok := <-done:
+			return ok
+		case <-time.After(5 * time.Second):
+			t.Fatal("the quit never answered")
+		}
+
+		return false
+	}
+
+	if quit(appkit.AlertSecond) { // Cancel
+		t.Error("Cancel let the quit go on")
+	}
+
+	onMain(t, func() {
+		if s.Workspace.Tab().SQL != "SELECT 'declined'" {
+			t.Errorf("Cancel dropped the edits: %q", s.Workspace.Tab().SQL)
+		}
+	})
+
+	if !quit(appkit.AlertThird) { // Don't Save
+		t.Error("Don't Save stopped the quit")
+	}
+
+	onMain(t, func() {
+		if tab := s.Workspace.Tab(); tab.SQL != orig || s.Workspace.Unsaved() {
+			t.Errorf("after Don't Save at the quit: text %q, unsaved %v; want the file's text", tab.SQL, s.Workspace.Unsaved())
+		}
+	})
+}
+
+func dirNamesOf(t *testing.T, dir string) []string {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+
+	return names
 }

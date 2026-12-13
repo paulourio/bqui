@@ -60,6 +60,10 @@ type WorkspaceOptions struct {
 	// NewQueryIn is the workbook a brand-new tab's query is created in
 	// ("": the library's first workbook).
 	NewQueryIn string
+	// SkipOutsideFile keeps a restored tab from reading its file when the
+	// file saves only with Save (outside the library, a link, read-only):
+	// the window opens on the row's cached text, unlinked (RestoreSafe).
+	SkipOutsideFile bool
 	// Delay is the autosave debounce (0 = 2s).
 	Delay  time.Duration
 	Logger *slog.Logger
@@ -113,6 +117,9 @@ type Workspace struct {
 	// restoreErr kept the window from reopening its query at launch
 	// (RestoreErr); set once by OpenWorkspace.
 	restoreErr error
+	// restoreKeepsText keeps the row's text in the unlinked buffer that
+	// replaces a file not reopened (SkipOutsideFile).
+	restoreKeepsText bool
 }
 
 // SetOnWrite makes fn run after every successful write of the open
@@ -179,6 +186,14 @@ func OpenWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 			"tab", w.tab.ID, "limit_mib", store.MaxQueryBytes>>20)
 	}
 
+	if w.tab.File != "" && opts.SkipOutsideFile && opts.Library != nil && !w.savesItself(w.tab.File) {
+		// A safe launch reads no file outside the library: the row's text
+		// stays, unlinked, and no query is made from it.
+		w.restoreErr = &RestoreSkippedError{File: w.tab.File}
+		w.restoreKeepsText = true
+		w.tab.File = ""
+	}
+
 	if w.tab.File != "" {
 		_, body, err := store.ReadQuery(w.tab.File)
 
@@ -229,6 +244,17 @@ func restoredTab(ctx context.Context, db *store.DB, tabID string) (store.Tab, bo
 // otherwise.
 func (w *Workspace) RestoreErr() error { return w.restoreErr }
 
+// RestoreSkippedError is RestoreErr after a safe launch
+// (SkipOutsideFile) left a file that saves only with Save unread: the
+// window shows the tab's last text, unlinked.
+type RestoreSkippedError struct {
+	File string
+}
+
+func (e *RestoreSkippedError) Error() string {
+	return filepath.Base(e.File) + " was not reopened, since bqui did not finish starting last time; its last text is shown unsaved"
+}
+
 // adopt makes the restored tab a library query: an existing library file is
 // reopened; otherwise its text becomes a new query (the first launch
 // creates workbook-YYYY-MM-DD/Untitled-1).
@@ -239,9 +265,20 @@ func (w *Workspace) adopt() error {
 	}
 
 	if w.restoreErr != nil {
-		w.New() // an empty unlinked buffer; no query is created
+		text := w.tab.SQL
+		w.New() // an unlinked buffer; no query is created
 
-		return nil //nolint:nilerr // RestoreErr reports it; the window still opens.
+		if w.restoreKeepsText {
+			w.mu.Lock()
+			w.tab.SQL = text
+			w.mu.Unlock()
+		}
+
+		return nil // RestoreErr reports it; the window still opens
+	}
+
+	if w.tab.File != "" && !w.savesItself(w.tab.File) {
+		return w.reopenOutsideFile()
 	}
 
 	if reopened, err := w.reopenRestoredTab(l); reopened || err != nil {
@@ -258,6 +295,32 @@ func (w *Workspace) adopt() error {
 	}
 
 	return w.adoptManaged(l, q)
+}
+
+// reopenOutsideFile reopens the restored tab's file that saves only with
+// Save (outside the library, a link, read-only) as that linked document;
+// it never becomes a library query. Cached text that differs from the
+// file (edits not saved before the quit) is shown as unsaved edits.
+func (w *Workspace) reopenOutsideFile() error {
+	cached, dropped := w.tab.SQL, w.tab.SQLDropped
+	line, col, lastJob := w.tab.CursorLine, w.tab.CursorCol, w.tab.LastJob
+
+	body, err := w.Open(w.tab.File)
+	if err != nil {
+		return err
+	}
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.tab.CursorLine, w.tab.CursorCol, w.tab.LastJob = line, col, lastJob
+
+	if !dropped && strings.TrimRight(cached, "\n") != strings.TrimRight(body, "\n") {
+		w.tab.SQL = cached
+		w.scheduleLocked()
+	}
+
+	return nil
 }
 
 func (w *Workspace) reopenRestoredTab(l *store.Library) (bool, error) {
@@ -848,6 +911,22 @@ func (w *Workspace) savesItself(path string) bool {
 	}
 
 	return !store.ReadOnly(path)
+}
+
+// RevertToFile sets the open file's text back to what the file holds:
+// the user chose Don't Save and the window goes away (the last window's
+// close, the quit). The tab row then stores the file's text, so the
+// declined edits do not come back at the next launch.
+func (w *Workspace) RevertToFile() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.tab.File == "" || w.draft != nil {
+		return
+	}
+
+	w.tab.SQL = w.fileText
+	w.scheduleLocked()
 }
 
 // DocTitle is how a window names its document.

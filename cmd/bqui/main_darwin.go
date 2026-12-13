@@ -780,7 +780,10 @@ func openPrimaryWorkspace(
 		_, _ = lib.SetQueryExts(exts) // checked by FolderExtensions already
 	}
 
-	opts := app.WorkspaceOptions{DB: db, QueriesDir: queries, InitialSQL: ui.SampleSQL, Library: lib, TabID: tabID}
+	opts := app.WorkspaceOptions{
+		DB: db, QueriesDir: queries, InitialSQL: ui.SampleSQL, Library: lib, TabID: tabID,
+		SkipOutsideFile: state != nil && state.Mode() == app.RestoreSafe,
+	}
 	if lib != nil {
 		opts.QueriesDir = lib.Root
 	}

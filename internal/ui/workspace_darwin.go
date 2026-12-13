@@ -84,7 +84,12 @@ func (s *Shell) restoreWorkspace() {
 	s.showDocument()
 	s.updateTitle()
 
-	if err := s.Workspace.RestoreErr(); err != nil {
+	var skipped *app.RestoreSkippedError
+
+	switch err := s.Workspace.RestoreErr(); {
+	case errors.As(err, &skipped):
+		s.warn(err.Error() + ".")
+	case err != nil:
 		s.fail("Could not reopen the query", err)
 	}
 
@@ -245,9 +250,11 @@ func (s *Shell) ask(message, info string, buttons ...string) int {
 
 // asksBeforeLeaving reports whether replacing the open document must
 // first collect the editor's last reports and maybe ask: it is a file
-// that only Save writes.
+// that only Save writes, in a window with a library. A window without a
+// library (tests, a library that failed to open) asks synchronously, as
+// before (keepChanges), so its switches stay immediate.
 func (s *Shell) asksBeforeLeaving() bool {
-	return s.Workspace.Tab().File != "" && !s.Workspace.Autosaves()
+	return s.Workspace.Library() != nil && s.Workspace.Tab().File != "" && !s.Workspace.Autosaves()
 }
 
 // leaveFile runs proceed, which replaces the open document, once the

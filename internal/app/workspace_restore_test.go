@@ -267,3 +267,132 @@ func dirNames(t *testing.T, dir string) []string {
 
 	return names
 }
+
+// TestWorkspaceRestoresOutsideFile relaunches on a tab row linked to a
+// file that saves only with Save. The file reopens as that linked
+// document, never as a library query: the row's cached text, when it
+// differs, shows as unsaved edits. A safe launch (SkipOutsideFile) reads
+// no file and shows the cached text unlinked. A file that is gone still
+// turns the cached text into a new query (control).
+func TestWorkspaceRestoresOutsideFile(t *testing.T) {
+	const disk = "SELECT 'disk'\n"
+
+	cases := []struct {
+		name   string
+		cached string
+		gone   bool
+		safe   bool
+	}{
+		{name: "cached edits", cached: "SELECT 'unsaved edit'"},
+		{name: "cached text equal to the file", cached: disk},
+		{name: "safe launch", cached: "SELECT 'unsaved edit'", safe: true},
+		{name: "file gone", cached: "SELECT 'unsaved edit'", gone: true},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+
+			db, err := store.Open(filepath.Join(dir, "bqui.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			t.Cleanup(func() { _ = db.Close() })
+
+			lib, err := store.OpenLibrary(filepath.Join(dir, "libraries"), store.DefaultLibrary)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			wb, err := lib.CreateWorkbook("wb", time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err = lib.CreateNamedQuery(wb.Name, "a", "SELECT 'a'"); err != nil {
+				t.Fatal(err)
+			}
+
+			ext := filepath.Join(t.TempDir(), "report.sql")
+			if !c.gone {
+				if err = os.WriteFile(ext, []byte(disk), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if err = db.SaveTab(t.Context(), store.Tab{ID: DefaultTabID, File: ext, SQL: c.cached, CursorLine: 1}); err != nil {
+				t.Fatal(err)
+			}
+
+			wbDir := filepath.Join(lib.Root, wb.Name)
+			before := dirNames(t, wbDir)
+
+			w, err := OpenWorkspace(WorkspaceOptions{DB: db, Library: lib, Delay: time.Hour, SkipOutsideFile: c.safe})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			tab, after := w.Tab(), dirNames(t, wbDir)
+
+			switch {
+			case c.gone:
+				if tab.File == "" || filepath.Dir(tab.File) != wbDir || strings.TrimSpace(tab.SQL) != c.cached || len(after) != len(before)+1 {
+					t.Errorf("file gone: tab %q %q, workbook %v; want the cached text in a new query", tab.File, tab.SQL, after)
+				}
+			case c.safe:
+				var skipped *RestoreSkippedError
+				if tab.File != "" || tab.SQL != c.cached || !errors.As(w.RestoreErr(), &skipped) || !slices.Equal(after, before) {
+					t.Errorf("safe launch: tab %q %q, RestoreErr %v, workbook %v; want the cached text unlinked, no query made",
+						tab.File, tab.SQL, w.RestoreErr(), after)
+				}
+			default:
+				wantEdited := c.cached != disk
+				if tab.File != ext || w.Autosaves() || w.Unsaved() != wantEdited || !slices.Equal(after, before) || tab.CursorLine != 1 {
+					t.Errorf("tab %q (autosaves %v, unsaved %v, line %d), workbook %v; want %s linked, unsaved %v, no query made",
+						tab.File, w.Autosaves(), w.Unsaved(), tab.CursorLine, after, ext, wantEdited)
+				}
+
+				if wantEdited && (tab.SQL != c.cached || w.DocTitle().Title != "report — Edited") {
+					t.Errorf("text %q, title %q: want the cached edits, edited", tab.SQL, w.DocTitle().Title)
+				}
+
+				if b, _ := os.ReadFile(ext); string(b) != disk {
+					t.Errorf("the file changed: %q", b)
+				}
+			}
+		})
+	}
+}
+
+// TestWorkspaceRevertToFileSurvivesRelaunch: after Don't Save at the
+// quit (RevertToFile), the tab row stores the file's own text, so the
+// relaunch shows the file unedited and the declined edits are gone.
+func TestWorkspaceRevertToFileSurvivesRelaunch(t *testing.T) {
+	dir := t.TempDir()
+	ext := filepath.Join(t.TempDir(), "report.sql")
+
+	if err := os.WriteFile(ext, []byte("SELECT 'disk'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	w, db := openLibraryWorkspace(t, dir)
+
+	if _, err := w.Open(ext); err != nil {
+		t.Fatal(err)
+	}
+
+	w.Edited("SELECT 'declined'", 0, 0)
+	w.RevertToFile()
+
+	if err := w.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	_ = db.Close()
+
+	w2, _ := openLibraryWorkspace(t, dir)
+	if tab := w2.Tab(); tab.File != ext || tab.SQL != "SELECT 'disk'\n" || w2.Unsaved() {
+		t.Errorf("relaunch: tab %q %q, unsaved %v; want the file's own text", tab.File, tab.SQL, w2.Unsaved())
+	}
+}
