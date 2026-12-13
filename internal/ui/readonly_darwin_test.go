@@ -44,15 +44,36 @@ func lockProbe(t *testing.T, s *Shell, body string) lockState {
 	return st
 }
 
-// pageEdits tries every edit a user makes on the page: typing, Monaco's
-// paste, a line command, Format and Fix All through Monaco's commands.
-const pageEdits = `
-  ed.focus();
-  ed.trigger('keyboard', 'type', {text: 'x'});
-  ed.trigger('keyboard', 'paste', {text: 'PASTED'});
-  ed.trigger('keyboard', 'editor.action.commentLine', {});
-  ed.trigger('keyboard', 'editor.action.formatDocument', {});
-  ed.trigger('keyboard', 'editor.action.codeAction', {kind: 'source.fixAll', apply: 'first'});`
+// pageEdits are the edits a user makes on the page, each on its own:
+// Format through Monaco's command (first, while the text parses),
+// typing, Monaco's paste and a line command. The locked side also tries
+// Fix All, which needs a lint marker to edit, so the writable control
+// leaves it out.
+var pageEdits = []struct{ name, js string }{
+	{"format", `ed.trigger('keyboard', 'editor.action.formatDocument', {});`},
+	{"type", `ed.trigger('keyboard', 'type', {text: 'x'});`},
+	{"paste", `ed.trigger('keyboard', 'paste', {text: 'PASTED'});`},
+	{"comment line", `ed.trigger('keyboard', 'editor.action.commentLine', {});`},
+}
+
+const fixAllEdit = `ed.trigger('keyboard', 'editor.action.codeAction', {kind: 'source.fixAll', apply: 'first'});`
+
+// pageEditsChange runs each page edit and reports, by name, whether it
+// changed the text.
+func pageEditsChange(t *testing.T, s *Shell) map[string]bool {
+	t.Helper()
+
+	changed := map[string]bool{}
+	prev := lockProbe(t, s, "").Text
+
+	for _, e := range pageEdits {
+		st := lockProbe(t, s, "ed.focus();\n  "+e.js+"\n  await new Promise(resolve => setTimeout(resolve, 300));")
+		changed[e.name] = st.Text != prev
+		prev = st.Text
+	}
+
+	return changed
+}
 
 // waitLock waits until the page's lock is want.
 func waitLock(t *testing.T, s *Shell, want bool) lockState {
@@ -131,7 +152,7 @@ func chmod(t *testing.T, path string, perm os.FileMode) {
 func TestReadOnlyLockEditor(t *testing.T) {
 	skipRoot(t)
 
-	s, _, qs := newLibraryShell(t, "SELECT 'a'\n", "SELECT 'b'\nFROM t\n")
+	s, _, qs := newLibraryShell(t, "select   'a'\n", "SELECT 'b'\nFROM t\n")
 	ro := qs[1].Path
 
 	chmod(t, ro, 0o444)
@@ -147,7 +168,13 @@ func TestReadOnlyLockEditor(t *testing.T) {
 	openWait(t, s, ro)
 	start := waitLock(t, s, true)
 
-	if st := lockProbe(t, s, pageEdits); st.Text != start.Text || !st.ReadOnly {
+	for name, changed := range pageEditsChange(t, s) {
+		if changed {
+			t.Errorf("%s changed a locked query", name)
+		}
+	}
+
+	if st := lockProbe(t, s, "ed.focus();\n  "+fixAllEdit); st.Text != start.Text || !st.ReadOnly {
 		t.Errorf("page edits changed a locked query: %q, want %q", st.Text, start.Text)
 	}
 
@@ -274,10 +301,12 @@ func TestReadOnlyLockEditor(t *testing.T) {
 
 	// The control: the writable query takes the same edits.
 	openWait(t, s, qs[0].Path)
-	plain := waitLock(t, s, false)
+	waitLock(t, s, false)
 
-	if st := lockProbe(t, s, pageEdits); st.Text == plain.Text {
-		t.Errorf("page edits did not change a writable query: %q", st.Text)
+	for name, changed := range pageEditsChange(t, s) {
+		if !changed {
+			t.Errorf("control: %s did not change a writable query", name)
+		}
 	}
 
 	onMain(t, func() { s.Editor.AppendText("SELECT 'appended'") })
