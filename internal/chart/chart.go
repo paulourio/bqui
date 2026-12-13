@@ -271,8 +271,9 @@ func (sp Space) fit(ext, w0 float64, lay func(n int) layout) Axis {
 	n := targetCount(ext, w0, gap)
 
 	var (
-		l  layout
-		sc Scale
+		l       layout
+		sc      Scale
+		overlap bool
 	)
 
 	for range MaxFitPasses {
@@ -282,7 +283,7 @@ func (sp Space) fit(ext, w0 float64, lay func(n int) layout) Axis {
 		room := minSpacing(sc, l.values)
 		need := sp.widest(l.labels) + gap
 
-		if room >= need || n == 1 {
+		if overlap = room < need; !overlap || n == 1 {
 			break
 		}
 
@@ -294,7 +295,27 @@ func (sp Space) fit(ext, w0 float64, lay func(n int) layout) Axis {
 		ticks[i] = Tick{Value: v, Pos: sc.Pos(v), Label: l.labels[i]}
 	}
 
+	// Asked for one tick, a layout whose labels still overlap (a nice step
+	// can give more values) keeps one tick: the one nearest the middle.
+	if overlap && n == 1 && len(ticks) > 1 {
+		ticks = []Tick{nearestMiddle(ticks, (sc.From+sc.To)/2)}
+	}
+
 	return Axis{Scale: sc, Ticks: ticks, Step: l.step}
+}
+
+// nearestMiddle is the tick whose position is closest to mid, the first
+// of equals.
+func nearestMiddle(ticks []Tick, mid float64) Tick {
+	best := ticks[0]
+
+	for _, t := range ticks[1:] {
+		if math.Abs(t.Pos-mid) < math.Abs(best.Pos-mid) {
+			best = t
+		}
+	}
+
+	return best
 }
 
 // minSpacing is the smallest pixel distance between neighbouring values.
