@@ -86,17 +86,18 @@ func (s *Shell) telescopeKey() (*pickerWindow, bool) {
 
 // InsertReference inserts the selected object's SQL reference at the
 // editor's cursor and focuses the editor (Edit ▸ Insert Reference). While
-// Telescope is key, it inserts Telescope's selection instead. It beeps
-// while the open file is locked.
+// Telescope is key, it inserts Telescope's selection instead, and says
+// why when the open file is locked (⌘I is Telescope's only insert). It
+// beeps while the open file is locked otherwise.
 func (s *Shell) InsertReference() {
-	if !s.controls.Edit {
-		appkit.Beep()
+	if w, ok := s.telescopeKey(); ok {
+		w.insertReference()
 
 		return
 	}
 
-	if w, ok := s.telescopeKey(); ok {
-		w.insertReference()
+	if !s.controls.Edit {
+		appkit.Beep()
 
 		return
 	}
@@ -112,15 +113,18 @@ func (s *Shell) InsertReference() {
 	s.Editor.Focus()
 }
 
+// insertEnabled enables Insert Reference: while Telescope is key, for an
+// insertable selection, even on a locked file (Telescope then says why it
+// does not insert); otherwise for a target, while the file is not locked.
 func (s *Shell) insertEnabled() bool {
-	if !s.controls.Edit {
-		return false
-	}
-
 	if w, ok := s.telescopeKey(); ok {
 		_, ok = w.reference()
 
 		return ok
+	}
+
+	if !s.controls.Edit {
+		return false
 	}
 
 	_, ok := s.referenceTarget(app.ObjectInfo.CanInsert)

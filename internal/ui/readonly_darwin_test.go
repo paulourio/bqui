@@ -473,6 +473,44 @@ func TestReadOnlyLockRename(t *testing.T) {
 	}
 }
 
+// TestReadOnlyLockTelescopeInsert: Telescope's ⌘I on a locked file says
+// why it inserts nothing and leaves Telescope open. The control, a
+// writable file, does not show the note.
+func TestReadOnlyLockTelescopeInsert(t *testing.T) {
+	skipRoot(t)
+
+	s, _, qs := newLibraryShell(t, "SELECT 'a'\n", "SELECT 'b'\n")
+	b := qs[1].Path
+
+	chmod(t, b, 0o444)
+	t.Cleanup(func() { _ = os.Chmod(b, 0o644) })
+
+	insert := func() (msg string, open bool) {
+		onMain(t, func() {
+			s.status("")
+			s.openPicker()
+			s.searchWin.insertReference()
+			msg, open = s.Message().Text, s.searchWin != nil
+		})
+
+		return msg, open
+	}
+
+	openWait(t, s, b)
+	waitLock(t, s, true)
+
+	if msg, open := insert(); msg != filepath.Base(b)+" is read-only: Save As… makes an editable copy." || !open {
+		t.Errorf("locked: status %q, Telescope open %v; want the read-only note, Telescope open", msg, open)
+	}
+
+	openWait(t, s, qs[0].Path)
+	waitLock(t, s, false)
+
+	if msg, _ := insert(); strings.Contains(msg, "read-only") {
+		t.Errorf("writable: status %q, want no read-only note", msg)
+	}
+}
+
 // TestReadOnlyLockSaveAs: Save As makes an editable copy of a locked
 // file; Save on a read-only file with edits saves a copy (the save panel
 // answered by savePanel), and the read-only file stays as it was.
