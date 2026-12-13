@@ -9,6 +9,7 @@ import (
 	"os"
 	"structs"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ebitengine/purego"
@@ -109,6 +110,10 @@ var (
 
 var errRunLoopSource = errors.New("objc: CFRunLoopSourceCreate returned nil")
 
+// sourceSerial numbers the run loop sources initDispatchOn makes (their
+// info, which drainMain ignores), so no two compare equal.
+var sourceSerial atomic.Uintptr
+
 func initDispatch() error {
 	if err := registerDispatchCF(); err != nil {
 		return err
@@ -156,8 +161,14 @@ func initDispatchOn(rl uintptr) error {
 		drainTramp = purego.NewCallback(drainMain)
 	})
 
+	// CFRunLoop keeps a mode's sources in a set and compares version-0
+	// sources by order, callbacks and info. With the same perform and no
+	// info, a second source equals the first: CFRunLoopAddSource then
+	// skips it (signaling it never runs drainMain), and removing it
+	// removes the first. A distinct info keeps each source its own.
 	ctx := cfRunLoopSourceContext{
 		version: 0,
+		info:    sourceSerial.Add(1),
 		perform: drainTramp,
 	}
 
