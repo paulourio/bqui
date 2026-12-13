@@ -68,7 +68,8 @@ snapshots. [docs/settings.md](docs/settings.md) lists them.
 
 ## Logs and crash reports
 
-bqui writes `~/Library/Logs/bqui/bqui.log` at Debug level. Each launch opens with a `bqui
+bqui writes `~/Library/Logs/bqui/bqui.log` at Info level and above; the verbose mode below
+adds Debug records. Each launch opens with a `bqui
 started` line that names the build: version, commit (`+dirty` for uncommitted changes), the
 commit's time, Go version and platform. Each line carries its time stamp
 and source line, and a stack or other multi-line value follows its line as a tab-indented
@@ -96,6 +97,8 @@ open -n --env BQUI_LOG=debug /Applications/bqui.app
 ```
 
 A terminal then shows every level, and the file `bqui.log` also records:
+
+- Debug records: the SQL bqui sends, Compose prompts and replies, and the AI agents' stderr.
 
 - Each network connection: dial time, the first reply, a warning when a reply is still
   missing after 5 seconds, and connections closed without one. Through an HTTP proxy, the
