@@ -108,20 +108,33 @@ func TestMakeVMTestRunKeepsDollar(t *testing.T) {
 }
 
 // TestMakeRefusesUnsafeDeletePaths: the folders that recipes delete with
-// rm -rf (XTEST, VMTEST) refuse ., .. and absolute values, and
-// vm-clean-locked refuses the folder that holds the user's own builds on
-// the Mini. (vm-clean itself is not run: make runs its $(MAKE) line even
+// rm -rf (XTEST, VMTEST) refuse ., .., absolute values and folders outside
+// dist/; VM_DIR refuses other spellings of a folder (./, a trailing /, a
+// $); and vm-clean-locked refuses the folder that holds the user's own
+// builds on the Mini. (vm-clean itself is not run: make runs its $(MAKE) line even
 // under -n, which would queue a real job.)
 func TestMakeRefusesUnsafeDeletePaths(t *testing.T) {
 	cases := []struct {
 		args []string
 		want string
 	}{
-		{[]string{"-n", "test-build", "XTEST=."}, "XTEST must be a relative path"},
-		{[]string{"-n", "test-build", "XTEST=/tmp/x"}, "XTEST must be a relative path"},
-		{[]string{"-n", "vm-test", "VMTEST=.."}, "VMTEST must be a relative path"},
-		{[]string{"-n", "vm-test", "VMTEST=a/../.."}, "VMTEST must be a relative path"},
+		{[]string{"-n", "test-build", "XTEST=."}, "XTEST must be a plain relative path"},
+		{[]string{"-n", "test-build", "XTEST=/tmp/x"}, "XTEST must be a plain relative path"},
+		{[]string{"-n", "vm-test", "VMTEST=.."}, "VMTEST must be a plain relative path"},
+		{[]string{"-n", "vm-test", "VMTEST=a/../.."}, "VMTEST must be a plain relative path"},
+		// Outside DIST: deleting it would take a source folder.
+		{[]string{"-n", "test-build", "XTEST=internal"}, "XTEST must be a folder under dist/"},
+		{[]string{"-n", "vm-test", "VMTEST=tools"}, "VMTEST must be a folder under dist/"},
+		{[]string{"-n", "vm-test", "VMTEST=dist/"}, "VMTEST must be a plain relative path"},
+		{[]string{"-n", "test-build", "XTEST=dist/x'y"}, "XTEST must be a plain relative path"},
 		{[]string{"-n", "vm-clean-locked", "VM_DIR=bqui-dev", "VM_SLOTS=none"}, "VM_DIR=bqui-dev"},
+		// Other spellings of the user's folder.
+		{[]string{"-n", "vm-clean-locked", "VM_DIR=./bqui-dev", "VM_SLOTS=none"}, "VM_DIR must be a plain relative path"},
+		{[]string{"-n", "vm-clean-locked", "VM_DIR=bqui-dev/", "VM_SLOTS=none"}, "VM_DIR must be a plain relative path"},
+		{[]string{"-n", "vm-clean-locked", "VM_DIR=bqui-dev//", "VM_SLOTS=none"}, "VM_DIR must be a plain relative path"},
+		{[]string{"-n", "vm-clean-locked", "VM_DIR=bqui-dev/.", "VM_SLOTS=none"}, "VM_DIR must be a plain relative path"},
+		{[]string{"-n", "vm-clean-locked", "VM_DIR=$$HOME/bqui-dev", "VM_SLOTS=none"}, "VM_DIR must be a plain relative path"},
+		{[]string{"-n", "vm-clean-locked", "VM_DIR=x/../bqui-dev", "VM_SLOTS=none"}, "VM_DIR must be a plain relative path"},
 	}
 
 	for _, c := range cases {
@@ -136,6 +149,8 @@ func TestMakeRefusesUnsafeDeletePaths(t *testing.T) {
 	for _, args := range [][]string{
 		{"-n", "vm-clean-locked", "VM_DIR=bqui-dev-wt1", "VM_SLOTS=none"},
 		{"-n", "vm-test-bin", "VMTEST_BIN=x.test", "VMTEST=dist/vmtest2"},
+		{"-n", "test-build", "XTEST=dist/xtest2"},
+		{"-n", "vm-clean-locked", "VM_DIR=bqui-dev-x/sub", "VM_SLOTS=none"},
 	} {
 		if out, err := makeFile(t, nil, args...); err != nil {
 			t.Errorf("make %s: %v\n%s", strings.Join(args, " "), err, out)

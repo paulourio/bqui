@@ -42,9 +42,15 @@ SSH       := ssh -p $(VM_PORT) -o BatchMode=yes $(VM_HOST)
 
 # Recipes delete paths under DIST (here) and VM_DIR (the VM home), and both
 # can be overridden on the command line. Refuse a value that would point
-# those deletions elsewhere: empty, absolute, ~, ., .. or with spaces.
-check_rel = $(if $(or $(filter-out 1,$(words $(1))),$(filter /% ~% . ./,$(1)),$(findstring ..,$(1))),\
-	$(error $(2) must be a relative path without '..', got '$(1)'))
+# those deletions elsewhere, or spell a folder two ways so that a check by
+# name misses it (vm-clean's bqui-dev): empty, absolute, ~, ., .., with
+# spaces, a $ (the remote shell would expand it), a single quote (the
+# recipes quote with it), a leading ./ or a trailing / or /.
+check_rel = $(if $(or $(filter-out 1,$(words $(1))),$(filter /% ~% . ./% %/ %/.,$(1)),$(findstring ..,$(1)),$(findstring $$,$(1)),$(findstring ',$(1))),\
+	$(error $(2) must be a plain relative path (no '..', '$$', quote, leading './' or trailing '/'), got '$(1)'))
+# check_under refuses a folder outside DIST: XTEST and VMTEST are deleted
+# whole.
+check_under = $(if $(filter $(DIST)/%,$(1)),,$(error $(2) must be a folder under $(DIST)/, got '$(1)'))
 $(call check_rel,$(DIST),DIST)
 $(call check_rel,$(VM_DIR),VM_DIR)
 
@@ -92,6 +98,7 @@ ALL_TEST_PKGS = GOOS=darwin go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.I
 # go:linkname or a missing symbol would only show up on macOS.
 XTEST := $(DIST)/xtest
 $(call check_rel,$(XTEST),XTEST)
+$(call check_under,$(XTEST),XTEST)
 test-build: puregomod
 	rm -rf -- '$(XTEST)'
 	pkgs="$$($(DARWIN_TEST_PKGS))"; \
@@ -363,6 +370,7 @@ vm-profile-locked:
 # remote shell.
 VMTEST := $(DIST)/vmtest
 $(call check_rel,$(VMTEST),VMTEST)
+$(call check_under,$(VMTEST),VMTEST)
 VMTEST_TIMEOUT ?= 10m
 # The internal/ui binary gets longer: its suite alone took 569 s of the
 # 600 at v1.6.0 on a guest, so a loaded test Mac pushed it over.
