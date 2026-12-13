@@ -23,6 +23,10 @@ func TestArm64ArgShapes(t *testing.T) {
 
 	type point struct{ X, Y float64 }
 
+	type f32pair struct{ A, B float32 }
+
+	type threeInt32 struct{ A, B, C int32 }
+
 	words := func(n int) []any {
 		out := make([]any, n)
 		for i := range out {
@@ -54,6 +58,16 @@ func TestArm64ArgShapes(t *testing.T) {
 		{"int32 in a register", append(words(5), int32(5)), ""},
 		{"Rect in d4-d7", []any{1.0, 2.0, 3.0, 4.0, rect{}}, ""},
 		{"Rect after d7, all on the stack", []any{1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, rect{}}, ""},
+		// A two-word struct from x7: AAPCS64 puts it all on the stack,
+		// purego splits it between x7 and the stack.
+		{"NSRange from x7", append(words(5), Range{}), "argument 5 (objc.Range) starts at x7"},
+		{"NSRange in x6-x7", append(words(4), Range{}), ""},
+		// float32 aggregates take float registers too.
+		{"two float32s from s7", []any{1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, f32pair{}}, "starts at float register 7"},
+		{"two float32s in s6-s7", []any{1.0, 2.0, 3.0, 4.0, 5.0, 6.0, f32pair{}}, ""},
+		// A 12-byte struct on the stack takes 16 bytes (AAPCS64 C.16), so
+		// a narrow argument after it lands where purego writes it.
+		{"12-byte struct then an int32 on the stack", append(words(6), threeInt32{}, int32(1)), ""},
 		{"mouseEventWithType: (click_darwin.go)", []any{uint64(3), point{}, uint64(0), float64(0), int64(7), ID(0), int64(0), int64(1), float32(1)}, ""},
 	} {
 		err := arm64ArgShapes(tc.args)

@@ -123,7 +123,7 @@ func (r *arm64Regs) placeStruct(t reflect.Type) error {
 		case r.floats < arm64FloatRegs:
 			return fmt.Errorf("starts at float register %d and does not fit, which purego splits on arm64", r.floats)
 		default:
-			return r.stack(t.Size(), uintptr(t.Align()))
+			return r.stackComposite(t)
 		}
 	}
 
@@ -132,15 +132,26 @@ func (r *arm64Regs) placeStruct(t reflect.Type) error {
 	}
 
 	words := int(t.Size()+7) / 8
-	if r.ints+words <= arm64IntRegs {
+
+	switch {
+	case r.ints+words <= arm64IntRegs:
 		r.ints += words
 
 		return nil
+	case r.ints < arm64IntRegs:
+		// AAPCS64 puts the whole struct on the stack; purego v0.11.3
+		// puts its first word in x7 and the rest on the stack.
+		return fmt.Errorf("starts at x%d and does not fit, which purego splits between x7 and the stack on arm64", r.ints)
+	default:
+		return r.stackComposite(t)
 	}
+}
 
-	r.ints = arm64IntRegs // the whole struct goes on the stack
-
-	return r.stack(t.Size(), uintptr(t.Align()))
+// stackComposite places a struct on the stack, its size rounded up to 8
+// and its offset to its alignment or 8, whichever is larger (AAPCS64
+// C.15, C.16).
+func (r *arm64Regs) stackComposite(t reflect.Type) error {
+	return r.stack((t.Size()+7)&^7, max(uintptr(t.Align()), 8))
 }
 
 // stack places a stack argument of size and align both ways and reports a
@@ -172,43 +183,54 @@ func selName(sel SEL) string {
 }
 
 // hfaMembers is the number of members of t when it is a homogeneous
-// floating-point aggregate of float64s (1 to 4, nested structs flattened),
-// and 0 otherwise.
+// floating-point aggregate (1 to 4 members, all float32 or all float64,
+// nested structs and arrays flattened), and 0 otherwise.
 func hfaMembers(t reflect.Type) int {
-	n := 0
-
-	var walk func(t reflect.Type) bool
-
-	walk = func(t reflect.Type) bool {
-		switch t.Kind() {
-		case reflect.Float64:
-			n++
-
-			return true
-		case reflect.Struct:
-			for f := range t.Fields() {
-				if !walk(f.Type) {
-					return false
-				}
-			}
-
-			return t.NumField() > 0
-		case reflect.Array:
-			for range t.Len() {
-				if !walk(t.Elem()) {
-					return false
-				}
-			}
-
-			return t.Len() > 0
-		default:
-			return false
-		}
-	}
-
-	if !walk(t) || n > 4 {
+	var w hfaWalk
+	if !w.walk(t) || w.n > 4 {
 		return 0
 	}
 
-	return n
+	return w.n
+}
+
+// hfaWalk counts the floating-point members of an aggregate, all of one
+// kind.
+type hfaWalk struct {
+	n    int
+	kind reflect.Kind
+}
+
+// walk reports whether t holds only floating-point members of one kind,
+// counting them.
+func (w *hfaWalk) walk(t reflect.Type) bool {
+	switch k := t.Kind(); k {
+	case reflect.Float32, reflect.Float64:
+		if w.kind != 0 && w.kind != k {
+			return false
+		}
+
+		w.kind = k
+		w.n++
+
+		return true
+	case reflect.Struct:
+		for f := range t.Fields() {
+			if !w.walk(f.Type) {
+				return false
+			}
+		}
+
+		return t.NumField() > 0
+	case reflect.Array:
+		for range t.Len() {
+			if !w.walk(t.Elem()) {
+				return false
+			}
+		}
+
+		return t.Len() > 0
+	default:
+		return false
+	}
 }
