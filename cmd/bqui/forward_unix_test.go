@@ -32,23 +32,23 @@ func TestResolveForwardTarget(t *testing.T) {
 	t.Chdir(dir)
 
 	// Existing relative folder with significant trailing space keeps its space.
-	if got := resolveForwardTarget("Q4 Revenue "); got != spacedDir {
+	if got := resolveForwardTarget("Q4 Revenue ", nil); got != spacedDir {
 		t.Errorf("resolveForwardTarget(relative spaced dir) = %q, want %q", got, spacedDir)
 	}
 
 	// Existing absolute path with significant trailing space keeps its space.
-	if got := resolveForwardTarget(spacedDir); got != spacedDir {
+	if got := resolveForwardTarget(spacedDir, nil); got != spacedDir {
 		t.Errorf("resolveForwardTarget(abs spaced dir) = %q, want %q", got, spacedDir)
 	}
 
 	// Existing file with trailing space in its extension/name? Create "note.sql " or "spaced dir/report.sql".
-	if got := resolveForwardTarget(spacedFile); got != spacedFile {
+	if got := resolveForwardTarget(spacedFile, nil); got != spacedFile {
 		t.Errorf("resolveForwardTarget(spacedFile) = %q, want %q", got, spacedFile)
 	}
 
 	// Bare non-existent query filenames must be rejected rather than falling through to libraries/.
 	for _, bad := range []string{"typo.sql", "MISSING.SQL", "draft.bql", "   ", ""} {
-		if got := resolveForwardTarget(bad); got != "" {
+		if got := resolveForwardTarget(bad, nil); got != "" {
 			t.Errorf("resolveForwardTarget(%q) = %q, want \"\"", bad, got)
 		}
 	}
@@ -57,7 +57,7 @@ func TestResolveForwardTarget(t *testing.T) {
 	libsDir, err := store.DefaultLibrariesDir()
 	if err == nil {
 		wantLib := filepath.Join(libsDir, "default")
-		if got := resolveForwardTarget("default"); got != wantLib {
+		if got := resolveForwardTarget("default", nil); got != wantLib {
 			t.Errorf("resolveForwardTarget(\"default\") = %q, want %q", got, wantLib)
 		}
 	}
@@ -78,7 +78,10 @@ func TestForwardCommandsAndMultiFileIPC(t *testing.T) {
 		}
 	}
 
-	cmds := forwardCommands(f1, []string{f1, "typo.sql", f2, spacedDir})
+	cmds, err := forwardCommands(f1, []string{f1, "typo.sql", f2, spacedDir}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	wantCmds := []string{
 		instance.CommandOpenPrefix + f1,
 		instance.CommandOpenPrefix + f2,
@@ -89,7 +92,7 @@ func TestForwardCommandsAndMultiFileIPC(t *testing.T) {
 	}
 
 	// Only bare non-existent .sql -> falls back to CommandNewWindow (never libraries/typo.sql).
-	if got := forwardCommands("typo.sql", []string{"typo.sql"}); !slices.Equal(got, []string{instance.CommandNewWindow}) {
+	if got, ferr := forwardCommands("typo.sql", []string{"typo.sql"}, nil); ferr != nil || !slices.Equal(got, []string{instance.CommandNewWindow}) {
 		t.Fatalf("forwardCommands(typo.sql) = %q, want [%s]", got, instance.CommandNewWindow)
 	}
 

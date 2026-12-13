@@ -126,7 +126,17 @@ func acquireSingleInstance(smokeDir string, fake, newInstance bool, openTarget s
 		return nil, false
 	}
 
-	cmds := forwardCommands(openTarget, initialFiles)
+	// The forward runs before the launch reads the user file; a path with
+	// a configured query extension needs it.
+	var exts []string
+	if openTarget != "" || len(initialFiles) > 0 {
+		exts = userQueryExts(configLoader(smokeDir))
+	}
+
+	cmds, err := forwardCommands(openTarget, initialFiles, exts)
+	if err != nil {
+		fatal(err)
+	}
 
 	inst, forwarded, err := instance.Acquire(instance.Options{Key: appInstanceKey, Commands: cmds})
 	if err != nil {
