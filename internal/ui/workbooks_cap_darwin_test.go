@@ -140,9 +140,11 @@ func TestWorkbooksTreeCapNotes(t *testing.T) {
 	})
 
 	// The tree stops reading workbooks once it has read its budget of
-	// folder entries, queries or not; "a…" workbooks sort before the
-	// shell's own "wb". Each case fills a0…a3 with sql+txt files and a4
-	// with sql+lastTxt (or lastSQL) files.
+	// entries, queries or not, the library folder's own entries included;
+	// "a…" workbooks sort before the shell's own "wb". Each case fills
+	// a0…a3 with sql+txt files and a4 with sql+lastTxt (or lastSQL) files,
+	// less the library folder's entries, so the cases sit at the budget
+	// and one under it whatever else the folder holds.
 	const share = testTreeBudget / 5
 
 	for _, c := range []struct {
@@ -164,7 +166,25 @@ func TestWorkbooksTreeCapNotes(t *testing.T) {
 				fillFolder(t, lib, fmt.Sprintf("a%d", i), c.sql, c.txt)
 			}
 
-			fillFolder(t, lib, "a4", c.lastSQL, c.lastTxt)
+			// The library folder's entries count against the budget: the
+			// shell's own, a0…a3, and a4 itself.
+			root, err := os.ReadDir(lib.Root)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			lastSQL, lastTxt := c.lastSQL, c.lastTxt
+			if lastTxt > 0 {
+				lastTxt -= len(root) + 1
+			} else {
+				lastSQL -= len(root) + 1
+			}
+
+			if lastSQL < 1 || lastTxt < 0 {
+				t.Fatalf("the library folder holds %d entries, too many for a budget of %d", len(root)+1, testTreeBudget)
+			}
+
+			fillFolder(t, lib, "a4", lastSQL, lastTxt)
 
 			onMain(t, func() {
 				s.Workbooks.budget = testTreeBudget
