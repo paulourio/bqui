@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -120,6 +122,16 @@ type Workspace struct {
 	// restoreKeepsText keeps the row's text in the unlinked buffer that
 	// replaces a file not reopened (SkipOutsideFile).
 	restoreKeepsText bool
+	// changedOnDisk: the open file changed on disk since its unsaved
+	// edits began (ChangedOnDisk); baseHash is the hash of the text those
+	// edits started from, which the tab row keeps until a save.
+	changedOnDisk bool
+	baseHash      string
+	// safeRow is the tab row a safe launch did not reopen, and safeKey
+	// the unlinked document showing its text: while that document is
+	// shown, Flush keeps the row linked to safeRow.File.
+	safeRow store.Tab
+	safeKey string
 }
 
 // SetOnWrite makes fn run after every successful write of the open
@@ -191,6 +203,7 @@ func OpenWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 		// stays, unlinked, and no query is made from it.
 		w.restoreErr = &RestoreSkippedError{File: w.tab.File}
 		w.restoreKeepsText = true
+		w.safeRow = w.tab
 		w.tab.File = ""
 	}
 
@@ -271,6 +284,7 @@ func (w *Workspace) adopt() error {
 		if w.restoreKeepsText {
 			w.mu.Lock()
 			w.tab.SQL = text
+			w.safeKey = w.docKeyLocked()
 			w.mu.Unlock()
 		}
 
@@ -299,13 +313,16 @@ func (w *Workspace) adopt() error {
 
 // reopenOutsideFile reopens the restored tab's file that saves only with
 // Save (outside the library, a link, read-only) as that linked document;
-// it never becomes a library query. Cached text that differs from the
-// file (edits not saved before the quit) is shown as unsaved edits.
+// it never becomes a library query. A row stored clean reopens the file
+// as it is now (it may have changed elsewhere). A row with unsaved edits
+// shows them; when the file changed on disk since those edits began
+// (its hash differs from the row's), the window also says so
+// (FileChangedError) and Save asks before replacing the newer file.
 func (w *Workspace) reopenOutsideFile() error {
-	cached, dropped := w.tab.SQL, w.tab.SQLDropped
-	line, col, lastJob := w.tab.CursorLine, w.tab.CursorCol, w.tab.LastJob
+	row := w.tab
+	path := row.File
 
-	body, err := w.Open(w.tab.File)
+	body, err := w.Open(path)
 	if err != nil {
 		return err
 	}
@@ -313,14 +330,49 @@ func (w *Workspace) reopenOutsideFile() error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
-	w.tab.CursorLine, w.tab.CursorCol, w.tab.LastJob = line, col, lastJob
+	w.tab.CursorLine, w.tab.CursorCol, w.tab.LastJob = row.CursorLine, row.CursorCol, row.LastJob
 
-	if !dropped && strings.TrimRight(cached, "\n") != strings.TrimRight(body, "\n") {
-		w.tab.SQL = cached
-		w.scheduleLocked()
+	if row.SQLDropped || !row.FileDirty || strings.TrimRight(row.SQL, "\n") == strings.TrimRight(body, "\n") {
+		return nil
+	}
+
+	w.tab.SQL = row.SQL
+	w.scheduleLocked()
+
+	if row.FileHash != textHash(body) {
+		w.changedOnDisk, w.baseHash = true, row.FileHash
+		w.restoreErr = &FileChangedError{File: path}
 	}
 
 	return nil
+}
+
+// textHash is the hex SHA-256 of a file's text, as tab rows record it.
+func textHash(text string) string {
+	sum := sha256.Sum256([]byte(text))
+
+	return hex.EncodeToString(sum[:])
+}
+
+// FileChangedError is RestoreErr when a file reopened with unsaved edits
+// changed on disk since those edits began: the editor shows the edits,
+// made on the older text.
+type FileChangedError struct {
+	File string
+}
+
+func (e *FileChangedError) Error() string {
+	return filepath.Base(e.File) + " changed on disk since your unsaved edits to it began; Save asks before replacing it"
+}
+
+// ChangedOnDisk reports whether the open file changed on disk since its
+// unsaved edits began (a restore found it so): Save would replace newer
+// text, so the window asks first. A save or another document clears it.
+func (w *Workspace) ChangedOnDisk() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return w.changedOnDisk
 }
 
 func (w *Workspace) reopenRestoredTab(l *store.Library) (bool, error) {
@@ -813,7 +865,26 @@ func (w *Workspace) Flush() error {
 
 	w.pending = false
 	tab, cursorOnly := w.tab, w.cursorOnly
+	onDisk, baseHash := w.fileText, w.baseHash
+	safe := w.safeKey != "" && w.docKeyLocked() == w.safeKey
 	w.mu.Unlock()
+
+	// The row says whether its text held unsaved edits, and which file
+	// text they started from, for the next launch's restore.
+	switch {
+	case safe:
+		// The unlinked buffer of a safe launch keeps its file's link in
+		// the row, so the next launch reopens the file with these edits.
+		tab.File, tab.FileHash = w.safeRow.File, w.safeRow.FileHash
+		tab.FileDirty = w.safeRow.FileDirty || tab.SQL != w.safeRow.SQL
+	case tab.File != "":
+		tab.FileDirty = strings.TrimRight(tab.SQL, "\n") != strings.TrimRight(onDisk, "\n")
+		tab.FileHash = baseHash
+
+		if tab.FileHash == "" {
+			tab.FileHash = textHash(onDisk)
+		}
+	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
 	defer cancel()
@@ -993,6 +1064,7 @@ func (w *Workspace) New() {
 	w.tab.SQL, w.tab.File, w.tab.Title, w.tab.CursorLine, w.tab.CursorCol = "", "", "Untitled", 0, 0
 	w.tab.LastJob = ""
 	w.fileText, w.fileID = "", ""
+	w.changedOnDisk, w.baseHash = false, ""
 	w.scheduleLocked()
 }
 
@@ -1034,6 +1106,7 @@ func (w *Workspace) Open(path string) (string, error) {
 	w.tab.SQL, w.tab.File, w.tab.Title, w.tab.CursorLine, w.tab.CursorCol = body, path, title, 0, 0
 	w.tab.LastJob = ""
 	w.fileText, w.fileID = body, id
+	w.changedOnDisk, w.baseHash = false, ""
 	w.opts.Sidecars.Bind(id, path)
 	w.scheduleLocked()
 
@@ -1122,6 +1195,7 @@ func (w *Workspace) write(q store.SavedQuery, sql, from string) error {
 	}
 
 	w.tab.File, w.tab.Title, w.fileText = q.Path, title, sql
+	w.changedOnDisk, w.baseHash = false, ""
 	w.scheduleLocked()
 	done := w.onWrite
 	w.mu.Unlock()

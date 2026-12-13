@@ -339,7 +339,7 @@ func TestSnapshotMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err = oldDB.SaveTab(ctx, Tab{ID: "t", Title: "T", SQL: "SELECT 2"}); err != nil {
+	if err = saveOldTab(ctx, oldDB, "t", "T", "SELECT 2"); err != nil {
 		t.Fatal(err)
 	}
 

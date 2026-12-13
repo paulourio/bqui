@@ -3,6 +3,8 @@
 package ui
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -927,7 +929,7 @@ func TestRestoreReopensOutsideFile(t *testing.T) {
 
 	t.Cleanup(func() { _ = db.Close() })
 
-	if err = db.SaveTab(t.Context(), store.Tab{ID: app.DefaultTabID, File: path, SQL: "SELECT 'cached edit'"}); err != nil {
+	if err = db.SaveTab(t.Context(), store.Tab{ID: app.DefaultTabID, File: path, SQL: "SELECT 'cached edit'", FileDirty: true, FileHash: textSHA(orig)}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -1032,4 +1034,170 @@ func dirNamesOf(t *testing.T, dir string) []string {
 	}
 
 	return names
+}
+
+// textSHA is the hex SHA-256 of text, as tab rows record a file's text.
+func textSHA(text string) string {
+	sum := sha256.Sum256([]byte(text))
+
+	return hex.EncodeToString(sum[:])
+}
+
+// A file reopened with unsaved edits that changed on disk since they
+// began says so at launch, and Save asks before replacing the newer
+// file: Cancel keeps it, Save Anyway writes the edits.
+func TestRestoreChangedOnDiskAsksBeforeSave(t *testing.T) {
+	tmp := t.TempDir()
+
+	lib, err := store.OpenLibrary(filepath.Join(tmp, "libraries"), store.DefaultLibrary)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wb, err := lib.CreateWorkbook("wb", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = lib.CreateNamedQuery(wb.Name, "a", "SELECT 1"); err != nil {
+		t.Fatal(err)
+	}
+
+	path, orig := outsideFile(t)
+
+	db, err := store.Open(filepath.Join(tmp, "bqui.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	row := store.Tab{ID: app.DefaultTabID, File: path, SQL: "SELECT 'my edit'", FileDirty: true, FileHash: textSHA("SELECT 'older'\n")}
+	if err = db.SaveTab(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+
+	w, err := app.OpenWorkspace(app.WorkspaceOptions{DB: db, Library: lib, Delay: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fake := &app.FakeBackend{}
+
+	var s *Shell
+
+	onMain(t, func() {
+		var serr error
+
+		s, serr = NewShell(Options{
+			Deterministic: true, Backend: fake, Queries: fake, Jobs: fake, Workspace: w,
+			SpillDir: t.TempDir(), Settings: &store.Settings{BillingProject: "bqui-test"},
+		})
+		if serr != nil {
+			t.Error(serr)
+		}
+	})
+
+	if s == nil {
+		t.Fatal("no shell")
+	}
+
+	asked := 0
+
+	onMain(t, func() {
+		if m := s.Message(); m.Level != app.StatusWarning || !strings.Contains(m.Text, "changed on disk") {
+			t.Errorf("bar %+v: want the changed-on-disk warning", m)
+		}
+
+		answerWith(s, &asked, appkit.AlertSecond) // Cancel
+
+		if s.SaveQuery() || asked != 1 {
+			t.Errorf("Cancel: saved, or asked %d times", asked)
+		}
+	})
+
+	if got := fileText(t, path); got != orig {
+		t.Errorf("Cancel wrote the file: %q", got)
+	}
+
+	onMain(t, func() {
+		answerWith(s, &asked, appkit.AlertFirst) // Save Anyway
+
+		if !s.SaveQuery() || s.Workspace.ChangedOnDisk() {
+			t.Errorf("Save Anyway: not saved, or still marked changed")
+		}
+	})
+
+	if got := fileText(t, path); !strings.Contains(got, "SELECT 'my edit'") {
+		t.Errorf("Save Anyway left the file %q", got)
+	}
+}
+
+// Edited text with no file (restored after a safe launch, a folder's
+// first buffer) is asked about before a sidebar switch replaces it:
+// Cancel keeps it, Discard switches.
+func TestUnlinkedTextAsksBeforeSwitch(t *testing.T) {
+	s, _, qs := newLibraryShell(t, "SELECT 1", "SELECT 2")
+
+	if !s.Editor.WaitReady(20 * time.Second) {
+		t.Fatal("editor not ready")
+	}
+
+	asked := 0
+
+	onMain(t, func() {
+		s.Workspace.New()
+		s.showDocument()
+
+		text := "SELECT 'recovered'"
+		s.onEdited(Change{Doc: s.Workspace.DocKey(), Text: &text})
+
+		answerWith(s, &asked, appkit.AlertSecond) // Cancel
+		s.OpenLibraryQuery(qs[1].Path)
+	})
+
+	waitMain(t, "the question", func() bool { return asked > 0 })
+
+	onMain(t, func() {
+		if tab := s.Workspace.Tab(); tab.File != "" || tab.SQL != "SELECT 'recovered'" {
+			t.Errorf("Cancel: tab %q %q; want the unlinked text kept", tab.File, tab.SQL)
+		}
+
+		answerWith(s, &asked, appkit.AlertThird) // Discard
+		s.OpenLibraryQuery(qs[1].Path)
+	})
+
+	waitMain(t, "the switch after Discard", func() bool { return s.Workspace.Tab().File == qs[1].Path })
+}
+
+// In a window without a library, switching away from an edited file
+// collects the editor's last keystrokes before asking, so Save writes
+// what was on screen.
+func TestNoLibrarySwitchCollectsLateTyping(t *testing.T) {
+	s, a, b := newPanesShell(t, &app.FakeBackend{})
+
+	if !s.Editor.WaitReady(20 * time.Second) {
+		t.Fatal("editor not ready")
+	}
+
+	openOnMain(t, s, a)
+
+	asked := 0
+
+	onMain(t, func() { s.Editor.AppendText("\nSELECT 'edit'") })
+	waitMain(t, "the first edit's report", s.Workspace.Dirty)
+	onMain(t, func() { s.Editor.AppendText("\nSELECT 'typed late'") })
+
+	time.Sleep(50 * time.Millisecond) // well inside the page's debounce
+
+	onMain(t, func() {
+		answerWith(s, &asked, appkit.AlertFirst) // Save
+		s.OpenQuery(b)
+	})
+
+	waitMain(t, "the switch after Save", func() bool { return s.Workspace.Tab().File == b })
+
+	if got := fileText(t, a); !strings.Contains(got, "SELECT 'typed late'") || asked != 1 {
+		t.Errorf("saved %q after %d questions: want the late typing", got, asked)
+	}
 }

@@ -84,10 +84,13 @@ func (s *Shell) restoreWorkspace() {
 	s.showDocument()
 	s.updateTitle()
 
-	var skipped *app.RestoreSkippedError
+	var (
+		skipped *app.RestoreSkippedError
+		changed *app.FileChangedError
+	)
 
 	switch err := s.Workspace.RestoreErr(); {
-	case errors.As(err, &skipped):
+	case errors.As(err, &skipped), errors.As(err, &changed):
 		s.warn(err.Error() + ".")
 	case err != nil:
 		s.fail("Could not reopen the query", err)
@@ -163,33 +166,31 @@ func (s *Shell) showTitle() {
 	appkit.SetWindowDocument(s.Window, d.Title, subtitle, d.Edited, d.Draft)
 }
 
-// keepChanges asks before replacing edited text; false cancels.
-func (s *Shell) keepChanges() bool {
-	if !s.Workspace.Dirty() || s.opts.Deterministic {
+// confirmLeave asks about the open document's edits before another
+// replaces it, and reports whether to go on: a file's unsaved edits
+// through confirmFileChanges; edited text with no file (restored text, a
+// folder's first buffer) with Save As… / Cancel / Discard, since nothing
+// else would keep it. leaveFile calls it after the editor's last
+// reports arrived.
+func (s *Shell) confirmLeave() bool {
+	if s.Workspace.Tab().File != "" {
+		return s.confirmFileChanges()
+	}
+
+	if !s.Workspace.Dirty() {
 		return true
 	}
 
-	t := s.Workspace.Tab()
-
-	// Library queries autosave: switching away just saves.
-	if s.Workspace.Autosaves() {
-		return s.saved(t.File, s.Workspace.Save())
+	switch s.ask("Save this query before replacing it?",
+		"The editor text is not saved to a file. It stays in run history only if it was run.",
+		"Save As…", "Cancel", "Discard") {
+	case appkit.AlertFirst:
+		return s.SaveQueryAs()
+	case appkit.AlertThird:
+		return true
 	}
 
-	if t.File == "" {
-		switch appkit.Confirm("Save this query before replacing it?",
-			"The editor text is not saved to a file. It stays in run history only if it was run.",
-			"Save As…", "Cancel", "Discard") {
-		case appkit.AlertFirst:
-			return s.SaveQueryAs()
-		case appkit.AlertThird:
-			return true
-		}
-
-		return false
-	}
-
-	return s.confirmFileChanges()
+	return false
 }
 
 // confirmFileChanges asks Save / Cancel / Don't Save about unsaved
@@ -236,7 +237,7 @@ type declinedEdits struct {
 
 // ask shows a modal alert and returns the button chosen (appkit.Confirm).
 // Tests answer through s.confirm; a deterministic run answers the third
-// button (Don't Save), as keepChanges skips its question there.
+// button (Don't Save, Discard), as an unattended run keeps nothing.
 func (s *Shell) ask(message, info string, buttons ...string) int {
 	switch {
 	case s.confirm != nil:
@@ -249,22 +250,33 @@ func (s *Shell) ask(message, info string, buttons ...string) int {
 }
 
 // asksBeforeLeaving reports whether replacing the open document must
-// first collect the editor's last reports and maybe ask: it is a file
-// that only Save writes, in a window with a library. A window without a
-// library (tests, a library that failed to open) asks synchronously, as
-// before (keepChanges), so its switches stay immediate.
+// first collect the editor's last reports and maybe ask (leaveFile):
+//   - a file that saves itself (Autosaves) never asks: the switch saves it;
+//   - in a window with a library, a file that only Save writes always
+//     does, so keystrokes still in the page's debounce are not lost;
+//   - otherwise (text with no file, any file without a library) only
+//     edited text does. A clean document then switches at once, which
+//     keeps the plain windows of tests synchronous.
 func (s *Shell) asksBeforeLeaving() bool {
-	return s.Workspace.Library() != nil && s.Workspace.Tab().File != "" && !s.Workspace.Autosaves()
+	t := s.Workspace.Tab()
+
+	switch {
+	case t.File != "" && s.Workspace.Autosaves():
+		return false
+	case t.File != "" && s.Workspace.Library() != nil:
+		return true
+	}
+
+	return s.Workspace.Dirty()
 }
 
 // leaveFile runs proceed, which replaces the open document, once the
-// open file's edits are settled. A library query (it saves itself) or
-// unlinked text goes on at once. A file that only Save writes first
-// collects the editor's last reports (keystrokes still in the page's
-// debounce), then asks Save / Cancel / Don't Save on a later main-loop
-// turn, so nothing typed before the switch is lost unasked. A newer
-// leaveFile, or another document shown meanwhile, drops the older one.
-// Inside proceed, a nested leaveFile goes on at once.
+// open document's edits are settled. When asksBeforeLeaving, it first
+// collects the editor's last reports, then asks (confirmLeave) on a
+// later main-loop turn, so nothing typed before the switch is lost
+// unasked; otherwise it goes on at once. A newer leaveFile, or another
+// document shown meanwhile, drops the older one. Inside proceed, a
+// nested leaveFile goes on at once.
 func (s *Shell) leaveFile(proceed func()) {
 	if s.leaving || !s.asksBeforeLeaving() {
 		proceed()
@@ -277,7 +289,7 @@ func (s *Shell) leaveFile(proceed func()) {
 
 	s.afterEditorReports(func() {
 		s.main(func() {
-			if seq != s.leaveSeq || s.Workspace.DocKey() != key || !s.confirmFileChanges() {
+			if seq != s.leaveSeq || s.Workspace.DocKey() != key || !s.confirmLeave() {
 				return
 			}
 
@@ -305,7 +317,10 @@ func (s *Shell) ChooseQuery() {
 // OpenQuery loads a .sql file into the editor.
 func (s *Shell) OpenQuery(path string) {
 	s.leaveFile(func() {
-		if !s.keepChanges() {
+		// A library query left behind saves first, as Switch does.
+		if err := s.Workspace.AutosaveNow(); err != nil {
+			s.fail("Save failed", err)
+
 			return
 		}
 
@@ -331,6 +346,13 @@ func (s *Shell) SaveQuery() bool {
 	}
 
 	path := s.Workspace.Tab().File
+
+	// The file changed on disk since these edits began: saving replaces
+	// the newer text, so ask first.
+	if s.Workspace.ChangedOnDisk() && s.ask("“"+filepath.Base(path)+"” changed on disk since these edits began.",
+		"Saving replaces the newer text in the file with the editor's.", "Save Anyway", "Cancel") != appkit.AlertFirst {
+		return false
+	}
 
 	err := s.Workspace.Save()
 	if errors.Is(err, app.ErrNoFile) {

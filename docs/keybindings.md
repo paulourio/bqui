@@ -110,7 +110,7 @@ Insert Reference acts on the explorer's selection while the explorer has focus. 
 
 Save writes the text the editor shows, including keystrokes typed within the last 300 ms, and the status bar confirms it.
 
-Library queries also save themselves within seconds of an edit. Three kinds of file save only with Save: a file opened from outside the library (the command line, Finder, File > Open…), a file reached through a symbolic link, and a read-only file. The title shows "— Edited" until the save. Switching to another query, closing the window or quitting first asks Save, Cancel or Don't Save, and the question covers the keystrokes typed just before. A window that held such a file reopens it at the next launch; edits that were neither saved nor declined come back as unsaved edits.
+Library queries also save themselves within seconds of an edit. Three kinds of file save only with Save: a file opened from outside the library (the command line, Finder, File > Open…), a file reached through a symbolic link, and a read-only file. The title shows "— Edited" until the save. Switching to another query, closing the window or quitting first asks Save, Cancel or Don't Save, and the question covers the keystrokes typed just before. A window that held such a file reopens it at the next launch; edits that were neither saved nor declined come back as unsaved edits. When the file changed on disk in the meantime, the status bar says so and Save asks before replacing the newer file.
 
 On a job opened with Open Job, Save creates the query `Copy of <job ID>` from the draft. The retired command `bqui.saveJobToWorkbook` still binds its key, now to Save.
 

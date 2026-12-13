@@ -187,6 +187,11 @@ var schema = []string{
 	// Whether the run's job was a script, so the job tree can offer its
 	// statements.
 	`ALTER TABLE runs ADD COLUMN script INTEGER NOT NULL DEFAULT 0`,
+	// Whether a tab's text held edits its file did not (file_dirty), and
+	// the SHA-256 of the file text those edits started from (file_hash),
+	// so a restore can tell unsaved edits from a file changed elsewhere.
+	`ALTER TABLE tabs ADD COLUMN file_dirty INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE tabs ADD COLUMN file_hash TEXT NOT NULL DEFAULT ''`,
 }
 
 // DB is bqui's local database: editor tabs (sessions) and run history.
@@ -346,6 +351,11 @@ type Tab struct {
 	// SQLDropped is set on a read when the stored text was over
 	// MaxQueryBytes and was left out (SQL is "").
 	SQLDropped bool
+	// FileDirty is set when SQL held edits File did not (unsaved).
+	FileDirty bool
+	// FileHash is the SHA-256 (hex) of File's text those edits started
+	// from; "" when unknown (a row from an older bqui).
+	FileHash string
 }
 
 // SaveTab inserts or updates a tab (autosave). Text over MaxQueryBytes
@@ -356,14 +366,15 @@ func (d *DB) SaveTab(ctx context.Context, t Tab) error {
 	}
 
 	_, err := d.db.ExecContext(ctx, `
-		INSERT INTO tabs (id, position, title, sql, file, cursor_line, cursor_col, session_mode, session_id, last_job, updated)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO tabs (id, position, title, sql, file, cursor_line, cursor_col, session_mode, session_id, last_job, updated,
+			file_dirty, file_hash)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id) DO UPDATE SET position=excluded.position, title=excluded.title, sql=excluded.sql,
 			file=excluded.file, cursor_line=excluded.cursor_line, cursor_col=excluded.cursor_col,
 			session_mode=excluded.session_mode, session_id=excluded.session_id, last_job=excluded.last_job,
-			updated=excluded.updated`,
+			updated=excluded.updated, file_dirty=excluded.file_dirty, file_hash=excluded.file_hash`,
 		t.ID, t.Position, t.Title, t.SQL, t.File, t.CursorLine, t.CursorCol, t.SessionMode, t.SessionID, t.LastJob,
-		time.Now().UnixMilli())
+		time.Now().UnixMilli(), t.FileDirty, t.FileHash)
 	if err != nil {
 		return fmt.Errorf("store: save tab: %w", err)
 	}
@@ -402,12 +413,13 @@ func (d *DB) DeleteTab(ctx context.Context, id string) error {
 // ?1 (MaxQueryBytes): octet_length reads the size from the record
 // header, so an oversized text never reaches Go.
 const tabColumns = `id, position, title, CASE WHEN octet_length(sql) > ?1 THEN '' ELSE sql END, file,
-	cursor_line, cursor_col, session_mode, session_id, last_job, octet_length(sql) > ?1`
+	cursor_line, cursor_col, session_mode, session_id, last_job, octet_length(sql) > ?1, file_dirty, file_hash`
 
 func scanTab(row interface{ Scan(dest ...any) error }) (Tab, error) {
 	var t Tab
 
-	err := row.Scan(&t.ID, &t.Position, &t.Title, &t.SQL, &t.File, &t.CursorLine, &t.CursorCol, &t.SessionMode, &t.SessionID, &t.LastJob, &t.SQLDropped)
+	err := row.Scan(&t.ID, &t.Position, &t.Title, &t.SQL, &t.File, &t.CursorLine, &t.CursorCol, &t.SessionMode, &t.SessionID, &t.LastJob, &t.SQLDropped,
+		&t.FileDirty, &t.FileHash)
 
 	return t, err
 }
