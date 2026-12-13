@@ -716,7 +716,8 @@ func (b *builder) aggregateBands() {
 		}
 
 		for k := range b.kept {
-			if v := accs[k*ng+g].value(b.p.Agg, b.c.Series[k].kind); finite(v.f) {
+			v := accs[k*ng+g].settle(b.p.Agg, b.c.Series[k].kind)
+			if finite(v.f) {
 				groups[g].Total += v.f
 			}
 		}
@@ -735,7 +736,7 @@ func (b *builder) aggregateBands() {
 		s.size(len(order))
 
 		for _, g := range order {
-			s.put(accs[k*ng+g].value(b.p.Agg, s.kind))
+			s.put(accs[k*ng+g].settle(b.p.Agg, s.kind))
 		}
 	}
 }

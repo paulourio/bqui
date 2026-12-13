@@ -85,15 +85,21 @@ func (w *walker) body(n node, parent int32) (int32, bool) {
 
 		first := int32(-1)
 
+		var operands []Span
+
 		for _, c := range sqlorder.Children(x) {
 			if _, meta := c.(*googlesql.ASTSetOperationMetadataList); meta {
 				continue
 			}
 
+			operands = append(operands, w.span(c))
+
 			if b, _ := w.body(c, parent); first < 0 {
 				first = b
 			}
 		}
+
+		w.d.branches = append(w.d.branches, operands)
 
 		return first, false
 	}
@@ -308,9 +314,9 @@ func (w *walker) itemCols(e node, b int32, cl Clause) []string {
 	cols := w.pop()
 
 	if pe, ok := e.(*googlesql.ASTPathExpression); ok && b >= 0 {
-		if ns := w.names(pe); len(ns) == 1 {
+		if one, ok := w.oneIdent(pe); ok {
 			for _, it := range w.d.Blocks[b].Items {
-				if strings.EqualFold(it.Name, ns[0]) && it.Name != "*" {
+				if strings.EqualFold(it.Name, one) && it.Name != "*" {
 					return it.Cols
 				}
 			}
@@ -403,8 +409,27 @@ func (w *walker) pipeOp(c node, b int32, top bool) {
 		if lo, ok := firstKid(x).(*googlesql.ASTLimitOffset); ok {
 			w.limit(lo, top)
 		}
+	case *googlesql.ASTPipeInsert, *googlesql.ASTPipeCreateTable:
+		w.pipeTarget(x, b)
 	default:
 		w.pipeOther(c, b)
+	}
+}
+
+// pipeTarget indexes the table |> INSERT INTO or |> CREATE TABLE writes:
+// the statement's target, which the pipe query does not read.
+func (w *walker) pipeTarget(x node, b int32) {
+	stmt := firstKid(x)
+	if w.d.Target.Path != nil || stmt == nil {
+		return
+	}
+
+	for _, pe := range sqlorder.Children(stmt) {
+		if p, ok := pe.(*googlesql.ASTPathExpression); ok {
+			w.target(p, b, false)
+
+			return
+		}
 	}
 }
 

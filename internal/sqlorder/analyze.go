@@ -56,6 +56,7 @@ type keyNode struct {
 
 	start, end         int
 	exprStart, exprEnd int
+	expr               googlesql.ASTNode // the key's expression; lives as long as the parse
 	rangeUnprojected   bool
 	collate            string // its COLLATE clause as written ("": none)
 	nulls              int    // nullsAsDefault, nullsFirst or nullsLast, as written
@@ -118,6 +119,7 @@ func (lq *lastQuery) keysOf(ob *googlesql.ASTOrderBy) []keyNode {
 			}
 
 			k.exprStart, k.exprEnd = span(part)
+			k.expr = part
 
 			switch e := part.(type) {
 			case *googlesql.ASTPathExpression:

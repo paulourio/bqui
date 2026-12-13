@@ -55,7 +55,13 @@ func (p *Plan) Tables() ([]TableNode, int) {
 		dropped int
 	)
 
-	for _, s := range p.Stages {
+	for i, s := range p.Stages {
+		if j, ok := p.byID[s.ID]; ok && j != i {
+			// A repeated ID: FromJob keeps the first and drops the rest, but a
+			// plan built otherwise may hold both; the layout draws the last.
+			continue
+		}
+
 		names := stageTables(s)
 		rec := int64(-1)
 

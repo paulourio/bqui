@@ -1,5 +1,7 @@
 package plan
 
+import "math"
+
 // Minimap is the geometry of a scaled-down overview of a laid-out graph:
 // map coordinates start at the overview's top-left corner, document
 // coordinates at the graph's.
@@ -19,8 +21,15 @@ type Rect struct{ X, Y, W, H float64 }
 
 // NewMinimap fits a docW × docH graph into at most maxW × maxH, keeping its
 // aspect ratio, with pad on every side. A graph smaller than the box is
-// never enlarged. An empty graph or box gives the zero Minimap.
+// never enlarged. An empty graph or box, or a size that is NaN or
+// infinite, gives the zero Minimap.
 func NewMinimap(docW, docH, maxW, maxH, pad float64) Minimap {
+	for _, v := range [...]float64{docW, docH, maxW, maxH, pad} {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return Minimap{}
+		}
+	}
+
 	innerW, innerH := maxW-2*pad, maxH-2*pad
 	if docW <= 0 || docH <= 0 || innerW <= 0 || innerH <= 0 {
 		return Minimap{}

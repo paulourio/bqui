@@ -135,7 +135,7 @@ func TestAppendRowJSONLimitAndRowBytes(t *testing.T) {
 	}
 }
 
-func TestRowJSONValidUTF8Bytes(t *testing.T) {
+func TestRowJSONBytesValidUTF8(t *testing.T) {
 	fields := []Field{
 		{Name: "js", Type: TypeJSON},
 		{Name: "s", Type: TypeString},
@@ -155,10 +155,10 @@ func TestRowJSONValidUTF8Bytes(t *testing.T) {
 	for _, tc := range cases {
 		row := []any{tc.js, tc.s}
 		raw := AppendRowJSON(nil, fields, row)
-		want := len(bytes.ToValidUTF8(raw, []byte("\uFFFD")))
+		want := len(bytes.ToValidUTF8(raw, []byte("\uFFFD"))) // raw is valid: its own length
 
-		if got := RowJSONValidUTF8Bytes(fields, row); got != want {
-			t.Errorf("%s: RowJSONValidUTF8Bytes = %d, want %d (raw len %d)", tc.name, got, want, len(raw))
+		if got := RowJSONBytes(fields, row); got != want {
+			t.Errorf("%s: RowJSONBytes = %d, want %d (raw len %d)", tc.name, got, want, len(raw))
 		}
 	}
 }

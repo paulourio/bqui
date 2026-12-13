@@ -145,10 +145,11 @@ func (a Affixes) appendSuffix(dst []byte, symbol string) ([]byte, bool) {
 // NSNumberFormatter write them: "¤#,##0.00", "#,##0.00 ¤", "-¤ #,##0.00",
 // "(¤#,##0.00)", "¤#,##,##0.00". The number part ([#0,.@]) sets the
 // grouping sizes; the text around it becomes the currency affixes, with
-// quoted literals ('...') unquoted and "¤¤" or "¤¤¤" read as one symbol.
-// A negative pattern that is empty or holds no sign ("-" or "(") gets "-"
-// in front, as ICU does: NSNumberFormatter reports the positive pattern
-// as the negative one in most locales. Each pattern is capped at
+// quoted literals ('...') unquoted, two apostrophes read as one and "¤¤"
+// or "¤¤¤" read as one symbol. A negative pattern that is empty, reads
+// as the positive one, or holds no sign ("-", "−" or "(") gets "-" in
+// front, as ICU does: NSNumberFormatter reports the positive pattern as
+// the negative one in most locales. Each pattern is capped at
 // MaxPatternBytes; any error wraps ErrSpec.
 func ParseLocale(dec, group, pos, neg string) (Locale, error) {
 	p, err := parsePattern(pos)
@@ -168,7 +169,9 @@ func ParseLocale(dec, group, pos, neg string) (Locale, error) {
 		l.CurrencyNeg = n.affixes
 	}
 
-	if a := l.CurrencyNeg; !strings.ContainsAny(a.Prefix+a.Suffix, "-(") {
+	// The negative affixes need a sign of their own: a "-" or "(" that the
+	// positive pattern also holds is text ("'US-'¤"), not a sign.
+	if a := l.CurrencyNeg; a == l.Currency || !strings.ContainsAny(a.Prefix+a.Suffix, "-(−") {
 		l.CurrencyNeg.Prefix = "-" + a.Prefix
 	}
 
@@ -202,9 +205,18 @@ func parsePattern(s string) (pattern, error) {
 
 	part, quoted := &pre, false
 
-	for _, r := range s {
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+
+		// '' is one apostrophe, quoted or not: literal text.
+		apostrophe := r == '\'' && strings.HasPrefix(s[i:], "'")
+		if apostrophe {
+			i++
+		}
+
 		switch {
-		case r == '\'':
+		case r == '\'' && !apostrophe:
 			quoted = !quoted
 		case !quoted && isPatternNumber(r) && part != &suf:
 			part = &num

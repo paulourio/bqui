@@ -526,13 +526,35 @@ func oneVar(s string) (int, bool) {
 	return v, true
 }
 
-// braces returns what is inside "{ … }", and whether s is so wrapped.
+// braces returns what is inside "{ … }", and whether s is so wrapped: its
+// first "{" closes at its last byte ("{$1}, {$2}" is two tuples, not
+// one).
 func braces(s string) (string, bool) {
-	if len(s) >= 2 && s[0] == '{' && s[len(s)-1] == '}' {
-		return s[1 : len(s)-1], true
+	if len(s) < 2 || s[0] != '{' || s[len(s)-1] != '}' {
+		return "", false
 	}
 
-	return "", false
+	depth := 0
+
+	for i := 0; i < len(s); i++ {
+		if j := quoteEnd(s, i); j > i {
+			i = j - 1
+
+			continue
+		}
+
+		switch s[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 && i < len(s)-1 {
+				return "", false
+			}
+		}
+	}
+
+	return s[1 : len(s)-1], depth == 0
 }
 
 // SplitTopLevel splits s on commas outside (), {}, [] and the <> that

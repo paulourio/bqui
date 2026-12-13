@@ -1,6 +1,7 @@
 package results
 
 import (
+	"encoding/base64"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -23,9 +24,11 @@ type ValueNode struct {
 	Path     string // dotted path with indexes, e.g. "items[2].sku"
 	Type     string // GoogleSQL type ("ARRAY<STRUCT>", "STRING", ...)
 	Display  string // formatted value or a summary ("3 items", "4 fields"), cut at MaxInspectorRunes
-	Full     string // the whole formatted value when Display is cut ("" otherwise)
+	Full     string // the whole formatted value when Display is cut ("" otherwise; see Value)
 	Null     bool
 	Children []ValueNode
+
+	raw []byte // a long BYTES value, shared with the row; Value encodes it
 }
 
 // Tree builds the value tree of one row, stopping at MaxTreeNodes with an
@@ -143,6 +146,16 @@ func (b *treeBuilder) elemNode(f Field, name, path string, v any) ValueNode {
 		return n
 	}
 
+	// A long BYTES value keeps only a preview: its base64 text is a third
+	// longer than the value, which stays in the row (Value encodes it).
+	if raw, ok := v.([]byte); ok && base64.StdEncoding.EncodedLen(len(raw)) > MaxInspectorRunes {
+		preview := base64.StdEncoding.EncodeToString(raw[:MaxInspectorRunes/4*3])
+		n.Display = preview + "… (" + strconv.Itoa(len(raw)) + " bytes, truncated; copy the value for all of it)"
+		n.raw = raw
+
+		return n
+	}
+
 	full := FormatValue(f.Type, v)
 	if n.Display = truncateRunes(full, MaxInspectorRunes); n.Display != full {
 		n.Full = full // shares its bytes with Display's prefix for strings
@@ -154,11 +167,23 @@ func (b *treeBuilder) elemNode(f Field, name, path string, v any) ValueNode {
 // Value returns the node's whole value as text: what Display shows, or
 // all of it when Display is cut.
 func (n *ValueNode) Value() string {
-	if n.Full != "" {
+	switch {
+	case n.raw != nil:
+		return base64.StdEncoding.EncodeToString(n.raw)
+	case n.Full != "":
 		return n.Full
+	default:
+		return n.Display
+	}
+}
+
+// valueLen is len(n.Value()), without encoding a long BYTES value.
+func (n *ValueNode) valueLen() int {
+	if n.raw != nil {
+		return base64.StdEncoding.EncodedLen(len(n.raw))
 	}
 
-	return n.Display
+	return len(n.Value())
 }
 
 // ValuesText writes a value tree as text, one "path<TAB>value" line per
@@ -181,14 +206,13 @@ func ValuesText(tree []ValueNode, limit int) (text string, cut bool) {
 				continue
 			}
 
-			v := n.Value()
-			if b.Len()+len(n.Path)+len(v)+2 > limit {
+			if b.Len()+len(n.Path)+n.valueLen()+2 > limit {
 				return false
 			}
 
 			b.WriteString(n.Path)
 			b.WriteByte('\t')
-			b.WriteString(v)
+			b.WriteString(n.Value())
 			b.WriteByte('\n')
 		}
 
@@ -212,7 +236,7 @@ func ValuesSize(tree []ValueNode) int {
 			continue
 		}
 
-		n += len(tree[i].Path) + len(tree[i].Value()) + 2
+		n += len(tree[i].Path) + tree[i].valueLen() + 2
 	}
 
 	return n

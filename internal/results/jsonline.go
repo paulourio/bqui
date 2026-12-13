@@ -84,26 +84,35 @@ func (w *lineWriter) putByte(c byte) {
 	w.more++
 }
 
+// put adds b's runes to the head while it has room and counts the rest.
+// An invalid byte is one rune, written as U+FFFD as AppendRowJSON writes
+// it, so the count is the same and nothing past the head is copied.
 func (w *lineWriter) put(b []byte) {
 	if w.left > 0 {
-		i := 0
+		i, from := 0, 0
 		for i < len(b) && w.left > 0 {
 			if b[i] < utf8.RuneSelf {
 				i++
 			} else {
-				_, n := utf8.DecodeRune(b[i:])
+				r, n := utf8.DecodeRune(b[i:])
+				if r == utf8.RuneError && n == 1 {
+					w.head = append(append(w.head, b[from:i]...), "�"...)
+					from = i + 1
+				}
+
 				i += n
 			}
 
 			w.left--
 		}
 
-		w.head = append(w.head, b[:i]...)
+		w.head = append(w.head, b[from:i]...)
 		b = b[i:]
 	}
 
 	if len(b) > 0 {
-		w.more += int64(utf8.RuneCount(b))
+		// RuneCountInString: RuneCount copies a non-ASCII tail into a string.
+		w.more += int64(utf8.RuneCountInString(unsafe.String(unsafe.SliceData(b), len(b))))
 	}
 }
 
@@ -209,7 +218,8 @@ func (w *lineWriter) putString(s string) {
 
 // putCompact puts valid JSON text s as json.Compact writes it: the
 // whitespace outside strings is dropped, everything else kept byte for
-// byte (Compact escapes nothing). The runs between whitespace go to put
+// byte (Compact escapes nothing; put writes U+FFFD for an invalid byte,
+// as AppendRowJSON does). The runs between whitespace go to put
 // as they are; each split falls on an ASCII byte, a rune boundary.
 func (w *lineWriter) putCompact(s string) {
 	inStr, esc, start := false, false, 0

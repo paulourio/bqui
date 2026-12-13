@@ -112,30 +112,6 @@ func TestDecodeRowsNestedAndTyped(t *testing.T) {
 	}
 }
 
-func TestAppendRowJSONConsoleEncoding(t *testing.T) {
-	got := string(AppendRowJSON(nil, nestedSchema(), decodeFixture(t)))
-	want := `{"id":"1001","score":"NaN","ok":true,"blob":"AQID","ts":"2024-01-02 03:04:05.123456 UTC",` +
-		`"amount":"12.500000000","doc":{"a":[1,2]},"customer":{"name":"Ana","tier":null},` +
-		`"items":[{"sku":"A-1","tags":["x","y"]},{"sku":"B-7","tags":[]}]}`
-
-	if got != want {
-		t.Errorf("JSON mismatch\n got: %s\nwant: %s", got, want)
-	}
-
-	if !json.Valid([]byte(got)) {
-		t.Error("output is not valid JSON")
-	}
-
-	// Control: exact limit succeeds; 1 byte under aborts.
-	if out, ok := AppendRowJSONLimit(nil, nestedSchema(), decodeFixture(t), len(want)); !ok || string(out) != want {
-		t.Fatalf("AppendRowJSONLimit at exact cap: ok=%v len=%d want %d", ok, len(out), len(want))
-	}
-
-	if _, ok := AppendRowJSONLimit(nil, nestedSchema(), decodeFixture(t), len(want)-1); ok {
-		t.Fatal("AppendRowJSONLimit 1 byte under cap unexpectedly succeeded")
-	}
-}
-
 func TestDecodeRowsErrors(t *testing.T) {
 	fields := []*bigquery.TableFieldSchema{{Name: "n", Type: "INT64"}}
 

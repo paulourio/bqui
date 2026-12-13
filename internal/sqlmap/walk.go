@@ -22,6 +22,8 @@ type walker struct {
 	outer int32            // nearest visible outer query block
 	ctes  []map[string]cte // WITH scopes, innermost last
 	colls []*[]string      // column collectors open in the current query
+
+	lambdaArgs []string // argument names of the lambdas being walked, lower case
 }
 
 // cte is a visible WITH entry.
@@ -95,6 +97,27 @@ func (w *walker) names(pe *googlesql.ASTPathExpression) []string {
 	}
 
 	return out
+}
+
+// oneIdent is a path's name when the path is one identifier, as
+// GoogleSQL reads it (`t.word_count` gives t.word_count).
+func (w *walker) oneIdent(pe *googlesql.ASTPathExpression) (string, bool) {
+	kids := sqlorder.Children(pe)
+	if len(kids) != 1 {
+		return "", false
+	}
+
+	id, ok := kids[0].(*googlesql.ASTIdentifier)
+	if !ok {
+		return "", false
+	}
+
+	s, err := id.GetAsString()
+	if err != nil {
+		return w.text(id), true
+	}
+
+	return s, true
 }
 
 // statement indexes one top-level statement.

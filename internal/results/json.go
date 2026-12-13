@@ -240,8 +240,12 @@ func appendTimestampJSON(dst []byte, t time.Time) []byte {
 // appendTypeJSONLimit compacts valid JSON directly into dst up to maxBytes
 // without scanning multi-MiB strings past maxBytes first. When x's compacted
 // length exceeds rem, even string-literal fallback (len(x)+2 > compactedLen)
-// would exceed maxBytes, so aborting immediately is exact.
+// would exceed maxBytes, so aborting immediately is exact. Invalid UTF-8
+// inside the value's strings (which json.Valid accepts) is written as
+// U+FFFD, one per byte, as the string path writes it.
 func appendTypeJSONLimit(dst []byte, s string, maxBytes int) (out []byte, ok, handled bool) {
+	mark := len(dst)
+
 	if maxBytes <= 0 {
 		if !json.Valid(stringBytes(s)) {
 			return dst, false, false
@@ -249,10 +253,8 @@ func appendTypeJSONLimit(dst []byte, s string, maxBytes int) (out []byte, ok, ha
 
 		out, ok = appendCompactJSONLimit(dst, s, 0)
 
-		return out, ok, true
+		return validUTF8From(out, mark), ok, true
 	}
-
-	mark := len(dst)
 
 	out, ok = appendCompactJSONLimit(dst, s, maxBytes)
 	if !ok {
@@ -263,7 +265,35 @@ func appendTypeJSONLimit(dst []byte, s string, maxBytes int) (out []byte, ok, ha
 		return out[:mark], false, false
 	}
 
+	if out = validUTF8From(out, mark); len(out) > maxBytes {
+		return out[:mark], false, true
+	}
+
 	return out, true, true
+}
+
+// validUTF8From replaces each byte of invalid UTF-8 in dst[mark:] with
+// U+FFFD. Valid input (the usual case) is only scanned.
+func validUTF8From(dst []byte, mark int) []byte {
+	if utf8.Valid(dst[mark:]) {
+		return dst
+	}
+
+	bad := slices.Clone(dst[mark:])
+	dst = dst[:mark]
+
+	for i := 0; i < len(bad); {
+		r, size := utf8.DecodeRune(bad[i:])
+		if r == utf8.RuneError && size == 1 {
+			dst = append(dst, "\uFFFD"...)
+		} else {
+			dst = append(dst, bad[i:i+size]...)
+		}
+
+		i += size
+	}
+
+	return dst
 }
 
 // appendCompactJSONLimit appends valid JSON s with insignificant whitespace
@@ -526,17 +556,10 @@ func appendNonASCIIJSON(dst []byte, s string, start, i, maxBytes int) (out []byt
 // RowJSONBytes returns the exact byte length of AppendRowJSON(nil, fields, row)
 // without allocating an output buffer.
 func RowJSONBytes(fields []Field, row []any) int {
-	return structJSONBytes(fields, row, false)
+	return structJSONBytes(fields, row)
 }
 
-// RowJSONValidUTF8Bytes returns the exact byte length of
-// bytes.ToValidUTF8(AppendRowJSON(nil, fields, row), []byte("\uFFFD")) without
-// allocating an output buffer.
-func RowJSONValidUTF8Bytes(fields []Field, row []any) int {
-	return structJSONBytes(fields, row, true)
-}
-
-func structJSONBytes(fields []Field, vals []any, validUTF8 bool) int {
+func structJSONBytes(fields []Field, vals []any) int {
 	n := 2 // '{' and '}'
 
 	for i, f := range fields {
@@ -560,19 +583,19 @@ func structJSONBytes(fields []Field, vals []any, validUTF8 bool) int {
 					n++
 				}
 
-				n += valueJSONBytes(f, it, validUTF8)
+				n += valueJSONBytes(f, it)
 			}
 
 			continue
 		}
 
-		n += valueJSONBytes(f, v, validUTF8)
+		n += valueJSONBytes(f, v)
 	}
 
 	return n
 }
 
-func valueJSONBytes(f Field, v any, validUTF8 bool) int {
+func valueJSONBytes(f Field, v any) int {
 	var scratch [64]byte
 
 	switch x := v.(type) {
@@ -580,7 +603,7 @@ func valueJSONBytes(f Field, v any, validUTF8 bool) int {
 		return 4
 	case []any:
 		if IsStructType(f.Type) {
-			return structJSONBytes(f.Fields, x, validUTF8)
+			return structJSONBytes(f.Fields, x)
 		}
 	case int64:
 		return 2 + len(strconv.AppendInt(scratch[:0], x, 10))
@@ -607,10 +630,6 @@ func valueJSONBytes(f Field, v any, validUTF8 bool) int {
 		return len(appendTimestampJSON(scratch[:0], x))
 	case string:
 		if f.Type == TypeJSON && json.Valid(stringBytes(x)) {
-			if validUTF8 {
-				return compactJSONValidUTF8Bytes(x)
-			}
-
 			return compactJSONBytes(x)
 		}
 
@@ -647,56 +666,26 @@ func compactJSONBytes(s string) int {
 		}
 	}
 
+	// Each invalid byte (only strings can hold one) becomes U+FFFD.
+	if !utf8.ValidString(s) {
+		n += (len("\uFFFD") - 1) * invalidBytes(s)
+	}
+
 	return n
 }
 
-func compactJSONValidUTF8Bytes(s string) int {
-	inStr, esc, inInvalid, n := false, false, false, 0
+// invalidBytes counts the bytes of s that are no part of a valid UTF-8
+// sequence.
+func invalidBytes(s string) int {
+	n := 0
 
 	for i := 0; i < len(s); {
-		c := s[i]
-
-		switch {
-		case esc:
-			esc, inInvalid = false, false
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
 			n++
-			i++
-		case inStr && c == '\\':
-			esc, inInvalid = true, false
-			n++
-			i++
-		case inStr && c == '"':
-			inStr, inInvalid = false, false
-			n++
-			i++
-		case inStr && c < utf8.RuneSelf:
-			inInvalid = false
-			n++
-			i++
-		case inStr:
-			r, size := utf8.DecodeRuneInString(s[i:])
-			if r == utf8.RuneError && size == 1 {
-				if !inInvalid {
-					n += len("\uFFFD")
-					inInvalid = true
-				}
-
-				i++
-			} else {
-				inInvalid = false
-				n += size
-				i += size
-			}
-		case c == '"':
-			inStr, inInvalid = true, false
-			n++
-			i++
-		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
-			i++
-		default:
-			n++
-			i++
 		}
+
+		i += size
 	}
 
 	return n

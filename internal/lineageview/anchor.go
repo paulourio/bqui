@@ -65,7 +65,8 @@ func (v *View) Hold(sc *Scene, lay *dag.Layout, visible dag.Rect) {
 // (in layout points). An anchor that is gone, or hidden in a collapsed
 // box, falls back to the visible element that stands for it, then to
 // its group, then to the origin. A pinned edge (PinTop, PinLeft) stays
-// at the origin on its axis whatever the anchor.
+// at the origin on its axis whatever the anchor. A view size that is not
+// a finite length reads as 0, and a NaN offset as the origin.
 func Restore(sc *Scene, lay *dag.Layout, v *View, visibleW, visibleH float64) dag.Point {
 	i := shownElem(sc, lay, v.Anchor)
 	off := v.AnchorOff
@@ -81,8 +82,8 @@ func Restore(sc *Scene, lay *dag.Layout, v *View, visibleW, visibleH float64) da
 
 	r := lay.Rects[i]
 	at := dag.Point{
-		X: clampScroll(r.X-off.X, lay.Width-visibleW),
-		Y: clampScroll(r.Y-off.Y, lay.Height-visibleH),
+		X: clampScroll(r.X-off.X, lay.Width-length(visibleW)),
+		Y: clampScroll(r.Y-off.Y, lay.Height-length(visibleH)),
 	}
 
 	if v.PinLeft {
@@ -118,7 +119,9 @@ func shownElem(sc *Scene, lay *dag.Layout, key uint64) int32 {
 // taller than a left-to-right one, the drawing is centred across its
 // layers; along the layers it starts at the top or left edge. off is the
 // drawing's origin on the canvas, in whole points so lines stay sharp.
+// A size that is negative, NaN or infinite reads as 0.
 func Fit(w, h, visibleW, visibleH float64, dir dag.Dir) (size dag.Size, off dag.Point) {
+	w, h, visibleW, visibleH = length(w), length(h), length(visibleW), length(visibleH)
 	size = dag.Size{W: max(w, visibleW), H: max(h, visibleH)}
 
 	if dir == dag.TopToBottom {
@@ -130,8 +133,24 @@ func Fit(w, h, visibleW, visibleH float64, dir dag.Dir) (size dag.Size, off dag.
 	return size, off
 }
 
+// length is x when it is a finite length (≥ 0), else 0.
+func length(x float64) float64 {
+	if x >= 0 && !math.IsInf(x, 1) {
+		return x
+	}
+
+	return 0
+}
+
+// usableScale reports a finite positive scale.
+func usableScale(s float64) bool { return s > 0 && !math.IsInf(s, 1) }
+
 // clampScroll keeps a scroll coordinate within [0, hi] (0 when hi < 0:
 // the drawing is smaller than the view).
 func clampScroll(x, hi float64) float64 {
-	return max(0, min(x, max(0, hi)))
+	if !(x > 0) || !(hi > 0) { // NaN too
+		return 0
+	}
+
+	return min(x, hi)
 }

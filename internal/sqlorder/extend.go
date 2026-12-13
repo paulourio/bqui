@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/goccy/go-googlesql"
 	"github.com/paulourio/bqlang"
@@ -278,7 +279,7 @@ func (lq *lastQuery) inferredKeyText(k keyNode, cols []string) (string, bool) {
 
 		path = k.Path
 	default:
-		if k.end <= k.start {
+		if k.end <= k.start || lq.rangeRefsAfterPipe(k.expr) {
 			return "", false
 		}
 
@@ -524,13 +525,14 @@ func quoteLazyOrderBy(clause string, cols []string) (string, bool) {
 		}
 
 		for _, col := range sortedCols {
-			if len(s) < len(col) || !strings.EqualFold(s[:len(col)], col) {
+			n, ok := foldPrefix(s, col)
+			if !ok {
 				continue
 			}
 
-			if len(s) == len(col) || isSpaceByte(s[len(col)]) {
+			if n == len(s) || isSpaceByte(s[n]) {
 				quoted := quotePath(strings.Split(col, "."))
-				segs[i] = quoted + s[len(col):]
+				segs[i] = quoted + s[n:]
 				changed = true
 
 				break
@@ -543,6 +545,28 @@ func quoteLazyOrderBy(clause string, cols []string) (string, bool) {
 	}
 
 	return strings.Join(segs, ", "), true
+}
+
+// foldPrefix reports whether s starts with prefix under Unicode case
+// folding, rune by rune, and how many bytes of s that prefix takes (the
+// two can differ: K, the Kelvin sign, folds to k).
+func foldPrefix(s, prefix string) (int, bool) {
+	n := 0
+
+	for _, pr := range prefix {
+		if n >= len(s) {
+			return 0, false
+		}
+
+		sr, size := utf8.DecodeRuneInString(s[n:])
+		if sr != pr && !strings.EqualFold(string(sr), string(pr)) {
+			return 0, false
+		}
+
+		n += size
+	}
+
+	return n, true
 }
 
 func isSpaceByte(b byte) bool {
@@ -679,6 +703,8 @@ func PlanExtend(sql string, spec ExtendSpec) ([]Edit, error) {
 	var edits []Edit
 
 	err := withLast(sql, func(lq *lastQuery) error {
+		spec = lq.collapseSpec(spec)
+
 		if err := lq.checkNamed(spec.ColPath[0]); err != nil {
 			return err
 		}
@@ -721,6 +747,35 @@ func PlanExtendAt(sql, indent string, spec ExtendSpec) ([]Edit, error) {
 	}
 
 	return edits, nil
+}
+
+// collapseSpec reads spec's column and ORDER BY paths, which the grid
+// split on dots, back as the quoted dotted names the query writes
+// (collapseDotted). It copies what it changes.
+func (lq *lastQuery) collapseSpec(spec ExtendSpec) ExtendSpec {
+	spec.ColPath = lq.collapseDotted(spec.ColPath)
+
+	var items []OrderItem
+
+	for i, it := range spec.OrderBy {
+		p := lq.collapseDotted(it.Path)
+		if len(p) == len(it.Path) {
+			continue
+		}
+
+		if items == nil {
+			items = slices.Clone(spec.OrderBy)
+		}
+
+		items[i].Path = p
+		items[i].Expr = quotePath(p)
+	}
+
+	if items != nil {
+		spec.OrderBy = items
+	}
+
+	return spec
 }
 
 func (lq *lastQuery) isValueTable() bool {

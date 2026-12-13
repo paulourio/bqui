@@ -3,6 +3,7 @@ package colstyle
 import (
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/paulourio/bqui/internal/numfmt"
 )
@@ -83,7 +84,25 @@ func (fm Formatter) CellText(st Style, typ string, v any) (string, bool) {
 // prefixes/suffixes). Scientific notation ("1.5e-07", "1e+21"),
 // non-numeric text ("NaN", "Infinity", "null", "") and values with unit
 // suffixes ("512 B", "1.5 MiB", "1.5k") return ok = false.
+//
+// It knows no formatter, so it takes only currency symbols of class Sc
+// or three upper-case letters, and the usual grouping separators;
+// Formatter.DecimalFraction knows the symbol and separator the text was
+// formatted with.
 func DecimalFraction(text, sep string) (frac int, hasSep, ok bool) {
+	return decimalFraction(text, sep, "", "")
+}
+
+// DecimalFraction is the package's DecimalFraction for text fm formatted:
+// fm's currency symbol (kr, zł, 円, USDT) is a valid affix and its
+// locale's grouping separator (٬, ·, ", ") a valid separator.
+func (fm Formatter) DecimalFraction(text, sep string) (frac int, hasSep, ok bool) {
+	return decimalFraction(text, sep, fm.Symbol(), fm.loc.Locale().Group)
+}
+
+// decimalFraction is DecimalFraction where symbol (when not "") may be
+// the currency affix and group (when not "") separates digit groups.
+func decimalFraction(text, sep, symbol, group string) (frac int, hasSep, ok bool) {
 	if text == "" || sep == "" {
 		return 0, false, false
 	}
@@ -99,9 +118,13 @@ func DecimalFraction(text, sep string) (frac int, hasSep, ok bool) {
 	}
 
 	pre, core, suf := s[:first], s[first:last+1], s[last+1:]
+	pre, suf = stripSymbol(pre, suf, symbol)
+
 	if strings.HasSuffix(pre, sep) || strings.HasPrefix(suf, sep) {
 		return 0, false, false
 	}
+
+	core = plainGroups(core, sep, group)
 
 	preSym, preSign, preOK := splitAffixSign(pre)
 	if !preOK || !validCurrencyAffix(preSym) {
@@ -125,6 +148,58 @@ func DecimalFraction(text, sep string) (frac int, hasSep, ok bool) {
 	}
 
 	return 0, false, true
+}
+
+// stripSymbol drops the formatter's currency symbol from the affix that
+// holds it (the prefix first), so only signs and spaces are left to
+// check there.
+func stripSymbol(pre, suf, symbol string) (string, string) {
+	if symbol == "" {
+		return pre, suf
+	}
+
+	if i := strings.Index(pre, symbol); i >= 0 {
+		return cutAt(pre, i, len(symbol)), suf
+	}
+
+	if i := strings.Index(suf, symbol); i >= 0 {
+		return pre, cutAt(suf, i, len(symbol))
+	}
+
+	return pre, suf
+}
+
+// cutAt is s without its n bytes at i; it copies only when text other
+// than blanks lies on both sides.
+func cutAt(s string, i, n int) string {
+	left, right := s[:i], s[i+n:]
+
+	switch {
+	case strings.TrimSpace(right) == "":
+		return left
+	case strings.TrimSpace(left) == "":
+		return right
+	default:
+		return left + right
+	}
+}
+
+// plainGroups rewrites a grouping separator validIntPart does not know
+// (٬, ·, ", ") as "_", which it does; the common ones pass unchanged and
+// cost no allocation.
+func plainGroups(core, sep, group string) string {
+	if group == "" || group == sep || knownGroup(group) || !strings.Contains(core, group) {
+		return core
+	}
+
+	return strings.ReplaceAll(core, group, "_")
+}
+
+// knownGroup reports a separator validIntPart takes as it is.
+func knownGroup(group string) bool {
+	r, size := utf8.DecodeRuneInString(group)
+
+	return size == len(group) && isGroupingRune(r)
 }
 
 // DecimalPad returns how many digit widths and whether one decimal
@@ -167,25 +242,40 @@ func splitAffixSign(s string) (sym string, hasSign, ok bool) {
 		return "", false, true
 	}
 
-	if s[0] == '-' || s[0] == '+' {
+	if rest, cut := cutSign(s, strings.CutPrefix); cut {
 		hasSign = true
-		s = strings.TrimSpace(s[1:])
+		s = strings.TrimSpace(rest)
 	}
 
-	if s != "" && (s[len(s)-1] == '-' || s[len(s)-1] == '+') {
+	if rest, cut := cutSign(s, strings.CutSuffix); cut {
 		if hasSign {
 			return "", false, false
 		}
 
 		hasSign = true
-		s = strings.TrimSpace(s[:len(s)-1])
+		s = strings.TrimSpace(rest)
 	}
 
-	if strings.ContainsAny(s, "-+") {
+	if strings.ContainsAny(s, signs) {
 		return "", false, false
 	}
 
 	return s, hasSign, true
+}
+
+// signs are the sign characters an affix may carry: ASCII minus and
+// plus, and the minus sign U+2212 that CLDR negative patterns write.
+const signs = "-+\u2212"
+
+// cutSign cuts one sign from s with cut (strings.CutPrefix or CutSuffix).
+func cutSign(s string, cut func(s, sign string) (string, bool)) (string, bool) {
+	for _, sign := range [...]string{"-", "+", "\u2212"} {
+		if rest, ok := cut(s, sign); ok {
+			return rest, true
+		}
+	}
+
+	return s, false
 }
 
 func validSuffix(suf string, preSign bool) bool {

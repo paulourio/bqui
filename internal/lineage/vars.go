@@ -356,7 +356,7 @@ func eachName(text string, sp span, fn func(name string)) {
 		case c == '\'' || c == '"':
 			i, prev, afterAS = skipString(s, i), c, false
 		case c == '`':
-			i, prev, afterAS = skipBacktick(s, i), '`', false
+			i, prev, afterAS = quotedUse(s, i, bareName(prev, afterAS), fn), '`', false
 		case c >= '0' && c <= '9':
 			i, prev, afterAS = identEnd(s, i), '0', false
 		case identByte(c):
@@ -375,7 +375,7 @@ func eachName(text string, sp span, fn func(name string)) {
 				continue
 			}
 
-			if prev != '.' && prev != '@' && !afterAS && (next >= len(s) || s[next] != '(') {
+			if bareName(prev, afterAS) && (next >= len(s) || s[next] != '(') {
 				fn(word)
 			}
 
@@ -384,6 +384,55 @@ func eachName(text string, sp span, fn func(name string)) {
 			i, prev, afterAS = i+1, c, false
 		}
 	}
+}
+
+// bareName reports whether a name after prev (the last significant byte)
+// may be a variable: not a path part (after "."), a parameter or system
+// variable (after "@") or an alias (afterAS).
+func bareName(prev byte, afterAS bool) bool { return prev != '.' && prev != '@' && !afterAS }
+
+// quotedUse skips the backquoted name at s[i] and returns where it ends;
+// when bare (bareName) and quotedName finds a variable's name, it calls
+// fn with it.
+func quotedUse(s string, i int, bare bool, fn func(name string)) int {
+	end, name := quotedName(s, i)
+	if bare && name != "" {
+		fn(name)
+	}
+
+	return end
+}
+
+// quotedName reads the backquoted name at s[i]: where it ends, and the
+// name when it may be a variable (`end`, `cutoff`): identifier bytes
+// only (a dotted one is a path) and no function call after it.
+func quotedName(s string, i int) (end int, name string) {
+	end = skipBacktick(s, i)
+	if end-i < 3 || s[end-1] != '`' {
+		return end, ""
+	}
+
+	if next := skipSpace(s, end); next < len(s) && s[next] == '(' {
+		return end, ""
+	}
+
+	if name = s[i+1 : end-1]; !plainName(name) {
+		return end, ""
+	}
+
+	return end, name
+}
+
+// plainName reports a name of identifier bytes only, which a quoted
+// identifier holds as written.
+func plainName(s string) bool {
+	for i := range len(s) {
+		if !identByte(s[i]) {
+			return false
+		}
+	}
+
+	return s != ""
 }
 
 // isStringPrefix reports a string literal's prefix: r, b, rb or br.
