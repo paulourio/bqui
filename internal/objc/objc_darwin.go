@@ -170,6 +170,10 @@ func Msg(id ID, sel string, args ...any) ID {
 		return ID(msgSend(id, Sel(sel), &a))
 	}
 
+	if checkShapes {
+		checkArgShapes(sel, args)
+	}
+
 	return id.Send(Sel(sel), args...)
 }
 
@@ -216,6 +220,10 @@ func Send[T any](id ID, sel string, args ...any) T {
 			}
 		}
 	case resSlow:
+	}
+
+	if checkShapes {
+		checkArgShapes(sel, args)
 	}
 
 	return sendFunc[T]()(id, Sel(sel), args...)
@@ -402,6 +410,10 @@ func SendSuperOf[T any](self, super ID, cmd SEL, args ...any) T {
 		if packInts(args, &a) {
 			return fromReg[T](sendSuper(self, super, cmd, &a), mode)
 		}
+	}
+
+	if checkShapes {
+		checkArgShapes(selName(cmd), args)
 	}
 
 	sup := &objcSuper{receiver: self, class: super}
