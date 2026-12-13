@@ -213,6 +213,10 @@ func NewApp(opts Options) (*App, error) {
 		first.keepMissingLibrary(opts.MissingLibrary, os.ErrNotExist)
 	}
 
+	if opts.LaunchWarning != "" {
+		first.warn(opts.LaunchWarning)
+	}
+
 	if opts.RestoreWindows {
 		a.restoreAdditionalWindows(firstID)
 	}

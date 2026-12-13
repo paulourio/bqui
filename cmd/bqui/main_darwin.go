@@ -162,7 +162,7 @@ func main() {
 	// The loader comes first: the launch library lists the user file's
 	// query extensions from its first read.
 	config := configLoader(*smokeDir)
-	workspace, missingLib := openPrimaryWorkspace(db, queriesDir, librariesDir, *library, explicitLib, !*fake && *smokeDir == "", state, userQueryExts(config))
+	workspace, missingLib, launchWarning := openPrimaryWorkspace(db, queriesDir, librariesDir, *library, explicitLib, !*fake && *smokeDir == "", state, userQueryExts(config))
 	step("local state open")
 
 	// Result column styles: queries' in their sidecars, previews' in the
@@ -227,6 +227,7 @@ func main() {
 				return openLibrary(librariesDir, store.DefaultLibrary, queriesDir, false)
 			},
 			MissingLibrary: missingLib,
+			LaunchWarning:  launchWarning,
 		})
 		if err != nil {
 			fatal(err)
@@ -769,10 +770,17 @@ func userQueryExts(config *bqconfig.Loader) []string {
 
 func openPrimaryWorkspace(
 	db *store.DB, queries, libraries, librarySpec string, explicitLib, importOld bool, state *app.State, exts []string,
-) (w *app.Workspace, missing string) {
+) (w *app.Workspace, missing, warning string) {
 	tabID, targetSpec := store.FirstWindow, librarySpec
 	if !explicitLib {
 		tabID, targetSpec, missing = savedPrimaryLaunch(state, librarySpec)
+	}
+
+	// A spec no folder can have is refused where the user sees it: the
+	// window's status line, over the default library.
+	if _, err := launchLibrarySpec(targetSpec); err != nil {
+		warning = fmt.Sprintf("Could not open %q (%v); this window shows the default library.", targetSpec, err)
+		targetSpec = store.DefaultLibrary
 	}
 
 	lib := openLibrary(libraries, targetSpec, queries, importOld && targetSpec == store.DefaultLibrary)
@@ -797,7 +805,7 @@ func openPrimaryWorkspace(
 		w, _ = app.OpenWorkspace(opts)
 	}
 
-	return w, missing
+	return w, missing, warning
 }
 
 // savedPrimaryLaunch returns the first saved window's tab and library spec;

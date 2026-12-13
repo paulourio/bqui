@@ -143,6 +143,9 @@ type Options struct {
 	// MissingLibrary is the folder the first window was saved with but that
 	// could not be opened at launch ("": none).
 	MissingLibrary string
+	// LaunchWarning is shown in the first window's status line: why the
+	// library the launch named was not opened ("": none).
+	LaunchWarning string
 }
 
 // Shell is one bqui window and its panes. It embeds the App its windows
