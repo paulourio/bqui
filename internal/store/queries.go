@@ -284,7 +284,8 @@ func writeQueryFile(path string, b []byte) error {
 
 // queryWriteTarget is the file a write of path replaces (the file a
 // symbolic link points at) and the permissions it keeps (0 for a new
-// file). A file bqui may not write fails with fs.ErrPermission.
+// file). A file bqui may not write fails with a *ReadOnlyError, which
+// wraps fs.ErrPermission.
 func queryWriteTarget(path string) (target string, perm fs.FileMode, err error) {
 	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -312,27 +313,53 @@ func queryWriteTarget(path string) (target string, perm fs.FileMode, err error) 
 	}
 
 	if unix.Access(target, unix.W_OK) != nil {
-		return "", 0, fmt.Errorf("store: %s is read-only: %w", filepath.Base(path), fs.ErrPermission)
+		return "", 0, &ReadOnlyError{Path: path, Err: fs.ErrPermission}
 	}
 
 	if unix.Access(filepath.Dir(target), unix.W_OK|unix.X_OK) != nil {
-		return "", 0, fmt.Errorf("store: the folder of %s is read-only: %w", filepath.Base(path), fs.ErrPermission)
+		return "", 0, &ReadOnlyError{Path: path, Folder: true, Err: fs.ErrPermission}
 	}
 
 	return target, info.Mode().Perm(), nil
 }
 
-// ReadOnly reports whether the file at path exists and bqui may not
-// replace it: the file, or its folder (a save writes a temporary file
-// there and renames it over the file), is not writable. A folder or a
-// missing file is not read-only.
-func ReadOnly(path string) bool {
-	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() {
-		return false
+// ReadOnlyError is why bqui may not replace the query file at Path:
+// the file (a link's target) or, with Folder, its folder is not
+// writable. It wraps Err (fs.ErrPermission).
+type ReadOnlyError struct {
+	Path   string
+	Folder bool
+	Err    error
+}
+
+func (e *ReadOnlyError) Error() string {
+	if e.Folder {
+		return fmt.Sprintf("store: the folder of %s is read-only: %v", filepath.Base(e.Path), e.Err)
 	}
 
-	return unix.Access(path, unix.W_OK) != nil || unix.Access(filepath.Dir(path), unix.W_OK|unix.X_OK) != nil
+	return fmt.Sprintf("store: %s is read-only: %v", filepath.Base(e.Path), e.Err)
+}
+
+func (e *ReadOnlyError) Unwrap() error { return e.Err }
+
+// WriteDenied is why a write of the query file at path would be refused
+// for permission, by the rule the write itself uses (links followed), or
+// nil. A missing file, a folder, a dangling link and other errors give
+// nil: the write reports those. It reads no file contents.
+func WriteDenied(path string) *ReadOnlyError {
+	_, _, err := queryWriteTarget(path)
+
+	ro, _ := errors.AsType[*ReadOnlyError](err)
+
+	return ro
+}
+
+// ReadOnly reports whether the file at path exists and bqui may not
+// replace it: the file (a link's target), or the folder that holds it
+// (a save writes a temporary file there and renames it over the file),
+// is not writable. A folder or a missing file is not read-only.
+func ReadOnly(path string) bool {
+	return WriteDenied(path) != nil
 }
 
 // atomicWrite writes b to path through a temporary file named by pattern

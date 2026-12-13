@@ -19,6 +19,8 @@ type ControlInputs struct {
 	SyntaxError bool
 	// Draft is true while a draft of a job (Open Job) is open.
 	Draft bool
+	// Locked is true while the open file is locked (Workspace.Access).
+	Locked bool
 }
 
 // Controls says which commands are enabled.
@@ -30,8 +32,12 @@ type Controls struct {
 	// Stop is on while there is something to cancel.
 	Stop bool
 	// Format is off when formatting would do nothing: on a syntax error
-	// (bqpls returns no edits).
+	// (bqpls returns no edits), and while the file is locked.
 	Format bool
+	// Edit covers commands that change the editor text: Fix All, Compose
+	// here, Insert Reference, Query in Current Query. Off while the file
+	// is locked.
+	Edit bool
 	// JobPlan enables Execution details and Execution graph, which follow
 	// the run in Results: its job reported a query plan, or the query is
 	// still running and its plan may come, or it is a script (the tabs
@@ -54,7 +60,8 @@ func ControlsFor(in ControlInputs) Controls {
 	return Controls{
 		Run:     !active || r.Kind != RunKindQuery,
 		Stop:    in.Exporting || in.Deriving || active,
-		Format:  !in.SyntaxError,
+		Format:  !in.SyntaxError && !in.Locked,
+		Edit:    !in.Locked,
 		JobPlan: plan,
 		JobInfo: job || in.Draft,
 	}

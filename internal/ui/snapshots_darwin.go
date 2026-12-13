@@ -87,6 +87,8 @@ func (s *Shell) restoreSnapshotText(doc string, e app.SnapshotEntry, text string
 	switch {
 	case s.Workspace.DocKey() != doc:
 		s.status("Restore stopped: another query was opened.")
+	case s.Workspace.Access().Locked:
+		s.warn(s.lockedNote())
 	case errors.Is(err, store.ErrSnapshotGone):
 		s.status("That snapshot is no longer kept.")
 	case err != nil:

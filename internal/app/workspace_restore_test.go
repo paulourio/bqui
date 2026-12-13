@@ -387,6 +387,102 @@ func TestWorkspaceRestoresOutsideFile(t *testing.T) {
 	}
 }
 
+// TestWorkspaceRestoreReadOnlyKeepsEdits: a tab restored with unsaved
+// edits to a library query that turned read-only shows them editable
+// (read-only, not locked). Controls: the same file restored clean is
+// locked, and a safe launch shows the edits unlinked, not read-only.
+func TestWorkspaceRestoreReadOnlyKeepsEdits(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes any file")
+	}
+
+	seed := func(t *testing.T, edited bool) (dir, path string) {
+		t.Helper()
+
+		dir = t.TempDir()
+		w, db := openLibraryWorkspace(t, dir)
+		path = w.Tab().File
+
+		if edited {
+			w.Edited("SELECT 'kept'", 0, 0)
+		}
+
+		if err := os.Chmod(path, 0o444); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() { _ = os.Chmod(path, 0o644) })
+
+		// Autosave skips the read-only file: the row keeps its edits.
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+
+		_ = db.Close()
+
+		return dir, path
+	}
+
+	reopen := func(t *testing.T, dir string, safe bool) *Workspace {
+		t.Helper()
+
+		db, err := store.Open(filepath.Join(dir, "bqui.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() { _ = db.Close() })
+
+		lib, err := store.OpenLibrary(filepath.Join(dir, "libraries"), store.DefaultLibrary)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		w, err := OpenWorkspace(WorkspaceOptions{DB: db, Library: lib, InitialSQL: "SELECT 1", Delay: time.Hour, SkipOutsideFile: safe})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return w
+	}
+
+	t.Run("edits", func(t *testing.T) {
+		dir, path := seed(t, true)
+		w := reopen(t, dir, false)
+
+		if tab := w.Tab(); tab.File != path || tab.SQL != "SELECT 'kept'" || !w.Unsaved() {
+			t.Fatalf("tab %q %q, unsaved %v; want the edits on %s", tab.File, tab.SQL, w.Unsaved(), path)
+		}
+
+		if a := w.Access(); a != (Access{ReadOnly: true}) {
+			t.Errorf("Access = %+v, want read-only, unlocked", a)
+		}
+	})
+
+	t.Run("clean", func(t *testing.T) {
+		dir, _ := seed(t, false)
+		w := reopen(t, dir, false)
+
+		if a := w.Access(); a != (Access{ReadOnly: true, Locked: true}) {
+			t.Errorf("Access = %+v, want locked", a)
+		}
+	})
+
+	t.Run("safe launch", func(t *testing.T) {
+		dir, _ := seed(t, true)
+		w := reopen(t, dir, true)
+
+		var skipped *RestoreSkippedError
+		if tab := w.Tab(); tab.File != "" || tab.SQL != "SELECT 'kept'" || !errors.As(w.RestoreErr(), &skipped) {
+			t.Errorf("tab %q %q, RestoreErr %v; want the edits unlinked", tab.File, tab.SQL, w.RestoreErr())
+		}
+
+		if a := w.Access(); a != (Access{}) {
+			t.Errorf("Access = %+v, want none", a)
+		}
+	})
+}
+
 // TestWorkspaceRowRecordsUnsavedEdits: the tab row says whether its text
 // held unsaved edits and which file text they started from; a save makes
 // it clean again. A restore that found the file changed keeps the older

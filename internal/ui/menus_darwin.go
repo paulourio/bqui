@@ -125,9 +125,9 @@ const queryButtonTip = "Query in Current Query (⌘-click: Query in New Query)"
 
 // fixAllEnabled enables Fix All Lint Problems while the document has a
 // marker other than a syntax error. A marker without a fix still enables
-// it; Monaco then says no fix is available.
+// it; Monaco then says no fix is available. Off while the file is locked.
 func (s *Shell) fixAllEnabled() bool {
-	return s.Editor != nil && s.Editor.LintMarkers() > 0
+	return s.controls.Edit && s.Editor != nil && s.Editor.LintMarkers() > 0
 }
 
 // paneTitle is a View menu title for pane: "Show Sidebar" while it is

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -286,6 +287,171 @@ func TestWorkspaceAutosavesOnlyLibraryFiles(t *testing.T) {
 		late := "SELECT 'typed late'"
 		if lost := w.EditedDoc(key, &late, 0, 0); lost != ext || read(ext) != "SELECT 1\n" {
 			t.Errorf("late edit: lost %q, file %q; want %s untouched", lost, read(ext), ext)
+		}
+	})
+}
+
+// TestWorkspaceLocksReadOnlyFile: a file bqui may not write opens locked;
+// edits unlock it (and a discard locks it again), a re-check follows the
+// permission, a stale check is ignored, and a write or another document
+// clears the lock. A writable library query is the control.
+func TestWorkspaceLocksReadOnlyFile(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes any file")
+	}
+
+	w, _ := openLibraryWorkspace(t, t.TempDir())
+	own := w.Tab().File
+	dir := t.TempDir()
+
+	write := func(path string, perm os.FileMode) {
+		t.Helper()
+
+		if err := os.WriteFile(path, []byte("SELECT 1\n"), perm); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	open := func(path string) {
+		t.Helper()
+
+		if _, err := w.Open(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	chmod := func(path string, perm os.FileMode) {
+		t.Helper()
+
+		if err := os.Chmod(path, perm); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ro := filepath.Join(dir, "report.sql")
+	write(ro, 0o444)
+
+	t.Run("control", func(t *testing.T) {
+		open(own)
+
+		if a := w.Access(); a != (Access{}) {
+			t.Errorf("writable library query: %+v", a)
+		}
+	})
+
+	t.Run("read-only file", func(t *testing.T) {
+		open(ro)
+
+		if a := w.Access(); a != (Access{ReadOnly: true, Locked: true}) {
+			t.Errorf("Access = %+v, want read-only and locked", a)
+		}
+	})
+
+	t.Run("read-only folder", func(t *testing.T) {
+		locked := filepath.Join(dir, "locked")
+		if err := os.Mkdir(locked, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		q := filepath.Join(locked, "q.sql")
+		write(q, 0o644)
+		chmod(locked, 0o555)
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+
+		open(q)
+
+		if a := w.Access(); a != (Access{ReadOnly: true, Folder: true, Locked: true}) {
+			t.Errorf("Access = %+v, want the folder named", a)
+		}
+	})
+
+	t.Run("edit and discard", func(t *testing.T) {
+		open(ro)
+		w.Edited("SELECT 2", 0, 0)
+
+		if a := w.Access(); a != (Access{ReadOnly: true}) {
+			t.Errorf("after an edit: %+v, want read-only, unlocked", a)
+		}
+
+		w.RevertToFile()
+
+		if a := w.Access(); a != (Access{ReadOnly: true, Locked: true}) || w.Unsaved() {
+			t.Errorf("after RevertToFile: %+v, unsaved %v; want locked again", a, w.Unsaved())
+		}
+	})
+
+	t.Run("permission flips", func(t *testing.T) {
+		flip := filepath.Join(dir, "flip.sql")
+		write(flip, 0o444)
+		open(flip)
+
+		doc := w.DocKey()
+
+		chmod(flip, 0o644)
+
+		if !w.RecordAccess(doc, flip, store.WriteDenied(flip)) || w.Access() != (Access{}) {
+			t.Errorf("made writable: %+v, want unlocked", w.Access())
+		}
+
+		chmod(flip, 0o444)
+
+		if !w.RecordAccess(doc, flip, store.WriteDenied(flip)) || w.Access() != (Access{ReadOnly: true, Locked: true}) {
+			t.Errorf("made read-only: %+v, want locked", w.Access())
+		}
+
+		if w.RecordAccess(doc, flip, store.WriteDenied(flip)) {
+			t.Error("the same answer twice reported a change")
+		}
+
+		// A stale check: another document key, or another file.
+		chmod(flip, 0o644)
+
+		if w.RecordAccess("untitled:0", flip, nil) || w.RecordAccess(doc, ro, nil) || !w.Access().Locked {
+			t.Errorf("a stale check applied: %+v", w.Access())
+		}
+	})
+
+	t.Run("failed save", func(t *testing.T) {
+		open(ro)
+		w.Edited("SELECT 2", 0, 0)
+
+		if err := w.Save(); !errors.Is(err, fs.ErrPermission) {
+			t.Fatalf("Save = %v, want ErrPermission", err)
+		}
+
+		if a := w.Access(); a != (Access{ReadOnly: true}) {
+			t.Errorf("after a failed Save: %+v, want read-only, unlocked", a)
+		}
+	})
+
+	t.Run("save as", func(t *testing.T) {
+		open(ro)
+
+		if err := w.SaveAs(filepath.Join(dir, "copy.sql"), "", ""); err != nil {
+			t.Fatal(err)
+		}
+
+		if a := w.Access(); a != (Access{}) {
+			t.Errorf("after Save As: %+v, want unlocked", a)
+		}
+	})
+
+	t.Run("new and draft", func(t *testing.T) {
+		open(ro)
+		w.New()
+
+		if a := w.Access(); a != (Access{}) {
+			t.Errorf("after New: %+v", a)
+		}
+
+		open(ro)
+
+		if err := w.OpenDraft(bq.JobRef{Project: "p", JobID: "j"}, "", "SELECT 3", time.Now()); err != nil {
+			t.Fatal(err)
+		}
+
+		if a := w.Access(); a != (Access{}) {
+			t.Errorf("draft: %+v", a)
 		}
 	})
 }

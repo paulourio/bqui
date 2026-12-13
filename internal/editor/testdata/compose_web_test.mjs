@@ -224,6 +224,8 @@ class TextModel {
 const models = new Map();
 const postedEnvs = [];
 let activeEditor = null;
+const editorOpts = {};
+const actionRuns = [];
 
 const monaco = {
   Range,
@@ -289,7 +291,7 @@ const monaco = {
         onKeyDown: () => ({ dispose() {} }),
         addCommand() {},
         addAction() {},
-        getAction: () => ({ run: async () => {} }),
+        getAction: id => ({ run: async () => { actionRuns.push(id); } }),
         trigger() {},
         getLayoutInfo: () => ({ contentLeft: 40, contentWidth: 600, verticalScrollbarWidth: 10, height: 400 }),
         getBottomForLineNumber: () => 40,
@@ -300,9 +302,11 @@ const monaco = {
         setScrollTop() {},
         revealRangeInCenterIfOutsideViewport() {},
         pushUndoStop() {},
-        executeEdits(_src, edits) { curModel.applyEdits(edits); },
-        getOption: opt => opt === 'fontInfo' ? { fontFamily: 'mono', fontSize: 13, lineHeight: 18 } : false,
-        updateOptions() {},
+        // Monaco refuses executeEdits under readOnly; the model's own
+        // pushEditOperations does not (that is what the page must guard).
+        executeEdits(_src, edits) { if (editorOpts.readOnly) return false; curModel.applyEdits(edits); return true; },
+        getOption: opt => opt === 'fontInfo' ? { fontFamily: 'mono', fontSize: 13, lineHeight: 18 } : (opt === 'readOnly' ? !!editorOpts.readOnly : false),
+        updateOptions(o) { Object.assign(editorOpts, o); },
         hasTextFocus: () => true,
         hasWidgetFocus: () => false,
         focus() {},
@@ -588,4 +592,66 @@ const typeAt = (line, col, text) => activeEditor.getModel().applyEdits([{ range:
   assert.equal(syncTexts().at(-1), 'A\nDEL\nuB\n', 'the deleted lines go back before the typing');
   discardReview();
   assert.equal(activeEditor.getModel().getValue(), 'A\nDEL\nuB\n', 'Discard puts the deleted lines back before the typing');
+}
+
+// --- Read-only lock: a locked document takes no edit from any app path ---
+{
+  const recv = (m, p) => sandbox.window.bqui.recv([{ t: 'app', m, p }]);
+  const text = () => activeEditor.getModel().getValue();
+  const posted = m => postedEnvs.filter(e => e.t === 'app' && e.m === m).map(e => e.p);
+  const probe = () => { recv('composeProbe', {}); return posted('composeProbe').at(-1); };
+
+  recv('setText', { doc: 'ro', path: '/tmp/ro_x.sql', text: 'SELECT 1\n', locked: true, lockMessage: 'ro_x.sql is read-only' });
+  assert.equal(activeEditor.getOption('readOnly'), true, 'lock: setText with locked makes the editor read-only');
+  assert.equal(editorOpts.readOnlyMessage.value, 'ro\\_x\\.sql is read\\-only', 'lock: the message escapes Markdown');
+
+  postedEnvs.length = 0;
+  actionRuns.length = 0;
+  recv('insertText', { text: 'x' });
+  recv('appendText', { text: 'SELECT 2' });
+  recv('insertReference', { id: 'p.d.t', table: true });
+  recv('replaceText', { doc: 'ro', text: 'SELECT 3' });
+  recv('composeTables', { tables: [{ ref: 'p.d.t', label: 't' }] });
+  recv('composeProbe', { do: 'open', agent: 'kiro' });
+  recv('applyEdits', { id: 7, doc: 'ro', candidates: [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 6 } }, text: 'SELECT', edits: [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 6 } }, text: 'select' }] }] });
+  recv('edit', { cmd: 'undo' });
+  sandbox.window.bqui.format();
+  sandbox.window.bqui.fixAll();
+  await new Promise(r => setTimeout(r, 0));
+
+  assert.equal(text(), 'SELECT 1\n', 'lock: no path changed the text');
+  assert.deepEqual(posted('lockedEdit').map(p => p.what), ['insert', 'append', 'insert', 'restore', 'compose', 'compose', 'format', 'fix'],
+    'lock: each refused edit is reported');
+  assert.ok(posted('lockedEdit').every(p => p.doc === 'ro'), 'lock: refusals name the document');
+  assert.equal(posted('composeProbe').at(-1).open, false, 'lock: Compose does not open');
+  assert.equal(posted('editsApplied').at(-1).reason, 'the editor is read-only');
+  assert.deepEqual(actionRuns, [], 'lock: neither Format nor Fix All ran');
+
+  recv('setLock', { doc: 'other', locked: false });
+  assert.equal(activeEditor.getOption('readOnly'), true, 'lock: a stale setLock is ignored');
+  recv('setLock', { doc: 'ro', locked: false });
+  assert.equal(activeEditor.getOption('readOnly'), false, 'lock: setLock unlocks');
+  recv('appendText', { text: 'SELECT 2' });
+  assert.notEqual(text(), 'SELECT 1\n', 'lock: an unlocked document takes appendText');
+
+  // A lock during a review discards the change and closes the box.
+  recv('setText', { doc: 'rw', path: '/tmp/rw.sql', text: 'SELECT a;\n', locked: false });
+  recv('composeProbe', { do: 'open', agent: 'kiro' });
+  const id = posted('composeProbe').at(-1).id;
+  recv('compose', { op: 'review', id, label: 'Replacing statement', changes: [{ line: 0, oldLines: 1, old: 'SELECT a;\n', text: 'SELECT b;\n' }] });
+  assert.equal(text(), 'SELECT b;\n', 'lock: the change is under review');
+  postedEnvs.length = 0;
+  recv('setLock', { doc: 'rw', locked: true, message: 'rw.sql is read-only' });
+  assert.equal(text(), 'SELECT a;\n', 'lock: the review was discarded');
+  assert.equal(activeEditor.getOption('readOnly'), true);
+  assert.ok(posted('compose').some(p => p.op === 'close' && p.id === id), 'lock: the box closed');
+  assert.equal(probe().open, false, 'lock: no box after the lock');
+
+  // Another document shown unlocked is editable.
+  recv('setText', { doc: 'rw2', path: '/tmp/rw2.sql', text: 'SELECT 1\n', locked: false });
+  assert.equal(activeEditor.getOption('readOnly'), false, 'lock: switching to an unlocked document unlocks');
+
+  // Control: the same appendText on an unlocked document changes it.
+  recv('appendText', { text: 'SELECT 2' });
+  assert.notEqual(text(), 'SELECT 1\n', 'lock control: appendText edits an unlocked document');
 }
