@@ -1305,7 +1305,7 @@ func (p *EditorPane) resolveRun(req RunRequest) {
 			defer cancel()
 
 			sts, err := p.Bridge.Statements(ctx, req.URI)
-			if st, ok := editor.StatementAt(sts, req.Cursor.Line, req.Cursor.Character); err == nil && ok {
+			if st, ok := editor.StatementAt(sts, req.Text, req.Cursor.Line, req.Cursor.Character); err == nil && ok {
 				req.SQL, req.Kind = st.Text, string(st.Kind)
 				req.Origin = app.RunOrigin{Line: st.Range.Start.Line, Character: st.Range.Start.Character}
 				// bqpls' snapshot can lag the editor: place the run only
@@ -1315,6 +1315,8 @@ func (p *EditorPane) resolveRun(req RunRequest) {
 					rng := st.Range
 					req.Range, req.Placed, req.Highlight = &rng, true, true
 				}
+			} else if editor.OnlyComments(req.Text) {
+				req.SQL, req.Placed = "", true // "Nothing to run.", as for an empty document
 			} else {
 				req.SQL, req.Placed = req.Text, true
 			}
