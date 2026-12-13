@@ -25,6 +25,10 @@ func (r JobRow) Field(name string) (string, bool) {
 	case "j":
 		return r.Ref.JobID, true
 	case "u":
+		if r.Account != "" {
+			return r.User + " " + r.Account, true
+		}
+
 		return r.User, true
 	case "p":
 		return r.Ref.Project, true

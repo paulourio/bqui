@@ -23,10 +23,13 @@ var _ JobsBackend = (*bq.Client)(nil)
 
 // JobRow is one line of the job history.
 type JobRow struct {
-	Ref       bq.JobRef
-	State     string // pending, running, done, error
-	Type      string // QUERY, LOAD, EXTRACT, COPY
-	User      string
+	Ref   bq.JobRef
+	State string // pending, running, done, error
+	Type  string // QUERY, LOAD, EXTRACT, COPY
+	User  string
+	// Account is the account that ran a local run, beside User's "this
+	// Mac" ("" for listed jobs, whose User is the account): u: reads both.
+	Account   string
 	Created   time.Time
 	Ended     time.Time // zero while the job runs, or when unknown
 	Duration  time.Duration
@@ -616,26 +619,56 @@ func (h *History) appendPage(page *bq.JobPage) {
 // retention, or have no job at all).
 const LocalUser = "this Mac"
 
-// JobRowsFromRuns converts local run history to job rows.
+// LocalRun is one local run as the job lists read it: History's Runs
+// scope (store.Run) and Telescope (store.PickerRun) give the same fields.
+type LocalRun struct {
+	Project, Location, JobID string
+	State                    string // as recorded: running, fetching, done, failed, cancelled
+	User                     string // the account, "" when unknown
+	SQL, Error               string
+	Started                  time.Time
+	Elapsed                  time.Duration
+	Bytes                    int64
+}
+
+// LocalJobRow is the one way a local run becomes a job row, so History and
+// Telescope read the same user and state: User is LocalUser with the
+// account in Account, and the state is a job's (docs/search-grammar.md
+// 2.1): failed and cancelled runs ended with an error, as BigQuery reports
+// such jobs, and a run fetching its rows is still running.
+func LocalJobRow(r LocalRun) JobRow {
+	row := JobRow{
+		Ref:   bq.JobRef{Project: r.Project, JobID: r.JobID, Location: r.Location},
+		State: localJobState(r.State), Type: "QUERY", User: LocalUser, Account: r.User,
+		Created: r.Started, Duration: r.Elapsed, Processed: r.Bytes, SQL: r.SQL, Error: r.Error,
+	}
+	if r.Elapsed > 0 {
+		row.Ended = r.Started.Add(r.Elapsed)
+	}
+
+	return row
+}
+
+func localJobState(state string) string {
+	switch state {
+	case "failed", "cancelled":
+		return "error"
+	case "fetching":
+		return "running"
+	}
+
+	return state
+}
+
+// JobRowsFromRuns converts local run history to job rows (LocalJobRow).
 func JobRowsFromRuns(runs []store.Run) []JobRow {
 	out := make([]JobRow, 0, len(runs))
 
 	for _, r := range runs {
-		state := r.State
-		if state == "failed" || state == "cancelled" {
-			state = "error"
-		}
-
-		row := JobRow{
-			Ref:   bq.JobRef{Project: r.Project, JobID: r.JobID, Location: r.Location},
-			State: state, Type: "QUERY", User: LocalUser, Created: r.Started, Duration: r.Elapsed,
-			Processed: r.Bytes, SQL: r.SQL, Error: r.Error,
-		}
-		if r.Elapsed > 0 {
-			row.Ended = r.Started.Add(r.Elapsed)
-		}
-
-		out = append(out, row)
+		out = append(out, LocalJobRow(LocalRun{
+			Project: r.Project, Location: r.Location, JobID: r.JobID, State: r.State, User: r.User,
+			SQL: r.SQL, Error: r.Error, Started: r.Started, Elapsed: r.Elapsed, Bytes: r.Bytes,
+		}))
 	}
 
 	return out

@@ -233,7 +233,7 @@ func searchJob(m *matcher, row app.JobRow, runID int64, out *sendHits) {
 		}
 	}
 	if m.metadata() {
-		meta := strings.Join([]string{row.User, row.Type, row.Statement, row.State, row.Ref.Project, row.Ref.Location, row.Error}, " ")
+		meta := strings.Join([]string{row.User, row.Account, row.Type, row.Statement, row.State, row.Ref.Project, row.Ref.Location, row.Error}, " ")
 		if span, ok := m.locateLines(out.ctx, meta); ok {
 			out.add(fillMatchedLine(meta, makeHit(MetadataField), span))
 		}
@@ -280,10 +280,10 @@ func (s *Session) localJobHits(m *matcher, out *sendHits) error {
 		} else {
 			sql = "" // read for q: only; no SQL hit outside SQL search
 		}
-		row := app.JobRow{Ref: ref, State: localRunState(r.State), Type: "QUERY", SQL: sql, Error: r.Error, User: r.User, Created: r.Taken}
-		if r.Elapsed > 0 {
-			row.Ended = r.Taken.Add(r.Elapsed)
-		}
+		row := app.LocalJobRow(app.LocalRun{
+			Project: r.Project, Location: r.Location, JobID: r.JobID, State: r.State, User: r.User,
+			SQL: sql, Error: r.Error, Started: r.Taken, Elapsed: r.Elapsed,
+		})
 		searchJob(m, row, r.ID, out)
 		return true
 	})
@@ -294,17 +294,6 @@ func (s *Session) localJobHits(m *matcher, out *sendHits) error {
 		out.flush("Some local run SQL may be truncated")
 	}
 	return err
-}
-
-// localRunState is a local run's state as state: reads a job's
-// (docs/search-grammar.md 2.1: done, running, error): a failed or
-// cancelled run ended with an error, as BigQuery reports such a job.
-func localRunState(state string) string {
-	switch state {
-	case "failed", "cancelled":
-		return "error"
-	}
-	return state
 }
 
 func (s *Session) searchJobs(ctx context.Context, m *matcher, f *remoteFetch, out *sendHits) error {
