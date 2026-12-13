@@ -769,3 +769,11 @@ func TestTabFileStateMigrates(t *testing.T) {
 		t.Errorf("saved row = %+v", tab)
 	}
 }
+
+// saveOldTab writes a tab row with the columns every schema version has,
+// for migration tests that start from an older schema than SaveTab's.
+func saveOldTab(ctx context.Context, d *DB, id, title, sql string) error {
+	_, err := d.db.ExecContext(ctx, `INSERT INTO tabs (id, position, title, sql, file, updated) VALUES (?, 0, ?, ?, '', 0)`, id, title, sql)
+
+	return err
+}
