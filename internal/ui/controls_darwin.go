@@ -17,6 +17,7 @@ func (s *Shell) controlsNow() app.Controls {
 	}
 
 	_, in.Draft = s.Workspace.Draft()
+	in.Locked = s.lockShown.Locked
 
 	c := app.ControlsFor(in)
 
@@ -123,3 +124,7 @@ func (s *Shell) onSyntax(hasError bool) {
 func (s *Shell) runEnabled() bool    { return s.controls.Run }
 func (s *Shell) stopEnabled() bool   { return s.controls.Stop }
 func (s *Shell) formatEnabled() bool { return s.controls.Format }
+
+// editEnabled enables commands that change the editor text (app.Controls
+// Edit): off while the open file is locked.
+func (s *Shell) editEnabled() bool { return s.controls.Edit }

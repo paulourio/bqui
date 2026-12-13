@@ -462,6 +462,10 @@ func (p *EditorPane) ComposeTables(tables []composeTable) {
 	_ = p.Bridge.SendApp("composeTables", map[string]any{"tables": tables})
 }
 
+// composeHereEnabled enables the Compose commands that edit the open
+// query (Compose…, Compose in Current Query…): off while it is locked.
+func (s *Shell) composeHereEnabled() bool { return s.composeEnabled() && s.controls.Edit }
+
 // composeEnabled keeps Compose… available unless agent = "off": a missing
 // CLI is explained inside the box, which a disabled item cannot do.
 func (s *Shell) composeEnabled() bool {

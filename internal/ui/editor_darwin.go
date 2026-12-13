@@ -70,6 +70,11 @@ type Document struct {
 	// file's .bqlang/config.toml. "" keeps the current model.
 	Path            string
 	Line, Character int
+	// Locked shows the document read-only: the file is one bqui may not
+	// write and the text is the file's. LockMessage is what Monaco says
+	// at the cursor when an edit is refused.
+	Locked      bool
+	LockMessage string
 }
 
 // RunRequest is what the editor asks to run.
@@ -159,6 +164,9 @@ type EditorOptions struct {
 	// failed (main thread).
 	OnComposeOpen   func(doc string)
 	OnComposeStatus func(doc, kind, text string)
+	// OnLockedEdit hears that the page refused an edit (what: insert,
+	// append, compose, format, …) of locked document doc (main thread).
+	OnLockedEdit func(doc, what string)
 	// OnGhost receives AI completion requests and cancellations on the main thread.
 	OnGhost func(string, ghostRequest)
 	// OnComposeModel hears that the user switched a box to a model and
@@ -424,6 +432,7 @@ func (p *EditorPane) SetDocument(d Document) {
 
 	_ = send("setText", map[string]any{
 		"text": d.Text, "doc": d.Key, "path": d.Path, "view": d.View, "line": d.Line, "character": d.Character,
+		"locked": d.Locked, "lockMessage": d.LockMessage,
 	})
 }
 
@@ -1206,6 +1215,15 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		deliverProbe(p.selfTest, params)
 	case "editsApplied":
 		p.onEditsApplied(params)
+	case "lockedEdit":
+		var e struct {
+			Doc  string `json:"doc"`
+			What string `json:"what"`
+		}
+
+		if json.Unmarshal(params, &e) == nil && p.opts.OnLockedEdit != nil {
+			p.opts.OnLockedEdit(e.Doc, e.What)
+		}
 	case "runMarkProbe":
 		deliverProbe(p.markProbe, params)
 	case "undoProbe":
@@ -1368,6 +1386,13 @@ func (p *EditorPane) ObjectRequests() (lookups, opens int) {
 	defer p.mu.Unlock()
 
 	return p.objectLookups, p.objectOpens
+}
+
+// SetLock locks (or unlocks) document doc in place: its file's
+// permission changed, or edits unlocked it. The page ignores it when
+// another document shows by then.
+func (p *EditorPane) SetLock(doc string, locked bool, message string) {
+	_ = p.Bridge.SendApp("setLock", map[string]any{"doc": doc, "locked": locked, "message": message})
 }
 
 // SetPath renames the shown document's model after its file moved, keeping

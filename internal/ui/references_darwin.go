@@ -86,8 +86,15 @@ func (s *Shell) telescopeKey() (*pickerWindow, bool) {
 
 // InsertReference inserts the selected object's SQL reference at the
 // editor's cursor and focuses the editor (Edit ▸ Insert Reference). While
-// Telescope is key, it inserts Telescope's selection instead.
+// Telescope is key, it inserts Telescope's selection instead. It beeps
+// while the open file is locked.
 func (s *Shell) InsertReference() {
+	if !s.controls.Edit {
+		appkit.Beep()
+
+		return
+	}
+
 	if w, ok := s.telescopeKey(); ok {
 		w.insertReference()
 
@@ -106,6 +113,10 @@ func (s *Shell) InsertReference() {
 }
 
 func (s *Shell) insertEnabled() bool {
+	if !s.controls.Edit {
+		return false
+	}
+
 	if w, ok := s.telescopeKey(); ok {
 		_, ok = w.reference()
 

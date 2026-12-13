@@ -35,10 +35,17 @@ func (s *Shell) showDocument() {
 	s.resetCostWatch()
 	s.clearEditorRun()
 	s.renderEditorNote()
+
+	access := s.Workspace.Access()
+	s.lockShown = access
+	_, _, lockMsg := lockText(access, s.lockName())
+
 	s.Editor.SetDocument(Document{
 		Key: key, Text: t.SQL, View: view, Path: s.docPath,
 		Line: t.CursorLine, Character: t.CursorCol,
+		Locked: access.Locked, LockMessage: lockMsg,
 	})
+	s.renderLockNote(access)
 	s.followDocument()
 	s.reloadSnippets(false)
 	s.followPanes(prevRun)

@@ -202,6 +202,9 @@ type Shell struct {
 	declined declinedEdits
 	// confirm, when set, answers the questions ask shows (tests).
 	confirm func(message, info string, buttons ...string) int
+	// savePanel, when set, answers SaveQueryAs's save panel (tests):
+	// the path chosen, false for Cancel. nil: appkit.SaveFileIn.
+	savePanel func(title, dir, name string) (string, bool)
 
 	Window    objc.ID
 	Split     objc.ID // outer NSSplitViewController (sidebar | content | inspector)
@@ -213,6 +216,15 @@ type Shell struct {
 	// SQLErrors explains bqls' SQL errors under the editor (hidden when
 	// there are none).
 	SQLErrors *appkit.Banner
+	// LockNote says above the editor that the open file is read-only and
+	// offers Save As… (hidden otherwise); lockBar holds it with its margin.
+	LockNote *appkit.Banner
+	lockBar  objc.ID
+	// lockShown is the access the editor, LockNote and the commands show
+	// (applyLock); accessBusy is set while a re-check runs, accessAgain
+	// when another was asked for meanwhile (recheckAccess).
+	lockShown               app.Access
+	accessBusy, accessAgain bool
 	// runPanes are the bottom tabs that show the current run (Results …
 	// Job info).
 	runPanes
@@ -368,6 +380,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		OnComposeStatus:            s.onComposeStatus,
 		OnComposeModel:             s.onComposeModel,
 		OnComposeWindow:            s.onComposeWindow,
+		OnLockedEdit:               s.onLockedEdit,
 		OnConsole: func(level, msg string) {
 			if level == "error" || level == "warn" {
 				fmt.Fprintf(os.Stderr, "bqui editor [%s] %s\n", level, msg)
@@ -514,6 +527,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.restoreLayout()
 	s.syncDocTablesVisible()
 	s.watchFrames()
+	s.watchKey()
 	s.watchContent()
 
 	s.Explorer.Model.SetProjects(s.settings.PinnedProjects)
@@ -666,7 +680,7 @@ func (s *Shell) menus() []appkit.Menu {
 			{},
 			s.openQuerySubmenu(),
 			{},
-			{Title: "Compose…", Symbol: "sparkles", ID: "bqui.compose", Run: s.Compose, Enabled: s.composeEnabled},
+			{Title: "Compose…", Symbol: "sparkles", ID: "bqui.compose", Run: s.Compose, Enabled: s.composeHereEnabled},
 			s.composeAgentMenu(),
 			s.ghostMenu(),
 			{},
@@ -1426,8 +1440,16 @@ func (s *Shell) HeldRun() *app.Run {
 // Status returns the results pane's run status. Main thread only.
 func (s *Shell) Status() string { return s.Results.StatusText() }
 
-// editorArea stacks the editor over the SQL error bar.
+// editorArea stacks the read-only note, the editor and the SQL error bar.
 func (s *Shell) editorArea() objc.ID {
+	s.LockNote = appkit.NewBanner()
+	s.LockNote.Hide()
+
+	lockBar := appkit.NewView()
+	appkit.AddFilling(lockBar, s.LockNote.View, sqlErrorInset)
+	appkit.SetHidden(lockBar, true)
+	s.lockBar = lockBar
+
 	s.SQLErrors = appkit.NewBanner()
 	s.SQLErrors.Hide()
 
@@ -1440,7 +1462,7 @@ func (s *Shell) editorArea() objc.ID {
 	appkit.SetHuggingPriority(s.Editor.Web.View, appkit.OrientVertical, appkit.PriorityDefaultLow)
 	appkit.SetCompressionResistance(s.Editor.Web.View, appkit.OrientVertical, appkit.PriorityDefaultLow)
 
-	stack := appkit.VStack(0, 0, s.Editor.Web.View, bar)
+	stack := appkit.VStack(0, 0, lockBar, s.Editor.Web.View, bar)
 	objc.Msg(stack, "setDistribution:", int64(0)) // NSStackViewDistributionFill
 
 	area := appkit.NewView()

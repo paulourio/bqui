@@ -118,6 +118,7 @@ func (s *Shell) syncDocPath() {
 		s.Editor.SetPath(path)
 		s.followDocument()
 		s.reloadSnippets(false)
+		s.recheckAccess() // a rename or move may change the file's access
 	}
 }
 
@@ -125,6 +126,7 @@ func (s *Shell) syncDocPath() {
 // draft it replaced, the editor's path, the title and the sidebar
 // selection.
 func (s *Shell) updateTitle() {
+	s.applyLock() // edits, Save, Save As and a revert move the lock
 	s.noteDroppedDraft()
 	s.syncDocPath()
 	s.showTitle()
@@ -347,6 +349,21 @@ func (s *Shell) SaveQuery() bool {
 
 	path := s.Workspace.Tab().File
 
+	// A read-only file: nothing to save while it is the file's text; its
+	// edits go to a copy (Save As) instead of a save that cannot succeed.
+	if a := s.Workspace.Access(); a.ReadOnly {
+		name := filepath.Base(path)
+		if !s.Workspace.Unsaved() {
+			s.status("Nothing to save: " + name + " is read-only.")
+
+			return false
+		}
+
+		s.status(name + " is read-only: saving a copy.")
+
+		return s.SaveQueryAs()
+	}
+
 	// The file changed on disk since these edits began: saving replaces
 	// the newer text, so ask first.
 	if s.Workspace.ChangedOnDisk() && s.ask("“"+filepath.Base(path)+"” changed on disk since these edits began.",
@@ -385,7 +402,12 @@ func (s *Shell) SaveQueryAs() bool {
 		name = "query.sql"
 	}
 
-	path, ok := appkit.SaveFileIn("Save Query", s.Workspace.QueriesDir(), name)
+	panel := s.savePanel
+	if panel == nil {
+		panel = appkit.SaveFileIn
+	}
+
+	path, ok := panel("Save Query", s.Workspace.QueriesDir(), name)
 	if !ok {
 		return false
 	}
@@ -414,6 +436,7 @@ func (s *Shell) SaveQueryTo(path string) bool {
 // wrote.
 func (s *Shell) saved(path string, err error) bool {
 	if err != nil {
+		s.applyLock() // a Save that found the file read-only shows the note
 		s.fail("Save failed", err)
 
 		return false
