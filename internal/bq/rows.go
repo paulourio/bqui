@@ -229,7 +229,7 @@ func parseFloat(s string) (float64, error) {
 }
 
 // parseTimestamp accepts int64 microseconds (useInt64Timestamp=true) and the
-// legacy float-seconds form.
+// legacy decimal-seconds form ("1.5", "1.4057654400E9"), read exactly.
 func parseTimestamp(s string) (time.Time, error) {
 	if !strings.ContainsAny(s, ".eE") {
 		us, err := strconv.ParseInt(s, 10, 64)
@@ -238,17 +238,105 @@ func parseTimestamp(s string) (time.Time, error) {
 		}
 	}
 
-	f, err := strconv.ParseFloat(s, 64)
-	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) {
+	us, ok := decimalMicros(s)
+	if !ok {
 		return time.Time{}, fmt.Errorf("%w: TIMESTAMP %q", ErrBadRow, s)
 	}
 
-	us := math.Round(f * 1e6)
-	if math.IsNaN(us) || math.IsInf(us, 0) || us < -0x1p63 || us >= 0x1p63 {
-		return time.Time{}, fmt.Errorf("%w: TIMESTAMP %q", ErrBadRow, s)
+	return time.UnixMicro(us).UTC(), nil
+}
+
+// maxSecondsExp bounds the exponent decimalMicros reads: past it, any
+// non-zero value overflows int64 microseconds.
+const maxSecondsExp = 64
+
+// decimalMicros reads decimal seconds (an optional sign, digits with an
+// optional point, an optional exponent) as whole microseconds without
+// float64, which cannot hold 253402300799.999999 exactly. Digits past
+// the sixth fraction digit round half away from zero. ok is false for
+// any other text or a value outside int64 microseconds.
+func decimalMicros(s string) (us int64, ok bool) {
+	neg, whole, frac, exp, ok := splitDecimal(s)
+	if !ok {
+		return 0, false
 	}
 
-	return time.UnixMicro(int64(us)).UTC(), nil
+	all := whole + frac
+	digits := strings.TrimLeft(all, "0")
+	// The value is 0.digits × 10^point; keep point+6 digits as micros.
+	keep := len(whole) + exp - (len(all) - len(digits)) + 6
+
+	var round bool
+
+	switch {
+	case digits == "" || keep < 0:
+		return 0, true
+	case keep < len(digits):
+		round = digits[keep] >= '5'
+		digits = digits[:keep]
+	case keep > len(digits):
+		if keep > 19 { // over int64 whatever the digits
+			return 0, false
+		}
+
+		digits += strings.Repeat("0", keep-len(digits))
+	}
+
+	if digits != "" {
+		v, err := strconv.ParseInt(digits, 10, 64)
+		if err != nil {
+			return 0, false
+		}
+
+		us = v
+	}
+
+	if round {
+		if us == math.MaxInt64 {
+			return 0, false
+		}
+
+		us++
+	}
+
+	if neg {
+		us = -us
+	}
+
+	return us, true
+}
+
+// splitDecimal splits decimal text into its sign, the digits before and
+// after the point, and the exponent (at most maxSecondsExp either way).
+func splitDecimal(s string) (neg bool, whole, frac string, exp int, ok bool) {
+	if s != "" && (s[0] == '-' || s[0] == '+') {
+		neg, s = s[0] == '-', s[1:]
+	}
+
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		e, err := strconv.Atoi(s[i+1:])
+		if err != nil || e < -maxSecondsExp || e > maxSecondsExp {
+			return false, "", "", 0, false
+		}
+
+		s, exp = s[:i], e
+	}
+
+	whole, frac, _ = strings.Cut(s, ".")
+	ok = (whole != "" || frac != "") && decimalDigits(whole) && decimalDigits(frac)
+
+	return neg, whole, frac, exp, ok
+}
+
+// decimalDigits reports whether s holds only ASCII digits ("" too).
+func decimalDigits(s string) bool {
+	for i := range len(s) {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+
+	return true
 }
 
 const jsonHex = "0123456789abcdef"
