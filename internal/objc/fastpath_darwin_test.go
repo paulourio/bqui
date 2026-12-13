@@ -24,9 +24,9 @@ func TestStringConversionSemantics(t *testing.T) {
 			t.Errorf("trailing NUL: got %q, want %q", got, "abc")
 		}
 
-		// Invalid UTF-8 yields nil, which callers test for.
-		if got := String("\xff"); got != Nil {
-			t.Errorf("invalid UTF-8: got %#x, want nil", got)
+		// Invalid UTF-8 shows as U+FFFD, one per byte (TestStringInvalidUTF8).
+		if got := GoString(String("\xff")); got != "�" {
+			t.Errorf("invalid UTF-8: got %q, want U+FFFD", got)
 		}
 
 		if s := String(""); s == Nil || GoString(s) != "" {

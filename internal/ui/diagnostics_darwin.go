@@ -223,6 +223,15 @@ func (p *DiagnosticsPane) goToRow(i int) {
 // GoToRow moves the editor cursor and focus to row i (tests and smoke checks).
 func (p *DiagnosticsPane) GoToRow(i int) { p.goToRow(i) }
 
+// goToDiagnostic is goToRow for the diagnostic a context menu opened on:
+// the list may change before its item is chosen, so it acts only while
+// the diagnostic is still listed.
+func (p *DiagnosticsPane) goToDiagnostic(r app.DiagnosticRow) {
+	if i := slices.Index(p.shown, r); i >= 0 {
+		p.goToRow(i)
+	}
+}
+
 func (p *DiagnosticsPane) copyRows(indices []int) string {
 	rows := make([]app.DiagnosticRow, 0, len(indices))
 	for _, idx := range indices {
@@ -279,7 +288,7 @@ func (p *DiagnosticsPane) menu(i int, _ string) []appkit.MenuItem {
 		items = append(items, appkit.MenuItem{
 			Title:  title,
 			Symbol: "arrow.right.to.line",
-			Run:    func() { p.goToRow(i) },
+			Run:    func() { p.goToDiagnostic(r) },
 		})
 	}
 

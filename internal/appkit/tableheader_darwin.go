@@ -37,19 +37,17 @@ var (
 
 				return objc.SendSuperOf[objc.ID](self, objc.Cls("NSTableHeaderView"), cmd, event)
 			}},
-			{Sel: "mouseDown:", Fn: func(self objc.ID, cmd objc.SEL, event objc.ID) objc.ID {
+			{Sel: "mouseDown:", Fn: func(self objc.ID, cmd objc.SEL, event objc.ID) { // void, as NSResponder's
 				if h, ok := tableHeaders.Get(self); ok && h.onDividerClick != nil &&
 					objc.Send[int64](event, "clickCount") == 2 {
 					if colID := dividerColumnAt(self, h.view, eventPoint(self, event)); colID != "" {
 						h.onDividerClick(colID)
 
-						return objc.Nil
+						return
 					}
 				}
 
-				objc.SendSuperOf[objc.ID](self, objc.Cls("NSTableHeaderView"), cmd, event)
-
-				return objc.Nil
+				objc.SendSuperIDs(self, objc.Cls("NSTableHeaderView"), cmd, event)
 			}},
 		}
 	})

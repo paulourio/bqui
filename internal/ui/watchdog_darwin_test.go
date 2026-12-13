@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -44,6 +45,7 @@ func TestStallWatchFullQueueIsOneStall(t *testing.T) {
 	var (
 		mu      sync.Mutex
 		reports []time.Duration
+		refused atomic.Int64
 	)
 
 	w := stallWatch{
@@ -55,6 +57,8 @@ func TestStallWatchFullQueueIsOneStall(t *testing.T) {
 		},
 		dispatch: func(fn func()) bool {
 			if time.Since(start) < full {
+				refused.Add(1)
+
 				return false // queue full
 			}
 
@@ -81,6 +85,14 @@ func TestStallWatchFullQueueIsOneStall(t *testing.T) {
 
 	if n := stalls.Load() - before; n != 1 || w.dumps != 1 {
 		t.Fatalf("stalls +%d, dumps %d; want 1 and 1", n, w.dumps)
+	}
+
+	// The ping was re-offered on each poll (about 30 times in 1.5 s), and
+	// all those refusals made one stall. WatchStalls offers through
+	// objc.OfferMain, whose refusals are not counted as dropped closures
+	// (objc's TestOfferMainRefusalIsNotADrop).
+	if n := refused.Load(); n < 10 {
+		t.Fatalf("dispatch refused %d times, want the ping re-offered on each poll", n)
 	}
 
 	if !strings.Contains(out.String(), "main thread resumed") {

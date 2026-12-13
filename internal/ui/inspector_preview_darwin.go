@@ -107,18 +107,22 @@ func (p *InspectorPane) startEstimate() {
 		return
 	}
 
+	// The preview's request: its byte limit for the warning, and what a
+	// partitions lookup for a partition filter runs under. Without it, the
+	// preview would not run either (LoadViewPreview): the line says why,
+	// and no estimate runs under a request without the byte limit.
+	req, err := p.host.app.previewRequest(p.table.Location)
+	if err != nil {
+		appkit.SetString(pp.estimate, configEstimateText(err))
+
+		return
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	pp.cancel = cancel
 	appkit.SetString(pp.estimate, app.EstimatingText)
 
 	asked, id, ref := pp.asked, p.previewFor, p.current.ObjectRef()
-
-	// The preview's request: its byte limit for the warning, and what a
-	// partitions lookup for a partition filter runs under.
-	req, err := p.host.app.previewRequest(p.table.Location)
-	if err != nil {
-		req = bq.QueryRequest{Project: p.billingProject(), Location: p.table.Location}
-	}
 
 	// show sets the estimate line unless a newer request, a stop or
 	// another object came since (a late answer).
@@ -134,6 +138,13 @@ func (p *InspectorPane) startEstimate() {
 		plan, err := rn.EstimatePreview(ctx, ref, req, show)
 		show(app.EstimateText(plan, req.MaxBytesBilled, err))
 	}()
+}
+
+// configEstimateText is the estimate line for a preview whose request the
+// bqlang settings make fail: the title the run path shows for it
+// (configProblem), and why.
+func configEstimateText(err error) string {
+	return configProblemTitle + ": " + err.Error()
 }
 
 // catalogStore is the catalog store this window's editor shares (nil:

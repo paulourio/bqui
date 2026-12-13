@@ -3,7 +3,6 @@
 package ui
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -16,7 +15,6 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/editor"
-	"github.com/paulourio/bqui/internal/fsbound"
 	"github.com/paulourio/bqui/internal/logs"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/settings"
@@ -69,6 +67,12 @@ type prefsWindow struct {
 	// from the main window (s.Main()), since s may have closed since.
 	s      *Shell
 	window objc.ID
+	// lib and doc are the library and open query of the window Settings
+	// was last shown from: the Library and Workbook tabs show them until
+	// it is shown from another window, also after that window closes, so
+	// a write, its reload and its status line stay on that library.
+	lib *store.Library
+	doc string
 
 	tabs     *appkit.Segmented
 	workbook objc.ID // pop-up: which workbook the Workbook tab edits
@@ -229,6 +233,7 @@ func (s *Shell) ShowPreferences() {
 	}
 
 	p := s.prefs
+	p.lib, p.doc = s.Workspace.Library(), s.Workspace.DocPath()
 	p.followOpenQuery()
 	s.scanFontFamilies() // fonts installed since the last scan join the lists
 
@@ -385,15 +390,13 @@ func rowTitle(text string, width float64) objc.ID {
 // folder.
 func (p *prefsWindow) followOpenQuery() {
 	p.workbooks = nil
-	s := p.shell()
 
-	lib := s.Workspace.Library()
+	lib, doc := p.lib, p.doc
 	if lib == nil || lib.Root == "" {
 		return
 	}
 
-	doc := s.Workspace.DocPath()
-	paths, names, truncated := collectSettingsFolders(lib, doc)
+	paths, names, truncated := settings.WorkbookFolders(lib, doc, maxSettingsWorkbooks)
 	p.workbooks = paths
 
 	if truncated {
@@ -418,89 +421,19 @@ func (p *prefsWindow) followOpenQuery() {
 	appkit.SelectPopUp(p.workbook, p.wbIndex)
 }
 
-func collectSettingsFolders(lib *store.Library, doc string) (paths, names []string, truncated bool) {
-	seen := map[string]bool{}
-	cleanRoot := filepath.Clean(lib.Root)
-
-	add := func(dir, label string) {
-		clean := filepath.Clean(dir)
-		if clean == cleanRoot || seen[clean] {
-			return
-		}
-
-		if len(paths) >= maxSettingsWorkbooks {
-			truncated = true
-
-			return
-		}
-
-		seen[clean] = true
-		paths = append(paths, clean)
-		names = append(names, label)
-	}
-
-	if anchor := lib.Anchor(); anchor != "" && store.CanonicalPath(anchor) != store.CanonicalPath(lib.Root) {
-		add(anchor, "Repo: "+filepath.Base(anchor))
-	}
-
-	tree := lib.ReadTree(context.Background(), store.TreeLimits{
-		MaxEntries:       store.DefaultTreeLimits.MaxEntries,
-		MaxDepth:         store.DefaultTreeLimits.MaxDepth,
-		MaxFolderEntries: lib.FolderLimit(),
-	})
-	addSettingsTreeDirs(tree.Dirs, add)
-
-	if entries, topTrunc, err := fsbound.ReadDir(lib.Root, maxSettingsWorkbooks); err == nil {
-		truncated = truncated || topTrunc
-		for _, e := range entries {
-			if e.IsDir() && !fsbound.SkipDir(e.Name()) {
-				add(filepath.Join(lib.Root, e.Name()), e.Name())
-			}
-		}
-	}
-
-	addSettingsDocAncestors(lib.Root, doc, add)
-
-	return paths, names, truncated
-}
-
-func addSettingsTreeDirs(dirs []store.DirNode, add func(dir, label string)) {
-	for _, d := range dirs {
-		add(d.Path, d.RelDir)
-		addSettingsTreeDirs(d.Dirs, add)
-	}
-}
-
-func addSettingsDocAncestors(root, doc string, add func(dir, label string)) {
-	if doc == "" {
-		return
-	}
-
-	rel, err := filepath.Rel(root, filepath.Dir(doc))
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return
-	}
-
-	parts := strings.Split(filepath.ToSlash(rel), "/")
-	for i := 1; i <= len(parts); i++ {
-		subRel := strings.Join(parts[:i], "/")
-		add(filepath.Join(root, filepath.FromSlash(subRel)), subRel)
-	}
-}
-
-// env builds the tabs and the reference query of the selected tab.
+// env builds the tabs and the reference query of the selected tab, for
+// the library and query Settings was shown for.
 func (p *prefsWindow) env(level settings.Level) (settings.Env, settings.Tab) {
-	s := p.shell()
+	s := p.shell() // the configuration and billing project are app-wide
 
 	user := settings.Tab{Level: settings.LevelUser, Path: s.opts.Config.UserConfigPath()}
 	p.tabList = []settings.Tab{user}
 
-	doc := s.Workspace.DocPath()
-	ref := doc
+	ref := p.doc
 
 	var lib, wb settings.Tab
 
-	if l := s.Workspace.Library(); l != nil && l.Root != "" {
+	if l := p.lib; l != nil && l.Root != "" {
 		lib = settings.FolderTab(settings.LevelLibrary, l.Root)
 		p.tabList = append(p.tabList, lib)
 
@@ -1072,11 +1005,11 @@ func (p *prefsWindow) fill(row *settingRow, r settings.Row) {
 	default:
 		text := ""
 		if r.Set {
-			text = formatValue(r.Value)
+			text = settings.FormatValue(r.Value)
 		}
 
 		appkit.SetString(c, text)
-		objc.Msg(c, "setPlaceholderString:", objc.String(formatValue(r.Effective)))
+		objc.Msg(c, "setPlaceholderString:", objc.String(settings.FormatValue(r.Effective)))
 	}
 
 	if c != objc.Nil && r.Editable() {
@@ -1084,7 +1017,7 @@ func (p *prefsWindow) fill(row *settingRow, r settings.Row) {
 	}
 
 	if row.stepper != objc.Nil {
-		if v, err := strconv.ParseFloat(formatValue(shown), 64); err == nil {
+		if v, err := strconv.ParseFloat(settings.FormatValue(shown), 64); err == nil {
 			objc.Msg(row.stepper, "setDoubleValue:", v)
 		}
 
@@ -1206,98 +1139,18 @@ func onOff(v any) string {
 	return "Off"
 }
 
-func formatValue(v any) string {
-	switch l := v.(type) {
-	case nil:
-		return ""
-	case []any:
-		parts := make([]string, len(l))
-		for i, x := range l {
-			parts[i] = fmt.Sprint(x)
-		}
-
-		return strings.Join(parts, ", ")
-	case []string:
-		return strings.Join(l, ", ")
-	case []int64:
-		parts := make([]string, len(l))
-		for i, x := range l {
-			parts[i] = strconv.FormatInt(x, 10)
-		}
-
-		return strings.Join(parts, ", ")
-	default:
-		return fmt.Sprint(v)
-	}
-}
-
-// parseValue reads a text field as the setting's kind; an empty field
-// removes the key.
-func parseValue(s settings.Setting, text string) (value any, remove bool, err error) {
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return nil, true, nil
-	}
-
-	split := func() []string {
-		var out []string
-
-		for part := range strings.SplitSeq(text, ",") {
-			if part = strings.TrimSpace(part); part != "" {
-				out = append(out, part)
-			}
-		}
-
-		return out
-	}
-
-	switch s.Kind {
-	case bqconfig.KindInt:
-		n, err := strconv.ParseInt(text, 10, 64)
-		if err != nil {
-			return nil, false, fmt.Errorf("use a whole number, not %q", text)
-		}
-
-		return n, false, nil
-	case bqconfig.KindFloat:
-		f, err := strconv.ParseFloat(text, 64)
-		if err != nil {
-			return nil, false, fmt.Errorf("use a number such as 6.25, not %q", text)
-		}
-
-		return f, false, nil
-	case settings.KindIntList:
-		var out []int64
-
-		for _, part := range split() {
-			n, err := strconv.ParseInt(part, 10, 64)
-			if err != nil {
-				return nil, false, fmt.Errorf("use whole numbers separated by commas, not %q", part)
-			}
-
-			out = append(out, n)
-		}
-
-		return out, false, nil
-	case bqconfig.KindStringList, bqconfig.KindRuleSelectors, bqconfig.KindGlobs:
-		return split(), false, nil
-	default:
-		return text, false, nil
-	}
-}
-
 func (p *prefsWindow) commitText(row *settingRow, text string) {
 	if row.setting.Path == "" || p.view == nil {
 		return
 	}
 
 	for _, r := range p.view.Rows {
-		if r.Path == row.setting.Path && r.Set && formatValue(r.Value) == strings.TrimSpace(text) {
+		if r.Path == row.setting.Path && r.Set && settings.FormatValue(r.Value) == strings.TrimSpace(text) {
 			return // unchanged
 		}
 	}
 
-	value, remove, err := parseValue(row.setting, text)
+	value, remove, err := settings.ParseValue(row.setting, text)
 
 	switch {
 	case err != nil:

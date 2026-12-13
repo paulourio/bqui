@@ -32,7 +32,7 @@ func Stalls() int64 { return stalls.Load() }
 // what the main thread waits on inside AppKit.
 func WatchStalls(log *slog.Logger, onStall func()) {
 	go func() {
-		w := stallWatch{log: log, onStall: onStall, dispatch: objc.TryMain} // app-wide
+		w := stallWatch{log: log, onStall: onStall, dispatch: objc.OfferMain} // app-wide
 
 		for {
 			time.Sleep(stallPing)
@@ -46,7 +46,8 @@ type stallWatch struct {
 	log     *slog.Logger
 	onStall func()
 	// dispatch queues fn on the main thread without waiting and reports
-	// whether it did (objc.TryMain).
+	// whether it did (objc.OfferMain). A refusal is offered again on the
+	// next poll, so it must not count as a dropped closure.
 	dispatch func(fn func()) bool
 	dumps    int
 }

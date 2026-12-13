@@ -203,3 +203,49 @@ func TestResyncGateBound(t *testing.T) {
 		t.Fatalf("Release returned %d callbacks, want %d", len(fns), MaxHeldFlushes)
 	}
 }
+
+// A request the page never answers gives up once it was asked
+// MaxResyncAsks times and the last ask went unanswered for
+// ResyncRetryAfter; before that it does not (controls), so the pane keeps
+// asking. It used to wait forever, holding Save and quit until their
+// callers' timeouts.
+func TestResyncGateGivesUp(t *testing.T) {
+	var g ResyncGate
+
+	t0 := time.Unix(1000, 0)
+
+	if g.GaveUp(t0) {
+		t.Fatal("gave up with no request")
+	}
+
+	g.Request("doc", t0)
+
+	now := t0
+
+	for range MaxResyncAsks - 1 {
+		if g.GaveUp(now.Add(ResyncRetryAfter)) {
+			t.Fatalf("gave up after %d asks, before MaxResyncAsks", g.asks)
+		}
+
+		now = now.Add(ResyncRetryAfter)
+		if _, ok := g.Overdue(now); !ok {
+			t.Fatalf("ask %d not overdue at %v", g.asks+1, now.Sub(t0))
+		}
+	}
+
+	if _, ok := g.Overdue(now.Add(ResyncRetryAfter)); ok {
+		t.Fatal("asked past MaxResyncAsks")
+	}
+
+	if g.GaveUp(now.Add(ResyncRetryAfter / 2)) {
+		t.Fatal("gave up before the last ask's wait ended")
+	}
+
+	if !g.GaveUp(now.Add(ResyncRetryAfter)) {
+		t.Fatal("did not give up after the last ask went unanswered")
+	}
+
+	if g.Release(); g.GaveUp(now.Add(time.Hour)) {
+		t.Fatal("gave up after Release")
+	}
+}

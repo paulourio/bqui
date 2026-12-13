@@ -4,7 +4,9 @@ package appkit
 
 import (
 	"fmt"
+	"io"
 	"math"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -261,11 +263,59 @@ func CopyToPasteboard(s string) {
 	NewPasteText(s).Copy()
 }
 
-// PasteboardString returns the general pasteboard's plain text ("" if none).
+// PasteboardString returns the general pasteboard's plain text, interior
+// NULs included ("" if none). Text over MaxPasteboardBytes in UTF-8, which
+// any app can put there, gives "" and a warning instead of a copy on the
+// main thread. Main thread.
 func PasteboardString() string {
-	pb := objc.Msg(objc.Cls("NSPasteboard"), "generalPasteboard")
+	var out string
 
-	return objc.GoString(objc.Msg(pb, "stringForType:", objc.String("public.utf8-plain-text")))
+	objc.WithPool(func() {
+		pb := objc.Msg(objc.Cls("NSPasteboard"), "generalPasteboard")
+
+		s := objc.Msg(pb, "stringForType:", objc.String("public.utf8-plain-text"))
+		if s == objc.Nil {
+			return
+		}
+
+		// Each UTF-16 unit takes at least one UTF-8 byte: a cheap bound
+		// before the conversion copies the text.
+		if n := objc.Send[uint64](s, "length"); n > pasteboardLimit {
+			warnPasteboardText(n)
+
+			return
+		}
+
+		d := objc.Msg(s, "dataUsingEncoding:allowLossyConversion:", nsUTF8StringEncoding, true)
+		if d == objc.Nil {
+			return
+		}
+
+		n := objc.Send[uint64](d, "length")
+		if n > pasteboardLimit {
+			warnPasteboardText(n)
+
+			return
+		}
+
+		out = string(dataBytes(d, n))
+	})
+
+	return out
+}
+
+// nsUTF8StringEncoding is NSUTF8StringEncoding.
+const nsUTF8StringEncoding uint64 = 4
+
+// pasteboardLimit is MaxPasteboardBytes (tests lower it); pasteWarnOut
+// takes the warnings of PasteboardString and PasteboardData.
+var (
+	pasteboardLimit uint64    = MaxPasteboardBytes
+	pasteWarnOut    io.Writer = os.Stderr
+)
+
+func warnPasteboardText(n uint64) {
+	_, _ = fmt.Fprintf(pasteWarnOut, "bqui: appkit: pasteboard text exceeds cap (%d > %d bytes, MaxPasteboardBytes)\n", n, pasteboardLimit)
 }
 
 // OpenURL opens url with the default handler (browser for https).

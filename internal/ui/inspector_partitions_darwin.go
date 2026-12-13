@@ -661,7 +661,7 @@ func (s *Shell) partitionEdit(ctx context.Context, uri string, tab store.Tab, ta
 		return editor.Candidate{}, false
 	}
 
-	st, ok := editor.StatementAt(sts, tab.CursorLine, tab.CursorCol)
+	st, ok := editor.StatementAt(sts, tab.SQL, tab.CursorLine, tab.CursorCol)
 	if !ok {
 		return editor.Candidate{}, false
 	}

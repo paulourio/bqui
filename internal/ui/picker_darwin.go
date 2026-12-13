@@ -31,6 +31,7 @@ type pickerWindow struct {
 	preview                            *appkit.TextView
 	navigateOff                        func()
 	session                            *picker.Session
+	releaseStore                       func() // the session's catalog store handle
 	request                            picker.Request
 	generation, selection              uint64
 	rows                               []picker.Hit
@@ -207,15 +208,19 @@ func (s *Shell) openPicker() {
 	appkit.SetWindowCloseHandlers(w.window, appkit.WindowCloseHandlers{WillClose: w.closed})
 	objc.Msg(w.window, "setFrame:display:", rect, false)
 	w.focus()
+	// The session reads the catalog store until its workers exit; the
+	// handle keeps the store open that long (closed releases it).
+	cs, release := s.stores.AcquireCurrent()
+	w.releaseStore = release
 	opts := picker.Options{
 		Workspace: s.workspace(),
-		Catalog:   s.stores.Current(),
+		Catalog:   cs,
 		Explorer:  s.Explorer.Model.SearchSnapshot(),
 		Jobs:      s.opts.Jobs,
 		Filter:    bq.JobFilter{Project: cmp.Or(s.History.Model.Project(), s.BillingProject()), AllUsers: s.History.Model.AllUsers()},
 		Loaded:    s.History.Model.Rows(),
 		// An open reads newer catalog times; a re-focus (above) does not.
-		RefreshTimes: s.telescopeTimesRefresh(w),
+		RefreshTimes: s.telescopeTimesRefresh(w, cs),
 	}
 	w.session = picker.New(opts, w.post)
 	go w.previewLoop(w.session)
@@ -223,14 +228,15 @@ func (s *Shell) openPicker() {
 }
 
 // telescopeTimesRefresh is the catalog times refresh Telescope window w
-// runs once as it opens: nil in demo mode or without a store. Its outcome
-// goes to the status bar, and when it read anything while w is still open
-// with a window in its prompt, w searches again so the new times show.
-func (s *Shell) telescopeTimesRefresh(w *pickerWindow) func(context.Context) {
+// runs once as it opens, on catalog store cs (held by w's session): nil in
+// demo mode or without a store. Its outcome goes to the status bar, and
+// when it read anything while w is still open with a window in its
+// prompt, w searches again so the new times show.
+func (s *Shell) telescopeTimesRefresh(w *pickerWindow, cs *catalog.Store) func(context.Context) {
 	var st app.TimesRefresher
 	if s.timesStore != nil {
 		st = s.timesStore
-	} else if cs := s.stores.Current(); cs != nil {
+	} else if cs != nil {
 		st = cs
 	}
 
@@ -650,7 +656,11 @@ func (w *pickerWindow) closed() {
 	w.cancel()
 	w.help.release()
 	w.session.Close()
-	w.session = nil
+	if release := w.releaseStore; release != nil {
+		done := w.session.Done()
+		go func() { <-done; release() }() // once the session's workers exit
+	}
+	w.session, w.releaseStore = nil, nil
 	w.rows = nil
 	w.selected = picker.Hit{}
 	w.navigateOff()

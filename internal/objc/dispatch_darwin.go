@@ -9,6 +9,7 @@ import (
 	"os"
 	"structs"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ebitengine/purego"
@@ -109,6 +110,10 @@ var (
 
 var errRunLoopSource = errors.New("objc: CFRunLoopSourceCreate returned nil")
 
+// sourceSerial numbers the run loop sources initDispatchOn makes (their
+// info, which drainMain ignores), so no two compare equal.
+var sourceSerial atomic.Uintptr
+
 func initDispatch() error {
 	if err := registerDispatchCF(); err != nil {
 		return err
@@ -156,8 +161,14 @@ func initDispatchOn(rl uintptr) error {
 		drainTramp = purego.NewCallback(drainMain)
 	})
 
+	// CFRunLoop keeps a mode's sources in a set and compares version-0
+	// sources by order, callbacks and info. With the same perform and no
+	// info, a second source equals the first: CFRunLoopAddSource then
+	// skips it (signaling it never runs drainMain), and removing it
+	// removes the first. A distinct info keeps each source its own.
 	ctx := cfRunLoopSourceContext{
 		version: 0,
+		info:    sourceSerial.Add(1),
 		perform: drainTramp,
 	}
 
@@ -215,15 +226,30 @@ func Main(fn func()) { MainQueued(fn) }
 // Every drop is counted. The first drop of a drain pass is logged with the
 // limit it hit, and the next drain pass logs how many were dropped. A nil
 // fn returns false.
-func MainQueued(fn func()) bool { return mainQueue(fn, true) }
+func MainQueued(fn func()) bool { return mainQueue(fn, queueWait) }
 
 // TryMain is MainQueued for a caller that must not wait: off the main
 // thread, at the bound it drops fn at once and returns false. Use it where
 // the main thread may be waiting for the caller (Close and termination
-// paths) and for the stall watchdog's ping.
-func TryMain(fn func()) bool { return mainQueue(fn, false) }
+// paths).
+func TryMain(fn func()) bool { return mainQueue(fn, queueTry) }
 
-func mainQueue(fn func(), wait bool) bool {
+// OfferMain is TryMain for a caller that offers fn again later, such as
+// the stall watchdog's ping: at the bound it returns false at once, on any
+// thread, and the refusal is not a drop, so it is neither counted nor
+// logged. It never uses the main thread's reserve.
+func OfferMain(fn func()) bool { return mainQueue(fn, queueOffer) }
+
+// queueMode says what mainQueue does at the queue's bound.
+type queueMode uint8
+
+const (
+	queueWait  queueMode = iota // off main, wait for space (MainQueued)
+	queueTry                    // off main, drop at once (TryMain)
+	queueOffer                  // refuse at once, uncounted (OfferMain)
+)
+
+func mainQueue(fn func(), mode queueMode) bool {
 	if fn == nil {
 		return false
 	}
@@ -239,6 +265,12 @@ func mainQueue(fn func(), wait bool) bool {
 	lim = maxPending
 
 	for len(pending) >= maxPending {
+		if mode == queueOffer {
+			pendingMu.Unlock()
+
+			return false
+		}
+
 		if onMainThread != nil && onMainThread() {
 			if len(pending) < maxPending+mainReserve {
 				break
@@ -250,7 +282,7 @@ func mainQueue(fn func(), wait bool) bool {
 			return false
 		}
 
-		if !wait {
+		if mode == queueTry {
 			dropMainLocked("bqui: objc: main dispatch queue full (len=%d limit=%d), dropping closure that cannot wait\n",
 				len(pending), maxPending)
 

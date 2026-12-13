@@ -124,6 +124,8 @@ type EditorOptions struct {
 	OnRun       func(RunRequest)            // main thread
 	OnCost      func(cost app.DocCost)      // main thread
 	OnConsole   func(level, message string) // main thread
+	// OnNote shows a short status note from the pane (main thread).
+	OnNote func(text string)
 	// OnChange receives edits and cursor moves (debounced; main thread).
 	OnChange func(Change)
 	// OnView receives a document's view state: cursor, selections, scroll
@@ -288,6 +290,7 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 		Serve:       serveEditorAsset,
 		MessageName: "bqui",
 		OnMessage:   func(body string) { p.Bridge.Receive(body) },
+		OnDropped:   p.messageDropped,
 		Inspectable: opts.Inspectable,
 		Ephemeral:   true,
 		Navigate:    allowEditorNavigation,
@@ -504,6 +507,24 @@ func (p *EditorPane) onChanged(params json.RawMessage) {
 	}
 }
 
+// messageDropped answers a page message the web view dropped over its
+// size limit (webkit.MaxMessageUnits): it may have been an edit report,
+// so Go's copy of the text, and with it bqls', may be behind the page.
+// The pane forgets its copy, asks for the whole text again, and says so
+// (OnNote). Main thread.
+func (p *EditorPane) messageDropped(units uint64) {
+	doc := p.mirror.Doc()
+	p.mirror.Forget() // the next edit report resyncs too
+
+	if doc != "" && p.resync.Request(doc, time.Now()) {
+		p.askResync(doc)
+	}
+
+	if p.opts.OnNote != nil {
+		p.opts.OnNote(fmt.Sprintf("The editor sent a message too large to read (%d characters); its text is being read again.", units))
+	}
+}
+
 // askResync asks the page for doc's whole text and checks back after
 // editor.ResyncRetryAfter, asking again if no answer came; the gate
 // bounds how often (editor.MaxResyncAsks).
@@ -519,11 +540,37 @@ func (p *EditorPane) askResync(doc string) {
 			return
 		}
 
-		if again, ok := p.resync.Overdue(time.Now()); ok {
+		now := time.Now()
+
+		if again, ok := p.resync.Overdue(now); ok {
 			fmt.Fprintf(os.Stderr, "bqui editor: no answer for the whole text of %q, asking again\n", again)
 			p.askResync(again)
+
+			return
+		}
+
+		if p.resync.GaveUp(now) {
+			p.resyncGaveUp(doc)
 		}
 	})
+}
+
+// resyncGaveUpNote says the editor's text could not be read again: Go's
+// copy, which Save, Run and the language server use, stays as it last
+// was.
+const resyncGaveUpNote = "This query's text is too large to read from the editor; Save, Run and completions use the last text bqui read, which may miss recent edits."
+
+// resyncGaveUp ends a request for doc's whole text that the page never
+// answered: the held flushes run with the text Go has, rather than wait
+// for their callers' timeouts, and a note says why. The next edit report
+// asks again.
+func (p *EditorPane) resyncGaveUp(doc string) {
+	fmt.Fprintf(os.Stderr, "bqui editor: no answer for the whole text of %q after %d asks, giving up\n", doc, editor.MaxResyncAsks)
+	runAll(p.resync.Release())
+
+	if p.opts.OnNote != nil {
+		p.opts.OnNote(resyncGaveUpNote)
+	}
 }
 
 // onResent ends a resync: the page sent the document's whole text before
@@ -1305,7 +1352,7 @@ func (p *EditorPane) resolveRun(req RunRequest) {
 			defer cancel()
 
 			sts, err := p.Bridge.Statements(ctx, req.URI)
-			if st, ok := editor.StatementAt(sts, req.Cursor.Line, req.Cursor.Character); err == nil && ok {
+			if st, ok := editor.StatementAt(sts, req.Text, req.Cursor.Line, req.Cursor.Character); err == nil && ok {
 				req.SQL, req.Kind = st.Text, string(st.Kind)
 				req.Origin = app.RunOrigin{Line: st.Range.Start.Line, Character: st.Range.Start.Character}
 				// bqpls' snapshot can lag the editor: place the run only
@@ -1315,6 +1362,8 @@ func (p *EditorPane) resolveRun(req RunRequest) {
 					rng := st.Range
 					req.Range, req.Placed, req.Highlight = &rng, true, true
 				}
+			} else if editor.OnlyComments(req.Text) {
+				req.SQL, req.Placed = "", true // "Nothing to run.", as for an empty document
 			} else {
 				req.SQL, req.Placed = req.Text, true
 			}

@@ -1,7 +1,9 @@
 package editor
 
 import (
+	"bytes"
 	"encoding/json"
+	"log/slog"
 	"strings"
 	"testing"
 )
@@ -75,6 +77,40 @@ func TestSettingsPageCallbacks(t *testing.T) {
 
 	if !dirty || saved != "[format]\n" || version != 7 || checked != "x" || string(probe) != `{"dirty":false}` || theme != "bqui-dark" {
 		t.Fatalf("dirty %v saved %q v%d checked %q probe %s theme %q", dirty, saved, version, checked, probe, theme)
+	}
+}
+
+// A page message over MaxSettingsMessageBytes (the review's 40 MiB) is
+// dropped with a warning before it is decoded on the main thread; one at
+// the limit is handled (control). It used to decode any size.
+func TestSettingsPageDropsOversizedMessage(t *testing.T) {
+	var (
+		checked int
+		log     bytes.Buffer
+	)
+
+	p := &SettingsPage{
+		Eval:    func(string) {},
+		OnCheck: func(text string) { checked = len(text) },
+		Logger:  slog.New(slog.NewTextHandler(&log, nil)),
+	}
+
+	message := func(size int) string {
+		const head, tail = `{"m":"check","p":{"text":"`, `"}}`
+
+		return head + strings.Repeat("x", size-len(head)-len(tail)) + tail
+	}
+
+	p.Receive(message(40 << 20))
+
+	if checked != 0 || !strings.Contains(log.String(), "over the size limit") {
+		t.Fatalf("40 MiB message: checked %d bytes, log %q; want dropped with a warning", checked, log.String())
+	}
+
+	p.Receive(message(MaxSettingsMessageBytes))
+
+	if want := MaxSettingsMessageBytes - len(`{"m":"check","p":{"text":""}}`); checked != want {
+		t.Fatalf("message at the limit: checked %d bytes, want %d", checked, want)
 	}
 }
 

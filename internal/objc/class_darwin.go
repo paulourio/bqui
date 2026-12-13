@@ -53,42 +53,11 @@ func RegisterClass(name, super string, protocols []string, methods []Method) (Cl
 		protos = append(protos, proto)
 	}
 
-	defs := make([]pobjc.MethodDef, 0, len(methods))
-	goSels := map[string]bool{}
-
-	type native struct {
-		sel string
-		n   Native
-	}
-
-	var natives []native
-
-	for _, m := range methods {
-		if n, ok := m.Fn.(Native); ok {
-			natives = append(natives, native{m.Sel, n})
-
-			continue
-		}
-
-		goSels[m.Sel] = true
-		defs = append(defs, pobjc.MethodDef{Cmd: Sel(m.Sel), Fn: m.Fn})
-	}
-
-	// Resolve the natives before the class exists, so a bad one leaves no
+	// Sort the methods before the class exists, so a bad one leaves no
 	// half-built class registered under name.
-	impls := make([]nativeImpl, 0, len(natives))
-
-	for _, m := range natives {
-		if goSels[m.sel] {
-			return 0, fmt.Errorf("objc: register class %s: %s is both a Go and a native method", name, m.sel)
-		}
-
-		impl, err := resolveNative(Cls(super), m.sel, m.n)
-		if err != nil {
-			return 0, fmt.Errorf("objc: register class %s: %w", name, err)
-		}
-
-		impls = append(impls, impl)
+	defs, added, err := classMethods(Cls(super), methods)
+	if err != nil {
+		return 0, fmt.Errorf("objc: register class %s: %w", name, err)
 	}
 
 	cls, err := pobjc.RegisterClass(name, pobjc.GetClass(super), protos, nil, defs)
@@ -96,7 +65,7 @@ func RegisterClass(name, super string, protocols []string, methods []Method) (Cl
 		return 0, fmt.Errorf("objc: register class %s: %w", name, err)
 	}
 
-	for _, impl := range impls {
+	for _, impl := range added {
 		if !cls.AddMethod(Sel(impl.sel), pobjc.IMP(impl.imp), impl.types) {
 			return 0, fmt.Errorf("objc: register class %s: class_addMethod %s refused", name, impl.sel)
 		}
@@ -105,8 +74,140 @@ func RegisterClass(name, super string, protocols []string, methods []Method) (Cl
 	return cls, nil
 }
 
-// nativeImpl is a resolved Native: the selector to add, and the
-// implementation and type encoding it reuses.
+// classMethods sorts the methods of a new subclass of super into the Go
+// methods purego registers with the class, encoding their Go funcs, and
+// the ones added after it with a given type encoding: natives, and Go
+// overrides of super's methods. An override takes the inherited method's
+// encoding, which NSInvocation and methodSignatureForSelector: read:
+// purego's encoding of the Go func lacks the CGPoint or CGRect argument
+// that hitTest: or drawRect: has, which a callback cannot take.
+func classMethods(super ID, methods []Method) ([]pobjc.MethodDef, []nativeImpl, error) {
+	defs := make([]pobjc.MethodDef, 0, len(methods))
+	goSels := map[string]bool{}
+
+	var (
+		natives []Method
+		added   []nativeImpl
+	)
+
+	for _, m := range methods {
+		if _, ok := m.Fn.(Native); ok {
+			natives = append(natives, m)
+
+			continue
+		}
+
+		goSels[m.Sel] = true
+
+		types := inheritedTypes(super, m.Sel)
+		if types == "" {
+			defs = append(defs, pobjc.MethodDef{Cmd: Sel(m.Sel), Fn: m.Fn})
+
+			continue
+		}
+
+		if err := checkOverride(m.Sel, m.Fn, types); err != nil {
+			return nil, nil, err
+		}
+
+		added = append(added, nativeImpl{sel: m.Sel, imp: uintptr(pobjc.NewIMP(m.Fn)), types: types})
+	}
+
+	for _, m := range natives {
+		if goSels[m.Sel] {
+			return nil, nil, fmt.Errorf("%s is both a Go and a native method", m.Sel)
+		}
+
+		n, _ := m.Fn.(Native)
+
+		impl, err := resolveNative(super, m.Sel, n)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		added = append(added, impl)
+	}
+
+	return defs, added, nil
+}
+
+// inheritedTypes is the type encoding of super's instance method sel, or
+// "" when super has none.
+func inheritedTypes(super ID, sel string) string {
+	if super == Nil {
+		return ""
+	}
+
+	getMethod, err := Symbol(LibObjC, "class_getInstanceMethod")
+	if err != nil {
+		return ""
+	}
+
+	getTypes, err := Symbol(LibObjC, "method_getTypeEncoding")
+	if err != nil {
+		return ""
+	}
+
+	m, _, _ := purego.SyscallN(getMethod, uintptr(super), uintptr(Sel(sel)))
+	if m == 0 {
+		return ""
+	}
+
+	types, _, _ := purego.SyscallN(getTypes, m)
+
+	return cString(types)
+}
+
+// checkOverride reports whether fn can implement sel, whose inherited type
+// encoding is types: a func(ID, SEL, ...) whose result matches the
+// encoded return type (none for void) and that takes no more arguments
+// than sel has. It may take fewer: a trailing CGPoint or CGRect travels in
+// float registers that a purego callback does not read.
+func checkOverride(sel string, fn any, types string) error {
+	t := reflect.TypeOf(fn)
+	if t == nil || t.Kind() != reflect.Func || t.NumIn() < 2 ||
+		t.In(0) != reflect.TypeFor[ID]() || t.In(1) != reflect.TypeFor[SEL]() {
+		return fmt.Errorf("override %s: %T is not a func(ID, SEL, ...)", sel, fn)
+	}
+
+	if want := 2 + strings.Count(sel, ":"); t.NumIn() > want {
+		return fmt.Errorf("override %s: %T takes %d arguments, the selector %d", sel, fn, t.NumIn(), want)
+	}
+
+	ret := strings.TrimLeft(signature(types), "rnNoORV")
+	if ret == "" {
+		return fmt.Errorf("override %s: empty type encoding", sel)
+	}
+
+	codes := "v" // no result
+	if t.NumOut() > 1 {
+		return fmt.Errorf("override %s: %T returns %d values", sel, fn, t.NumOut())
+	}
+
+	if t.NumOut() == 1 {
+		switch k := t.Out(0).Kind(); k {
+		case reflect.Bool:
+			codes = "Bc"
+		case reflect.Uintptr, reflect.Pointer, reflect.UnsafePointer:
+			codes = "@#:^*"
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+			reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+			codes = "qQlLiIsScC"
+		default:
+			return fmt.Errorf("override %s: %T returns a %s, which a callback cannot", sel, fn, k)
+		}
+	}
+
+	if !strings.ContainsRune(codes, rune(ret[0])) {
+		return fmt.Errorf("override %s: %T does not match the inherited return type in %q", sel, fn, types)
+	}
+
+	return nil
+}
+
+// nativeImpl is a method added after its class is registered: a resolved
+// Native (the implementation and type encoding it reuses) or a Go
+// override (its callback and the inherited encoding).
 type nativeImpl struct {
 	sel   string
 	imp   uintptr

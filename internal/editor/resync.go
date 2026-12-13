@@ -81,6 +81,16 @@ func (g *ResyncGate) askAgain(now time.Time) bool {
 	return true
 }
 
+// GaveUp reports whether the request in flight was asked MaxResyncAsks
+// times and the last ask went unanswered for ResyncRetryAfter at now: the
+// page will not answer it (a document whose text is over the web view's
+// message limit, say). The pane then releases the held callbacks, so
+// Save, quit and Run Again act on the text Go has instead of waiting on
+// their own timeouts, and says the text is out of step.
+func (g *ResyncGate) GaveUp(now time.Time) bool {
+	return g.pending && g.asks >= MaxResyncAsks && now.Sub(g.askedAt) >= ResyncRetryAfter
+}
+
 // Pending reports whether a request is in flight.
 func (g *ResyncGate) Pending() bool { return g.pending }
 

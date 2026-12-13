@@ -7,7 +7,9 @@ package webkit
 
 import (
 	"fmt"
+	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,6 +57,10 @@ type Options struct {
 	MessageName string
 	// OnMessage receives string bodies posted by the page (main thread).
 	OnMessage func(body string)
+	// OnDropped, if set, hears of a message dropped over MaxMessageUnits
+	// (its length in UTF-16 units), so the page's owner can ask again for
+	// what it missed (main thread).
+	OnDropped func(units uint64)
 	// Inspectable enables the Safari Web Inspector (debug builds).
 	Inspectable bool
 	// Ephemeral gives the view a non-persistent website data store, so
@@ -115,18 +121,47 @@ var (
 						return
 					}
 
-					objc.WithPool(func() {
-						body := objc.Msg(msg, "body")
-						if body == objc.Nil || !objc.Send[bool](body, "isKindOfClass:", objc.Cls("NSString")) {
-							return
-						}
-
-						w.opts.OnMessage(objc.GoString(body))
-					})
+					objc.WithPool(func() { w.deliver(objc.Msg(msg, "body")) })
 				}},
 			}
 		})
 )
+
+// MaxMessageUnits caps the UTF-16 length of a message body a page posts;
+// a longer one is dropped with a warning before it is copied out of the
+// NSString. It is four times the query file limit (store.MaxQueryBytes,
+// 16 MiB): the editor's largest message syncs a whole document as an LSP
+// message, JSON-encoded inside the page's JSON envelope, and that double
+// escaping at most quadruples printable text.
+const MaxMessageUnits = 64 << 20
+
+// messageLimit is MaxMessageUnits (tests lower it); messageWarnOut takes
+// the drop warnings.
+var (
+	messageLimit   uint64    = MaxMessageUnits
+	messageWarnOut io.Writer = os.Stderr
+)
+
+// deliver hands body, a message the page posted, to OnMessage when it is
+// a string within messageLimit. Main thread, inside a pool.
+func (w *WebView) deliver(body objc.ID) {
+	if body == objc.Nil || !objc.Send[bool](body, "isKindOfClass:", objc.Cls("NSString")) {
+		return
+	}
+
+	if n := objc.Send[uint64](body, "length"); n > messageLimit {
+		_, _ = fmt.Fprintf(messageWarnOut, "bqui: webkit: dropped a %d-unit message from %q over the %d-unit cap (MaxMessageUnits)\n",
+			n, w.opts.MessageName, messageLimit)
+
+		if w.opts.OnDropped != nil {
+			w.opts.OnDropped(n)
+		}
+
+		return
+	}
+
+	w.opts.OnMessage(objc.GoString(body))
+}
 
 // OwnerCounts is how many web views own a live scheme handler, message
 // handler and navigation delegate.

@@ -381,6 +381,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		OnComposeModel:             s.onComposeModel,
 		OnComposeWindow:            s.onComposeWindow,
 		OnLockedEdit:               s.onLockedEdit,
+		OnNote:                     s.status,
 		OnConsole: func(level, msg string) {
 			if level == "error" || level == "warn" {
 				fmt.Fprintf(os.Stderr, "bqui editor [%s] %s\n", level, msg)

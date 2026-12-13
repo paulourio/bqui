@@ -51,15 +51,15 @@ func TestPasteTextOffMain(t *testing.T) {
 	}
 }
 
-// TestPasteTextRoundTrip checks NUL and non-ASCII text arrive whole
-// (GoString stops at the NUL, so the length is checked too), and that
-// invalid UTF-8 is replaced instead of copying nothing.
+// TestPasteTextRoundTrip checks NUL and non-ASCII text arrive whole, both
+// ways (PasteboardString used to stop at the NUL), and that invalid UTF-8
+// is replaced instead of copying nothing.
 func TestPasteTextRoundTrip(t *testing.T) {
 	for _, c := range []struct {
 		in, read string
 		length   uint64
 	}{
-		{"a\x00b€", "a", 4},
+		{"a\x00b€", "a\x00b€", 4},
 		{"héllo ✓", "héllo ✓", 7},
 		{"x\xffy", "x�y", 3},
 		{"", "", 0},
@@ -110,8 +110,10 @@ func TestCopyToPasteboardAndNSStringSanitizeInvalidUTF8(t *testing.T) {
 	const wantBad = "bad\uFFFDutf8"
 
 	onMain(t, func() {
-		if objc.String(bad) != objc.Nil {
-			t.Fatal("objc.String must still return nil on invalid UTF-8 (REJ-08)")
+		// objc.String keeps stringWithUTF8String: as its fast path and
+		// converts text NSString refuses again, sanitized (P2-07).
+		if got := objc.GoString(objc.String(bad)); got != wantBad {
+			t.Fatalf("objc.String(invalid UTF-8) = %q, want %q", got, wantBad)
 		}
 
 		CopyToPasteboard("a\x00b")
