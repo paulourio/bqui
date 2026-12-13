@@ -131,7 +131,7 @@ func TestQuitAsksAndWaitsForCancel(t *testing.T) {
 	}
 
 	waitMain(t, "the status naming the wait", func() bool {
-		return s.App.quitStops.reply != nil && app.ProcessStops().Pending() > 0
+		return s.quitStops.reply != nil && app.ProcessStops().Pending() > 0
 	})
 
 	close(be.release)

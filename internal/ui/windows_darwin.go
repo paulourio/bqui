@@ -190,12 +190,12 @@ func (s *Shell) shouldClose() bool {
 // last reports and asks Save / Cancel / Don't Save; the answer closes
 // the window again (fileAsked) or keeps it.
 func (s *Shell) lastWindowClose() bool {
-	if !s.fileAsked && !s.App.quitStops.asked && s.busy() {
+	if !s.fileAsked && !s.quitStops.asked && s.busy() {
 		if !s.askStopQuit() {
 			return false
 		}
 
-		s.App.quitStops.asked = true
+		s.quitStops.asked = true
 	}
 
 	if s.asksBeforeLeaving() && !s.fileAsked {
@@ -205,7 +205,7 @@ func (s *Shell) lastWindowClose() bool {
 				s.closePending = false
 
 				if !s.confirmFileChanges() || s.closed { // the question's modal loop may have closed it
-					s.App.quitStops.asked = false
+					s.quitStops.asked = false
 
 					return
 				}
@@ -224,14 +224,14 @@ func (s *Shell) lastWindowClose() bool {
 		if err := s.Workspace.Save(); err != nil {
 			_, name := s.Workspace.Heading()
 			s.fail("Could not save "+name, err)
-			s.App.quitStops.asked = false
+			s.quitStops.asked = false
 
 			return false
 		}
 	}
 
 	if !s.settingsResolved(func() { objc.Msg(s.Window, "performClose:", objc.Nil) }) {
-		s.App.quitStops.asked = false
+		s.quitStops.asked = false
 
 		return false
 	}
