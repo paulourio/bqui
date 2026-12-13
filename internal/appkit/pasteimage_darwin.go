@@ -5,7 +5,6 @@ package appkit
 import (
 	"errors"
 	"fmt"
-	"os"
 	"runtime"
 	"sync/atomic"
 	"unsafe"
@@ -152,23 +151,30 @@ func PasteboardData(uti string) []byte {
 		}
 
 		n := objc.Send[uint64](d, "length")
-		if n > MaxPasteboardBytes {
-			_, _ = fmt.Fprintf(os.Stderr, "bqui: appkit: pasteboard data for %q exceeds cap (%d > %d bytes)\n", uti, n, MaxPasteboardBytes)
+		if n > pasteboardLimit {
+			_, _ = fmt.Fprintf(pasteWarnOut, "bqui: appkit: pasteboard data for %q exceeds cap (%d > %d bytes)\n", uti, n, pasteboardLimit)
 
 			return
 		}
 
-		out = make([]byte, n)
-
-		if n > 0 {
-			var pin runtime.Pinner
-
-			pin.Pin(&out[0])
-			defer pin.Unpin()
-
-			objc.Msg(d, "getBytes:length:", uintptr(unsafe.Pointer(&out[0])), n)
-		}
+		out = dataBytes(d, n)
 	})
+
+	return out
+}
+
+// dataBytes copies the n bytes of NSData d into Go memory.
+func dataBytes(d objc.ID, n uint64) []byte {
+	out := make([]byte, n)
+
+	if n > 0 {
+		var pin runtime.Pinner
+
+		pin.Pin(&out[0])
+		defer pin.Unpin()
+
+		objc.Msg(d, "getBytes:length:", uintptr(unsafe.Pointer(&out[0])), n)
+	}
 
 	return out
 }

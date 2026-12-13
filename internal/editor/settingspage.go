@@ -18,6 +18,12 @@ const SettingsMessageName = "bquiSettings"
 // one before.
 const maxSettingsQueue = 16
 
+// MaxSettingsMessageBytes bounds a message the settings page posts; Receive
+// drops a longer one, with a warning, before decoding it. Its largest
+// message holds the user file (app.MaxUserFileBytes, 1 MiB) JSON-encoded,
+// which escaping at most quadruples for printable text.
+const MaxSettingsMessageBytes = 4 << 20
+
 // SettingsPage speaks the protocol of web/bqui-settings.js: Go sends
 // {m, p} through window.bquiSettings.recv, and the page posts {m, p} back.
 // Messages sent before the page reports "ready" are queued. Callbacks run
@@ -111,6 +117,13 @@ func (p *SettingsPage) send(method string, params any) {
 
 // Receive handles a message the page posted.
 func (p *SettingsPage) Receive(raw string) {
+	if len(raw) > MaxSettingsMessageBytes {
+		p.log().Warn("settings page: message over the size limit dropped",
+			slog.Int("bytes", len(raw)), slog.Int("limit", MaxSettingsMessageBytes))
+
+		return
+	}
+
 	var msg struct {
 		M string          `json:"m"`
 		P json.RawMessage `json:"p"`

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"image/png"
+	"strings"
 	"testing"
 
 	"github.com/paulourio/bqui/internal/objc"
@@ -173,5 +174,44 @@ func TestPasteboardDataCap(t *testing.T) {
 
 	if over != nil {
 		t.Errorf("over-cap PasteboardData len = %d, want nil", len(over))
+	}
+}
+
+// PasteboardString refuses text over the cap with a warning naming it,
+// before copying it; text at the cap arrives whole (control). It used to
+// copy any length.
+func TestPasteboardStringCap(t *testing.T) {
+	const limit = 64
+
+	var warn bytes.Buffer
+
+	origLimit, origOut := pasteboardLimit, pasteWarnOut
+	pasteboardLimit, pasteWarnOut = limit, &warn
+
+	t.Cleanup(func() { pasteboardLimit, pasteWarnOut = origLimit, origOut })
+
+	var atCap, overUnits, overBytes string
+
+	onMain(t, func() {
+		CopyToPasteboard(strings.Repeat("x", limit))
+		atCap = PasteboardString()
+
+		CopyToPasteboard(strings.Repeat("x", limit+1)) // over in UTF-16 units
+		overUnits = PasteboardString()
+
+		CopyToPasteboard(strings.Repeat("é", limit/2+1)) // 33 units, 66 bytes
+		overBytes = PasteboardString()
+	})
+
+	if atCap != strings.Repeat("x", limit) {
+		t.Errorf("text at the cap: got %d bytes, want %d", len(atCap), limit)
+	}
+
+	if overUnits != "" || overBytes != "" {
+		t.Errorf("text over the cap: got %d and %d bytes, want none", len(overUnits), len(overBytes))
+	}
+
+	if w := warn.String(); strings.Count(w, "MaxPasteboardBytes") != 2 || !strings.Contains(w, "65 > 64") || !strings.Contains(w, "66 > 64") {
+		t.Errorf("warnings = %q, want one per refused text with its size and the cap", w)
 	}
 }
