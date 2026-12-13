@@ -110,8 +110,10 @@ func TestCopyToPasteboardAndNSStringSanitizeInvalidUTF8(t *testing.T) {
 	const wantBad = "bad\uFFFDutf8"
 
 	onMain(t, func() {
-		if objc.String(bad) != objc.Nil {
-			t.Fatal("objc.String must still return nil on invalid UTF-8 (REJ-08)")
+		// objc.String keeps stringWithUTF8String: as its fast path and
+		// converts text NSString refuses again, sanitized (P2-07).
+		if got := objc.GoString(objc.String(bad)); got != wantBad {
+			t.Fatalf("objc.String(invalid UTF-8) = %q, want %q", got, wantBad)
 		}
 
 		CopyToPasteboard("a\x00b")
