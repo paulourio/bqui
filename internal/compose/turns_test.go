@@ -241,8 +241,9 @@ func TestToolTokensPerSession(t *testing.T) {
 	}
 }
 
-// TestStopAgentsReturnsAtOnce: StopAgents and a restarting Configure run
-// on the main thread and return without waiting for the CLI to exit. The
+// TestStopAgentsReturnsAtOnce: StopAgents, Reset (Retry) and a restarting
+// Configure run on the main thread and return without waiting for the CLI
+// to exit. The
 // fake's escaped child keeps the CLI's stderr open, so a waited stop takes
 // about a second (stderrDrain); the next box still opens once it is done.
 func TestStopAgentsReturnsAtOnce(t *testing.T) {
@@ -251,6 +252,7 @@ func TestStopAgentsReturnsAtOnce(t *testing.T) {
 		stop func(*Service)
 	}{
 		{"StopAgents", func(s *Service) { s.StopAgents() }},
+		{"Reset", func(s *Service) { s.Reset() }},
 		{"Configure", func(s *Service) { s.Configure(s.Settings(), "new rules") }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -341,10 +341,7 @@ func (s *Service) Reset() {
 	s.mu.Unlock()
 
 	s.finder.Reset()
-
-	for _, r := range old {
-		r.sup.Stop()
-	}
+	s.stopLater(old, nil) // Retry runs on the main thread
 }
 
 // Stop stops every CLI and closes the MCP tool socket, at quit.
