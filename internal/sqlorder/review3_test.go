@@ -69,6 +69,16 @@ func TestInferOrderByOutOfScope(t *testing.T) {
 		{"SELECT id, created_at FROM orders ORDER BY DATE_TRUNC(created_at, MONTH) DESC", "DATE_TRUNC(created_at, MONTH) DESC"},
 		{"SELECT id, total FROM orders ORDER BY CAST(total AS STRING)", "CAST(total AS STRING)"},
 		{"SELECT * FROM orders ORDER BY total + 1", "total + 1"},
+		// WEEK(MONDAY) names a date part, and names an expression declares
+		// (a subquery's UNNEST alias, a lambda's argument) are in scope
+		// inside it.
+		{"SELECT id, created_at FROM orders ORDER BY DATE_TRUNC(DATE(created_at), WEEK(MONDAY))", "DATE_TRUNC(DATE(created_at), WEEK(MONDAY))"},
+		{"SELECT id, arr FROM t ORDER BY ARRAY_LENGTH(ARRAY(SELECT e FROM UNNEST(arr) AS e))", "ARRAY_LENGTH(ARRAY(SELECT e FROM UNNEST(arr) AS e))"},
+		{"SELECT id, arr FROM t ORDER BY ARRAY_LENGTH(ARRAY_FILTER(arr, e -> e > 0))", "ARRAY_LENGTH(ARRAY_FILTER(arr, e -> e > 0))"},
+		{"SELECT id, arr FROM t ORDER BY ARRAY_LENGTH(ARRAY_FILTER(arr, (e, i) -> e > i))", "ARRAY_LENGTH(ARRAY_FILTER(arr, (e, i) -> e > i))"},
+		// Controls: an out-of-scope name inside them is still caught.
+		{"SELECT o.id, o.arr FROM orders AS o ORDER BY ARRAY_LENGTH(ARRAY(SELECT e FROM UNNEST(o.arr) AS e))", ""},
+		{"SELECT id, arr FROM t ORDER BY ARRAY_LENGTH(ARRAY_FILTER(arr, e -> e > a))", ""},
 	} {
 		if got := InferOrderBy(c.sql, nil); got != c.want {
 			t.Errorf("InferOrderBy(%q) = %q, want %q", c.sql, got, c.want)

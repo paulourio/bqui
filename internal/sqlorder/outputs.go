@@ -286,36 +286,124 @@ func (lq *lastQuery) rangeRefsAfterPipe(expr googlesql.ASTNode) bool {
 	o := lq.outputs()
 	listed := o.known && !o.star
 
-	outOfScope := func(p []string) bool {
+	outOfScope := func(p []string, sub bool) bool {
 		isOutput := slices.ContainsFunc(o.names, func(n string) bool { return strings.EqualFold(n, p[0]) })
 		if isOutput || len(p) == 1 && dateParts[strings.ToUpper(p[0])] {
 			return false
 		}
 
-		return listed || lq.isRange(p[0])
+		// Inside a subquery a bare name may be one of its own tables'
+		// columns: only the query's range variables surely are not.
+		return listed && !sub || lq.isRange(p[0])
 	}
 
-	return lq.anyName(expr, 0, outOfScope)
+	return lq.anyName(expr, 0, exprScope{}, outOfScope)
 }
 
-// anyName reports whether some name in n (no function name or type) is
-// one bad reports; past maxExprDepth it reports true.
-func (lq *lastQuery) anyName(n googlesql.ASTNode, depth int, bad func([]string) bool) bool {
+// exprScope is what an expression binds around a name: the names its
+// lambdas and subqueries declare, and whether the name is inside a
+// subquery.
+type exprScope struct {
+	bound []string // lower case
+	sub   bool
+}
+
+func (s exprScope) binds(name string) bool { return slices.Contains(s.bound, strings.ToLower(name)) }
+
+// with is s with names bound too.
+func (s exprScope) with(names []string, sub bool) exprScope {
+	bound := slices.Clip(s.bound)
+	for _, n := range names {
+		bound = append(bound, strings.ToLower(n))
+	}
+
+	return exprScope{bound: bound, sub: s.sub || sub}
+}
+
+// anyName reports whether some name in n (no function name, type, or
+// name n binds itself) is one bad reports; past maxExprDepth it reports
+// true.
+func (lq *lastQuery) anyName(n googlesql.ASTNode, depth int, sc exprScope, bad func(p []string, sub bool) bool) bool {
 	if depth > maxExprDepth {
 		return true
 	}
 
-	if pe, ok := n.(*googlesql.ASTPathExpression); ok {
-		p := lq.pathNames(pe)
+	kids := argKids(n)
 
-		return len(p) > 0 && bad(p)
+	switch x := n.(type) {
+	case *googlesql.ASTPathExpression:
+		p := lq.pathNames(x)
+
+		return len(p) > 0 && !sc.binds(p[0]) && bad(p, sc.sub)
+	case *googlesql.ASTLambda: // x -> body, (x, y) -> body
+		if len(kids) < 2 {
+			return false
+		}
+
+		sc = sc.with(lq.lambdaArgs(kids[0]), false)
+		kids = kids[len(kids)-1:]
+	case *googlesql.ASTQuery: // ARRAY(SELECT e FROM UNNEST(arr) AS e)
+		sc = sc.with(lq.declared(x, depth), true)
 	}
 
 	if isType(n) {
 		return false
 	}
 
-	return slices.ContainsFunc(argKids(n), func(c googlesql.ASTNode) bool { return lq.anyName(c, depth+1, bad) })
+	return slices.ContainsFunc(kids, func(c googlesql.ASTNode) bool { return lq.anyName(c, depth+1, sc, bad) })
+}
+
+// lambdaArgs are a lambda's argument names: x, or (x, y).
+func (lq *lastQuery) lambdaArgs(args googlesql.ASTNode) []string {
+	list := []googlesql.ASTNode{args}
+	if _, many := args.(*googlesql.ASTStructConstructorWithParens); many {
+		list = children(args)
+	}
+
+	var out []string
+
+	for _, a := range list {
+		if pe, ok := a.(*googlesql.ASTPathExpression); ok {
+			if p := lq.pathNames(pe); len(p) == 1 {
+				out = append(out, p[0])
+			}
+		}
+	}
+
+	return out
+}
+
+// declared lists the names a subquery declares: its aliases (AS e, AS
+// x) and its tables' range names, to maxExprDepth levels.
+func (lq *lastQuery) declared(n googlesql.ASTNode, depth int) []string {
+	var out []string
+
+	var walk func(n googlesql.ASTNode, d int)
+
+	walk = func(n googlesql.ASTNode, d int) {
+		if d > maxExprDepth {
+			return
+		}
+
+		switch x := n.(type) {
+		case *googlesql.ASTAlias:
+			for _, id := range children(x) {
+				out = append(out, lq.ident(id))
+			}
+		case *googlesql.ASTTablePathExpression:
+			if name := lq.rangeName(x); name != "" {
+				out = append(out, name)
+			}
+		}
+
+		for _, c := range children(n) {
+			walk(c, d+1)
+		}
+	}
+
+	walk(n, depth)
+
+	return out
 }
 
 // argKids are n's children without a function call's name.
@@ -340,6 +428,9 @@ var dateParts = map[string]bool{
 	"NANOSECOND": true, "MICROSECOND": true, "MILLISECOND": true, "SECOND": true, "MINUTE": true, "HOUR": true,
 	"DAY": true, "DAYOFWEEK": true, "DAYOFYEAR": true, "WEEK": true, "ISOWEEK": true, "MONTH": true,
 	"QUARTER": true, "YEAR": true, "ISOYEAR": true, "DATE": true, "TIME": true, "DATETIME": true,
+	// WEEK(MONDAY): the week's first day.
+	"SUNDAY": true, "MONDAY": true, "TUESDAY": true, "WEDNESDAY": true, "THURSDAY": true, "FRIDAY": true,
+	"SATURDAY": true,
 }
 
 // isType reports a type node (INT64 in CAST(x AS INT64)).
