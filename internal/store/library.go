@@ -517,6 +517,24 @@ func (l *Library) WorkbookExists(relDir string) bool {
 	return err == nil && fi.IsDir()
 }
 
+// FreeUntitledName is the name CreateQuery would give a new Untitled-N query in
+// workbook ("" for Root) now. It creates nothing.
+func (l *Library) FreeUntitledName(workbook string) string {
+	if err := ValidRelDir(workbook); err != nil {
+		return untitled + "-1"
+	}
+
+	return freeUntitled(l.dirOf(cleanSlashRel(workbook)), l.queryExts())
+}
+
+func freeUntitled(dir string, exts []string) string {
+	for i := 1; ; i++ {
+		if n := fmt.Sprintf("%s-%d", untitled, i); !nameTaken(dir, n, exts) {
+			return n
+		}
+	}
+}
+
 // FreeQueryName is the filename stem CreateNamedQuery would give a query with
 // rawTitle in workbook now: stem, or stem-2, -3, … when taken. It creates nothing.
 func (l *Library) FreeQueryName(workbook, rawTitle string) (string, error) {
@@ -605,13 +623,7 @@ func (l *Library) CreateQuery(workbook, text string) (Query, error) {
 	dir := l.dirOf(relDir)
 
 	exts := l.queryExts()
-
-	var name string
-	for i := 1; name == ""; i++ {
-		if n := fmt.Sprintf("%s-%d", untitled, i); !nameTaken(dir, n, exts) {
-			name = n
-		}
-	}
+	name := freeUntitled(dir, exts)
 
 	q := Query{Name: name, Path: filepath.Join(dir, name+exts[0]), Workbook: relDir}
 
@@ -647,12 +659,24 @@ var MaxNewQueryTextBytes = func() int {
 // characters for the filename and storing rawTitle in tree.json when needed),
 // written as plain SQL without a bqui header.
 func (l *Library) CreateNamedQuery(workbook, rawTitle, text string) (Query, error) {
-	return l.CreateNamedQueryID(workbook, rawTitle, "", text)
+	return l.createNamedQuery(workbook, rawTitle, "", text, false)
 }
 
 // CreateNamedQueryID is CreateNamedQuery with an optional explicit header ID
 // (when id is "", no /* bqui */ header is written to the query file).
 func (l *Library) CreateNamedQueryID(workbook, rawTitle, id, text string) (Query, error) {
+	return l.createNamedQuery(workbook, rawTitle, id, text, false)
+}
+
+// CreateExactQuery adds a query named rawTitle in workbook ("" for Root), using
+// the same naming and custom-title rules as MoveQuery: blank names fail with
+// ErrBadName, and an existing query with the same filename stem (or custom
+// display title) in workbook fails with ErrExists instead of appending -2.
+func (l *Library) CreateExactQuery(workbook, rawTitle, text string) (Query, error) {
+	return l.createNamedQuery(workbook, rawTitle, "", text, true)
+}
+
+func (l *Library) createNamedQuery(workbook, rawTitle, id, text string, exact bool) (Query, error) {
 	defer l.Invalidate()
 
 	title, stem, custom, err := l.sanitizeStem(rawTitle)
@@ -671,7 +695,11 @@ func (l *Library) CreateNamedQueryID(workbook, rawTitle, id, text string) (Query
 	relDir := cleanSlashRel(workbook)
 	dir := l.dirOf(relDir)
 	exts := l.queryExts()
-	stem = uniqueName(func(n string) bool { return nameTaken(dir, n, exts) }, stem)
+
+	stem, err = l.resolveCreateStem(relDir, dir, title, stem, custom, exact, exts)
+	if err != nil {
+		return Query{}, err
+	}
 
 	q := Query{Name: stem, Path: filepath.Join(dir, stem+exts[0]), Workbook: relDir}
 	if custom {
@@ -700,6 +728,31 @@ func (l *Library) CreateNamedQueryID(workbook, rawTitle, id, text string) (Query
 	}
 
 	return q, nil
+}
+
+func (l *Library) resolveCreateStem(relDir, dir, title, stem string, custom, exact bool, exts []string) (string, error) {
+	taken := func(n string) bool { return nameTaken(dir, n, exts) }
+	if !exact {
+		return uniqueName(taken, stem), nil
+	}
+
+	if !custom {
+		if taken(stem) {
+			return "", ErrExists
+		}
+
+		return stem, nil
+	}
+
+	if l.displayTitleTakenExcept(relDir, title, "") {
+		return "", ErrExists
+	}
+
+	if taken(stem) {
+		stem = uniqueName(taken, stem)
+	}
+
+	return stem, nil
 }
 
 // RenameWorkbook renames a folder's leaf segment within its parent folder.
@@ -1003,9 +1056,13 @@ func (l *Library) displayTitleTakenExcept(relDir, title, exceptPath string) bool
 		return false
 	}
 
-	exceptCanon := CanonicalPath(exceptPath)
+	exceptCanon := ""
+	if exceptPath != "" {
+		exceptCanon = CanonicalPath(exceptPath)
+	}
+
 	for _, existing := range ls.Queries {
-		if CanonicalPath(existing.Path) == exceptCanon {
+		if exceptCanon != "" && CanonicalPath(existing.Path) == exceptCanon {
 			continue
 		}
 

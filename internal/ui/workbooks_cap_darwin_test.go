@@ -129,8 +129,8 @@ func TestWorkbooksTreeCapNotes(t *testing.T) {
 				t.Errorf("with the note selected, the workbook is %q, want big", got)
 			}
 
-			if items := p.menu(id); !slices.ContainsFunc(items, func(m appkit.MenuItem) bool { return m.Title == "New Query" }) {
-				t.Errorf("the note's menu lacks the workbook's New Query: %d items", len(items))
+			if items := p.menu(id); !slices.ContainsFunc(items, func(m appkit.MenuItem) bool { return m.Title == "New Query…" }) {
+				t.Errorf("the note's menu lacks the workbook's New Query…: %d items", len(items))
 			}
 		})
 

@@ -45,12 +45,33 @@ func CheckQuerySQL(sql string) (string, error) {
 // workbook and opens it, saving the open query first as NewQuery does.
 // When the new query cannot be opened, its file is removed.
 func (w *Workspace) NewNamedQuery(workbook, name, sql string) (store.Query, error) {
+	return w.newNamedQuery(workbook, name, sql, false)
+}
+
+// NewExactQuery creates a query named name holding sql in workbook and opens
+// it, saving the open query first. Unlike NewNamedQuery, an existing query with
+// the same filename stem or custom display title in workbook fails with
+// store.ErrExists instead of appending -2.
+func (w *Workspace) NewExactQuery(workbook, name, sql string) (store.Query, error) {
+	return w.newNamedQuery(workbook, name, sql, true)
+}
+
+func (w *Workspace) newNamedQuery(workbook, name, sql string, exact bool) (store.Query, error) {
 	lib := w.Library()
 	if lib == nil {
 		return store.Query{}, errors.New("no library")
 	}
 
-	q, err := lib.CreateNamedQuery(workbook, name, sql)
+	var (
+		q   store.Query
+		err error
+	)
+	if exact {
+		q, err = lib.CreateExactQuery(workbook, name, sql)
+	} else {
+		q, err = lib.CreateNamedQuery(workbook, name, sql)
+	}
+
 	if err != nil {
 		return q, err
 	}
@@ -58,6 +79,7 @@ func (w *Workspace) NewNamedQuery(workbook, name, sql string) (store.Query, erro
 	if _, err := w.Switch(q.Path); err != nil {
 		if cur, ok := w.CurrentQuery(); !ok || cur.Path != q.Path {
 			_ = os.Remove(q.Path) // never opened: do not leave it behind
+			lib.ForgetMeta(q.Path, false)
 			lib.Invalidate()
 		}
 

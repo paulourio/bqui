@@ -262,6 +262,143 @@ func TestCreateNamedQueryBound(t *testing.T) {
 	}
 }
 
+func TestFreeUntitledName(t *testing.T) {
+	l, err := OpenLibrary(t.TempDir(), DefaultLibrary)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-existent folder returns Untitled-1 and creates nothing on disk.
+	if got := l.FreeUntitledName("missing"); got != "Untitled-1" {
+		t.Fatalf("missing folder = %q, want Untitled-1", got)
+	}
+
+	if l.WorkbookExists("missing") {
+		t.Fatal("FreeUntitledName created missing folder")
+	}
+
+	wb, err := l.CreateWorkbook("wb", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := l.FreeUntitledName(wb.Name); got != "Untitled-1" {
+		t.Fatalf("empty folder = %q, want Untitled-1", got)
+	}
+
+	q1, err := l.CreateQuery(wb.Name, "")
+	if err != nil || q1.Name != "Untitled-1" {
+		t.Fatalf("first create = %+v %v", q1, err)
+	}
+
+	if got := l.FreeUntitledName(wb.Name); got != "Untitled-2" {
+		t.Fatalf("after Untitled-1 = %q, want Untitled-2", got)
+	}
+
+	// Gap handling: Untitled-1 and Untitled-3 exist -> returns Untitled-2.
+	if _, err := l.CreateExactQuery(wb.Name, "Untitled-3", ""); err != nil {
+		t.Fatalf("create Untitled-3: %v", err)
+	}
+
+	if got := l.FreeUntitledName(wb.Name); got != "Untitled-2" {
+		t.Fatalf("with gap = %q, want Untitled-2", got)
+	}
+
+	// Custom extensions: Untitled-1.bql counts as taken.
+	l.SetQueryExts([]string{".bql", ".sql"})
+
+	if err := os.WriteFile(filepath.Join(wb.Path, "Untitled-2.bql"), []byte("SELECT 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := l.FreeUntitledName(wb.Name); got != "Untitled-4" {
+		t.Fatalf("with .bql extension = %q, want Untitled-4", got)
+	}
+}
+
+func TestCreateExactQuery(t *testing.T) {
+	l, err := OpenLibrary(t.TempDir(), DefaultLibrary)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	wb, err := l.CreateWorkbook("wb", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Plain name and typed extension.
+	q, err := l.CreateExactQuery(wb.Name, "daily_sales", "SELECT 1")
+	if err != nil || q.Name != "daily_sales" || filepath.Base(q.Path) != "daily_sales.sql" || q.DisplayTitle() != "daily_sales" {
+		t.Fatalf("plain = %+v %v", q, err)
+	}
+
+	qExt, err := l.CreateExactQuery(wb.Name, "weekly.sql", "SELECT 2")
+	if err != nil || qExt.Name != "weekly" || filepath.Base(qExt.Path) != "weekly.sql" {
+		t.Fatalf("with ext = %+v %v", qExt, err)
+	}
+
+	// Duplicate plain name (with or without extension) fails with ErrExists and
+	// leaves the original file untouched without creating -2.
+	for _, dup := range []string{"daily_sales", "daily_sales.sql"} {
+		if _, dupErr := l.CreateExactQuery(wb.Name, dup, "SELECT 99"); !errors.Is(dupErr, ErrExists) {
+			t.Errorf("dup %q = %v, want ErrExists", dup, dupErr)
+		}
+	}
+
+	if _, body, _ := ReadQuery(q.Path); strings.TrimSpace(body) != "SELECT 1" {
+		t.Errorf("original file changed: %q", body)
+	}
+
+	// Custom display title with / and : sanitizes filename and persists title.
+	custom1, err := l.CreateExactQuery(wb.Name, "Q4: Revenue / Margin", "SELECT 3")
+	if err != nil || custom1.DisplayTitle() != "Q4: Revenue / Margin" {
+		t.Fatalf("custom1 = %+v %v", custom1, err)
+	}
+
+	if strings.ContainsAny(filepath.Base(custom1.Path), "/:") {
+		t.Errorf("custom filename kept invalid chars: %s", custom1.Path)
+	}
+
+	// Exact same custom display title fails with ErrExists.
+	if _, dupErr := l.CreateExactQuery(wb.Name, "Q4: Revenue / Margin", "SELECT 4"); !errors.Is(dupErr, ErrExists) {
+		t.Errorf("dup custom title = %v, want ErrExists", dupErr)
+	}
+
+	// Distinct custom display title with the same sanitized stem disambiguates the
+	// filename while preserving both custom display titles (matching MoveQuery).
+	custom2, err := l.CreateExactQuery(wb.Name, "Q4 / Revenue / Margin", "SELECT 5")
+	if err != nil || custom2.DisplayTitle() != "Q4 / Revenue / Margin" || custom2.Path == custom1.Path {
+		t.Fatalf("custom2 = %+v %v", custom2, err)
+	}
+
+	// Plain name matching custom1's sanitized stem fails with ErrExists.
+	if _, dupErr := l.CreateExactQuery(wb.Name, custom1.Name, "SELECT 6"); !errors.Is(dupErr, ErrExists) {
+		t.Errorf("plain name colliding with sanitized stem = %v, want ErrExists", dupErr)
+	}
+
+	// Blank / control-only names fail with ErrBadName.
+	for _, bad := range []string{"", "   ", "\x00"} {
+		if _, badErr := l.CreateExactQuery(wb.Name, bad, "SELECT 7"); !errors.Is(badErr, ErrBadName) {
+			t.Errorf("bad %q = %v, want ErrBadName", bad, badErr)
+		}
+	}
+
+	// Bound check: MaxNewQueryTextBytes succeeds; +1 byte fails wrapping ErrTooLarge.
+	at := strings.Repeat("x", MaxNewQueryTextBytes)
+	if _, overErr := l.CreateExactQuery(wb.Name, "over", at+"x"); !errors.Is(overErr, fsbound.ErrTooLarge) {
+		t.Errorf("over bound = %v, want ErrTooLarge", overErr)
+	}
+
+	if _, atErr := l.CreateExactQuery(wb.Name, "at", at); atErr != nil {
+		t.Errorf("at bound = %v", atErr)
+	}
+
+	if qs, _, _ := l.Queries(wb.Name); len(qs) != 5 {
+		t.Errorf("queries = %v (want 5)", names(qs))
+	}
+}
+
 func TestLibraryTraversalGuardsOnListCacheAndDuplicate(t *testing.T) {
 	parent := t.TempDir()
 	outside := filepath.Join(parent, "outside")
