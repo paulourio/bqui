@@ -160,7 +160,7 @@ func newWorkbooksPane(s *Shell) *WorkbooksPane {
 	search := appkit.NewSearchField("Filter", p.SetFilter)
 
 	newWorkbook := symbolButton("folder.badge.plus", s.shortcutTip("New Folder…", "bqui.newWorkbook"), func() { s.PromptNewFolder("") })
-	newQuery := symbolButton("square.and.pencil", s.shortcutTip("New Query", "bqui.newQuery"), s.NewQuery)
+	newQuery := symbolButton("square.and.pencil", "New Query…", s.PromptNewQuery)
 	p.newWorkbookBtn, p.newQueryBtn = newWorkbook, newQuery
 
 	p.View = appkit.NewView()
@@ -1273,7 +1273,7 @@ func (p *WorkbooksPane) menu(id uint64) []appkit.MenuItem {
 		}
 
 		return []appkit.MenuItem{
-			{Title: "New Query", Symbol: "square.and.pencil", Run: func() { p.s.NewQueryIn(leaf.Name) }},
+			{Title: "New Query…", Symbol: "square.and.pencil", Run: func() { p.s.PromptNewQueryIn(leaf.Name) }},
 			{Title: "New Folder…", Symbol: "folder.badge.plus", Run: func() { p.s.PromptNewFolder(leaf.Name) }},
 			{},
 			{Title: "Rename…", Symbol: "pencil", Run: func() { p.s.RenameWorkbook(leaf) }},
@@ -1289,7 +1289,7 @@ func (p *WorkbooksPane) menu(id uint64) []appkit.MenuItem {
 	}
 
 	return []appkit.MenuItem{
-		{Title: "New Query", Symbol: "square.and.pencil", Run: func() { p.s.NewQueryIn("") }},
+		{Title: "New Query…", Symbol: "square.and.pencil", Run: func() { p.s.PromptNewQueryIn("") }},
 		newFolderRoot,
 		refresh,
 		p.sortByNameItem(lib, ""),
@@ -1438,6 +1438,56 @@ func (s *Shell) NewQueryIn(workbook string) {
 	}
 }
 
+// PromptNewQuery asks for a new query name in the selected folder (or at the
+// folder root when none is selected), creates it and shows it in the Queries
+// tree.
+func (s *Shell) PromptNewQuery() { s.PromptNewQueryIn(s.Workbooks.SelectedWorkbook()) }
+
+// PromptNewQueryIn asks for a new query name in workbook ("" for the library
+// root) using the same prompt and naming rules as RenameQuery, then creates
+// and opens it. Cancelling creates nothing on disk.
+func (s *Shell) PromptNewQueryIn(workbook string) {
+	lib := s.Workspace.Library()
+	if lib == nil {
+		return
+	}
+
+	title := "New Query"
+	if workbook != "" {
+		title = "New Query in “" + workbook + "”"
+	}
+
+	raw, ok := s.prompt(title, "", lib.FreeUntitledName(workbook))
+	if !ok {
+		return
+	}
+
+	s.CreateNamedQueryIn(workbook, raw)
+}
+
+// CreateNamedQueryIn creates a query named raw in workbook ("" for the library
+// root) using RenameQuery's naming and collision rules, opens it, and shows it
+// in the Queries tree. It reports whether the query was created.
+func (s *Shell) CreateNamedQueryIn(workbook, raw string) bool {
+	if s.Workspace.Library() == nil {
+		return false
+	}
+
+	if _, _, _, err := store.SanitizeQueryStem(raw); err != nil {
+		s.failText(queryNameError(err))
+
+		return false
+	}
+
+	if !s.createQueryWith(workbook, raw, "", "", true) {
+		return false
+	}
+
+	s.SelectSidebar(SidebarWorkbooks)
+
+	return true
+}
+
 // QueryInNewQuery creates Untitled-N holding the Query template of a table
 // (⌘-click on it) in the selected folder and opens it. The sidebar stays as it
 // is, so the user can ⌘-click one table after another.
@@ -1449,6 +1499,10 @@ func (s *Shell) QueryInNewQuery(info app.ObjectInfo) {
 // or a new dated folder when a managed library is completely empty), and opens
 // it with the editor focused; it reports whether it did.
 func (s *Shell) createQuery(workbook, name, text, what string) bool {
+	return s.createQueryWith(workbook, name, text, what, false)
+}
+
+func (s *Shell) createQueryWith(workbook, name, text, what string, exact bool) bool {
 	lib := s.Workspace.Library()
 	if lib == nil {
 		return false
@@ -1460,14 +1514,21 @@ func (s *Shell) createQuery(workbook, name, text, what string) bool {
 	}
 
 	var err error
-	if name == "" {
+	switch {
+	case exact:
+		_, err = s.Workspace.NewExactQuery(targetWb, name, text)
+	case name == "":
 		_, err = s.Workspace.NewQuery(targetWb, text)
-	} else {
+	default:
 		_, err = s.Workspace.NewNamedQuery(targetWb, name, text)
 	}
 
 	if err != nil {
-		s.fail(what, err)
+		if exact && (errors.Is(err, store.ErrExists) || errors.Is(err, store.ErrBadName)) {
+			s.failText(queryNameError(err))
+		} else {
+			s.fail(what, err)
+		}
 
 		return false
 	}
@@ -2296,7 +2357,7 @@ func (p *WorkbooksPane) QueryMenu(path string) []appkit.MenuItem {
 // setShortcutTips shows the keymap's shortcuts in the buttons' tooltips.
 func (p *WorkbooksPane) setShortcutTips() {
 	objc.Msg(p.newWorkbookBtn, "setToolTip:", objc.String(p.s.shortcutTip("New Folder…", "bqui.newWorkbook")))
-	objc.Msg(p.newQueryBtn, "setToolTip:", objc.String(p.s.shortcutTip("New Query", "bqui.newQuery")))
+	objc.Msg(p.newQueryBtn, "setToolTip:", objc.String("New Query…"))
 }
 
 // sortByNameItem is the menu item that clears relDir's drag-and-drop order,
