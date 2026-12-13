@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -562,5 +563,113 @@ func TestSafeLaunchKeepsTheLink(t *testing.T) {
 				return nil
 			})
 		})
+	}
+}
+
+// TestWorkspaceSaveThenEditRestoresWithoutWarning: after Save and more
+// edits, a relaunch shows the edits on an unchanged file with no
+// "changed on disk" warning, whatever trailing newlines the text had
+// (the saved file gets one the editor text may lack).
+func TestWorkspaceSaveThenEditRestoresWithoutWarning(t *testing.T) {
+	for _, initial := range []string{"SELECT 1", "SELECT 1\n", "SELECT 1\n\n"} {
+		t.Run(strconv.Quote(initial), func(t *testing.T) {
+			dir := t.TempDir()
+			ext := filepath.Join(t.TempDir(), "report.sql")
+
+			if err := os.WriteFile(ext, []byte(initial), 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			w, db := openLibraryWorkspace(t, dir)
+
+			if _, err := w.Open(ext); err != nil {
+				t.Fatal(err)
+			}
+
+			w.Edited("SELECT 'saved'", 0, 0)
+
+			if err := w.Save(); err != nil {
+				t.Fatal(err)
+			}
+
+			w.Edited("SELECT 'saved', 'then edited'", 0, 0)
+
+			if err := w.Flush(); err != nil {
+				t.Fatal(err)
+			}
+
+			_ = db.Close()
+
+			w2, _ := openLibraryWorkspace(t, dir)
+			if w2.ChangedOnDisk() || w2.RestoreErr() != nil || w2.Tab().SQL != "SELECT 'saved', 'then edited'" {
+				t.Errorf("relaunch: changed %v, RestoreErr %v, text %q; want the edits, no warning",
+					w2.ChangedOnDisk(), w2.RestoreErr(), w2.Tab().SQL)
+			}
+		})
+	}
+}
+
+// TestSafeLaunchSaveAsKeepsTheNewFile: once a safe launch's unlinked
+// text is saved under a new name, the tab row follows the new file, not
+// the one the safe launch did not reopen: the next launch opens the
+// saved-as file with its later edits and leaves the original alone.
+func TestSafeLaunchSaveAsKeepsTheNewFile(t *testing.T) {
+	dir := t.TempDir()
+	ext := filepath.Join(t.TempDir(), "report.sql")
+
+	if err := os.WriteFile(ext, []byte("SELECT 'disk'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	open := func(safe bool) (*Workspace, *store.DB) {
+		t.Helper()
+
+		db, err := store.Open(filepath.Join(dir, "bqui.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		lib, err := store.OpenLibrary(filepath.Join(dir, "libraries"), store.DefaultLibrary)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		w, err := OpenWorkspace(WorkspaceOptions{DB: db, Library: lib, Delay: time.Hour, SkipOutsideFile: safe})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return w, db
+	}
+
+	w, db := open(false)
+	if _, err := w.Open(ext); err != nil {
+		t.Fatal(err)
+	}
+
+	w.Edited("SELECT 'crash edits'", 0, 0)
+	_ = w.Flush()
+	_ = db.Close()
+
+	w, db = open(true)
+	other := filepath.Join(t.TempDir(), "saved-as.sql")
+
+	if err := w.SaveAs(other, "", ""); err != nil {
+		t.Fatal(err)
+	}
+
+	w.Edited("SELECT 'crash edits', 'more'", 0, 0)
+	_ = w.Flush()
+	_ = db.Close()
+
+	w, db = open(false)
+	defer db.Close()
+
+	if tab := w.Tab(); tab.File != other || tab.SQL != "SELECT 'crash edits', 'more'" || !w.Unsaved() {
+		t.Errorf("next launch: tab %q %q, unsaved %v; want %s with its later edits", tab.File, tab.SQL, w.Unsaved(), other)
+	}
+
+	if b, _ := os.ReadFile(ext); string(b) != "SELECT 'disk'\n" {
+		t.Errorf("the original file changed: %q", b)
 	}
 }
