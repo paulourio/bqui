@@ -56,6 +56,12 @@ type QueryRequest struct {
 	// goes on (for abandonedQueryWait at most) to learn the job: OnJob is
 	// then called after Query returned, on another goroutine.
 	OnJob func(JobRef)
+	// OnDetached, if set, hears that Query returned on ctx's cancellation
+	// while its request goes on to learn the job (see OnJob): done closes
+	// when that request ends, after OnJob for a job it named. It is called
+	// at most once, before Query returns, and never for a request that was
+	// not written or is stopped at once.
+	OnDetached func(done <-chan struct{})
 }
 
 // QueryResult is the outcome of a completed query.
@@ -151,8 +157,9 @@ type queryAnswer struct {
 // would leave the job unknown and running. When ctx is cancelled after the
 // request was written, startQuery returns ctx's error at once and lets the
 // request go on, for abandonedQueryWait at most, reading only the metadata
-// before the rows; a job it names goes to OnJob. A request never written
-// created no job and is dropped.
+// before the rows; a job it names goes to OnJob, and OnDetached hears of
+// the request until it ends. A request never written created no job and
+// is dropped.
 func (c *Client) startQuery(ctx context.Context, project string, req QueryRequest) (
 	*bigquery.QueryResponse, []byte, bool, error,
 ) {
@@ -175,10 +182,11 @@ func (c *Client) startQuery(ctx context.Context, project string, req QueryReques
 	})
 
 	answers := make(chan queryAnswer)
-	gaveUp := make(chan struct{})
+	gaveUp, ended := make(chan struct{}), make(chan struct{})
 
 	go func() {
 		defer cancel()
+		defer close(ended) // after OnJob
 
 		var a queryAnswer
 		a.resp, a.rawRows, a.skipped, a.err = c.postQuery(rctx, project, c.queryRequest(req), req.SkipJobRows, &abandoned)
@@ -205,6 +213,10 @@ func (c *Client) startQuery(ctx context.Context, project string, req QueryReques
 			cancel()
 		} else {
 			time.AfterFunc(abandonedQueryWait, cancel)
+
+			if req.OnDetached != nil {
+				req.OnDetached(ended)
+			}
 		}
 
 		return nil, nil, false, ctx.Err()

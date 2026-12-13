@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -492,7 +493,10 @@ func TestQueryCancelledBeforeSendAsksNothing(t *testing.T) {
 
 	called := false
 
-	_, err := c.Query(ctx, QueryRequest{SQL: "SELECT n", OnJob: func(JobRef) { called = true }})
+	_, err := c.Query(ctx, QueryRequest{
+		SQL: "SELECT n", OnJob: func(JobRef) { called = true },
+		OnDetached: func(<-chan struct{}) { called = true },
+	})
 	if !errors.Is(err, context.Canceled) || called || posts.Load() != 0 {
 		t.Fatalf("err = %v, OnJob called = %v, requests = %d", err, called, posts.Load())
 	}
@@ -596,6 +600,121 @@ func TestQueryStoppedDuringFirstWaitReportsJob(t *testing.T) {
 	}
 
 	waitNoAbandonedQuery(t, 2*time.Second)
+}
+
+// Stop while jobs.query waits reports the request going on (OnDetached),
+// once and before Query returns; its done channel closes only after OnJob
+// got the job. A query without OnJob keeps no request, so it reports none.
+func TestQueryStoppedReportsDetachedRequest(t *testing.T) {
+	withAbandonedQueryWait(t, 5*time.Second)
+
+	for _, wantJob := range []bool{true, false} {
+		t.Run(fmt.Sprintf("OnJob=%v", wantJob), func(t *testing.T) {
+			arrived, release := make(chan struct{}), make(chan struct{})
+
+			c, _ := handlerClient(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				close(arrived)
+				<-release
+
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"jobReference":{"projectId":"p","jobId":"job-1","location":"US"},"jobComplete":false}`)
+			}))
+
+			ctx, cancel := context.WithCancel(t.Context())
+
+			go func() {
+				<-arrived
+				time.Sleep(100 * time.Millisecond)
+				cancel()
+			}()
+
+			var (
+				mu       sync.Mutex
+				detached []<-chan struct{}
+				jobAt    int // when OnJob ran: 0 done open, 1 done closed, 2 not reported; -1 before
+			)
+
+			jobAt = -1
+			req := QueryRequest{SQL: "SELECT n", OnDetached: func(done <-chan struct{}) {
+				mu.Lock()
+				detached = append(detached, done)
+				mu.Unlock()
+			}}
+
+			jobs := make(chan JobRef, 1)
+			if wantJob {
+				req.OnJob = func(j JobRef) {
+					mu.Lock()
+					switch {
+					case len(detached) == 0:
+						jobAt = 2 // never reported
+					case isClosed(detached[0]):
+						jobAt = 1 // done closed before OnJob
+					default:
+						jobAt = 0
+					}
+					mu.Unlock()
+					jobs <- j
+				}
+			}
+
+			if _, err := c.Query(ctx, req); !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v, want context.Canceled", err)
+			}
+
+			mu.Lock()
+			n := len(detached)
+			mu.Unlock()
+
+			close(release)
+
+			if !wantJob {
+				if n != 0 {
+					t.Fatalf("OnDetached called %d times without OnJob, want none", n)
+				}
+
+				return
+			}
+
+			if n != 1 {
+				t.Fatalf("OnDetached called %d times before Query returned, want once", n)
+			}
+
+			select {
+			case <-detached[0]:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the detached request's done never closed")
+			}
+
+			select {
+			case j := <-jobs:
+				if j.JobID != "job-1" {
+					t.Fatalf("OnJob(%v), want job-1", j)
+				}
+			default:
+				t.Fatal("done closed before OnJob got the job")
+			}
+
+			mu.Lock()
+			defer mu.Unlock()
+
+			if jobAt != 0 || len(detached) != 1 {
+				t.Fatalf("done closed before OnJob ran (%d), OnDetached calls %d", jobAt, len(detached))
+			}
+
+			waitNoAbandonedQuery(t, 2*time.Second)
+		})
+	}
+}
+
+func isClosed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
 }
 
 // A stopped query's request is kept abandonedQueryWait at most: an answer
