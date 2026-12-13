@@ -124,6 +124,8 @@ type EditorOptions struct {
 	OnRun       func(RunRequest)            // main thread
 	OnCost      func(cost app.DocCost)      // main thread
 	OnConsole   func(level, message string) // main thread
+	// OnNote shows a short status note from the pane (main thread).
+	OnNote func(text string)
 	// OnChange receives edits and cursor moves (debounced; main thread).
 	OnChange func(Change)
 	// OnView receives a document's view state: cursor, selections, scroll
@@ -288,6 +290,7 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 		Serve:       serveEditorAsset,
 		MessageName: "bqui",
 		OnMessage:   func(body string) { p.Bridge.Receive(body) },
+		OnDropped:   p.messageDropped,
 		Inspectable: opts.Inspectable,
 		Ephemeral:   true,
 		Navigate:    allowEditorNavigation,
@@ -501,6 +504,24 @@ func (p *EditorPane) onChanged(params json.RawMessage) {
 	// the workspace has it.
 	if r.Full {
 		runAll(p.resync.Release())
+	}
+}
+
+// messageDropped answers a page message the web view dropped over its
+// size limit (webkit.MaxMessageUnits): it may have been an edit report,
+// so Go's copy of the text, and with it bqls', may be behind the page.
+// The pane forgets its copy, asks for the whole text again, and says so
+// (OnNote). Main thread.
+func (p *EditorPane) messageDropped(units uint64) {
+	doc := p.mirror.Doc()
+	p.mirror.Forget() // the next edit report resyncs too
+
+	if doc != "" && p.resync.Request(doc, time.Now()) {
+		p.askResync(doc)
+	}
+
+	if p.opts.OnNote != nil {
+		p.opts.OnNote(fmt.Sprintf("The editor sent a message too large to read (%d characters); its text is being read again.", units))
 	}
 }
 

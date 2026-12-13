@@ -27,7 +27,13 @@ func TestMessageOverCapIsDropped(t *testing.T) {
 
 	t.Cleanup(func() { messageLimit, messageWarnOut = origLimit, origOut })
 
-	w := &WebView{opts: Options{MessageName: "bquitest", OnMessage: func(body string) { got = append(got, body) }}}
+	var dropped []uint64
+
+	w := &WebView{opts: Options{
+		MessageName: "bquitest",
+		OnMessage:   func(body string) { got = append(got, body) },
+		OnDropped:   func(units uint64) { dropped = append(dropped, units) },
+	}}
 	atCap := strings.Repeat("é", limit) // 100 UTF-16 units, 200 bytes
 
 	onMain(t, func() {
@@ -41,6 +47,10 @@ func TestMessageOverCapIsDropped(t *testing.T) {
 
 	if len(got) != 1 || got[0] != atCap {
 		t.Fatalf("delivered %d messages, want only the one at the cap", len(got))
+	}
+
+	if len(dropped) != 1 || dropped[0] != limit+1 {
+		t.Errorf("OnDropped heard %v, want one drop of %d units", dropped, limit+1)
 	}
 
 	if s := warn.String(); !strings.Contains(s, "101-unit message") || !strings.Contains(s, "100-unit cap") || !strings.Contains(s, "MaxMessageUnits") {

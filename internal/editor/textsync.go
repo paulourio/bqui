@@ -201,8 +201,11 @@ func (m *TextMirror) Receive(params json.RawMessage) (ChangeReport, error) {
 	return r, nil
 }
 
+// Doc is the document the mirror holds ("" before the first report).
+func (m *TextMirror) Doc() string { return m.doc }
+
 // Forget drops the mirror's text, so the next delta resyncs (smoke checks
-// drive the resync path with it).
+// drive the resync path with it, and a dropped page message).
 func (m *TextMirror) Forget() {
 	m.ok = false
 	m.snap = ""

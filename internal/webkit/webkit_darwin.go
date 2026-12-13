@@ -57,6 +57,10 @@ type Options struct {
 	MessageName string
 	// OnMessage receives string bodies posted by the page (main thread).
 	OnMessage func(body string)
+	// OnDropped, if set, hears of a message dropped over MaxMessageUnits
+	// (its length in UTF-16 units), so the page's owner can ask again for
+	// what it missed (main thread).
+	OnDropped func(units uint64)
 	// Inspectable enables the Safari Web Inspector (debug builds).
 	Inspectable bool
 	// Ephemeral gives the view a non-persistent website data store, so
@@ -148,6 +152,10 @@ func (w *WebView) deliver(body objc.ID) {
 	if n := objc.Send[uint64](body, "length"); n > messageLimit {
 		_, _ = fmt.Fprintf(messageWarnOut, "bqui: webkit: dropped a %d-unit message from %q over the %d-unit cap (MaxMessageUnits)\n",
 			n, w.opts.MessageName, messageLimit)
+
+		if w.opts.OnDropped != nil {
+			w.opts.OnDropped(n)
+		}
 
 		return
 	}
