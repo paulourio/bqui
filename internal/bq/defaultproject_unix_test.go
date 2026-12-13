@@ -21,7 +21,7 @@ func fakeGcloud(t *testing.T, script string) {
 	t.Setenv("CLOUDSDK_CORE_PROJECT", "")
 
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "gcloud"), []byte("#!/bin/sh\n"+script), 0o755); err != nil { //nolint:gosec // an executable test script
+	if err := os.WriteFile(filepath.Join(dir, "gcloud"), []byte("#!/bin/sh\n"+script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 

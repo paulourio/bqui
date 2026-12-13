@@ -785,12 +785,8 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 
 	r.update(func(s *RunSnapshot) { s.TotalRows = int64(res.TotalRows) }) //nolint:gosec // row counts fit int64
 
-	// An answer that leaves totalRows out but names a next page is not
-	// the whole result.
-	whole := uint64(inline) >= res.TotalRows && (res.TotalRows > 0 || res.PageToken == "") //nolint:gosec // a count is never negative
-
 	switch {
-	case !res.RowsSkipped && whole:
+	case !res.RowsSkipped && wholeInline(res, inline):
 		return rn.inlineResult(r, fields, res)
 	case rn.opts.Storage != nil && res.Destination != nil && !r.restRows:
 		return rn.storageResult(ctx, r, fields, *res.Destination, 0)
@@ -807,6 +803,13 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 	default:
 		return rn.inlineResult(r, fields, res)
 	}
+}
+
+// wholeInline reports whether the first page's inline rows are the
+// whole result. An answer that leaves totalRows out but names a next
+// page is not.
+func wholeInline(res *bq.QueryResult, inline int) bool {
+	return uint64(inline) >= res.TotalRows && (res.TotalRows > 0 || res.PageToken == "") //nolint:gosec // a count is never negative
 }
 
 // inlineSpillBytes is the largest raw JSON payload an inline result keeps in

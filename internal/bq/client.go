@@ -184,7 +184,7 @@ func DefaultProject(ctx context.Context) string {
 	cmd := exec.CommandContext(ctx, "gcloud", "config", "get", "project")
 	cmd.Stdout, cmd.WaitDelay = &out, gcloudWaitDelay
 
-	if err := cmd.Run(); err != nil && !(errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState.Success()) {
+	if err := cmd.Run(); err != nil && (!errors.Is(err, exec.ErrWaitDelay) || !cmd.ProcessState.Success()) {
 		return ""
 	}
 

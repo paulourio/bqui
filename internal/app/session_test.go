@@ -36,7 +36,7 @@ func sessionWorkspace(t *testing.T) (*store.DB, *store.Library, store.Query, sto
 		t.Fatal(err)
 	}
 
-	q2, err := lib.CreateNamedQuery(wb.Name, "q2", "SELECT * FROM t")
+	q2, err := lib.CreateNamedQuery(wb.Name, "q2", "SELECT x FROM t")
 	if err != nil {
 		t.Fatal(err)
 	}

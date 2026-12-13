@@ -209,17 +209,26 @@ func (c *Client) startQuery(ctx context.Context, project string, req QueryReques
 		abandoned.gaveUp.Store(true)
 		close(gaveUp)
 
-		if !sent.Load() || req.OnJob == nil || abandoned.inRows.Load() {
-			cancel()
-		} else {
-			time.AfterFunc(abandonedQueryWait, cancel)
-
-			if req.OnDetached != nil {
-				req.OnDetached(ended)
-			}
-		}
+		detach(req, sent.Load() && !abandoned.inRows.Load(), cancel, ended)
 
 		return nil, nil, false, ctx.Err()
+	}
+}
+
+// detach ends a request Query gave up on: at once when it was never
+// written, nobody wants its job or its rows already stream; otherwise
+// after abandonedQueryWait, reporting it to OnDetached until ended closes.
+func detach(req QueryRequest, wanted bool, cancel context.CancelFunc, ended <-chan struct{}) {
+	if !wanted || req.OnJob == nil {
+		cancel()
+
+		return
+	}
+
+	time.AfterFunc(abandonedQueryWait, cancel)
+
+	if req.OnDetached != nil {
+		req.OnDetached(ended)
 	}
 }
 
