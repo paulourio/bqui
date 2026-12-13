@@ -14,6 +14,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -115,10 +117,14 @@ func DefaultSources() (Sources, error) {
 // LoadToken reads the first login found among src, in the order CLI store,
 // IDE file, API key. A source that is absent is skipped; a source that
 // exists but cannot be read or has an unexpected shape is an error, so a
-// Kiro update that changes the format is reported rather than skipped.
+// Kiro update that changes the format is reported rather than skipped. A
+// CLI store bqui cannot read is the exception: it is logged and the other
+// sources are tried, and its error is returned only when none of them
+// holds a login.
 func LoadToken(ctx context.Context, src Sources) (Token, error) {
 	var (
 		cliProfile string
+		cliErr     error
 		fallback   Token
 	)
 
@@ -129,7 +135,11 @@ func LoadToken(ctx context.Context, src Sources) (Token, error) {
 
 		switch {
 		case err != nil && !errors.Is(err, os.ErrNotExist):
-			return Token{}, err
+			// A store bqui cannot read must not hide the IDE login or
+			// KIRO_API_KEY.
+			slog.Warn("kiroapi: Kiro CLI store unreadable; trying the other logins", "err", err)
+
+			cliErr = err
 		case tok.Usable(now, 0):
 			return tok, nil
 		case tok.Access != "":
@@ -150,15 +160,16 @@ func LoadToken(ctx context.Context, src Sources) (Token, error) {
 			return Token{}, err
 		case tok.Usable(now, 0) && !tok.Expires.IsZero():
 			return tok, nil
-		case tok.Access != "" && (fallback.Access == "" || tok.Expires.IsZero() && fallback.Expires.Before(now)):
-			// A login without expiresAt may be stale: it goes after the API
-			// key, but before an expired CLI login, and is sent until the
-			// service rejects it.
+		case ideFallback(tok, fallback, now):
 			fallback = tok
 		}
 	}
 
 	if src.APIKey != "" {
+		if cliProfile == "" && cliErr != nil {
+			return Token{}, cliErr // the profile is in the unreadable store
+		}
+
 		if cliProfile == "" {
 			return Token{}, errors.New("kiroapi: KIRO_API_KEY is set but no Kiro profile was found; log in with kiro-cli once")
 		}
@@ -170,7 +181,19 @@ func LoadToken(ctx context.Context, src Sources) (Token, error) {
 		return fallback, nil
 	}
 
+	if cliErr != nil {
+		return Token{}, cliErr
+	}
+
 	return Token{}, ErrNoLogin
+}
+
+// ideFallback reports whether the IDE login tok, not usable as it is,
+// replaces fallback. A login without expiresAt may be stale: it goes after
+// the API key, but before an expired CLI login, and is sent until the
+// service rejects it.
+func ideFallback(tok, fallback Token, now time.Time) bool {
+	return tok.Access != "" && (fallback.Access == "" || tok.Expires.IsZero() && fallback.Expires.Before(now))
 }
 
 // cliToken is the JSON value of a CLI login in auth_kv.
@@ -201,18 +224,22 @@ func readCLIStore(ctx context.Context, path string) (Token, string, error) {
 	}
 
 	if query == "" {
-		var dir string
+		var dir, copied string
 
 		if dir, err = os.MkdirTemp("", "bqui-kiro-"); err != nil {
 			return Token{}, "", fmt.Errorf("kiroapi: copy Kiro CLI store: %w", err)
 		}
 		defer os.RemoveAll(dir)
 
-		if absPath, err = copyStore(absPath, dir); err != nil {
+		switch copied, err = copyStore(absPath, dir); {
+		case errors.Is(err, errWALGone):
+			// Kiro checkpointed the log meanwhile: the main file holds it.
+			query = "mode=ro&immutable=1"
+		case err != nil:
 			return Token{}, "", err
+		default:
+			absPath, query = copied, fmt.Sprintf("_pragma=busy_timeout(%d)", busyTimeoutMS)
 		}
-
-		query = fmt.Sprintf("_pragma=busy_timeout(%d)", busyTimeoutMS)
 	}
 
 	dsn := (&url.URL{Scheme: "file", Path: absPath, RawQuery: query}).String()
@@ -334,27 +361,111 @@ func storeQuery(path string) (string, error) {
 	return "mode=ro&immutable=1", nil
 }
 
-// maxStoreBytes bounds each file of the CLI store copied for reading; the
-// store holds a few logins and settings, well under a MiB.
-const maxStoreBytes = 8 << 20
+// maxStoreBytes bounds each file of the CLI store copied for reading. The
+// store also holds Kiro's conversations, Compose's own included, so it
+// grows with use; the bound only keeps a runaway file from filling the
+// temporary folder. A variable for tests.
+var maxStoreBytes int64 = 512 << 20
 
-// copyStore copies the store at src and its -wal file into dir and returns
-// the copy's path. A file over maxStoreBytes is an error.
+// errWALGone means the -wal file disappeared during the copy: Kiro
+// checkpointed it into the main file.
+var errWALGone = errors.New("kiroapi: Kiro CLI store log vanished during the copy")
+
+// copyHook runs between the main file's copy and the log's (tests).
+var copyHook func()
+
+// copyStore copies the store at src and its -wal file into dir, streaming
+// each file up to maxStoreBytes, and returns the copy's path. When Kiro
+// restarts the log during the copy (its header salt changes), the copy is
+// made once more; a second change is an error. A log that vanished is
+// errWALGone.
 func copyStore(src, dir string) (string, error) {
 	dst := filepath.Join(dir, filepath.Base(src))
 
-	for _, suffix := range []string{"", "-wal"} {
-		raw, err := fsbound.ReadFile(src+suffix, maxStoreBytes)
+	for attempt := 0; ; attempt++ {
+		before, err := walSalt(src + "-wal")
 		if err != nil {
-			return "", fmt.Errorf("kiroapi: copy Kiro CLI store: %w", err)
+			return "", err
 		}
 
-		if err := os.WriteFile(dst+suffix, raw, 0o600); err != nil {
-			return "", fmt.Errorf("kiroapi: copy Kiro CLI store: %w", err)
+		if err = copyFile(src, dst); err != nil {
+			return "", err
+		}
+
+		if copyHook != nil {
+			copyHook()
+		}
+
+		if err = copyFile(src+"-wal", dst+"-wal"); err != nil {
+			return "", err
+		}
+
+		after, err := walSalt(src + "-wal")
+		if err != nil {
+			return "", err
+		}
+
+		if before == after {
+			return dst, nil
+		}
+
+		if attempt == 1 {
+			return "", errors.New("kiroapi: Kiro CLI store changed during two copies; try again")
 		}
 	}
+}
 
-	return dst, nil
+// walSalt returns the salts of the log's header, which change when the
+// log restarts; errWALGone when the log is missing.
+func walSalt(path string) ([8]byte, error) {
+	var salt [8]byte
+
+	head, err := fsbound.ReadHead(path, 32)
+
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return salt, errWALGone
+	case err != nil:
+		return salt, fmt.Errorf("kiroapi: read Kiro CLI store log: %w", err)
+	case len(head) == 32:
+		copy(salt[:], head[16:24])
+	}
+
+	return salt, nil
+}
+
+// copyFile streams src to a new file dst, failing past maxStoreBytes with
+// an error that names the limit. A missing src is errWALGone, since only
+// the log comes and goes.
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if errors.Is(err, os.ErrNotExist) {
+		return errWALGone
+	}
+
+	if err != nil {
+		return fmt.Errorf("kiroapi: copy Kiro CLI store: %w", err)
+	}
+	defer in.Close()
+
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("kiroapi: copy Kiro CLI store: %w", err)
+	}
+
+	n, err := io.Copy(out, io.LimitReader(in, maxStoreBytes+1))
+	if cerr := out.Close(); err == nil {
+		err = cerr
+	}
+
+	switch {
+	case err != nil:
+		return fmt.Errorf("kiroapi: copy Kiro CLI store: %w", err)
+	case n > maxStoreBytes:
+		return fmt.Errorf("kiroapi: Kiro CLI store file %s is over the %d MiB copy limit", filepath.Base(src), maxStoreBytes>>20)
+	}
+
+	return nil
 }
 
 // The CLI store's key-value tables.

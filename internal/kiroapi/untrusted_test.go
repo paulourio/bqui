@@ -271,36 +271,41 @@ func TestCLIStoreReadLeavesKiroFolderAlone(t *testing.T) {
 	})
 }
 
-// TestCLIStoreCopyIsBounded: a -wal file over maxStoreBytes is refused
-// with an error naming the limit; one just under it is read.
-func TestCLIStoreCopyIsBounded(t *testing.T) {
-	dir := t.TempDir()
-
-	path, closeWriter := writeWALStore(t, dir)
+// TestCLIStoreReadsLargeLog: a store whose -wal is larger than a few MiB,
+// as Kiro's conversations make it, still yields its login. The log is
+// padded past its frames, which SQLite ignores.
+func TestCLIStoreReadsLargeLog(t *testing.T) {
+	path, closeWriter := writeWALStore(t, t.TempDir())
 	defer closeWriter()
 
-	wal := path + "-wal"
-
-	fi, err := os.Stat(wal)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	// Pad the log past its frames: SQLite ignores bytes after the last
-	// valid frame, so the control under the limit still reads.
-	if err := os.Truncate(wal, maxStoreBytes); err != nil {
+	if err := os.Truncate(path+"-wal", 9<<20); err != nil {
 		t.Fatal(err)
 	}
 
 	if tok, err := LoadToken(t.Context(), Sources{CLIStore: path}); err != nil || tok.Access != "wal-tok" {
-		t.Fatalf("at the limit: %v, %v (log was %d bytes)", tok, err, fi.Size())
+		t.Fatalf("9 MiB log: %v, %v", tok, err)
 	}
+}
 
-	if err := os.Truncate(wal, maxStoreBytes+1); err != nil {
+// TestLoadTokenSkipsUnreadableCLIStore: a CLI store bqui cannot read does
+// not hide the IDE login. Control: a missing store is skipped as before.
+func TestLoadTokenSkipsUnreadableCLIStore(t *testing.T) {
+	dir := t.TempDir()
+	ide := filepath.Join(dir, "kiro-auth-token.json")
+	exp := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+
+	if err := os.WriteFile(ide, []byte(`{"accessToken":"ide-tok","expiresAt":"`+exp+`","profileArn":"`+testARN+`"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := LoadToken(t.Context(), Sources{CLIStore: path}); err == nil {
-		t.Fatal("a -wal over the limit was read")
+	broken := filepath.Join(dir, "data.sqlite3")
+	if err := os.WriteFile(broken, []byte("not a database, just text that is long enough to have a header"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, store := range []string{broken, filepath.Join(dir, "missing.sqlite3")} {
+		if tok, err := LoadToken(t.Context(), Sources{CLIStore: store, IDEFile: ide}); err != nil || tok.Access != "ide-tok" {
+			t.Fatalf("store %s: %v, %v", filepath.Base(store), tok, err)
+		}
 	}
 }
