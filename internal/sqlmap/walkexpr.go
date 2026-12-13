@@ -1,6 +1,7 @@
 package sqlmap
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/goccy/go-googlesql"
@@ -33,9 +34,10 @@ func (w *walker) expr(n node, b int32, cl Clause) {
 		w.analytic(x, b, cl)
 	case *googlesql.ASTQuery:
 		w.query(x, b, b, false)
-	case *googlesql.ASTDotStar, *googlesql.ASTLambda, *googlesql.ASTStar, *googlesql.ASTIdentifier:
-		// No column references of their own (a lambda's names are its
-		// arguments).
+	case *googlesql.ASTLambda:
+		w.lambda(x, b, cl)
+	case *googlesql.ASTDotStar, *googlesql.ASTStar, *googlesql.ASTIdentifier:
+		// No column references of their own.
 	case *googlesql.ASTNamedArgument, *googlesql.ASTDotIdentifier, *googlesql.ASTIntervalExpr:
 		w.exprKids(n, b, cl, 1)
 	default:
@@ -45,6 +47,33 @@ func (w *walker) expr(n node, b int32, cl Clause) {
 
 		w.exprKids(n, b, cl, -1)
 	}
+}
+
+// lambda walks a lambda's body (x -> body, (x, y) -> body); its
+// arguments' names are no column references there.
+func (w *walker) lambda(l *googlesql.ASTLambda, b int32, cl Clause) {
+	kids := sqlorder.Children(l)
+	if len(kids) < 2 {
+		return
+	}
+
+	saved := len(w.lambdaArgs)
+
+	args := []node{kids[0]}
+	if _, list := kids[0].(*googlesql.ASTStructConstructorWithParens); list {
+		args = sqlorder.Children(kids[0])
+	}
+
+	for _, a := range args {
+		if pe, ok := a.(*googlesql.ASTPathExpression); ok {
+			if names := w.names(pe); len(names) == 1 {
+				w.lambdaArgs = append(w.lambdaArgs, strings.ToLower(names[0]))
+			}
+		}
+	}
+
+	w.expr(kids[len(kids)-1], b, cl)
+	w.lambdaArgs = w.lambdaArgs[:saved]
 }
 
 // exprKids walks n's children; a positive limit walks only the first
@@ -72,11 +101,23 @@ func isType(n node) bool {
 // ref records a column reference.
 func (w *walker) ref(pe *googlesql.ASTPathExpression, b int32, cl Clause) {
 	names := w.names(pe)
-	if len(names) == 0 {
+	if len(names) == 0 || slices.Contains(w.lambdaArgs, strings.ToLower(names[0])) {
 		return
 	}
 
 	r := Ref{scope: w.scopeSize(b), Block: b, Src: -1, Span: w.span(pe), Clause: cl}
+
+	aliasClause := cl == InGroup || cl == InHaving || cl == InQualify || cl == InOrder
+
+	// A quoted dotted name (`t.word_count`) that a select item is called
+	// is that item, not a path.
+	if one, ok := w.oneIdent(pe); ok && len(names) > 1 && aliasClause && w.isItemName(b, one) {
+		r.Col, r.Alias = strings.ToLower(one), true
+		w.d.Refs = append(w.d.Refs, r)
+		w.collect(r.Path())
+
+		return
+	}
 
 	if len(names) > 1 {
 		if s, ok := w.rangeVar(names[0], b); ok {
@@ -89,7 +130,7 @@ func (w *walker) ref(pe *googlesql.ASTPathExpression, b int32, cl Clause) {
 	r.Col = strings.ToLower(names[0])
 	r.Field = strings.ToLower(strings.Join(names[1:], "."))
 
-	if cl == InGroup || cl == InHaving || cl == InQualify || cl == InOrder {
+	if aliasClause {
 		r.Alias = r.Qual == "" && w.isItemName(b, r.Col)
 	}
 

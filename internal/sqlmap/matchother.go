@@ -507,7 +507,7 @@ func (st *stageMatch) joinCands(fam JoinFamily, conds []Cond) []int {
 
 	if fam == JoinCross {
 		for k, j := range st.m.d.Joins {
-			if j.Type == JoinCross || (j.Type == JoinComma && len(j.Pairs) == 0) {
+			if (j.Type == JoinCross || (j.Type == JoinComma && len(j.Pairs) == 0)) && st.inBranch(j.Span) {
 				cands = append(cands, k)
 			}
 		}
@@ -929,12 +929,29 @@ func (st *stageMatch) limitStep(i int, step plan.Step) {
 	}
 }
 
+// inBranch reports whether text at s can belong to this stage: not in
+// another operand of a set operation than every block a READ of the
+// stage matched. A stage with no matched block may reach anything.
+func (st *stageMatch) inBranch(s Span) bool {
+	if len(st.fixed) == 0 {
+		return true
+	}
+
+	for b := range st.fixed {
+		if !st.m.d.apart(st.m.d.Blocks[b].Span, s) {
+			return true
+		}
+	}
+
+	return false
+}
+
 // limit boxes the one query-level LIMIT with literal lim.
 func (st *stageMatch) limit(i int, lim string) {
 	found := -1
 
 	for k, l := range st.m.d.Limits {
-		if l.Lit != lim {
+		if l.Lit != lim || !st.inBranch(l.Span) {
 			continue
 		}
 
