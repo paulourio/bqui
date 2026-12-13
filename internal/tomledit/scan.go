@@ -56,8 +56,15 @@ type scanner struct {
 
 var errSyntax = errors.New("tomledit: not a TOML document")
 
+// bom is the UTF-8 byte order mark. TOML decoders accept one at the start
+// of a document; the scanner steps over it and edits keep it.
+const bom = "\xef\xbb\xbf"
+
 func scan(src string) ([]stmt, error) {
 	s := &scanner{src: src, line: 1}
+	if strings.HasPrefix(src, bom) {
+		s.pos = len(bom)
+	}
 
 	var (
 		table   []string

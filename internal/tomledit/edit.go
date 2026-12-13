@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -59,7 +60,7 @@ func Set(data []byte, path []string, value any) ([]byte, error) {
 	}
 
 	want, _ := decode(append([]byte(encodeKey([]string{"v"})+" = "), enc...))
-	if !reflect.DeepEqual(lookup(after, path), want["v"]) || !sameExcept(before, after, path) {
+	if !sameValue(lookup(after, path), want["v"]) || !sameExcept(before, after, path) {
 		return nil, fmt.Errorf("tomledit: setting %s changed more than that key", strings.Join(path, "."))
 	}
 
@@ -340,9 +341,14 @@ func insertTopLevel(src string, stmts []stmt, line, nl string) string {
 // the comment lines directly above it.
 func topInsertPoint(src string, header int) int {
 	pos := header
+	floor := 0
 
-	for pos > 0 {
-		prev := strings.LastIndex(src[:pos-1], "\n") + 1
+	if strings.HasPrefix(src, bom) {
+		floor = len(bom)
+	}
+
+	for pos > floor {
+		prev := max(strings.LastIndex(src[:pos-1], "\n")+1, floor)
 		if !strings.HasPrefix(strings.TrimLeft(src[prev:pos], " \t"), "#") {
 			break
 		}
@@ -357,7 +363,7 @@ func topInsertPoint(src string, header int) int {
 // without one needs.
 func splice(src string, at int, text, nl string) string {
 	head := src[:at]
-	if head != "" && !strings.HasSuffix(head, "\n") {
+	if head != "" && head != bom && !strings.HasSuffix(head, "\n") {
 		head += nl
 	}
 
@@ -402,7 +408,43 @@ func lookup(doc map[string]any, path []string) any {
 // sameExcept reports whether two documents are equal once the key at path
 // and any tables left empty by removing it are dropped from both.
 func sameExcept(a, b map[string]any, path []string) bool {
-	return reflect.DeepEqual(without(a, path), without(b, path))
+	return sameValue(without(a, path), without(b, path))
+}
+
+// sameValue is reflect.DeepEqual, except that floats compare by their bits:
+// a nan elsewhere in the file equals itself, so it does not make every
+// edit fail its check.
+func sameValue(a, b any) bool {
+	switch a := a.(type) {
+	case float64:
+		b, ok := b.(float64)
+
+		return ok && math.Float64bits(a) == math.Float64bits(b)
+	case map[string]any:
+		b, ok := b.(map[string]any)
+		if !ok || len(a) != len(b) {
+			return false
+		}
+
+		for k, av := range a {
+			bv, ok := b[k]
+			if !ok || !sameValue(av, bv) {
+				return false
+			}
+		}
+
+		return true
+	case []any:
+		b, ok := b.([]any)
+
+		return ok && slices.EqualFunc(a, b, sameValue)
+	case []map[string]any:
+		b, ok := b.([]map[string]any)
+
+		return ok && slices.EqualFunc(a, b, func(x, y map[string]any) bool { return sameValue(x, y) })
+	default:
+		return reflect.DeepEqual(a, b)
+	}
 }
 
 func without(doc map[string]any, path []string) map[string]any {
