@@ -41,6 +41,7 @@ import (
 	"os/signal"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -705,11 +706,12 @@ func (q *queue) start(argv []string, host string, files []*os.File, sigs chan os
 
 	done := make(chan struct{})
 	stuck := make(chan string, 1)
+	killed := make(chan struct{})
 
-	go q.watch(cmd.Process.Pid, &last, sigs, done, stuck)
+	go q.watch(cmd.Process.Pid, &last, sigs, done, killed, stuck)
 
 	err := cmd.Wait()
-	q.waitGroup(cmd.Process.Pid, host)
+	q.waitGroup(cmd.Process.Pid, host, killed)
 	close(done)
 
 	select {
@@ -730,28 +732,86 @@ func (q *queue) start(argv []string, host string, files []*os.File, sigs chan os
 // watch still forwards signals and ends the group when it runs too long
 // or goes quiet. Processes that start their own session (ssh -f, a
 // daemon) leave the group and hold no lock.
-func (q *queue) waitGroup(pgid int, host string) {
+//
+// Once watch has sent SIGKILL (killed closes), it waits killGrace more at
+// most: a process that outlives SIGKILL (a zombie nobody reaps, one stuck
+// in an uninterruptible wait) would keep the slot forever. It then frees
+// the slot and names what remains.
+func (q *queue) waitGroup(pgid int, host string, killed <-chan struct{}) {
+	what := host
+	if what == "" {
+		what = "the test Macs"
+	}
+
 	said := false
 
-	for syscall.Kill(-pgid, 0) == nil {
+	var deadline time.Time
+
+	for groupAlive(pgid) {
 		if !said {
 			said = true
 
-			what := host
-			if what == "" {
-				what = "the test Macs"
-			}
-
 			q.say("the job ended; waiting for the processes it left in its group before freeing %s", what)
+		}
+
+		select {
+		case <-killed:
+			if deadline.IsZero() {
+				deadline = time.Now().Add(q.tm.killGrace)
+			}
+		default:
+		}
+
+		if !deadline.IsZero() && time.Now().After(deadline) {
+			q.say("freeing %s with processes of the job's group left after SIGKILL: %s", what, groupProcs(pgid))
+
+			return
 		}
 
 		time.Sleep(q.tm.poll)
 	}
 }
 
+// groupAlive reports whether process group pgid has a process left; a
+// variable so tests can stand in a group that outlives SIGKILL.
+var groupAlive = func(pgid int) bool { return syscall.Kill(-pgid, 0) == nil }
+
+// groupProcs lists the processes of group pgid as "pid stat command"
+// entries, at most 10, for the log.
+func groupProcs(pgid int) string {
+	out, err := exec.CommandContext(context.Background(), "ps", "-eo", "pid=,pgid=,stat=,args=").Output()
+	if err != nil {
+		return "(ps failed: " + err.Error() + ")"
+	}
+
+	var procs []string
+
+	for line := range strings.SplitSeq(string(out), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 4 || f[1] != strconv.Itoa(pgid) {
+			continue
+		}
+
+		if len(procs) == 10 {
+			procs = append(procs, "…")
+
+			break
+		}
+
+		procs = append(procs, f[0]+" "+f[2]+" "+strings.Join(f[3:], " "))
+	}
+
+	if len(procs) == 0 {
+		return "(none listed)"
+	}
+
+	return strings.Join(procs, "; ")
+}
+
 // watch forwards signals to the job's process group and ends the group
-// when the job runs past its timeout or goes quiet, saying why on stuck.
-func (q *queue) watch(pgid int, last *time.Time, sigs chan os.Signal, done chan struct{}, stuck chan string) {
+// when the job runs past its timeout or goes quiet, saying why on stuck
+// and closing killed if it had to send SIGKILL.
+func (q *queue) watch(pgid int, last *time.Time, sigs chan os.Signal, done, killed chan struct{}, stuck chan string) {
 	began := time.Now()
 	tick := time.NewTicker(q.tm.poll)
 
@@ -777,6 +837,7 @@ func (q *queue) watch(pgid int, last *time.Time, sigs chan os.Signal, done chan 
 			case <-done:
 			case <-time.After(q.tm.killGrace):
 				_ = syscall.Kill(-pgid, syscall.SIGKILL)
+				close(killed)
 			}
 
 			return

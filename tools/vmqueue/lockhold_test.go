@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -134,5 +135,48 @@ func TestQueueKilledEndsItsJob(t *testing.T) {
 
 	if syscall.Kill(pid, 0) == nil {
 		t.Errorf("job %d still runs 10 s after its vmqueue was killed", pid)
+	}
+}
+
+// TestWaitGroupBoundedAfterSIGKILL: a group that never empties (a zombie
+// nobody reaps) keeps the queue waiting until the watcher had to send
+// SIGKILL; then the queue frees the slot after killGrace and names what
+// was left. Control: before SIGKILL it keeps waiting.
+func TestWaitGroupBoundedAfterSIGKILL(t *testing.T) {
+	saved := groupAlive
+	groupAlive = func(int) bool { return true }
+
+	t.Cleanup(func() { groupAlive = saved })
+
+	var out bytes.Buffer
+
+	q := &queue{out: &out, tm: timings{poll: 5 * time.Millisecond, killGrace: 50 * time.Millisecond}}
+	killed := make(chan struct{})
+	ret := make(chan struct{})
+
+	go func() {
+		q.waitGroup(1<<30, "vm1", killed)
+		close(ret)
+	}()
+
+	select {
+	case <-ret:
+		t.Fatal("waitGroup returned while the group lived and no SIGKILL was sent")
+	case <-time.After(300 * time.Millisecond):
+	}
+
+	close(killed)
+
+	select {
+	case <-ret:
+	case <-time.After(10 * time.Second):
+		t.Fatal("waitGroup still waits 10 s after SIGKILL")
+	}
+
+	q.mu.Lock()
+	defer q.mu.Unlock()
+
+	if !strings.Contains(out.String(), "freeing vm1 with processes of the job's group left after SIGKILL") {
+		t.Errorf("no note about the processes left:\n%s", out.String())
 	}
 }
