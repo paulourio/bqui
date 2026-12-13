@@ -52,7 +52,7 @@ var ErrNoLogin = errors.New("kiroapi: no Kiro login found")
 // Token is a bearer credential with the profile the service requires.
 type Token struct {
 	Access     string
-	Expires    time.Time // zero for an API key
+	Expires    time.Time // zero for an API key, and for an IDE login without expiresAt
 	ProfileARN string
 	Region     string
 	Source     string // SourceCLI, SourceIDE or SourceAPIKey
@@ -67,8 +67,21 @@ func (t Token) String() string {
 func (t Token) GoString() string { return t.String() }
 
 // Usable reports whether the token is still valid for at least margin.
+//
+// An API key never expires. A login whose expiry is unknown (an IDE file
+// without expiresAt) counts as expiring now: it is usable with no margin,
+// so it is sent as it is, but never for margin > 0, so a caller that
+// checks ahead of time reloads it before each use and learns of its end
+// from the service's 401 rather than trusting it forever.
 func (t Token) Usable(now time.Time, margin time.Duration) bool {
-	return t.Access != "" && (t.Expires.IsZero() || now.Add(margin).Before(t.Expires))
+	switch {
+	case t.Access == "":
+		return false
+	case !t.Expires.IsZero():
+		return now.Add(margin).Before(t.Expires)
+	default:
+		return t.Source == SourceAPIKey || margin <= 0
+	}
 }
 
 // Sources says where Kiro keeps its logins.
@@ -96,8 +109,9 @@ func DefaultSources() (Sources, error) {
 	case "darwin":
 		data = filepath.Join(home, "Library", "Application Support")
 	default:
+		// The XDG spec says a relative path is invalid and is ignored.
 		data = os.Getenv("XDG_DATA_HOME")
-		if data == "" {
+		if !filepath.IsAbs(data) {
 			data = filepath.Join(home, ".local", "share")
 		}
 	}
@@ -176,6 +190,9 @@ type cliToken struct {
 
 // readCLIStore returns the CLI's login, if any, and its stored profile ARN.
 // A missing store returns an error wrapping os.ErrNotExist.
+//
+// The store is never written, and no file appears next to it (see
+// storeQuery).
 func readCLIStore(ctx context.Context, path string) (Token, string, error) {
 	if _, err := os.Stat(path); err != nil {
 		return Token{}, "", fmt.Errorf("kiroapi: %w", err)
@@ -186,11 +203,27 @@ func readCLIStore(ctx context.Context, path string) (Token, string, error) {
 		return Token{}, "", fmt.Errorf("kiroapi: %w", err)
 	}
 
-	dsn := (&url.URL{
-		Scheme:   "file",
-		Path:     absPath,
-		RawQuery: fmt.Sprintf("mode=ro&_pragma=busy_timeout(%d)", busyTimeoutMS),
-	}).String()
+	query, err := storeQuery(absPath)
+	if err != nil {
+		return Token{}, "", err
+	}
+
+	if query == "" {
+		var dir string
+
+		if dir, err = os.MkdirTemp("", "bqui-kiro-"); err != nil {
+			return Token{}, "", fmt.Errorf("kiroapi: copy Kiro CLI store: %w", err)
+		}
+		defer os.RemoveAll(dir)
+
+		if absPath, err = copyStore(absPath, dir); err != nil {
+			return Token{}, "", err
+		}
+
+		query = fmt.Sprintf("_pragma=busy_timeout(%d)", busyTimeoutMS)
+	}
+
+	dsn := (&url.URL{Scheme: "file", Path: absPath, RawQuery: query}).String()
 
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -279,6 +312,57 @@ func readProfile(ctx context.Context, db *sql.DB) (string, error) {
 	}
 
 	return v.ARN, nil
+}
+
+// storeQuery returns the URI query that opens the store at path without
+// writing next to it, or "" when the store must be read from a copy.
+//
+// A store in rollback-journal mode opens read-only and waits on Kiro's
+// write lock; that creates no file. In WAL mode a read-only open would
+// create -shm and -wal files and fails in a read-only folder, so a store
+// whose log is empty opens immutable, and one whose log holds pages
+// (possibly Kiro's newest login, which an immutable open would miss) is
+// copied.
+func storeQuery(path string) (string, error) {
+	head, err := fsbound.ReadHead(path, 100)
+	if err != nil {
+		return "", fmt.Errorf("kiroapi: read Kiro CLI store: %w", err)
+	}
+
+	// Bytes 18 and 19 of the header are the write and read versions;
+	// 2 means WAL.
+	if len(head) < 20 || head[18] != 2 {
+		return fmt.Sprintf("mode=ro&_pragma=busy_timeout(%d)", busyTimeoutMS), nil
+	}
+
+	if fi, err := os.Stat(path + "-wal"); err == nil && fi.Size() > 0 {
+		return "", nil
+	}
+
+	return "mode=ro&immutable=1", nil
+}
+
+// maxStoreBytes bounds each file of the CLI store copied for reading; the
+// store holds a few logins and settings, well under a MiB.
+const maxStoreBytes = 8 << 20
+
+// copyStore copies the store at src and its -wal file into dir and returns
+// the copy's path. A file over maxStoreBytes is an error.
+func copyStore(src, dir string) (string, error) {
+	dst := filepath.Join(dir, filepath.Base(src))
+
+	for _, suffix := range []string{"", "-wal"} {
+		raw, err := fsbound.ReadFile(src+suffix, maxStoreBytes)
+		if err != nil {
+			return "", fmt.Errorf("kiroapi: copy Kiro CLI store: %w", err)
+		}
+
+		if err := os.WriteFile(dst+suffix, raw, 0o600); err != nil {
+			return "", fmt.Errorf("kiroapi: copy Kiro CLI store: %w", err)
+		}
+	}
+
+	return dst, nil
 }
 
 // The CLI store's key-value tables.

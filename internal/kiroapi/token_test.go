@@ -275,7 +275,7 @@ func TestTokenUsable(t *testing.T) {
 		t.Fatal("usable at the margin")
 	}
 
-	if !(Token{Access: "key"}).Usable(now, time.Hour) {
+	if !(Token{Access: "key", Source: SourceAPIKey}).Usable(now, time.Hour) {
 		t.Fatal("an API key never expires")
 	}
 }
