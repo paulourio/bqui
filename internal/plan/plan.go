@@ -39,14 +39,14 @@ const (
 	// MaxStages is the stages kept per plan; Plan.CutStages counts the
 	// rest, and stages whose ID repeats.
 	MaxStages = 4096
-	// MaxInputs is the input stages kept per stage; the rest are dropped
-	// (a stage reading more stages draws its first MaxInputs edges).
+	// MaxInputs is the input stages kept per stage; Plan.CutInputs counts
+	// the rest (a stage reading more stages draws its first MaxInputs edges).
 	MaxInputs = 256
 	// MaxSamples is the timeline samples kept; Plan.CutSamples counts the
 	// rest.
 	MaxSamples = 8192
-	// MaxInsights is the performance insights kept per stage; the rest
-	// are dropped.
+	// MaxInsights is the performance insights kept per stage;
+	// Plan.CutInsights counts the rest.
 	MaxInsights = 16
 )
 
@@ -100,7 +100,11 @@ type Plan struct {
 	CutStages int
 	// CutSamples counts the timeline samples left out past MaxSamples.
 	CutSamples int
-	byID       map[int64]int
+	// CutInputs counts the stage inputs left out past MaxInputs.
+	CutInputs int
+	// CutInsights counts the performance insights left out past MaxInsights.
+	CutInsights int
+	byID        map[int64]int
 }
 
 // FromJob extracts the plan of a query job (nil when the job has none).
@@ -134,6 +138,7 @@ func FromJob(j *bigquery.Job) *Plan {
 		}
 
 		st.Steps, st.CutSteps, st.TextCut = capSteps(s.Steps)
+		p.CutInputs += len(s.InputStages) - len(st.Inputs)
 
 		p.byID[st.ID] = len(p.Stages)
 		p.Stages = append(p.Stages, st)
@@ -186,7 +191,9 @@ func (p *Plan) addInsights(stage int64, texts ...string) {
 	}
 
 	have := p.Insights[stage]
-	p.Insights[stage] = append(have, texts[:min(len(texts), MaxInsights-len(have))]...)
+	keep := min(len(texts), MaxInsights-len(have))
+	p.Insights[stage] = append(have, texts[:keep]...)
+	p.CutInsights += len(texts) - keep
 }
 
 // capSteps copies at most MaxSteps steps, each cut as capSubsteps says,
