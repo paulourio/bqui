@@ -13,12 +13,13 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
 
-	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/paulourio/bqlang/catalog"
 	bigquery "google.golang.org/api/bigquery/v2"
 	"google.golang.org/api/option"
@@ -26,6 +27,7 @@ import (
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/bqstorage"
 	"github.com/paulourio/bqui/internal/netbound"
+	"github.com/paulourio/bqui/internal/results"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -53,7 +55,7 @@ func commands() []command {
 		{"query", "query [-dry] [-max-bytes N] [-rows N] [-job] <sql | ->: run a query", runQuery},
 		{"jobs", "jobs [-all] [-n N] [-state pending|running|done]: list recent jobs", runJobs},
 		{"job", "job <job_id>: job details including the query plan summary", runJob},
-		{"read", "read [-rows N] [-fields a,b] [-where expr] [-streams N] <table>: Storage Read API as NDJSON", runRead},
+		{"read", "read [-rows N] [-fields a,b] [-where expr] [-streams N] <table>: Storage Read API as NDJSON, typed as query prints rows (INT64 and NUMERIC as strings)", runRead},
 	}
 }
 
@@ -318,8 +320,12 @@ func runQuery(ctx context.Context, g *globals, c *bq.Client, args []string) erro
 		return err
 	}
 
+	fields, err := restFields(res.Schema.Fields)
+	if err != nil {
+		return err
+	}
+
 	w := bufio.NewWriter(g.stdout)
-	defer w.Flush()
 
 	var buf []byte
 
@@ -328,7 +334,7 @@ func runQuery(ctx context.Context, g *globals, c *bq.Client, args []string) erro
 			break
 		}
 
-		buf = bq.AppendRowJSON(buf[:0], res.Schema.Fields, r)
+		buf = results.AppendRowJSON(buf[:0], fields, r)
 		buf = append(buf, '\n')
 
 		if _, err := w.Write(buf); err != nil {
@@ -336,7 +342,19 @@ func runQuery(ctx context.Context, g *globals, c *bq.Client, args []string) erro
 		}
 	}
 
-	return nil
+	return w.Flush()
+}
+
+// restFields converts a REST schema for results.AppendRowJSON, which
+// prints rows as the GUI copies them; a schema with an empty field
+// entry, which would shift the columns, is refused.
+func restFields(schema []*bigquery.TableFieldSchema) ([]results.Field, error) {
+	fields := results.FieldsFromREST(schema)
+	if len(fields) != len(schema) {
+		return nil, errors.New("the result schema has an empty field")
+	}
+
+	return fields, nil
 }
 
 func sqlArg(args []string) (string, error) {
@@ -493,21 +511,33 @@ func jobListRow(j *bigquery.JobListJobs) []string {
 	return []string{jobID, status, j.UserEmail, created, dur, bytes, stmt}
 }
 
+// parseJobArg reads a job argument: job_id, project:job_id or
+// project:LOCATION.job_id. The project is everything before the last
+// ":", so a domain-scoped project (example.com:proj) stays whole: job
+// IDs and locations hold no ":".
+func parseJobArg(arg, project, location string) bq.JobRef {
+	ref := bq.JobRef{Project: project, JobID: arg, Location: location}
+
+	project, id, ok := strings.CutLast(arg, ":")
+	if !ok {
+		return ref
+	}
+
+	ref.Project, ref.JobID = project, id
+
+	if loc, id, ok := strings.Cut(ref.JobID, "."); ok {
+		ref.Location, ref.JobID = loc, id
+	}
+
+	return ref
+}
+
 func runJob(ctx context.Context, g *globals, c *bq.Client, args []string) error {
 	if len(args) != 1 {
 		return errors.New("usage: job <job_id>")
 	}
 
-	ref := bq.JobRef{Project: c.Project(), JobID: args[0], Location: g.location}
-	if p, rest, ok := strings.Cut(args[0], ":"); ok {
-		ref.Project = p
-
-		if loc, id, ok := strings.Cut(rest, "."); ok {
-			ref.Location, ref.JobID = loc, id
-		} else {
-			ref.JobID = rest
-		}
-	}
+	ref := parseJobArg(args[0], c.Project(), g.location)
 
 	job, err := c.GetJob(ctx, ref)
 	if err != nil {
@@ -580,6 +610,12 @@ func runRead(ctx context.Context, g *globals, c *bq.Client, args []string) error
 		return err
 	}
 
+	// The REST schema types the columns as the GUI reads them.
+	table, err := c.GetTable(ctx, ref)
+	if err != nil {
+		return err
+	}
+
 	sc, err := bqstorage.New(ctx, option.WithTokenSource(c.Tokens()))
 	if err != nil {
 		return err
@@ -604,6 +640,13 @@ func runRead(ctx context.Context, g *globals, c *bq.Client, args []string) error
 		fmt.Fprintln(g.stdout, sess.Schema())
 	}
 
+	readFields, err := sessionFields(table.Schema, sess.Schema())
+	if err != nil {
+		return err
+	}
+
+	w := bufio.NewWriter(g.stdout)
+
 	var total, batches int64
 
 	for b, err := range sess.Batches(ctx) {
@@ -613,28 +656,88 @@ func runRead(ctx context.Context, g *globals, c *bq.Client, args []string) error
 
 		batches++
 
-		if *rows < 0 || total < *rows {
-			n := b.Record.NumRows()
-			if *rows >= 0 {
-				n = min(n, *rows-total)
-			}
-
-			slice := b.Record.NewSlice(0, n)
-			err = array.RecordToJSON(slice, g.stdout)
-			slice.Release()
-
-			if err != nil {
-				b.Record.Release()
-
-				return err
-			}
-		}
-
+		err = printHead(w, readFields, b.Record, total, *rows)
 		total += b.Record.NumRows()
 		b.Record.Release()
+
+		if err != nil {
+			return err
+		}
+	}
+
+	if err := w.Flush(); err != nil {
+		return err
 	}
 
 	fmt.Fprintf(g.stderr, "read %d rows in %d batches in %s\n", total, batches, time.Since(start).Round(time.Millisecond))
+
+	return nil
+}
+
+// printHead prints the rows of rec that keep the output within limit
+// rows (negative: all), done rows having been printed before.
+func printHead(w io.Writer, fields []results.Field, rec arrow.RecordBatch, done, limit int64) error {
+	if limit >= 0 && done >= limit {
+		return nil
+	}
+
+	n := rec.NumRows()
+	if limit >= 0 {
+		n = min(n, limit-done)
+	}
+
+	slice := rec.NewSlice(0, n)
+	defer slice.Release()
+
+	return writeRecordJSON(w, fields, slice)
+}
+
+// sessionFields are the fields of a read session's columns, from the
+// table's REST schema by name, in the session's column order: the GUI
+// decodes Storage records with them.
+func sessionFields(schema *bigquery.TableSchema, cols *arrow.Schema) ([]results.Field, error) {
+	var rest []*bigquery.TableFieldSchema
+	if schema != nil {
+		rest = schema.Fields
+	}
+
+	all, err := restFields(rest)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make([]results.Field, 0, cols.NumFields())
+
+	for _, c := range cols.Fields() {
+		k := slices.IndexFunc(all, func(f results.Field) bool { return strings.EqualFold(f.Name, c.Name) })
+		if k < 0 {
+			return nil, fmt.Errorf("read: column %q is not in the table's schema", c.Name)
+		}
+
+		out = append(out, all[k])
+	}
+
+	return out, nil
+}
+
+// writeRecordJSON writes rec's rows as NDJSON, each as the query command
+// prints a row (results.AppendRowJSON): INT64, NUMERIC and BIGNUMERIC as
+// strings.
+func writeRecordJSON(w io.Writer, fields []results.Field, rec arrow.RecordBatch) error {
+	rows, err := results.RowsFromRecord(fields, rec)
+	if err != nil {
+		return err
+	}
+
+	var buf []byte
+
+	for _, r := range rows {
+		buf = append(results.AppendRowJSON(buf[:0], fields, r), '\n')
+
+		if _, err := w.Write(buf); err != nil {
+			return err
+		}
+	}
 
 	return nil
 }
