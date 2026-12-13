@@ -641,3 +641,59 @@ func TestTryMainNeverWaitsOffMain(t *testing.T) {
 		t.Fatalf("ran %v, want %v", got, want)
 	}
 }
+
+// TestOfferMainRefusalIsNotADrop fills the queue and offers a closure 100
+// times, as the stall watchdog does while the main thread is stuck: each
+// offer is refused at once and none counts as a drop or logs. TryMain at
+// the same bound still counts its refusal (control).
+func TestOfferMainRefusalIsNotADrop(t *testing.T) {
+	out := capQueue(t, false, 10*time.Second)
+
+	var (
+		mu  sync.Mutex
+		got []int
+	)
+
+	queueN(t, 5, &got, &mu)
+
+	if !OfferMain(func() { mu.Lock(); got = append(got, 6); mu.Unlock() }) {
+		t.Fatal("control: OfferMain under the cap was refused")
+	}
+
+	t0 := time.Now()
+
+	for range 100 {
+		if OfferMain(func() { mu.Lock(); got = append(got, 7); mu.Unlock() }) {
+			t.Fatal("OfferMain queued past the cap")
+		}
+	}
+
+	if waited := time.Since(t0); waited >= 50*time.Millisecond {
+		t.Fatalf("100 refused offers took %v, want no wait", waited)
+	}
+
+	if n := droppedCount(); n != 0 {
+		t.Fatalf("dropped = %d after 100 refused offers, want 0", n)
+	}
+
+	if w := out.String(); w != "" {
+		t.Fatalf("refused offers logged %q, want nothing", w)
+	}
+
+	if TryMain(func() {}) {
+		t.Fatal("control: TryMain queued past the cap")
+	}
+
+	if n := droppedCount(); n != 1 {
+		t.Fatalf("control: dropped = %d after one TryMain refusal, want 1", n)
+	}
+
+	drainMain(0)
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	if want := []int{1, 2, 3, 4, 5, 6}; !slices.Equal(got, want) {
+		t.Fatalf("ran %v, want %v", got, want)
+	}
+}
