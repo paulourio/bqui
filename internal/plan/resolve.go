@@ -16,6 +16,11 @@ const MaxLabelBytes = 48
 // variables' labels.
 const maxLabelDepth = 32
 
+// maxTranslateDepth bounds Translate's nesting: label hops and call
+// arguments each go one level deeper. A deeper expression is returned as
+// written.
+const maxTranslateDepth = 2 * maxLabelDepth
+
 // maxTranslateBytes is the longest expression Label translates.
 const maxTranslateBytes = 1 << 10
 
@@ -217,15 +222,24 @@ func (w *walk) end(e End) bool {
 }
 
 // tupleElem is the expression at position i of a tuple "{ { $290 }, { $140 } }",
-// unwrapped of a single pair of outer braces.
+// or of a list of braced tuples "{$1}, {$2}", unwrapped of a single
+// pair of outer braces.
 func tupleElem(expr string, i int) (string, bool) {
 	if i < 0 {
 		return "", false
 	}
 
-	inner, ok := braces(strings.TrimSpace(expr))
+	expr = strings.TrimSpace(expr)
+
+	inner, ok := braces(expr)
 	if !ok {
-		return "", false
+		inner = expr
+
+		for _, it := range SplitTopLevel(expr) {
+			if _, braced := braces(strings.TrimSpace(it)); !braced {
+				return "", false
+			}
+		}
 	}
 
 	items := SplitTopLevel(inner)
@@ -334,10 +348,15 @@ func pendingUnpackIndex(hops []Hop) int {
 
 // Translate rewrites an expression of stage with each variable replaced
 // by its label (variables without one stay "$n"), applying Label's
-// aggregate rules. depth is the label nesting so far (0 from outside).
-// Each argument is translated once, so the work is linear in expr.
+// aggregate rules. depth is the nesting so far (0 from outside): label
+// hops and call arguments; past maxTranslateDepth the rest of expr stays
+// as written. Each argument is translated once.
 func (r *Resolver) Translate(stage int64, expr string, depth int) string {
 	expr = strings.TrimSpace(expr)
+
+	if depth > maxTranslateDepth {
+		return expr
+	}
 
 	if name, args, ok := call(expr); ok {
 		return r.translateCall(stage, name, args, depth)
@@ -368,7 +387,7 @@ func (r *Resolver) translateCall(stage int64, name string, args []string, depth 
 
 	out := make([]string, len(args))
 	for i, a := range args {
-		out[i] = r.Translate(stage, a, depth)
+		out[i] = r.Translate(stage, a, depth+1)
 	}
 
 	// SUM(SUM(x)), ANY_VALUE(ANY_VALUE(x)): the second level of a

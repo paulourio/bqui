@@ -1,8 +1,13 @@
 package plan
 
 import (
+	"math"
+
 	"github.com/paulourio/bqui/internal/dag"
 )
+
+// MaxScale is the largest scale LayoutAt draws at.
+const MaxScale = 16.0
 
 // Node geometry (points) at scale 1, the default interface size.
 const (
@@ -78,12 +83,15 @@ func (p *Plan) Layout() Layout { return p.LayoutAt(1) }
 // orders each layer by barycenter sweeps to reduce edge crossings, then
 // centers layers horizontally (package dag, top to bottom). Each data
 // source sits one layer above the stage that reads it. The node size,
-// gaps and margin are the package constants times scale (≤ 0 or NaN
-// reads as 1), so the drawing grows with the interface text.
+// gaps and margin are the package constants times scale (≤ 0, NaN or
+// infinite reads as 1; above MaxScale reads as MaxScale), so the drawing
+// grows with the interface text.
 func (p *Plan) LayoutAt(scale float64) Layout {
-	if !(scale > 0) {
+	if !(scale > 0) || math.IsInf(scale, 1) {
 		scale = 1
 	}
+
+	scale = min(scale, MaxScale)
 
 	nodeW, nodeH := NodeWidth*scale, NodeHeight*scale
 
