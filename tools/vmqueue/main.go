@@ -39,6 +39,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -670,15 +671,27 @@ func (w activityWriter) Write(p []byte) (int, error) {
 // has exited. The files are not passed on (Go opens them close-on-exec):
 // a child inheriting one would hold the slot after the job, unrecorded,
 // as long as that child lived (an ssh connection master, a stray app).
+//
+// The locks therefore end with this process. On Linux, where the queue
+// runs, the job's process gets SIGTERM when this process dies, even by
+// SIGKILL (jobProcAttr), so a killed queue does not leave its job running
+// on a slot another job may take. Only that process gets the signal: make
+// passes it on to its recipes, but a grandchild that ignores SIGTERM, or
+// one in its own session, can still run on after the lock is gone.
 func (q *queue) start(argv []string, host string, files []*os.File, sigs chan os.Signal) int {
 	last := time.Now()
 	w := activityWriter{q, &last}
+
+	// The parent-death signal follows the thread that starts the job: keep
+	// it until the job ends.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 
 	//nolint:gosec // G204: the job's own command, from its caller's command line.
 	cmd := exec.CommandContext(context.Background(), argv[0], argv[1:]...)
 	cmd.Dir = q.o.cwd
 	cmd.Stdout, cmd.Stderr = w, w
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.SysProcAttr = jobProcAttr()
 
 	if err := cmd.Start(); err != nil {
 		for _, f := range files {

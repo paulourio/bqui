@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -84,5 +85,54 @@ func TestQueueLockNotInheritedByJobChildren(t *testing.T) {
 
 	if !strings.Contains(string(out), "waiting for the processes it left in its group") {
 		t.Errorf("no note about the wait:\n%s", out)
+	}
+}
+
+// TestQueueKilledEndsItsJob: on Linux a vmqueue killed with SIGKILL takes
+// its job down with it (SIGTERM through the parent-death signal), since
+// the slot's lock ended with vmqueue and another job may take the slot.
+func TestQueueKilledEndsItsJob(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the parent-death signal is Linux's")
+	}
+
+	h := newHarness(t)
+	h.file("vm1.health", healthy)
+	pidFile := filepath.Join(h.fake, "job.pid")
+
+	c := h.cmd(nil, "vm1", "--", "sh", "-c", "echo $$ > "+pidFile+"; exec sleep 60")
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	pid := 0
+	deadline := time.Now().Add(30 * time.Second)
+
+	for pid == 0 && time.Now().Before(deadline) {
+		if b, err := os.ReadFile(pidFile); err == nil {
+			pid, _ = strconv.Atoi(strings.TrimSpace(string(b)))
+		}
+
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	if pid == 0 {
+		_ = c.Process.Kill()
+		_ = c.Wait()
+		t.Fatal("the job never started")
+	}
+
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+
+	_ = c.Process.Kill()
+	_ = c.Wait()
+
+	deadline = time.Now().Add(10 * time.Second)
+	for syscall.Kill(pid, 0) == nil && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	if syscall.Kill(pid, 0) == nil {
+		t.Errorf("job %d still runs 10 s after its vmqueue was killed", pid)
 	}
 }
