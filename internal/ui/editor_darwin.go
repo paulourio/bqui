@@ -540,11 +540,37 @@ func (p *EditorPane) askResync(doc string) {
 			return
 		}
 
-		if again, ok := p.resync.Overdue(time.Now()); ok {
+		now := time.Now()
+
+		if again, ok := p.resync.Overdue(now); ok {
 			fmt.Fprintf(os.Stderr, "bqui editor: no answer for the whole text of %q, asking again\n", again)
 			p.askResync(again)
+
+			return
+		}
+
+		if p.resync.GaveUp(now) {
+			p.resyncGaveUp(doc)
 		}
 	})
+}
+
+// resyncGaveUpNote says the editor's text could not be read again: Go's
+// copy, which Save, Run and the language server use, stays as it last
+// was.
+const resyncGaveUpNote = "This query's text is too large to read from the editor; Save, Run and completions use the last text bqui read, which may miss recent edits."
+
+// resyncGaveUp ends a request for doc's whole text that the page never
+// answered: the held flushes run with the text Go has, rather than wait
+// for their callers' timeouts, and a note says why. The next edit report
+// asks again.
+func (p *EditorPane) resyncGaveUp(doc string) {
+	fmt.Fprintf(os.Stderr, "bqui editor: no answer for the whole text of %q after %d asks, giving up\n", doc, editor.MaxResyncAsks)
+	runAll(p.resync.Release())
+
+	if p.opts.OnNote != nil {
+		p.opts.OnNote(resyncGaveUpNote)
+	}
 }
 
 // onResent ends a resync: the page sent the document's whole text before
