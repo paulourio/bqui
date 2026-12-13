@@ -528,10 +528,10 @@ func (a *Agent) handleRequest(m *message) {
 			}
 		}
 
-		a.noteTool(p.SessionID)
+		a.noteTool(p.SessionID, p.ToolCall.ToolCallID)
 		a.respond(m.ID, refusal(p), nil)
 	case strings.HasPrefix(m.Method, "fs/"), strings.HasPrefix(m.Method, "terminal/"):
-		a.noteTool(sid.SessionID)
+		a.noteTool(sid.SessionID, "")
 		a.respond(m.ID, nil, &rpcError{Code: codeMethodNotFound, Message: "bqui does not offer " + m.Method})
 	default:
 		if !strings.HasPrefix(m.Method, "_") {
@@ -547,6 +547,14 @@ func (a *Agent) handleRequest(m *message) {
 func (a *Agent) handleNotification(m *message) {
 	var n sessionNotification
 	_ = json.Unmarshal(m.Params, &n)
+
+	// A session bqui never opened gets nothing; its messages count
+	// against the running turns' bounds.
+	if n.SessionID != "" && !a.isOpen(n.SessionID) {
+		a.noteUnknown(n.SessionID, "notification for unknown session")
+
+		return
+	}
 
 	switch {
 	case m.Method == "session/update":
