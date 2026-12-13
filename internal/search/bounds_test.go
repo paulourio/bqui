@@ -44,9 +44,26 @@ func TestNegatedPastIsTheComplement(t *testing.T) {
 		t.Error("the longer -past: span does not hide a row changed 3 days ago")
 	}
 
-	// -between: keeps its meaning: it hides by creation time.
-	if !Parse("-between:2d-0d", grammar).At(testNow).Match(rows[2]) {
-		t.Error("-between: hid a row created outside it")
+	// -between: keeps its meaning, also when it ends now: it hides by
+	// creation time (else modification time), and rows without times stay.
+	between := Parse("-between:1d-0d", grammar).At(testNow)
+	for _, r := range []Row{
+		timedRow{name: "created10d-changed2h", created: ago(10 * day), modified: ago(2 * time.Hour)},
+		timedRow{name: "timeless"},
+		mapRow{"name": "untimed"},
+	} {
+		if !between.Match(r) || !between.InWindow(r) {
+			name, _ := r.Field("name")
+			t.Errorf("-between:1d-0d hid %s", name)
+		}
+	}
+
+	if between.Match(timedRow{name: "created2h", created: ago(2 * time.Hour)}) {
+		t.Error("-between:1d-0d kept a row created in it")
+	}
+
+	if between.Window() != (Window{}) {
+		t.Errorf("-between:1d-0d window = %+v, want none (a hide window)", between.Window())
 	}
 }
 

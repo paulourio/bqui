@@ -144,7 +144,7 @@ func (q Query) with(t Term) Query {
 			return q
 		case !t.Negated:
 			q.window = q.window.intersect(w)
-		case w.Until == 0:
+		case t.Field == "past":
 			// -past:1d hides what past:1d shows: rows created or changed
 			// in the last day. The upper bound is what jobs.list takes;
 			// recent hides a row changed since although created before.
