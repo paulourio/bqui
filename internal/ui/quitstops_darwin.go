@@ -119,7 +119,7 @@ func (a *App) finishStopsThen(reply func(quit bool)) {
 		for {
 			select {
 			case err := <-waited:
-				objc.Main(func() {
+				objc.Main(func() { // app-wide: the quit
 					if err != nil {
 						slog.Default().Warn("quitting before BigQuery had every cancel; these jobs may still run",
 							"jobs", stops.Jobs(), "pending", stops.Pending())
@@ -131,7 +131,7 @@ func (a *App) finishStopsThen(reply func(quit bool)) {
 				return
 			case <-tick.C:
 				n := stops.Pending()
-				objc.Main(func() { a.showStopsPending(n) })
+				objc.Main(func() { a.showStopsPending(n) }) // app-wide: every window
 			}
 		}
 	}()
