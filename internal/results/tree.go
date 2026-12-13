@@ -150,7 +150,7 @@ func (b *treeBuilder) elemNode(f Field, name, path string, v any) ValueNode {
 
 	// A long BYTES value keeps only a preview: its base64 text is a third
 	// longer than the value, which stays in the row (Value encodes it).
-	if raw, ok := v.([]byte); ok && base64.StdEncoding.EncodedLen(len(raw)) > MaxInspectorRunes {
+	if raw, ok := v.([]byte); ok && f.Type == TypeBytes && base64.StdEncoding.EncodedLen(len(raw)) > MaxInspectorRunes {
 		preview := base64.StdEncoding.EncodeToString(raw[:MaxInspectorRunes/4*3])
 		n.Display = preview + "… (" + strconv.Itoa(len(raw)) + " bytes, truncated; copy the value for all of it)"
 		n.Full = unsafe.String(unsafe.SliceData(raw), len(raw)) // the row's bytes, not a copy
