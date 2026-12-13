@@ -23,8 +23,9 @@ type PlanPane struct {
 	View    objc.ID
 	Outline *appkit.Outline
 
-	// onStage shows a clicked stage's details (nil: nothing more).
-	onStage func(*plan.Plan, int64)
+	// onStage shows a clicked stage (step < 0) or stage step (step >= 0) in
+	// the inspector (nil: nothing more).
+	onStage func(*plan.Plan, int64, int)
 	plan    *plan.Plan
 	fit     *columnFit
 	note    objc.ID
@@ -129,8 +130,9 @@ var planFitOptions = columnFitOptions{
 }
 
 // newPlanPane builds the Execution details pane; post is the window's
-// main-thread dispatch and onStage (nil: none) shows a selected stage.
-func newPlanPane(post func(func()), onStage func(*plan.Plan, int64)) *PlanPane {
+// main-thread dispatch and onStage (nil: none) shows a selected stage
+// (step < 0) or step (step >= 0).
+func newPlanPane(post func(func()), onStage func(*plan.Plan, int64, int)) *PlanPane {
 	p := &PlanPane{onStage: onStage}
 	p.Outline = appkit.NewOutline(planSource{p}, appkit.OutlineOptions{
 		Columns: []appkit.Column{
@@ -150,11 +152,8 @@ func newPlanPane(post func(func()), onStage func(*plan.Plan, int64)) *PlanPane {
 		Alternating: true,
 		OnExpanded:  func(uint64) { p.fit.Soon() },
 		OnCollapse:  func(uint64) { p.fit.Soon() },
-		OnSelect: func(item uint64) {
-			if item != 0 && item < stepBase && p.plan != nil && p.onStage != nil {
-				p.onStage(p.plan, int64(item-1))
-			}
-		},
+		OnSelect:    p.selectItem,
+		OnReclick:   p.selectItem,
 	})
 	p.fit = newColumnFit(p.Outline, orMain(post), planFitOptions)
 	p.note = appkit.SecondaryLabel(noPlan)
@@ -184,6 +183,53 @@ func (p *PlanPane) Rows() int64 { return p.Outline.Rows() }
 // NoteView returns the placeholder note label (smoke checks).
 func (p *PlanPane) NoteView() objc.ID { return p.note }
 
+// stageItem encodes stage ID id as a PlanPane outline handle.
+func stageItem(id int64) uint64 {
+	return uint64(id) + 1 //nolint:gosec // stage IDs are small and non-negative
+}
+
+// stepItem encodes step index i of stage stageID as a PlanPane outline handle.
+func stepItem(stageID int64, i int) uint64 {
+	return stepBase + stageItem(stageID)<<8 + uint64(i) //nolint:gosec // step indices are small and non-negative (< plan.MaxSteps)
+}
+
+// decodePlanItem decodes a PlanPane outline handle into its stage ID and step
+// index (-1 for a stage row).
+func decodePlanItem(item uint64) (stageID int64, step int, ok bool) {
+	if item == 0 {
+		return 0, -1, false
+	}
+
+	if item < stepBase {
+		return int64(item - 1), -1, true
+	}
+
+	parent := (item - stepBase) >> 8
+	if parent == 0 {
+		return 0, -1, false
+	}
+
+	return int64(parent - 1), int((item - stepBase) & 0xff), true
+}
+
+func (p *PlanPane) selectItem(item uint64) {
+	if p.plan == nil || p.onStage == nil {
+		return
+	}
+
+	stageID, step, ok := decodePlanItem(item)
+	if !ok {
+		return
+	}
+
+	st, ok := p.plan.Stage(stageID)
+	if !ok || step >= len(st.Steps) {
+		return
+	}
+
+	p.onStage(p.plan, stageID, step)
+}
+
 type planSource struct{ p *PlanPane }
 
 func (s planSource) Children(parent uint64) []uint64 {
@@ -195,7 +241,7 @@ func (s planSource) Children(parent uint64) []uint64 {
 	if parent == 0 {
 		out := make([]uint64, len(pl.Stages))
 		for i, st := range pl.Stages {
-			out[i] = uint64(st.ID) + 1 //nolint:gosec // stage IDs are small and non-negative
+			out[i] = stageItem(st.ID)
 		}
 
 		return out
@@ -205,11 +251,15 @@ func (s planSource) Children(parent uint64) []uint64 {
 		return nil
 	}
 
-	st, _ := pl.Stage(int64(parent - 1))
+	st, ok := pl.Stage(int64(parent - 1))
+	if !ok {
+		return nil
+	}
+
 	out := make([]uint64, len(st.Steps))
 
 	for i := range st.Steps {
-		out[i] = stepBase + parent<<8 + uint64(i)
+		out[i] = stepItem(st.ID, i)
 	}
 
 	return out
@@ -219,51 +269,53 @@ func (s planSource) Expandable(item uint64) bool {
 	return item < stepBase && len(s.Children(item)) > 0
 }
 
-func (s planSource) stage(item uint64) (plan.Stage, bool) {
-	if s.p.plan == nil || item == 0 || item >= stepBase {
-		return plan.Stage{}, false
+func (s planSource) Cell(item uint64) appkit.OutlineCell {
+	if s.p.plan == nil {
+		return appkit.OutlineCell{}
 	}
 
-	return s.p.plan.Stage(int64(item - 1))
-}
+	stageID, step, ok := decodePlanItem(item)
+	if !ok {
+		return appkit.OutlineCell{}
+	}
 
-func (s planSource) Cell(item uint64) appkit.OutlineCell {
-	if item >= stepBase {
-		stage := (item - stepBase) >> 8
-		st, _ := s.stage(stage)
-		i := int((item - stepBase) & 0xff)
+	st, ok := s.p.plan.Stage(stageID)
+	if !ok {
+		return appkit.OutlineCell{}
+	}
 
-		if i < len(st.Steps) {
-			return appkit.OutlineCell{Title: st.Steps[i].Kind, Secondary: true}
+	if step >= 0 {
+		if step < len(st.Steps) {
+			return appkit.OutlineCell{Title: st.Steps[step].Kind, Secondary: true}
 		}
 
 		return appkit.OutlineCell{}
 	}
 
-	st, _ := s.stage(item)
-
 	return appkit.OutlineCell{Title: st.Name, Symbol: statusSymbol(st.Status)}
 }
 
 func (s planSource) CellText(item uint64, column string) appkit.CellText {
-	if item >= stepBase {
-		if column != "status" {
-			return appkit.CellText{}
-		}
-
-		st, _ := s.stage((item - stepBase) >> 8)
-		i := int((item - stepBase) & 0xff)
-
-		if i < len(st.Steps) {
-			return s.p.stepCell(st, i)
-		}
-
+	if s.p.plan == nil {
 		return appkit.CellText{}
 	}
 
-	st, ok := s.stage(item)
+	stageID, step, ok := decodePlanItem(item)
 	if !ok {
 		return appkit.CellText{}
+	}
+
+	st, ok := s.p.plan.Stage(stageID)
+	if !ok {
+		return appkit.CellText{}
+	}
+
+	if step >= 0 {
+		if column != "status" || step >= len(st.Steps) {
+			return appkit.CellText{}
+		}
+
+		return s.p.stepCell(st, step)
 	}
 
 	pair := func(a, b int64) appkit.CellText {

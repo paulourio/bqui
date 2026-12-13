@@ -376,7 +376,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Explorer = newExplorerPane(s, opts.Backend)
 
 	s.runPanes = newRunPanes(runPanesOptions{
-		Post: s.main, Notify: s.notify, NotifyError: s.notifyError, Fail: s.fail, Rows: s.Inspector, Jobs: opts.Jobs, OnStage: s.ShowStage, Statement: s.layout,
+		Post: s.main, Notify: s.notify, NotifyError: s.notifyError, Fail: s.fail, Rows: s.Inspector, Jobs: opts.Jobs, OnStage: s.ShowStageStep, Statement: s.layout,
 		Listing: &listingHost{
 			pick:        func(i int) { s.pick.pickListed(i) },
 			viewResults: s.viewStatementResults,
@@ -1293,9 +1293,15 @@ func (s *Shell) followHeld(r *app.Run) {
 // ShowStage shows a plan stage in the inspector, revealing a collapsed
 // inspector (stagepanel_darwin.go).
 func (s *Shell) ShowStage(pl *plan.Plan, id int64) {
+	s.ShowStageStep(pl, id, -1)
+}
+
+// ShowStageStep shows a plan stage in the inspector, revealing a collapsed
+// inspector and focusing step (step < 0 shows the stage from the top).
+func (s *Shell) ShowStageStep(pl *plan.Plan, id int64, step int) {
 	if _, ok := pl.Stage(id); ok {
 		s.setPaneCollapsed(inspectorItem, false)
-		s.Inspector.showStage(pl, id, s.main)
+		s.Inspector.showStageStep(pl, id, step, s.main)
 	}
 }
 

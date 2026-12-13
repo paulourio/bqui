@@ -118,14 +118,19 @@ type InspectorPane struct {
 	// (stageShown) among the actions.
 	stepMode   *appkit.Segmented
 	stageShown bool
-	// stageReq counts Shell.ShowStage calls: a stage rendered off the
-	// main thread shows only if no later one was asked for. stageNext
-	// waits while the one render allowed runs (stageBusy); stageRuns
-	// counts renders started (stagepanel_darwin.go).
+	// stageReq counts Shell.ShowStage / ShowStageStep calls: a stage rendered
+	// off the main thread shows only if no later one was asked for. stageNext
+	// waits while the one render allowed runs (stageBusy); stageRuns counts
+	// renders started (stagepanel_darwin.go). stagePlan/stageID/stageGen
+	// identify the currently shown stage so picking another step of the same
+	// stage focuses it in place without reloading.
 	stageReq  uint64
 	stageNext *stageJob
 	stageBusy bool
 	stageRuns int
+	stagePlan *plan.Plan
+	stageID   int64
+	stageGen  uint64
 	// typesCancel stops the running load of the tables that type the
 	// shown stage's columns (nil: none runs).
 	typesCancel context.CancelFunc
@@ -222,6 +227,7 @@ func newInspectorPaneWithHost(host inspectorHost, be app.Backend) *InspectorPane
 		OnLink:              p.onLink,
 		AutomaticRowHeights: true,
 		NoHorizontalScroll:  true,
+		PersistentSelection: true,
 		OnExpanded:          func(uint64) { p.detailsFit.Soon() },
 		OnCollapse:          func(uint64) { p.detailsFit.Soon() },
 	})
@@ -933,6 +939,8 @@ func (p *InspectorPane) metaContext() context.Context {
 // retained constraints (window closed).
 func (p *InspectorPane) Close() {
 	p.cancelFetches()
+	p.stageNext = nil
+	p.stagePlan = nil
 	p.gen++
 	p.rows.Close()
 	p.closePartitions()
@@ -1091,6 +1099,7 @@ const (
 func (p *InspectorPane) setActions(info app.ObjectInfo, copyText string) {
 	p.job = nil
 	p.stageShown = false
+	p.stagePlan = nil
 	p.copyText = copyText
 	appkit.SetHidden(p.copyButton, copyText == "")
 

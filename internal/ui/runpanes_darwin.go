@@ -35,16 +35,16 @@ type runPanes struct {
 
 // runPanesOptions connect the panes to their window.
 type runPanesOptions struct {
-	Post        func(func())            // the window's main-thread dispatch
-	Notify      func(string)            // app messages
-	NotifyError func(string)            // error messages (nil: falls back to Notify)
-	Fail        func(string, error)     // errors: what failed and why
-	Rows        rowSink                 // where inspected rows open
-	Chart       chartHost               // the chart's palette, picks and editor
-	Jobs        app.JobsBackend         // Job info
-	OnStage     func(*plan.Plan, int64) // a selected plan stage (nil: none)
-	Listing     *listingHost            // what the statement listing's rows do
-	Statement   statementPaneStore      // keeps this window's statement pane state (nil: none)
+	Post        func(func())                 // the window's main-thread dispatch
+	Notify      func(string)                 // app messages
+	NotifyError func(string)                 // error messages (nil: falls back to Notify)
+	Fail        func(string, error)          // errors: what failed and why
+	Rows        rowSink                      // where inspected rows open
+	Chart       chartHost                    // the chart's palette, picks and editor
+	Jobs        app.JobsBackend              // Job info
+	OnStage     func(*plan.Plan, int64, int) // a selected plan stage (step < 0) or step (step >= 0); nil: none
+	Listing     *listingHost                 // what the statement listing's rows do
+	Statement   statementPaneStore           // keeps this window's statement pane state (nil: none)
 }
 
 func newRunPanes(o runPanesOptions) runPanes {
@@ -69,7 +69,7 @@ func newRunPanes(o runPanesOptions) runPanes {
 		stmt.ShowStage(id)
 
 		if o.OnStage != nil {
-			o.OnStage(p, id)
+			o.OnStage(p, id, -1)
 		}
 	}
 	graph := newGraphPane(o.Post, o.Notify, onStage)
