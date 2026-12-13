@@ -152,7 +152,10 @@ func (h composeHost) SearchTables(ctx context.Context, words string) []compose.T
 
 	st := h.p.Bridge.SharedStore()
 	if st == nil && h.stores != nil {
-		st = h.stores.Current()
+		var release func()
+
+		st, release = h.stores.AcquireCurrent() // held for the call
+		defer release()
 	}
 
 	return app.SearchComposeTables(ctx, st, loaded, words)
@@ -205,7 +208,10 @@ func (h composeHost) DryRunEnabled(uri string) bool {
 func (h composeHost) HasDryRunOK(uri, sql string) bool {
 	st := h.p.Bridge.SharedStore()
 	if st == nil && h.stores != nil {
-		st = h.stores.Current()
+		var release func()
+
+		st, release = h.stores.AcquireCurrent() // held for the call
+		defer release()
 	}
 
 	if st == nil {
