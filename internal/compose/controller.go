@@ -175,6 +175,7 @@ type boxState struct {
 	dryCancel context.CancelFunc
 	answer    Answer
 	checked   Checked
+	answerGen int // the gen whose request produced answer
 	instr     string
 	retried   bool
 	started   time.Time
@@ -597,7 +598,7 @@ func (c *Controller) send(r request) {
 
 		c.sendIf(st, gen, Message{Op: "state", ID: st.id, Phase: "waiting", Name: box.Profile().Name, Model: box.Model()})
 
-		unbind := c.svc.BindTurn(ctx, st.uri, c.host)
+		unbind := box.BindTurn(ctx, st.uri, c.host)
 		a, err := box.Send(ctx, req, c.progress(st, gen))
 		unbind()
 
@@ -627,7 +628,7 @@ func (c *Controller) refine(r request) {
 	go func() {
 		c.sendIf(st, gen, Message{Op: "state", ID: st.id, Phase: "waiting", Name: box.Profile().Name, Model: box.Model()})
 
-		unbind := c.svc.BindTurn(ctx, st.uri, c.host)
+		unbind := box.BindTurn(ctx, st.uri, c.host)
 		a, err := box.Refine(ctx, r.Instruction, c.progress(st, gen))
 		unbind()
 
@@ -658,7 +659,7 @@ func (c *Controller) fix(r request) {
 	go func() {
 		c.sendIf(st, gen, Message{Op: "state", ID: st.id, Phase: "waiting", Name: box.Profile().Name, Model: box.Model()})
 
-		unbind := c.svc.BindTurn(ctx, st.uri, c.host)
+		unbind := box.BindTurn(ctx, st.uri, c.host)
 		a, err := box.FixDryRun(ctx, r.Instruction, c.progress(st, gen))
 		unbind()
 
@@ -795,13 +796,27 @@ func (c *Controller) waitOpen(ctx context.Context, st *boxState) (*Box, error) {
 	// A failed start may have been fixed meanwhile (a login in a terminal):
 	// try once more on Send.
 	box, err = c.svc.Open(ctx, st.agent)
-	if err == nil {
-		c.mu.Lock()
-		st.box, st.openErr = box, nil
-		c.mu.Unlock()
+	if err != nil {
+		return nil, err
 	}
 
-	return box, err
+	c.mu.Lock()
+	gone := c.boxes[st.id] != st
+	if !gone {
+		st.box, st.openErr = box, nil
+	}
+	c.mu.Unlock()
+
+	// The box closed while the session started: closeBox saw no session
+	// to close, so this one is closed here, which lets the agent stop
+	// when no other box keeps it warm.
+	if gone {
+		box.Close()
+
+		return nil, context.Canceled
+	}
+
+	return box, nil
 }
 
 // buildRequest converts the page's offsets and fetches the statement and
@@ -1021,7 +1036,7 @@ func (c *Controller) finish(ctx context.Context, st *boxState, gen int, box *Box
 	if retry {
 		c.log.InfoContext(ctx, "compose: answer does not parse; retrying", "error", checked.ParseError)
 
-		unbind := c.svc.BindTurn(ctx, st.uri, c.host)
+		unbind := box.BindTurn(ctx, st.uri, c.host)
 		a2, err2 := box.RetryParse(ctx, checked.ParseError, c.progress(st, gen))
 		unbind()
 
@@ -1034,7 +1049,9 @@ func (c *Controller) finish(ctx context.Context, st *boxState, gen int, box *Box
 	}
 
 	c.mu.Lock()
-	st.answer, st.checked = a, checked
+	if st.gen == gen {
+		st.answer, st.checked, st.answerGen = a, checked, gen
+	}
 	c.mu.Unlock()
 
 	// The merge needs the text as it is now; the page answers with merge
@@ -1054,12 +1071,14 @@ func (c *Controller) merge(r request) {
 		uri string
 	)
 
-	if st != nil {
+	// A merge for a request that was stopped or replaced since its answer
+	// came is late: the page was already told, so it reviews nothing.
+	if st != nil && st.answerGen == st.gen {
 		a, ch, gen, uri = st.answer, st.checked, st.gen, st.uri
 	}
 	c.mu.Unlock()
 
-	if st == nil || !a.HasEdit {
+	if !a.HasEdit {
 		return
 	}
 
