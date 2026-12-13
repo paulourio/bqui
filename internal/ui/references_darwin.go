@@ -77,11 +77,26 @@ func (s *Shell) referenceTarget(ok func(app.ObjectInfo) bool) (app.ObjectInfo, b
 
 func canCopy(info app.ObjectInfo) bool { return info.CopyText() != "" }
 
-// telescopeKey returns Telescope when its panel is the key window: Insert
-// Reference then acts on its selection.
+// telescopeKey returns the Telescope whose panel is the key window, this
+// window's or another's: Insert Reference then acts on its selection, in
+// its own window's editor. The menu that runs it may belong to another
+// window, the one that was main last.
 func (s *Shell) telescopeKey() (*pickerWindow, bool) {
-	w := s.searchWin
-	return w, w != nil && w.isKey()
+	if w := s.searchWin; w != nil && w.isKey() {
+		return w, true
+	}
+
+	if s.App == nil {
+		return nil, false
+	}
+
+	for _, o := range s.windows {
+		if w := o.searchWin; w != nil && w.isKey() {
+			return w, true
+		}
+	}
+
+	return nil, false
 }
 
 // InsertReference inserts the selected object's SQL reference at the
