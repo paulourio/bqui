@@ -668,16 +668,35 @@ func (s *Shell) closeComposeDocs(keys ...string) {
 // clicking the message opens that query, where the box shows the answer
 // or the failure.
 func (s *Shell) onComposeStatus(doc, kind, text string) {
-	path, name, ok := s.resolveComposeDoc(doc)
-	s.postComposeStatus(path, name, kind, text)
-
-	if !ok {
-		s.resolveComposeDocLater(doc, func(path, name string) { s.postComposeStatus(path, name, kind, text) })
+	if s.Bar == nil {
+		return
 	}
+
+	path, name, ok := s.resolveComposeDoc(doc)
+
+	if s.Results != nil {
+		s.Results.ClearProblem()
+	}
+
+	shown := s.postComposeStatus(path, name, kind, text)
+	if ok {
+		return
+	}
+
+	// The late name replaces only this message, while it still shows and
+	// nothing was posted after it.
+	posted := s.Bar.Posted()
+
+	s.resolveComposeDocLater(doc, func(path, name string) {
+		if s.Bar.Posted() == posted && s.Bar.Message().Text == shown {
+			s.postComposeStatus(path, name, kind, text)
+		}
+	})
 }
 
-// postComposeStatus shows onComposeStatus's message for the query at path.
-func (s *Shell) postComposeStatus(path, name, kind, text string) {
+// postComposeStatus shows onComposeStatus's message for the query at path
+// and returns its text.
+func (s *Shell) postComposeStatus(path, name, kind, text string) string {
 	var open func()
 	if path != "" {
 		open = func() { s.OpenQuery(path) }
@@ -688,15 +707,9 @@ func (s *Shell) postComposeStatus(path, name, kind, text string) {
 		m = app.NewStatus(app.StatusWarning, "Compose failed in "+name+": "+text)
 	}
 
-	if s.Bar == nil {
-		return
-	}
-
-	if s.Results != nil {
-		s.Results.ClearProblem()
-	}
-
 	s.Bar.PostAction(m, open)
+
+	return m.Text
 }
 
 // DidBecomeActive runs each time bqui comes to the front. Settings edited
