@@ -176,12 +176,37 @@ func DefaultProject(ctx context.Context) string {
 	ctx, cancel := context.WithTimeout(ctx, gcloudTimeout)
 	defer cancel()
 
-	out, err := exec.CommandContext(ctx, "gcloud", "config", "get", "project").Output()
-	if err != nil {
+	// A process gcloud leaves behind may hold its output open: WaitDelay
+	// stops waiting for it a second after gcloud exits (or the deadline),
+	// and only the head of the output is kept.
+	var out headWriter
+
+	cmd := exec.CommandContext(ctx, "gcloud", "config", "get", "project")
+	cmd.Stdout, cmd.WaitDelay = &out, gcloudWaitDelay
+
+	if err := cmd.Run(); err != nil && !(errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState.Success()) {
 		return ""
 	}
 
-	return strings.TrimSpace(string(out))
+	return strings.TrimSpace(string(out.buf))
+}
+
+// gcloudWaitDelay and gcloudMaxOutput bound reading gcloud's output.
+const (
+	gcloudWaitDelay = time.Second
+	gcloudMaxOutput = 64 << 10
+)
+
+// headWriter keeps the first gcloudMaxOutput bytes written to it and
+// drops the rest.
+type headWriter struct{ buf []byte }
+
+func (w *headWriter) Write(p []byte) (int, error) {
+	if room := gcloudMaxOutput - len(w.buf); room > 0 {
+		w.buf = append(w.buf, p[:min(room, len(p))]...)
+	}
+
+	return len(p), nil
 }
 
 // IsNotFound reports whether err is an HTTP 404 from the API, as returned
