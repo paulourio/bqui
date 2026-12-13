@@ -45,8 +45,10 @@ func TestForwardResolvesHomeExtensionsAndControlCharacters(t *testing.T) {
 		t.Errorf("resolveForwardTarget(report.sqlx, [.sqlx]) = %q, want %q", got, custom)
 	}
 
-	if got := resolveForwardTarget("report.SQLX", []string{".sqlx"}); got != "" {
-		t.Errorf("resolveForwardTarget(missing report.SQLX, [.sqlx]) = %q, want \"\"", got)
+	// A missing file with the extension, in any case, is no library name.
+	// (Not report.SQLX: macOS file systems ignore case, so it exists.)
+	if got := resolveForwardTarget("missing.SQLX", []string{".sqlx"}); got != "" {
+		t.Errorf("resolveForwardTarget(missing.SQLX, [.sqlx]) = %q, want \"\"", got)
 	}
 
 	// Control: without the configured extension the name reads as a library.
