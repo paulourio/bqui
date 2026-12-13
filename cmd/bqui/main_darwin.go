@@ -241,7 +241,7 @@ func main() {
 			// view state, which the page sends debounced.
 			ShouldTerminate: bqui.PrepareQuit,
 			// Unsaved Settings TOML edits ask first; Cancel keeps the app.
-			CanTerminate: bqui.CanQuit,
+			CanTerminate: bqui.CanTerminate,
 			WillTerminate: func() {
 				instHost.Close()
 				pathGate.markTerminating()
@@ -940,7 +940,11 @@ func finishStops(d time.Duration) {
 	ctx, cancel := context.WithTimeout(context.Background(), d)
 	defer cancel()
 
+	// A run that slipped past PrepareQuit's stop is stopped here too, and
+	// no new one starts.
 	stops := app.ProcessStops()
+	stops.BeginQuit()
+
 	if err := stops.Wait(ctx); err != nil {
 		slog.Warn("quit before BigQuery had every cancel; these jobs may still run",
 			"jobs", stops.Jobs(), "pending", stops.Pending())

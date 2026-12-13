@@ -69,6 +69,7 @@ type App struct {
 	appliedIcon     appicon.Variant        // Dock icon last applied at runtime ("" before any override)
 	billing         atomic.Pointer[string] // readable from any goroutine
 	quitStops       quitStops              // a quit that stops running work
+	quitVeto        func() bool            // tests: CanTerminate vetoes the quit
 	all             []string               // the user's projects (picker)
 
 	columnStyles *app.ColumnStyles // every window's saved result column styles
@@ -469,12 +470,15 @@ func (a *App) watchAppearance() {
 // cancels (finishStopsThen). It calls reply once: true quits, false
 // cancels the quit. A quit request while that wait goes on quits at once.
 func (a *App) PrepareQuit(reply func(quit bool)) {
-	if a.quitStops.reply != nil {
-		stops := app.ProcessStops()
-		slog.Default().Warn("quitting again before BigQuery had every cancel; these jobs may still run",
-			"jobs", stops.Jobs(), "pending", stops.Pending())
-		a.quitNow()
-		reply(true)
+	if !a.quitStops.enter(reply) {
+		// A quit is already under way: during its questions this request
+		// gets the same answer; during the wait for the cancels it quits.
+		if a.quitStops.waiting {
+			stops := a.stops()
+			slog.Default().Warn("quitting again before BigQuery had every cancel; these jobs may still run",
+				"jobs", stops.Jobs(), "pending", stops.Pending())
+			a.quitNow()
+		}
 
 		return
 	}
@@ -483,7 +487,7 @@ func (a *App) PrepareQuit(reply func(quit bool)) {
 	left := len(wins)
 
 	if left == 0 {
-		a.finishStopsThen(reply)
+		a.finishStopsThen()
 
 		return
 	}
@@ -495,12 +499,12 @@ func (a *App) PrepareQuit(reply func(quit bool)) {
 				// turn, not inside WebKit's message callback.
 				objc.Main(func() { // app-wide: every window
 					if !a.confirmStopQuit() || !a.confirmQuit() {
-						reply(false)
+						a.quitStops.answer(false)
 
 						return
 					}
 
-					a.finishStopsThen(reply)
+					a.finishStopsThen()
 				})
 			}
 		})

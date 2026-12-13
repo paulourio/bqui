@@ -78,6 +78,9 @@ const sidebarWidth = 240
 type Options struct {
 	// Deterministic disables frame/split autosave so screenshots are stable.
 	Deterministic bool
+	// Stops is the stop tracker every runner of the app shares (nil:
+	// app.ProcessStops); tests give each app its own.
+	Stops *app.StopTracker
 	// Inspectable enables the Safari Web Inspector for the editor.
 	Inspectable bool
 	// Backend serves BigQuery metadata (real client or fixtures).
@@ -479,6 +482,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		OnUpdate:       s.onRunUpdate,
 		OnLateJob:      s.onLateJob,
 		SpillDir:       opts.SpillDir,
+		Stops:          opts.Stops,
 	})
 	s.Runner.SetPreviewBase(func(bq.TableRef) (bq.QueryRequest, error) { return s.previewRequest("") })
 
