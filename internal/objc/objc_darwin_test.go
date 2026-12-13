@@ -4,7 +4,9 @@ package objc
 
 import (
 	"math"
+	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // rect mirrors CGRect; it exercises struct arguments and struct returns,
@@ -37,6 +39,39 @@ func TestStringRoundTripUnicode(t *testing.T) {
 		for _, s := range []string{"", "plain", "naïve ☃ 日本語 ⌘↩", "line\nbreak\ttab"} {
 			if got := GoString(String(s)); got != s {
 				t.Errorf("round trip %q = %q", s, got)
+			}
+		}
+	})
+}
+
+// String of text that is not valid UTF-8 used to return nil, which AppKit
+// takes as no text at all (or throws on). It now shows each invalid byte,
+// and each NUL after one, as U+FFFD, one UTF-16 unit each; valid text with
+// a NUL still ends there (control: the fast path is unchanged).
+func TestStringInvalidUTF8(t *testing.T) {
+	repl := string(utf8.RuneError)
+
+	WithPool(func() {
+		for _, tc := range []struct {
+			in, want string
+			units    uint64
+		}{
+			{"\xff", repl, 1},
+			{"ab\xffcd", "ab" + repl + "cd", 5},
+			{"\xe2\x82", repl + repl, 2},               // a cut 3-byte sequence: one per byte
+			{"x\xff\x00y", "x" + repl + repl + "y", 4}, // NUL after an invalid byte
+			{strings.Repeat("A", 2048) + "\xff" + strings.Repeat("B", 2048), strings.Repeat("A", 2048) + repl + strings.Repeat("B", 2048), 4097},
+			{"a\x00b", "a", 1}, // control: valid text ends at the NUL
+		} {
+			s := String(tc.in)
+			if s == Nil {
+				t.Errorf("String(%q) = nil", tc.in)
+
+				continue
+			}
+
+			if n := Send[uint64](s, "length"); n != tc.units || GoString(s) != tc.want {
+				t.Errorf("String(%q) = %q, %d units; want %q, %d", tc.in, GoString(s), n, tc.want, tc.units)
 			}
 		}
 	})

@@ -6,7 +6,6 @@ import (
 	"math"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/paulourio/bqui/internal/objc"
 )
@@ -543,11 +542,10 @@ type colorRun struct {
 	rng   nsRange
 }
 
-// spanRuns concatenates the spans' text as attributedPerSpan shows it (each
-// span cut at its first NUL and without a leading byte order mark, spans
-// that are not valid UTF-8 dropped) and
-// returns the runs of non-nil colors, adjacent equal colors merged, with
-// the text's UTF-16 length.
+// spanRuns concatenates the spans' text as attributedPerSpan shows it
+// (cleanSpanText: invalid bytes, NULs and byte order marks shown as
+// U+FFFD, empty spans skipped) and returns the runs of non-nil colors,
+// adjacent equal colors merged, with the text's UTF-16 length.
 func spanRuns(spans []Span) (text string, runs []colorRun, length uint64) {
 	var b strings.Builder
 
@@ -571,32 +569,6 @@ func spanRuns(spans []Span) (text string, runs []colorRun, length uint64) {
 	}
 
 	return b.String(), runs, length
-}
-
-// cleanSpanText is a span's text as spanRuns keeps it (cut at its first
-// NUL, without a leading byte order mark) and its UTF-16 length; 0 when
-// the span is dropped (empty or not valid UTF-8).
-func cleanSpanText(t string) (string, uint64) {
-	if i := strings.IndexByte(t, 0); i >= 0 {
-		t = t[:i]
-	}
-
-	// NSString drops one leading byte order mark from UTF-8.
-	t = strings.TrimPrefix(t, "\ufeff")
-
-	if !utf8.ValidString(t) || t == "" {
-		return "", 0
-	}
-
-	var n uint64
-	for _, r := range t {
-		n++
-		if r >= 0x10000 {
-			n++
-		}
-	}
-
-	return t, n
 }
 
 // spanExtra is a span's background, tooltip or link over its UTF-16 range.
@@ -660,7 +632,12 @@ func attributedPerSpan(spans []Span, font objc.ID) objc.ID {
 		byColor := make(map[objc.ID]objc.ID, 8)
 
 		for _, sp := range spans {
-			s := objc.String(sp.Text)
+			t, n := cleanSpanText(sp.Text) // the text and offsets spanRuns gives
+			if n == 0 {
+				continue
+			}
+
+			s := objc.String(t)
 			if s == objc.Nil {
 				continue
 			}

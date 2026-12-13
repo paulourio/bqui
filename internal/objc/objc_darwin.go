@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"reflect"
 	"runtime"
+	"strings"
 	"sync"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -254,10 +256,37 @@ func Autorelease(id ID) {
 }
 
 // String converts a Go string to an autoreleased NSString through
-// stringWithUTF8String:. The text ends at the first NUL byte, and invalid
-// UTF-8 yields nil.
+// stringWithUTF8String:. The text ends at the first NUL byte. Text that is
+// not valid UTF-8, which NSString refuses, is converted again with each
+// invalid byte (and each NUL) shown as U+FFFD, so String returns nil only
+// when NSString fails for another reason.
 func String(s string) ID {
-	return newNSString(s)
+	if id := newNSString(s); id != Nil {
+		return id
+	}
+
+	return newNSString(validText(s))
+}
+
+// validText is s with each byte that is not valid UTF-8, and each NUL,
+// replaced by U+FFFD: one replacement per byte, as the text views count
+// them.
+func validText(s string) string {
+	var b strings.Builder
+
+	b.Grow(len(s) + 8)
+
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == 0 {
+			r = utf8.RuneError
+		}
+
+		b.WriteRune(r) // an invalid byte decodes as RuneError, size 1
+		i += size
+	}
+
+	return b.String()
 }
 
 // GoString converts an NSString to a Go string (its UTF8String). An NSString
