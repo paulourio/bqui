@@ -1413,6 +1413,24 @@ func (p *InspectorPane) detailsMenu(item uint64) []appkit.MenuItem {
 		return sh.tableMenu(*r.Table)
 	}
 
+	if r.Step != nil {
+		kind := strings.TrimSuffix(r.Key, " ⓘ")
+		raw := app.FormatStepText(kind, r.Value)
+		items := []appkit.MenuItem{
+			{Title: "Copy Step", Symbol: copyIcon.Symbol, Run: func() { appkit.CopyToPasteboard(raw) }},
+		}
+
+		if namedBody := r.Step.Text(true); namedBody != "" && namedBody != r.Value {
+			named := app.FormatStepText(kind, namedBody)
+			items = append(items, appkit.MenuItem{
+				Title: "Copy Step (Names)", Symbol: copyIcon.Symbol,
+				Run: func() { appkit.CopyToPasteboard(named) },
+			})
+		}
+
+		return items
+	}
+
 	return []appkit.MenuItem{
 		{Title: "Copy Value", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.Value) }},
 		{Title: "Copy Property and Value", Symbol: "doc.on.doc", Run: func() { appkit.CopyToPasteboard(r.Key + ": " + r.Value) }},

@@ -76,11 +76,7 @@ func (p *PlanPane) stepCell(st plan.Stage, i int) appkit.CellText {
 	)
 
 	if !p.big {
-		if p.steps == nil {
-			p.steps = app.NewStepRender(p.plan, nil)
-		}
-
-		lines, order = p.steps.Lines(st.ID, i, !p.stepVars)
+		lines, order = p.stepRender().Lines(st.ID, i, !p.stepVars)
 	} else {
 		// A large plan: the row's own $n text, without explaining
 		// variables across stages on the main thread.
@@ -154,6 +150,8 @@ func newPlanPane(post func(func()), onStage func(*plan.Plan, int64, int)) *PlanP
 		OnCollapse:  func(uint64) { p.fit.Soon() },
 		OnSelect:    p.selectItem,
 		OnReclick:   p.selectItem,
+		Menu:        p.menu,
+		Copy:        p.copyText,
 	})
 	p.fit = newColumnFit(p.Outline, orMain(post), planFitOptions)
 	p.note = appkit.SecondaryLabel(noPlan)
@@ -210,6 +208,142 @@ func decodePlanItem(item uint64) (stageID int64, step int, ok bool) {
 	}
 
 	return int64(parent - 1), int((item - stepBase) & 0xff), true
+}
+
+// Menu returns the context menu for a Plan outline item (tests and smoke checks).
+func (p *PlanPane) Menu(item uint64) []appkit.MenuItem { return p.menu(item) }
+
+func (p *PlanPane) stepRender() *app.StepRender {
+	if p.steps == nil {
+		p.steps = app.NewStepRender(p.plan, nil)
+	}
+
+	return p.steps
+}
+
+func (p *PlanPane) menu(item uint64) []appkit.MenuItem {
+	if p.plan == nil {
+		return nil
+	}
+
+	stageID, step, ok := decodePlanItem(item)
+	if !ok {
+		return nil
+	}
+
+	st, ok := p.plan.Stage(stageID)
+	if !ok {
+		return nil
+	}
+
+	if step >= 0 {
+		return p.stepMenu(st, step)
+	}
+
+	return p.stageMenu(st)
+}
+
+func (p *PlanPane) stepMenu(st plan.Stage, step int) []appkit.MenuItem {
+	if step >= len(st.Steps) {
+		return nil
+	}
+
+	raw := app.FormatPlanStep(st.Steps[step])
+	items := copyPairItems("Copy Step", raw, p.namedStep(st.ID, step, raw))
+
+	if len(st.Steps) > 1 {
+		stageRaw := app.FormatStageSteps(st)
+		items = append(items, appkit.MenuItem{})
+		items = append(items, copyPairItems("Copy Stage Steps", stageRaw, p.namedStage(st.ID, stageRaw))...)
+	}
+
+	return items
+}
+
+func (p *PlanPane) stageMenu(st plan.Stage) []appkit.MenuItem {
+	var items []appkit.MenuItem
+
+	if raw := app.FormatStageSteps(st); raw != "" {
+		items = append(items, copyPairItems("Copy Stage Steps", raw, p.namedStage(st.ID, raw))...)
+	}
+
+	if st.Name != "" {
+		items = append(items, appkit.MenuItem{
+			Title: "Copy Stage Name", Symbol: copyIcon.Symbol,
+			Run: func() { appkit.CopyToPasteboard(st.Name) },
+		})
+	}
+
+	return items
+}
+
+func (p *PlanPane) namedStep(stageID int64, step int, raw string) string {
+	if p.big {
+		return ""
+	}
+
+	if named := p.stepRender().FormatStep(stageID, step, true); named != raw {
+		return named
+	}
+
+	return ""
+}
+
+func (p *PlanPane) namedStage(stageID int64, raw string) string {
+	if p.big {
+		return ""
+	}
+
+	if named := p.stepRender().FormatStageSteps(stageID, true); named != raw {
+		return named
+	}
+
+	return ""
+}
+
+func copyPairItems(title, raw, named string) []appkit.MenuItem {
+	items := []appkit.MenuItem{
+		{Title: title, Symbol: copyIcon.Symbol, Run: func() { appkit.CopyToPasteboard(raw) }},
+	}
+
+	if named != "" {
+		items = append(items, appkit.MenuItem{
+			Title: title + " (Names)", Symbol: copyIcon.Symbol,
+			Run: func() { appkit.CopyToPasteboard(named) },
+		})
+	}
+
+	return items
+}
+
+func (p *PlanPane) copyText(item uint64) string {
+	if p.plan == nil {
+		return ""
+	}
+
+	stageID, step, ok := decodePlanItem(item)
+	if !ok {
+		return ""
+	}
+
+	st, ok := p.plan.Stage(stageID)
+	if !ok {
+		return ""
+	}
+
+	if step >= 0 {
+		if step >= len(st.Steps) {
+			return ""
+		}
+
+		return app.FormatPlanStep(st.Steps[step])
+	}
+
+	if raw := app.FormatStageSteps(st); raw != "" {
+		return raw
+	}
+
+	return st.Name
 }
 
 func (p *PlanPane) selectItem(item uint64) {

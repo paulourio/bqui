@@ -102,3 +102,50 @@ func stageNames(p *plan.Plan, ids []int64) string {
 func ms(v int64) string {
 	return (time.Duration(v) * time.Millisecond).String()
 }
+
+// FormatPlanStep formats one plan step as its kind followed by its substeps,
+// one per line:
+//
+//	COMPUTE
+//	$3 := CAST($2 AS STRING)
+func FormatPlanStep(step plan.Step) string {
+	return formatStepLines(step.Kind, step.Substeps)
+}
+
+// FormatStepText formats a step kind with a pre-joined body (substeps
+// separated by newlines).
+func FormatStepText(kind, body string) string {
+	if body == "" {
+		return kind
+	}
+
+	if kind == "" {
+		return body
+	}
+
+	return kind + "\n" + body
+}
+
+// FormatStageSteps formats every step of st, separated by blank lines.
+func FormatStageSteps(st plan.Stage) string {
+	if len(st.Steps) == 0 {
+		return ""
+	}
+
+	parts := make([]string, 0, len(st.Steps))
+	for _, step := range st.Steps {
+		if s := FormatPlanStep(step); s != "" {
+			parts = append(parts, s)
+		}
+	}
+
+	return strings.Join(parts, "\n\n")
+}
+
+func formatStepLines(kind string, substeps []string) string {
+	if len(substeps) == 0 {
+		return kind
+	}
+
+	return FormatStepText(kind, strings.Join(substeps, "\n"))
+}

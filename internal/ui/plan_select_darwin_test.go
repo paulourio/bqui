@@ -3,7 +3,9 @@
 package ui
 
 import (
+	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	bigquery "google.golang.org/api/bigquery/v2"
@@ -301,4 +303,188 @@ func TestDecodePlanItemBounds(t *testing.T) {
 	if called {
 		t.Error("selectItem invoked onStage for invalid/out-of-range handle")
 	}
+}
+
+func menuItemByTitle(items []appkit.MenuItem, title string) (appkit.MenuItem, bool) {
+	for _, it := range items {
+		if it.Title == title {
+			return it, true
+		}
+	}
+
+	return appkit.MenuItem{}, false
+}
+
+// TestPlanContextMenuAndCopy checks right-click copy menus and Cmd-C copy text
+// on Plan stage and child step rows (including big-plan gating of Names), on
+// Execution Graph stage nodes vs background, and on Inspector step rows.
+func TestPlanContextMenuAndCopy(t *testing.T) {
+	pl := plan.FromJob(&bigquery.Job{Statistics: &bigquery.JobStatistics{Query: &bigquery.JobStatistics2{
+		QueryPlan: []*bigquery.ExplainQueryStage{
+			{
+				Id: 0, Name: "S00: Input", Status: "COMPLETE",
+				Steps: []*bigquery.ExplainQueryStep{
+					{Kind: "READ", Substeps: []string{"$1:user_id, $2:day", "FROM demo.analytics.events"}},
+					{Kind: "COMPUTE", Substeps: []string{"$3 := CAST($2 AS STRING)"}},
+				},
+			},
+			{
+				Id: 1, Name: "S01: Output", Status: "COMPLETE", InputStages: []int64{0},
+				Steps: []*bigquery.ExplainQueryStep{
+					{Kind: "LIMIT", Substeps: []string{"100"}},
+				},
+			},
+		},
+	}}})
+
+	st0, _ := pl.Stage(0)
+	wantStageRaw := app.FormatStageSteps(st0)
+	wantStepRaw := app.FormatPlanStep(st0.Steps[1])
+
+	s := newStageShell(t)
+
+	onMain(t, func() {
+		s.SelectTab(TabPlan)
+		s.Plan.SetPlan(pl)
+		s.Graph.SetPlan(pl)
+		layoutShell(s)
+
+		// Blank area has no menu.
+		if got := s.Plan.Menu(0); len(got) != 0 {
+			t.Errorf("Plan.Menu(0) = %d items, want 0", len(got))
+		}
+
+		// Stage row menu: Copy Stage Steps (raw + Names) and Copy Stage Name.
+		stageMenu := s.Plan.Menu(stageItem(0))
+
+		it, ok := menuItemByTitle(stageMenu, "Copy Stage Steps")
+		if !ok || it.Run == nil {
+			t.Fatalf("stage menu missing Copy Stage Steps: %+v", stageMenu)
+		}
+
+		it.Run()
+		if got := appkit.PasteboardString(); got != wantStageRaw {
+			t.Errorf("Copy Stage Steps pasted %q, want %q", got, wantStageRaw)
+		}
+
+		itNamed, ok := menuItemByTitle(stageMenu, "Copy Stage Steps (Names)")
+		if !ok || itNamed.Run == nil {
+			t.Fatalf("stage menu missing Copy Stage Steps (Names): %+v", stageMenu)
+		}
+
+		itNamed.Run()
+		if got := appkit.PasteboardString(); !strings.Contains(got, "CAST(day AS STRING)") {
+			t.Errorf("Copy Stage Steps (Names) pasted %q, want resolved day column", got)
+		}
+
+		itName, ok := menuItemByTitle(stageMenu, "Copy Stage Name")
+		if !ok || itName.Run == nil {
+			t.Fatalf("stage menu missing Copy Stage Name: %+v", stageMenu)
+		}
+
+		itName.Run()
+		if got := appkit.PasteboardString(); got != "S00: Input" {
+			t.Errorf("Copy Stage Name pasted %q, want S00: Input", got)
+		}
+
+		// Step child row menu: Copy Step (raw + Names) and Copy Stage Steps.
+		stepMenu := s.Plan.Menu(stepItem(0, 1))
+
+		itStep, ok := menuItemByTitle(stepMenu, "Copy Step")
+		if !ok || itStep.Run == nil {
+			t.Fatalf("step menu missing Copy Step: %+v", stepMenu)
+		}
+
+		itStep.Run()
+		if got := appkit.PasteboardString(); got != wantStepRaw {
+			t.Errorf("Copy Step pasted %q, want %q", got, wantStepRaw)
+		}
+
+		itStepNamed, ok := menuItemByTitle(stepMenu, "Copy Step (Names)")
+		if !ok || itStepNamed.Run == nil {
+			t.Fatalf("step menu missing Copy Step (Names): %+v", stepMenu)
+		}
+
+		itStepNamed.Run()
+		if got := appkit.PasteboardString(); got != "COMPUTE\nCAST(day AS STRING)" {
+			t.Errorf("Copy Step (Names) pasted %q, want COMPUTE with resolved day", got)
+		}
+
+		if _, found := menuItemByTitle(stepMenu, "Copy Stage Steps"); !found {
+			t.Errorf("multi-step child menu missing Copy Stage Steps: %+v", stepMenu)
+		}
+
+		// A step without $n variables does not offer a duplicate (Names) item.
+		if _, found := menuItemByTitle(s.Plan.Menu(stepItem(1, 0)), "Copy Step (Names)"); found {
+			t.Error("LIMIT step without variables should not offer Copy Step (Names)")
+		}
+
+		// Cmd-C copyText matches raw step / stage steps.
+		if got := s.Plan.copyText(stageItem(0)); got != wantStageRaw {
+			t.Errorf("copyText(stage 0) = %q, want %q", got, wantStageRaw)
+		}
+
+		if got := s.Plan.copyText(stepItem(0, 1)); got != wantStepRaw {
+			t.Errorf("copyText(stage 0, step 1) = %q, want %q", got, wantStepRaw)
+		}
+
+		// Big plan: Names variant is omitted to avoid resolving on the main thread.
+		s.Plan.big = true
+		if _, found := menuItemByTitle(s.Plan.Menu(stepItem(0, 1)), "Copy Step (Names)"); found {
+			t.Error("big plan should not build Copy Step (Names) on the main thread")
+		}
+
+		s.Plan.big = false
+
+		// Execution Graph: background offers only Copy Image; stage node adds
+		// Copy Stage Steps and Copy Stage Name before Copy Image.
+		bgMenu := s.Graph.Menu(appkit.Point{X: 5, Y: 5})
+		if len(bgMenu) != 1 || bgMenu[0].Title != graphCopyTitle {
+			t.Errorf("Graph background menu = %+v, want only %q", bgMenu, graphCopyTitle)
+		}
+
+		n := s.Graph.Layout().Nodes[0]
+		nodeMenu := s.Graph.Menu(appkit.Point{X: n.X + 4, Y: n.Y + 4})
+
+		var titles []string
+		for _, m := range nodeMenu {
+			if m.Title != "" {
+				titles = append(titles, m.Title)
+			}
+		}
+
+		if !slices.Equal(titles, []string{"Copy Stage Steps", "Copy Stage Name", graphCopyTitle}) {
+			t.Errorf("Graph stage node menu titles = %q, want [Copy Stage Steps, Copy Stage Name, %s]", titles, graphCopyTitle)
+		}
+
+		nodeMenu[0].Run()
+		if got := appkit.PasteboardString(); got != wantStageRaw {
+			t.Errorf("Graph Copy Stage Steps pasted %q, want %q", got, wantStageRaw)
+		}
+
+		// Inspector stage step row context menu offers Copy Step and Copy Step (Names).
+		s.ShowStageStep(pl, 0, 1)
+		inspItems := s.Inspector.StepRowItems()
+		inspMenu := s.Inspector.detailsMenu(inspItems[1])
+
+		itInsp, ok := menuItemByTitle(inspMenu, "Copy Step")
+		if !ok || itInsp.Run == nil {
+			t.Fatalf("inspector step menu missing Copy Step: %+v", inspMenu)
+		}
+
+		itInsp.Run()
+		if got := appkit.PasteboardString(); got != wantStepRaw {
+			t.Errorf("Inspector Copy Step pasted %q, want %q", got, wantStepRaw)
+		}
+
+		itInspNamed, ok := menuItemByTitle(inspMenu, "Copy Step (Names)")
+		if !ok || itInspNamed.Run == nil {
+			t.Fatalf("inspector step menu missing Copy Step (Names): %+v", inspMenu)
+		}
+
+		itInspNamed.Run()
+		if got := appkit.PasteboardString(); got != "COMPUTE\nCAST(day AS STRING)" {
+			t.Errorf("Inspector Copy Step (Names) pasted %q", got)
+		}
+	})
 }
