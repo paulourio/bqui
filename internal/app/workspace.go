@@ -1371,9 +1371,10 @@ func (w *Workspace) Finished(snap RunSnapshot, project, fileID string) {
 
 	w.mu.Lock()
 	// The session belongs to the window, whichever query it shows now: a
-	// run started before a switch still names the session the next run
-	// joins.
-	if snap.Result != nil && snap.Result.SessionID != "" && w.tab.SessionMode &&
+	// run that created it, started before a switch, still names the
+	// session the next run joins. A run that joined a session names one
+	// the window has already.
+	if snap.CreatedSession && snap.Result != nil && snap.Result.SessionID != "" && w.tab.SessionMode &&
 		(w.sessionAt.IsZero() || !snap.Started.Before(w.sessionAt)) {
 		w.tab.SessionID = snap.Result.SessionID
 		w.scheduleLocked()

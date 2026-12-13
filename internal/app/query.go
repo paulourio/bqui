@@ -162,17 +162,20 @@ func (s RunState) String() string {
 
 // RunSnapshot is a consistent view of a run for the UI.
 type RunSnapshot struct {
-	ID         int
-	Kind       string // RunKindQuery, RunKindPreview or RunKindJob
-	Title      string
-	SQL        string // full query text (queries only)
-	State      RunState
-	Err        error
-	Started    time.Time
-	Elapsed    time.Duration
-	Job        *bq.JobRef
-	Result     *bq.QueryResult
-	JobDetails *bigquery.Job // latest job snapshot (plan, statistics)
+	ID    int
+	Kind  string // RunKindQuery, RunKindPreview or RunKindJob
+	Title string
+	SQL   string // full query text (queries only)
+	// CreatedSession: the run's request created a BigQuery session
+	// (bq.QueryRequest.CreateSession), whose ID its result names.
+	CreatedSession bool
+	State          RunState
+	Err            error
+	Started        time.Time
+	Elapsed        time.Duration
+	Job            *bq.JobRef
+	Result         *bq.QueryResult
+	JobDetails     *bigquery.Job // latest job snapshot (plan, statistics)
 	// ResultTable holds the full results (destination or previewed table).
 	ResultTable *bq.TableRef
 	Grid        *results.Grid
@@ -653,7 +656,7 @@ func (rn *Runner) notify(r *Run) {
 // Start runs a query asynchronously.
 func (rn *Runner) Start(req bq.QueryRequest) *Run {
 	r, ctx := rn.newRun(RunKindQuery, firstLine(req.SQL))
-	r.snap.SQL = req.SQL
+	r.snap.SQL, r.snap.CreatedSession = req.SQL, req.CreateSession
 
 	go func() {
 		defer close(r.done)

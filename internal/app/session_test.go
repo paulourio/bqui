@@ -46,7 +46,7 @@ func sessionWorkspace(t *testing.T) (*store.DB, *store.Library, store.Query, sto
 
 func sessionRun(sql, session string, started time.Time) RunSnapshot {
 	return RunSnapshot{
-		Kind: RunKindQuery, State: RunDone, Started: started, SQL: sql,
+		Kind: RunKindQuery, State: RunDone, Started: started, SQL: sql, CreatedSession: true,
 		Job:    &bq.JobRef{Project: "p", Location: "US", JobID: "j"},
 		Result: &bq.QueryResult{SessionID: session},
 	}
