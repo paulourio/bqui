@@ -75,27 +75,13 @@ type TextRange struct{ Start, End int }
 func ShownRowJSON(fields []results.Field, row []any, cols int) RowJSON {
 	flat, ok := results.AppendRowJSONLimit(nil, fields, row, results.MaxLayoutBytes)
 
-	var text []byte
-
 	if !ok {
-		validSize := results.RowJSONValidUTF8Bytes(fields, row)
-		if validSize > RowJSONPlainBytes {
-			// Compact AppendRowJSON never emits raw newlines, so lines == 1.
-			return RowJSON{Note: tooLargeNote(validSize, 1)}
-		}
+		// AppendRowJSON writes valid UTF-8 (U+FFFD for invalid bytes),
+		// so the row is surely over the limit; compact JSON is one line.
+		return RowJSON{Note: tooLargeNote(results.RowJSONBytes(fields, row), 1)}
+	}
 
-		// Invalid-UTF-8 collapsing in a TypeJSON value shrunk the row to
-		// <= RowJSONPlainBytes; fall back to full layout.
-		text = results.IndentRowJSON(fields, row, cols)
-	} else {
-		text, _ = results.IndentCompactJSON(flat, cols)
-	}
-	if !utf8.Valid(text) {
-		// A JSON-typed value may carry invalid UTF-8, which AppKit would
-		// turn into no text at all. A replacement can be longer than the
-		// bytes it replaces, so the tier follows the replaced text.
-		text = bytes.ToValidUTF8(text, []byte("�"))
-	}
+	text, _ := results.IndentCompactJSON(flat, cols)
 
 	if len(text) > RowJSONPlainBytes {
 		return RowJSON{Note: tooLargeNote(len(text), bytes.Count(text, []byte{'\n'})+1)}

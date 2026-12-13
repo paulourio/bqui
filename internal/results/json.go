@@ -559,14 +559,6 @@ func RowJSONBytes(fields []Field, row []any) int {
 	return structJSONBytes(fields, row)
 }
 
-// RowJSONValidUTF8Bytes returns the exact byte length of
-// bytes.ToValidUTF8(AppendRowJSON(nil, fields, row), []byte("\uFFFD")) without
-// allocating an output buffer. AppendRowJSON writes valid UTF-8 (U+FFFD for
-// each invalid byte, in strings and JSON values alike), so it is RowJSONBytes.
-func RowJSONValidUTF8Bytes(fields []Field, row []any) int {
-	return structJSONBytes(fields, row)
-}
-
 func structJSONBytes(fields []Field, vals []any) int {
 	n := 2 // '{' and '}'
 
