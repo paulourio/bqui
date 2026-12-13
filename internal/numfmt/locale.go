@@ -59,7 +59,7 @@ func (l Locale) Validate() error {
 	}
 
 	// A negative layout must mark the sign, or -5 would read as 5.
-	if n := l.CurrencyNeg; n != (Affixes{}) && !strings.ContainsAny(n.Prefix+n.Suffix, "-(") {
+	if n := l.CurrencyNeg; n != (Affixes{}) && !strings.ContainsAny(n.Prefix+n.Suffix, "-(−") {
 		return fmt.Errorf("%w: negative currency layout %q %q has no sign", ErrSpec, n.Prefix, n.Suffix)
 	}
 
