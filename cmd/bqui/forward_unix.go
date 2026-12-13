@@ -3,12 +3,10 @@
 package main
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/paulourio/bqui/internal/instance"
 	"github.com/paulourio/bqui/internal/store"
@@ -85,10 +83,11 @@ func isLibraryPathSpec(spec string) bool {
 }
 
 // forwardCommands turns the CLI's open target and files into the commands
-// sent to a running primary instance; a new window when none resolves. A
-// path with a control character, which the command protocol cannot carry,
-// is an error.
-func forwardCommands(openTarget string, initialFiles, exts []string) ([]string, error) {
+// sent to a running primary instance; a new window when none resolves.
+// refused lists the paths the command protocol cannot carry (a line break
+// or NUL, or too long): a running instance cannot open them, while this
+// process can when it is the first.
+func forwardCommands(openTarget string, initialFiles, exts []string) (cmds, refused []string) {
 	var targets []string
 	if len(initialFiles) > 0 {
 		if openTarget != "" && openTarget != initialFiles[0] {
@@ -100,12 +99,8 @@ func forwardCommands(openTarget string, initialFiles, exts []string) ([]string, 
 		targets = append(targets, openTarget)
 	}
 
-	cmds := make([]string, 0, len(targets))
+	cmds = make([]string, 0, len(targets))
 	for _, t := range targets {
-		if strings.ContainsFunc(t, unicode.IsControl) {
-			return nil, fmt.Errorf("cannot open %q: the path contains a control character", t)
-		}
-
 		resolved := resolveForwardTarget(t, exts)
 		if resolved == "" {
 			continue
@@ -113,15 +108,17 @@ func forwardCommands(openTarget string, initialFiles, exts []string) ([]string, 
 
 		openCmd, err := instance.OpenCommand(resolved)
 		if err != nil {
-			return nil, fmt.Errorf("cannot open %q: %w", resolved, err)
+			refused = append(refused, resolved)
+
+			continue
 		}
 
 		cmds = append(cmds, openCmd)
 	}
 
 	if len(cmds) == 0 {
-		return []string{instance.CommandNewWindow}, nil
+		cmds = []string{instance.CommandNewWindow}
 	}
 
-	return cmds, nil
+	return cmds, refused
 }

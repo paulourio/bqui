@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/paulourio/bqui/internal/instance"
@@ -56,7 +55,8 @@ func TestForwardResolvesHomeExtensionsAndControlCharacters(t *testing.T) {
 		t.Errorf("resolveForwardTarget(report.sqlx, nil) = %q, want a library path", got)
 	}
 
-	// A path with a control character is refused, not dropped for a new window.
+	// A path with a line break cannot travel in the protocol: it is listed
+	// as refused (the first instance opens it itself) and the rest forward.
 	nlDir := filepath.Join(cwd, "line1\nline2")
 	if err := os.MkdirAll(nlDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -67,16 +67,32 @@ func TestForwardResolvesHomeExtensionsAndControlCharacters(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, bad := range []string{nlFile, "a\tb.sql", "x\x7f"} {
-		cmds, err := forwardCommands(bad, []string{bad}, nil)
-		if err == nil || !strings.Contains(err.Error(), "control character") {
-			t.Errorf("forwardCommands(%q) = %q, %v; want a control-character error", bad, cmds, err)
-		}
+	cmds, refused := forwardCommands(nlFile, []string{nlFile, custom}, []string{".sqlx"})
+	if !slices.Equal(cmds, []string{instance.CommandOpenPrefix + custom}) || !slices.Equal(refused, []string{nlFile}) {
+		t.Errorf("forwardCommands(newline path, report.sqlx) = %q, refused %q", cmds, refused)
 	}
 
-	// Control: a path without a control character forwards.
-	cmds, err := forwardCommands("", []string{custom}, []string{".sqlx"})
-	if err != nil || !slices.Equal(cmds, []string{instance.CommandOpenPrefix + custom}) {
-		t.Errorf("forwardCommands(report.sqlx) = %q, %v", cmds, err)
+	if nl, nlRefused := forwardCommands(nlFile, []string{nlFile}, nil); !slices.Equal(nl, []string{instance.CommandNewWindow}) || len(nlRefused) != 1 {
+		t.Errorf("forwardCommands(newline path) = %q, refused %q", nl, nlRefused)
+	}
+
+	// A tab is legal in a macOS name and survives the protocol: forwarded.
+	tabDir := filepath.Join(cwd, "Q4\tRevenue")
+	if err := os.MkdirAll(tabDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	tabFile := filepath.Join(tabDir, "q.sql")
+	if err := os.WriteFile(tabFile, []byte("SELECT 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cmds, refused = forwardCommands("", []string{tabFile}, nil)
+	if len(refused) != 0 || len(cmds) != 1 {
+		t.Fatalf("forwardCommands(tab path) = %q, refused %q", cmds, refused)
+	}
+
+	if got, ok := instance.ParseOpenCommand(cmds[0]); !ok || got != tabFile {
+		t.Errorf("tab path through the protocol = %q, %v; want %q", got, ok, tabFile)
 	}
 }

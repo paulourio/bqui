@@ -78,9 +78,9 @@ func TestForwardCommandsAndMultiFileIPC(t *testing.T) {
 		}
 	}
 
-	cmds, err := forwardCommands(f1, []string{f1, "typo.sql", f2, spacedDir}, nil)
-	if err != nil {
-		t.Fatal(err)
+	cmds, refused := forwardCommands(f1, []string{f1, "typo.sql", f2, spacedDir}, nil)
+	if len(refused) != 0 {
+		t.Fatalf("refused %q", refused)
 	}
 	wantCmds := []string{
 		instance.CommandOpenPrefix + f1,
@@ -92,7 +92,7 @@ func TestForwardCommandsAndMultiFileIPC(t *testing.T) {
 	}
 
 	// Only bare non-existent .sql -> falls back to CommandNewWindow (never libraries/typo.sql).
-	if got, ferr := forwardCommands("typo.sql", []string{"typo.sql"}, nil); ferr != nil || !slices.Equal(got, []string{instance.CommandNewWindow}) {
+	if got, refused := forwardCommands("typo.sql", []string{"typo.sql"}, nil); len(refused) != 0 || !slices.Equal(got, []string{instance.CommandNewWindow}) {
 		t.Fatalf("forwardCommands(typo.sql) = %q, want [%s]", got, instance.CommandNewWindow)
 	}
 
