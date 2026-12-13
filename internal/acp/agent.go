@@ -111,9 +111,12 @@ type Agent struct {
 	pending map[int64]chan *message
 	turns   map[string]*turn    // session ID → the running turn
 	open    map[string]*Session // session ID → the open session, for config updates
-	// newCalls counts session/new calls in flight: until one is
-	// registered in open, a notification for its ID is not unknown.
+	// newCalls counts session/new calls in flight. While one is, a
+	// notification for an unregistered session is held in held (it may be
+	// the new session's first update), at most maxHeldUnknown; heldDrop
+	// settles them when a call ends.
 	newCalls int
+	held     []string
 	lastUse  time.Time
 	active   int  // turns in progress, including cancelled ones still draining
 	sessions int  // sessions open or opening
@@ -553,8 +556,10 @@ func (a *Agent) handleNotification(m *message) {
 
 	// A session bqui never opened gets nothing; its messages count
 	// against the running turns' bounds.
-	if n.SessionID != "" && !a.knownSession(n.SessionID) {
-		a.noteUnknown(n.SessionID, "notification for unknown session")
+	if n.SessionID != "" && !a.isOpen(n.SessionID) {
+		if !a.hold(n.SessionID) {
+			a.noteUnknown(n.SessionID, "notification for unknown session")
+		}
 
 		return
 	}

@@ -115,11 +115,7 @@ func (a *Agent) newSession(ctx context.Context, p SessionParams, reserved bool) 
 	a.newCalls++
 	a.mu.Unlock()
 
-	defer func() {
-		a.mu.Lock()
-		a.newCalls--
-		a.mu.Unlock()
-	}()
+	defer a.settleHeld()
 
 	var res newSessionResult
 	if err := a.call(ctx, "session/new", params, &res); err != nil {
@@ -782,15 +778,54 @@ func (a *Agent) turnFor(sessionID string) *turn {
 	return nil
 }
 
-// knownSession reports whether sessionID names a session bqui opened, or
-// may name one a session/new in flight is creating: an agent may send its
-// first updates before the reply, or the reader may see them before the
-// caller registers the session.
-func (a *Agent) knownSession(sessionID string) bool {
+// isOpen reports whether sessionID names a session bqui opened.
+func (a *Agent) isOpen(sessionID string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	return a.open[sessionID] != nil || a.newCalls > 0
+	return a.open[sessionID] != nil
+}
+
+// maxHeldUnknown bounds the notifications held while a session/new is in
+// flight; one past it counts as unknown at once.
+const maxHeldUnknown = MaxUnknown
+
+// hold sets aside a notification for the unregistered sessionID while a
+// session/new is in flight: an agent may send a new session's first
+// updates before its reply, or the reader may see them before the caller
+// registers the session. It reports false when nothing is in flight or
+// the buffer is full.
+func (a *Agent) hold(sessionID string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if a.newCalls == 0 || len(a.held) >= maxHeldUnknown {
+		return false
+	}
+
+	a.held = append(a.held, sessionID)
+
+	return true
+}
+
+// settleHeld ends a session/new call: held notifications for a session
+// that is now open are dropped, and once no call is in flight the rest
+// count as unknown.
+func (a *Agent) settleHeld() {
+	a.mu.Lock()
+	a.newCalls--
+
+	a.held = slices.DeleteFunc(a.held, func(id string) bool { return a.open[id] != nil })
+
+	var stray []string
+	if a.newCalls == 0 {
+		stray, a.held = a.held, nil
+	}
+	a.mu.Unlock()
+
+	for _, id := range stray {
+		a.noteUnknown(id, "notification for unknown session")
+	}
 }
 
 // unattributed returns the turns a message that names no running turn

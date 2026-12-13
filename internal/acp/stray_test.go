@@ -91,15 +91,21 @@ func runStrayAgent(mode string, n int) int {
 
 			// early_updates: the second session's first updates come
 			// before its session/new reply, as some agents send them.
-			if mode == "early_updates" && sessions == 2 {
+			// early_flood: updates for a made-up session while it opens.
+			if (mode == "early_updates" || mode == "early_flood") && sessions == 2 {
+				target := sid
+				if mode == "early_flood" {
+					target = "made-up-session"
+				}
+
 				for range n {
-					a.update(sid, map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": []any{}})
+					a.update(target, map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": []any{}})
 				}
 			}
 
 			a.send(map[string]any{"id": m.ID, "result": map[string]any{"sessionId": sid}})
 
-			if mode == "early_updates" && sessions == 2 {
+			if (mode == "early_updates" || mode == "early_flood") && sessions == 2 {
 				close(a.sess2Open)
 			}
 		case "session/prompt":
@@ -133,8 +139,9 @@ func (a *strayAgent) prompt(mode string, n int, id json.RawMessage, sid string) 
 		} else {
 			time.Sleep(80 * time.Millisecond)
 		}
-	case "early_updates":
+	case "early_updates", "early_flood":
 		<-a.sess2Open
+		time.Sleep(100 * time.Millisecond) // the client settles the open before the turn ends
 	case "refused_tool":
 		a.text(sid, "start ")
 		a.send(map[string]any{"id": 888, "method": "session/request_permission", "params": map[string]any{
@@ -285,11 +292,14 @@ func TestRefusedToolUpdatesShowNoProgress(t *testing.T) {
 	}
 }
 
-// TestEarlyUpdatesOfANewSessionAreNotStrays: updates for a session whose
-// session/new reply has not been read yet are not unknown messages of
-// another running turn.
-func TestEarlyUpdatesOfANewSessionAreNotStrays(t *testing.T) {
-	a := startStrayAgent(t, "early_updates", MaxUnknown+1)
+// earlyUpdatesTurn runs a turn on session 1 while session 2 opens and
+// the agent sends n updates (mode early_updates: for session 2 before its
+// reply; early_flood: for a made-up session) and returns the turn's
+// result.
+func earlyUpdatesTurn(t *testing.T, mode string, n int) (Result, error) {
+	t.Helper()
+
+	a := startStrayAgent(t, mode, n)
 
 	s1, err := a.NewSession(t.Context(), SessionParams{Cwd: t.TempDir()})
 	if err != nil {
@@ -313,7 +323,28 @@ func TestEarlyUpdatesOfANewSessionAreNotStrays(t *testing.T) {
 
 	wg.Wait()
 
-	if err != nil || res.Unknown != 0 {
+	return res, err
+}
+
+// TestEarlyUpdatesOfANewSessionAreNotStrays: updates for a session whose
+// session/new reply has not been read yet are not unknown messages of
+// another running turn, up to maxHeldUnknown of them.
+func TestEarlyUpdatesOfANewSessionAreNotStrays(t *testing.T) {
+	if res, err := earlyUpdatesTurn(t, "early_updates", maxHeldUnknown); err != nil || res.Unknown != 0 {
 		t.Fatalf("turn of session 1: %v, Unknown=%d", err, res.Unknown)
 	}
+}
+
+// TestStraysDuringAnOpenStillCount: updates for a made-up session sent
+// while a session opens are held, then counted against the running turn
+// once the open ends; past MaxUnknown the stream is malformed. Control:
+// MaxUnknown of them pass and are counted.
+func TestStraysDuringAnOpenStillCount(t *testing.T) {
+	res, err := earlyUpdatesTurn(t, "early_flood", MaxUnknown)
+	if err != nil || res.Unknown != MaxUnknown {
+		t.Fatalf("%d strays: %v, Unknown=%d", MaxUnknown, err, res.Unknown)
+	}
+
+	_, err = earlyUpdatesTurn(t, "early_flood", MaxUnknown+1)
+	wantKind(t, err, KindMalformed)
 }
