@@ -72,9 +72,19 @@ func (s *Session) remoteFor(window search.Window) *remoteFetch {
 		s.tasks.Go(func() { s.fetchJobs(ctx, f) })
 	}
 	if old := j.cur; old != nil && old != f {
-		if old.started {
+		switch {
+		case old == j.zero:
+			// The zero window's fetch is kept on its own; prev still holds
+			// the last window's fetch, which the next start cancels.
+		case old.started:
+			// old supersedes prev: cancel prev now, so at most one
+			// window's jobs.list runs besides the current fetch.
+			if p := j.prev; p != nil && p != old && p != f && p != j.zero && !p.cancelled {
+				p.cancel()
+				p.cancelled = true
+			}
 			j.prev = old
-		} else {
+		default:
 			j.drop(old)
 		}
 	}
@@ -98,19 +108,23 @@ func (j *jobState) drop(f *remoteFetch) {
 // waited, and cancels the earlier window's fetch it replaces. The zero
 // window's fetch is kept: it is one page, reused whenever the window is
 // cleared.
-func (s *Session) start(f *remoteFetch) bool {
+//
+// It returns the fetch it cancelled, if any, so f can wait for it to end
+// before calling jobs.list: one window's call at a time.
+func (s *Session) start(f *remoteFetch) (replaced *remoteFetch, ok bool) {
 	j := &s.jobs
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if f.cancelled {
-		return false
+		return nil, false
 	}
 	f.started = true
 	if p := j.prev; p != nil && p != f && p != j.zero {
 		p.cancel()
 		p.cancelled = true
+		replaced = p
 	}
-	return true
+	return replaced, true
 }
 
 // fetches returns the fetches whose SQL previews may read: the current,
@@ -147,8 +161,17 @@ func (s *Session) fetchJobs(ctx context.Context, f *remoteFetch) {
 		case <-timer.C:
 		}
 	}
-	if !s.start(f) {
+	replaced, ok := s.start(f)
+	if !ok {
 		return
+	}
+	if replaced != nil {
+		// A cancelled call returns at once; remoteTimeout bounds it anyway.
+		select {
+		case <-ctx.Done():
+			return
+		case <-replaced.done:
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, remoteTimeout)
 	defer cancel()
@@ -210,7 +233,7 @@ func searchJob(m *matcher, row app.JobRow, runID int64, out *sendHits) {
 		}
 	}
 	if m.metadata() {
-		meta := strings.Join([]string{row.User, row.Type, row.Statement, row.State, row.Ref.Project, row.Ref.Location, row.Error}, " ")
+		meta := strings.Join([]string{row.User, row.Account, row.Type, row.Statement, row.State, row.Ref.Project, row.Ref.Location, row.Error}, " ")
 		if span, ok := m.locateLines(out.ctx, meta); ok {
 			out.add(fillMatchedLine(meta, makeHit(MetadataField), span))
 		}
@@ -237,18 +260,30 @@ func (s *Session) localJobHits(m *matcher, out *sendHits) error {
 		return nil
 	}
 	short := false
-	cut, err := s.reader.WalkRuns(out.ctx, m.sql(), m.metadata(), func(r store.PickerRun) bool {
+	// q: and -q: read the run's SQL even when the search does not.
+	withSQL := m.sql() || len(m.g.sql) > 0
+	cut, err := s.reader.WalkRuns(out.ctx, withSQL, m.metadata(), func(r store.PickerRun) bool {
 		ref := bq.JobRef{Project: r.Project, Location: r.Location, JobID: r.JobID}
 		sql := r.SQL
-		if s.loadedJobText(ref) != "" {
-			// This listing already supplies the full body for the same job.
+		if loaded := s.loadedJobText(ref); loaded != "" {
+			// This listing already supplies the full body for the same
+			// job: filter on it, and leave the SQL hit to that listing.
+			if !m.g.keepSQL(ref.JobID, loaded) {
+				return true
+			}
 			sql = ""
+		} else if !m.sql() && !m.g.keepSQL(ref.JobID, sql) {
+			return true
 		}
-		short = short || possibleRunPrefix(sql)
-		row := app.JobRow{Ref: ref, State: r.State, Type: "QUERY", SQL: sql, Error: r.Error, Created: r.Taken}
-		if r.Elapsed > 0 {
-			row.Ended = r.Taken.Add(r.Elapsed)
+		if m.sql() {
+			short = short || possibleRunPrefix(sql)
+		} else {
+			sql = "" // read for q: only; no SQL hit outside SQL search
 		}
+		row := app.LocalJobRow(app.LocalRun{
+			Project: r.Project, Location: r.Location, JobID: r.JobID, State: r.State, User: r.User,
+			SQL: sql, Error: r.Error, Started: r.Taken, Elapsed: r.Elapsed,
+		})
 		searchJob(m, row, r.ID, out)
 		return true
 	})

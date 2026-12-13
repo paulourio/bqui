@@ -139,7 +139,9 @@ func (b builder[K]) add(it Item[K], depth int, ancestorMatch bool, in scope, out
 	}
 
 	r := b.fill(it, sc)
-	if b.text.Excludes(r) {
+	// A negated term hides what it matches with its subtree, but never an
+	// unmatched item: "orders -folders" keeps the Folders section.
+	if !it.Unmatched && b.text.Excludes(r) {
 		return false
 	}
 

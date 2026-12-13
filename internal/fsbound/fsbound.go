@@ -147,11 +147,10 @@ func depth(root, path string) int {
 // ReadDir lists at most n entries of one folder, sorted by name, without
 // recursing and without filtering: the caller decides which entries count.
 // truncated reports that the folder holds more than n entries; the n kept
-// are the first the system returned, not the first by name.
+// are the first the system returned, not the first by name. With n <= 0 it
+// reads one entry to tell an empty folder (not truncated) from a full one.
 func ReadDir(dir string, n int) (entries []fs.DirEntry, truncated bool, err error) {
-	if n <= 0 {
-		return nil, true, nil
-	}
+	n = max(n, 0)
 
 	f, err := os.Open(dir)
 	if err != nil {

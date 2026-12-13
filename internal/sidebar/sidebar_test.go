@@ -335,8 +335,8 @@ func TestSidebarWindowsApplyPerItem(t *testing.T) {
 		}},
 		{"ds:recent past:1d", []string{"explorer", "cat/proj", "cat/proj/recent", "cat/proj/recent/t_new"}},
 		// A window no time fits shows nothing, placeholders included.
-		{"between:1d-1d", nil},
-		{"recent between:1d-1d", nil},
+		{"past:1d between:30d-15d", nil},
+		{"recent past:1d between:30d-15d", nil},
 		// Nothing under the matching dataset is in the window, but its
 		// placeholder is exempt and keeps the path: tables still loading
 		// may fit.

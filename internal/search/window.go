@@ -6,10 +6,10 @@ import (
 	"time"
 )
 
-// MaxAge bounds a time window's offsets: a longer one is cut to it.
-// BigQuery keeps about six months of job history, so the cut drops no job
-// jobs.list could return.
-const MaxAge = 400 * 24 * time.Hour
+// MaxAge bounds a time window's offsets: 100 years, leap days included. A
+// longer offset is malformed and adds no term, as past:abc does, rather
+// than being cut to a shorter span the user did not type.
+const MaxAge = 36525 * 24 * time.Hour
 
 // Window is a time window relative to now: times after now-Since (no lower
 // bound when Since is 0) and up to now-Until (no upper bound when Until is
@@ -87,7 +87,7 @@ func (w Window) intersect(v Window) Window {
 // isWindow reports whether field is a time-window qualifier.
 func isWindow(field string) bool { return field == "past" || field == "between" }
 
-// parseAge reads an age such as 10h or 30d (units m, h, d, w), cut to
+// parseAge reads an age such as 10h or 30d (units m, h, d, w) of at most
 // MaxAge. ok is false for anything else, so a value being typed adds no
 // constraint.
 func parseAge(s string) (time.Duration, bool) {
@@ -121,14 +121,15 @@ func parseAge(s string) (time.Duration, bool) {
 	}
 
 	if time.Duration(n) > MaxAge/unit {
-		return MaxAge, true
+		return 0, false
 	}
 
 	return time.Duration(n) * unit, true
 }
 
 // parseWindow reads a past: or between: value; ok is false when it is
-// malformed or selects no span (past:0h).
+// malformed or selects no span: past:0h, or between: with equal ends
+// (between:15d-15d, between:2w-14d), a point no time fits.
 func parseWindow(field, value string) (Window, bool) {
 	switch field {
 	case "past":
@@ -144,7 +145,7 @@ func parseWindow(field, value string) (Window, bool) {
 		db, okB := parseAge(b)
 		w := Window{Since: max(da, db), Until: min(da, db)}
 
-		return w, okA && okB && w.Since > 0
+		return w, okA && okB && w.Since > w.Until
 	}
 
 	return Window{}, false

@@ -117,8 +117,8 @@ func TestTreeWindowsApplyPerNode(t *testing.T) {
 		// Without a bare term a placeholder passes no window, so an empty
 		// or loading container doesn't show for it.
 		{"past:1d", []string{"proj", "q_new", "quiet", "recent", "t_new"}},
-		{"between:1d-1d", nil},
-		{"recent between:1d-1d", nil},
+		{"past:1d between:30d-15d", nil},
+		{"recent past:1d between:30d-15d", nil},
 		{"recent past:1d", []string{"Loading…", "proj", "recent", "t_new"}},
 		{"quiet past:1d", []string{"proj", "q_new", "quiet"}},
 		{"tb:q_ past:1d", []string{"proj", "q_new", "quiet"}},

@@ -54,9 +54,8 @@ func Monaco(p Palette, dark bool) MonacoTheme {
 	}
 
 	set := func(key, color string) {
-		color = strings.TrimSpace(color)
-		if color != "" {
-			mt.Colors[key] = color
+		if c := monacoColor(color); c != "" {
+			mt.Colors[key] = c
 		}
 	}
 
@@ -123,6 +122,31 @@ func hex(c string) string {
 	}
 
 	return strings.ToLower(h)
+}
+
+// monacoColor returns c in a form Monaco's theme colors accept: Monaco
+// reads only the long hex forms, so #rgb and #rgba become #rrggbb and
+// #rrggbbaa. Anything that is not a short hex color passes through trimmed.
+func monacoColor(c string) string {
+	c = strings.TrimSpace(c)
+
+	h, ok := strings.CutPrefix(c, "#")
+	if !ok || (len(h) != 3 && len(h) != 4) {
+		return c
+	}
+
+	out := make([]byte, 1, 1+2*len(h))
+	out[0] = '#'
+
+	for i := range len(h) {
+		if !isHexDigit(h[i]) {
+			return c
+		}
+
+		out = append(out, h[i], h[i])
+	}
+
+	return strings.ToLower(string(out))
 }
 
 func isHexDigit(b byte) bool {

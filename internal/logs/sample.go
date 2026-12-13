@@ -19,6 +19,12 @@ const (
 	sampleSuffix = ".txt"
 	// sampleSlack bounds a sample run beyond its sampling time.
 	sampleSlack = 20 * time.Second
+	// sampleOutputBytes is how much of the tool's own output (not the
+	// sample file) a failure log keeps.
+	sampleOutputBytes = 64 << 10
+	// sampleWaitDelay bounds the wait for the tool's output once it has
+	// exited or been killed.
+	sampleWaitDelay = 2 * time.Second
 )
 
 // Sampler records native stacks of this process with macOS's sample
@@ -84,13 +90,54 @@ func (s *Sampler) Sample() string {
 		defer cancel()
 
 		//nolint:gosec // G204: a fixed system tool with this process's own pid.
-		out, err := exec.CommandContext(ctx, s.Command, strconv.Itoa(pid), strconv.Itoa(s.Seconds), "-mayDie", "-file", path).CombinedOutput()
-		if err != nil {
-			s.Log.Warn("stall sample failed", "cmd", s.Command, "err", err, "output", strings.TrimSpace(string(out)))
+		cmd := exec.CommandContext(ctx, s.Command, strconv.Itoa(pid), strconv.Itoa(s.Seconds), "-mayDie", "-file", path)
+
+		out := &headWriter{max: sampleOutputBytes}
+		cmd.Stdout, cmd.Stderr = out, out
+		// A child that keeps the output pipe open must not hold Wait.
+		cmd.WaitDelay = sampleWaitDelay
+
+		if err := cmd.Run(); err != nil {
+			s.logger().Warn("stall sample failed", "cmd", s.Command, "err", err, "output", strings.TrimSpace(out.String()))
 		}
 	})
 
 	return path
+}
+
+func (s *Sampler) logger() *slog.Logger {
+	if s.Log == nil {
+		return slog.Default()
+	}
+
+	return s.Log
+}
+
+// headWriter keeps the first max bytes written to it and drops the rest,
+// so a tool's output never grows without bound, and never fails a write,
+// so the tool is never blocked on its output.
+type headWriter struct {
+	buf   []byte
+	max   int
+	total int64
+}
+
+func (w *headWriter) Write(p []byte) (int, error) {
+	if room := w.max - len(w.buf); room > 0 {
+		w.buf = append(w.buf, p[:min(room, len(p))]...)
+	}
+
+	w.total += int64(len(p))
+
+	return len(p), nil
+}
+
+func (w *headWriter) String() string {
+	if w.total > int64(len(w.buf)) {
+		return string(w.buf) + "… (cut at " + strconv.Itoa(w.max) + " bytes)"
+	}
+
+	return string(w.buf)
 }
 
 // prune removes the oldest stall files beyond Keep. Names sort by time.
@@ -112,7 +159,7 @@ func (s *Sampler) prune() {
 
 	for len(names) > max(s.Keep, 0) {
 		if err := os.Remove(filepath.Join(s.Dir, names[0])); err != nil {
-			s.Log.Warn("removing an old stall sample", "err", err)
+			s.logger().Warn("removing an old stall sample", "err", err)
 		}
 
 		names = names[1:]

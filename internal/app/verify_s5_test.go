@@ -63,7 +63,19 @@ func TestReproExplorerStaleLoadCorruptsRootAndInjectsShards(t *testing.T) {
 		tblStarted: make(chan struct{}, 1),
 		tblRelease: make(chan struct{}),
 	}
-	e, l := newTestExplorer(t, gate)
+	// applied signals each posted callback once it has run on the UI loop.
+	// The send never blocks the loop: the test drains the channel before
+	// the callback it waits for.
+	l := newUILoop(t)
+	applied := make(chan struct{}, 16)
+	signal := func() {
+		select {
+		case applied <- struct{}{}:
+		default:
+		}
+	}
+	e := NewExplorer(gate, func(fn func()) { l.post(func() { fn(); signal() }) }, l.changed)
+	t.Cleanup(e.Close)
 
 	l.do(func() { e.SetProjects([]string{"bigquery-public-data", FakeProject}) })
 	pub := find(t, e, l, "bigquery-public-data", "", "")
@@ -76,17 +88,18 @@ func TestReproExplorerStaleLoadCorruptsRootAndInjectsShards(t *testing.T) {
 	// While loadDataset(ga) is in flight, SetProjects refreshes the project list
 	// (as happens on every launch when ListProjects finishes, or on UnpinProject).
 	l.do(func() { e.SetProjects([]string{FakeProject}) })
+
+	// Forget the callbacks that ran so far; the next one is ga's apply.
+	for len(applied) > 0 {
+		<-applied
+	}
+
 	close(gate.tblRelease)
 
-	// Wait for the posted apply callback to execute on the UI loop.
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		var n int
-		l.do(func() { n = len(e.Children(RootID)) })
-		if n > 1 {
-			break
-		}
-		time.Sleep(5 * time.Millisecond)
+	select {
+	case <-applied:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stale load never posted its apply")
 	}
 
 	var (
@@ -263,7 +276,9 @@ func TestReproExplorerLoadWipesSearchOverlayAndLeaksMaps(t *testing.T) {
 	fs := &fakeSearch{hits: map[string][]catalog.SearchHit{
 		"ordr": {
 			// "ordr" is NOT a substring of "orders", so only catalog search overlay keeps it visible!
-			{Kind: catalog.SearchKindTable, Project: "p1", Dataset: "sales", Name: "orders", TableType: catalog.TableTypeTable},
+			// d2 is in p1's listing and stays unloaded, so the hit is placed again after the load
+			// (a dataset the listing lacks would not be: TestExplorerSearchHitsStayOutOfLoadedListings).
+			{Kind: catalog.SearchKindTable, Project: "p1", Dataset: "d2", Name: "orders", TableType: catalog.TableTypeTable},
 		},
 	}}
 
@@ -286,7 +301,7 @@ func TestReproExplorerLoadWipesSearchOverlayAndLeaksMaps(t *testing.T) {
 	if st := waitSearch(t, done); st.Matches != 1 {
 		t.Fatalf("matches = %d, want 1", st.Matches)
 	}
-	_ = find(t, e, l, "p1", "sales", "orders")
+	_ = find(t, e, l, "p1", "d2", "orders")
 
 	// Now loadProject(p1) finishes and applies on UI loop.
 	close(gate.dsRelease)
@@ -301,9 +316,9 @@ func TestReproExplorerLoadWipesSearchOverlayAndLeaksMaps(t *testing.T) {
 	}
 
 	var foundAfterLoad bool
-	l.do(func() { _, foundAfterLoad = e.Find("p1", "sales", "orders") })
+	l.do(func() { _, foundAfterLoad = e.Find("p1", "d2", "orders") })
 	if !foundAfterLoad {
-		t.Errorf("active catalog search hit p1.sales.orders vanished when in-flight loadProject(p1) completed while filter %q remained active", "ordr")
+		t.Errorf("active catalog search hit p1.d2.orders vanished when in-flight loadProject(p1) completed while filter %q remained active", "ordr")
 	}
 
 	// Now clear the filter and inspect Explorer internal maps for permanently leaked zombie node IDs.

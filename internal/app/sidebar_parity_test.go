@@ -60,7 +60,7 @@ func TestSidebarFilterMatchesExplorerFilter(t *testing.T) {
 		"\"daily orders\"", "clean_orders",
 		"churn", "other events", "zz",
 		"past:1d", "between:30d-15d", "past:7d ds:sales", "orders past:1d",
-		"staging past:1d", "sales past:1d", "between:1d-1d", "sales between:1d-1d", "ds:sales past:1d",
+		"staging past:1d", "sales past:1d", "between:1d-1d", "past:1d between:30d-15d", "sales past:1d between:30d-15d", "ds:sales past:1d",
 	}
 
 	for _, in := range queries {

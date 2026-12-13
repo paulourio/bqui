@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	sqlite "modernc.org/sqlite" // pure-Go SQLite driver ("sqlite")
@@ -318,6 +319,15 @@ func migrateStep(ctx context.Context, db *sql.DB) (int, error) {
 		return i, nil
 	}
 
+	// The connection may hold the schema from before another process's
+	// last step (its DROP of view_states, say), and DDL is checked against
+	// that copy when it is prepared, before SQLite notices the change: the
+	// next step's RENAME then fails on a table that is gone. Reading
+	// sqlite_schema checks the schema cookie and reloads a stale copy.
+	if _, err := tx.ExecContext(ctx, `SELECT count(*) FROM sqlite_schema`); err != nil {
+		return 0, fmt.Errorf("store: migrate %d: %w", i, err)
+	}
+
 	if _, err := tx.ExecContext(ctx, schema[i]); err != nil {
 		return 0, fmt.Errorf("store: migrate %d: %w", i, err)
 	}
@@ -505,6 +515,10 @@ func (d *DB) Meta(ctx context.Context, key string) (string, error) {
 
 	return v, nil
 }
+
+// ErrNegativeLimit is returned for a negative row limit or keep count,
+// which SQLite would read as no limit.
+var ErrNegativeLimit = errors.New("store: negative limit")
 
 // Run is one local run-history entry.
 type Run struct {
@@ -704,6 +718,11 @@ func (d *DB) RunUser(ctx context.Context) (string, error) {
 }
 
 func (d *DB) queryRuns(ctx context.Context, q string, args []any, limit int) ([]Run, error) {
+	if limit < 0 {
+		// SQLite reads LIMIT -1 as no limit.
+		return nil, fmt.Errorf("store: search runs: %w (%d)", ErrNegativeLimit, limit)
+	}
+
 	q += ` ORDER BY started DESC, id DESC LIMIT ?`
 	args = append(args, limit)
 
@@ -733,7 +752,9 @@ func (d *DB) queryRuns(ctx context.Context, q string, args []any, limit int) ([]
 }
 
 // ftsQuery turns free text into an FTS5 query of quoted prefix terms, so
-// user input can never be FTS syntax.
+// user input can never be FTS syntax. A word with no letter or digit ("--",
+// "_", "—") holds no token for the unicode61 tokenizer and is dropped, so
+// text with no searchable token is the empty query and lists every run.
 func ftsQuery(s string) string {
 	var terms []string
 
@@ -742,8 +763,19 @@ func ftsQuery(s string) string {
 
 		return !word
 	}) {
+		if strings.IndexFunc(w, ftsTokenRune) < 0 {
+			continue
+		}
+
 		terms = append(terms, `"`+strings.ReplaceAll(w, `"`, `""`)+`"*`)
 	}
 
 	return strings.Join(terms, " ")
+}
+
+// ftsTokenRune reports whether r makes unicode61 emit a token: a letter, a
+// number or a private-use character. Combining marks alone make none: the
+// tokenizer strips diacritics, so a word of marks only would find nothing.
+func ftsTokenRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.Is(unicode.Co, r)
 }

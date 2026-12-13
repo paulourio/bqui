@@ -126,13 +126,27 @@ func acquireSingleInstance(smokeDir string, fake, newInstance bool, openTarget s
 		return nil, false
 	}
 
-	cmds := forwardCommands(openTarget, initialFiles)
+	// The forward runs before the launch reads the user file; a path with
+	// a configured query extension needs it.
+	var exts []string
+	if openTarget != "" || len(initialFiles) > 0 {
+		exts = userQueryExts(configLoader(smokeDir))
+	}
+
+	cmds, refused := forwardCommands(openTarget, initialFiles, exts)
 
 	inst, forwarded, err := instance.Acquire(instance.Options{Key: appInstanceKey, Commands: cmds})
 	if err != nil {
 		slog.Default().Warn("single-instance check failed; continuing anyway", "err", err)
 
 		return nil, false
+	}
+
+	// The first instance opens every path itself; a running one cannot be
+	// sent a path with a line break or NUL, or a too long one, so say which
+	// ones it left out.
+	if forwarded && len(refused) > 0 {
+		fatal(fmt.Errorf("the running bqui cannot be sent %q (a line break, NUL, or too long); open them from the File menu", refused))
 	}
 
 	return inst, forwarded

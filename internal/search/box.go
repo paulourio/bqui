@@ -2,6 +2,7 @@ package search
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -27,9 +28,24 @@ func (b Box) Filter(q Query) Query {
 }
 
 // Note is the line b shows under its search field for q, the query as
-// typed: the qualifiers it ignores ("w: doesn't apply to jobs"). It is ""
-// when there is nothing to say.
+// typed: the qualifiers it ignores ("w: doesn't apply to jobs"), and the
+// text past MaxInputBytes, which Parse ignored. It is "" when there is
+// nothing to say.
 func (b Box) Note(q Query) string {
+	note := b.skippedNote(q)
+	if !q.Cut() {
+		return note
+	}
+
+	cut := "Text past " + strconv.Itoa(MaxInputBytes>>10) + " KB is ignored"
+	if note == "" {
+		return cut
+	}
+
+	return cut + "; " + note
+}
+
+func (b Box) skippedNote(q Query) string {
 	var skipped []string
 
 	for _, t := range q.terms {

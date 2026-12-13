@@ -340,9 +340,67 @@ func (s *Session) indexFields() {
 	s.fields.publish(idx.batch, true, partial || idx.skipped, err)
 }
 
+// catalogQualifiers returns the catalog's qualifiers with a value among
+// terms: what the metadata search applies to each table.
+func catalogQualifiers(terms []search.Term) []search.Term {
+	return slices.DeleteFunc(terms, func(t search.Term) bool { return t.Text == "" || !isCatalogQualifier(t) })
+}
+
+// metadataFilter is what a metadata hit must pass besides the text: the
+// windows, the box's table restriction, the kind exclusions and every
+// catalog qualifier.
+type metadataFilter struct {
+	window catalog.TimeWindow
+	hides  search.Query
+	quals  []search.Term
+	m      *matcher
+}
+
+func (f *metadataFilter) keep(h catalog.SearchHit) bool {
+	if !app.KeepCatalogHit(h, f.window, f.hides) ||
+		!allowsCatalogKind(h.Kind, f.m.TableObjectsOnly) || !f.m.g.keepsKind(h.Kind) {
+		return false
+	}
+	if len(f.quals) == 0 {
+		return true
+	}
+	row := catalogHitRow(h)
+	for _, t := range f.quals {
+		if !matchCatalogTerm(t, &row) {
+			return false
+		}
+	}
+	return true
+}
+
+// metadataMatcher is m without the qualifiers, which the metadata text
+// does not hold; ok is false when the qualifiers were all m had.
+func metadataMatcher(m *matcher) (*matcher, bool) {
+	bm := bareMatcher(m, m.Request)
+	if bm == m {
+		return m, true
+	}
+	if bm.Mode != Metadata && bm.Mode != All || bm.Prompt == "" {
+		return nil, false
+	}
+	return bm, true
+}
+
+// searchFields matches the prompt's bare words against the retained
+// tables' metadata. The catalog's qualifiers (p:, ds:, tb:, l:) and the
+// kind exclusions (-p:, -ds:, -tb:) filter the tables, as they filter the
+// name search; they are not text to find in the metadata.
 func (s *Session) searchFields(ctx context.Context, m *matcher, out *sendHits) error {
-	window := app.CatalogWindow(m.g.window(), m.g.now)
-	hides := m.g.files.At(m.g.now)
+	f := metadataFilter{
+		window: app.CatalogWindow(m.g.window(), m.g.now),
+		hides:  m.g.files.At(m.g.now),
+		quals:  catalogQualifiers(m.g.full.Terms()),
+		m:      m,
+	}
+	m, ok := metadataMatcher(m)
+	if !ok {
+		return nil // qualifiers only: the name search lists them
+	}
 	c := &s.fields
 	c.once.Do(func() { s.tasks.Go(s.indexFields) })
 	for i := 0; ; {
@@ -354,7 +412,7 @@ func (s *Session) searchFields(ctx context.Context, m *matcher, out *sendHits) e
 				return e
 			}
 			t := &tables[i]
-			if !app.KeepCatalogHit(t.hit, window, hides) {
+			if !f.keep(t.hit) {
 				continue
 			}
 			if span, ok := m.locateTable(ctx, t); ok {
