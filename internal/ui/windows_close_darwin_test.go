@@ -1073,3 +1073,72 @@ func TestRestoreChangedOnDiskAsksBeforeSave(t *testing.T) {
 		t.Errorf("Save Anyway left the file %q", got)
 	}
 }
+
+// Edited text with no file (restored after a safe launch, a folder's
+// first buffer) is asked about before a sidebar switch replaces it:
+// Cancel keeps it, Discard switches.
+func TestUnlinkedTextAsksBeforeSwitch(t *testing.T) {
+	s, _, qs := newLibraryShell(t, "SELECT 1", "SELECT 2")
+
+	if !s.Editor.WaitReady(20 * time.Second) {
+		t.Fatal("editor not ready")
+	}
+
+	asked := 0
+
+	onMain(t, func() {
+		s.Workspace.New()
+		s.showDocument()
+
+		text := "SELECT 'recovered'"
+		s.onEdited(Change{Doc: s.Workspace.DocKey(), Text: &text})
+
+		answerWith(s, &asked, appkit.AlertSecond) // Cancel
+		s.OpenLibraryQuery(qs[1].Path)
+	})
+
+	waitMain(t, "the question", func() bool { return asked > 0 })
+
+	onMain(t, func() {
+		if tab := s.Workspace.Tab(); tab.File != "" || tab.SQL != "SELECT 'recovered'" {
+			t.Errorf("Cancel: tab %q %q; want the unlinked text kept", tab.File, tab.SQL)
+		}
+
+		answerWith(s, &asked, appkit.AlertThird) // Discard
+		s.OpenLibraryQuery(qs[1].Path)
+	})
+
+	waitMain(t, "the switch after Discard", func() bool { return s.Workspace.Tab().File == qs[1].Path })
+}
+
+// In a window without a library, switching away from an edited file
+// collects the editor's last keystrokes before asking, so Save writes
+// what was on screen.
+func TestNoLibrarySwitchCollectsLateTyping(t *testing.T) {
+	s, a, b := newPanesShell(t, &app.FakeBackend{})
+
+	if !s.Editor.WaitReady(20 * time.Second) {
+		t.Fatal("editor not ready")
+	}
+
+	openOnMain(t, s, a)
+
+	asked := 0
+
+	onMain(t, func() { s.Editor.AppendText("\nSELECT 'edit'") })
+	waitMain(t, "the first edit's report", s.Workspace.Dirty)
+	onMain(t, func() { s.Editor.AppendText("\nSELECT 'typed late'") })
+
+	time.Sleep(50 * time.Millisecond) // well inside the page's debounce
+
+	onMain(t, func() {
+		answerWith(s, &asked, appkit.AlertFirst) // Save
+		s.OpenQuery(b)
+	})
+
+	waitMain(t, "the switch after Save", func() bool { return s.Workspace.Tab().File == b })
+
+	if got := fileText(t, a); !strings.Contains(got, "SELECT 'typed late'") || asked != 1 {
+		t.Errorf("saved %q after %d questions: want the late typing", got, asked)
+	}
+}
