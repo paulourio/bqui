@@ -324,8 +324,8 @@ func TestVetoedQuitAsksAgain(t *testing.T) {
 			t.Fatalf("Stop and Quit: the last window stayed (asked %d)", asked)
 		}
 
-		s.App.quitVeto = func() bool { return true }
-		if s.App.CanTerminate() {
+		s.quitVeto = func() bool { return true }
+		if s.CanTerminate() {
 			t.Fatal("the veto let the quit go on")
 		}
 
