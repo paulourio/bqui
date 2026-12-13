@@ -511,6 +511,60 @@ func TestReadOnlyLockTelescopeInsert(t *testing.T) {
 	}
 }
 
+// TestReadOnlyLockDiscardAfterSwitch: a document opened while Discard
+// Edits asks keeps its edits; the discard applies only to the document
+// it was asked for.
+func TestReadOnlyLockDiscardAfterSwitch(t *testing.T) {
+	skipRoot(t)
+
+	s, _, qs := newLibraryShell(t, "SELECT 'a'\n", "SELECT 'b'\n")
+	b := qs[1].Path
+
+	openWait(t, s, b)
+	lockProbe(t, s, `ed.trigger('keyboard', 'type', {text: 'x'});`)
+	reportsIn(t, s)
+	chmod(t, b, 0o444)
+	t.Cleanup(func() { _ = os.Chmod(b, 0o644) })
+	becomeKey(t, s)
+
+	if !waitFor(5*time.Second, func() bool { a := s.Workspace.Access(); return a.ReadOnly && !a.Locked }) {
+		t.Fatal("the edited file did not turn read-only")
+	}
+
+	asked := make(chan struct{})
+
+	onMain(t, func() {
+		s.confirm = func(string, string, ...string) int {
+			// Another document opens while the question shows.
+			if _, err := s.Workspace.Switch(qs[0].Path); err != nil {
+				t.Error(err)
+			}
+
+			s.Workspace.Edited("SELECT 'typed elsewhere'", 0, 0)
+			close(asked)
+
+			return appkit.AlertFirst
+		}
+		s.discardReadOnlyEdits()
+	})
+
+	select {
+	case <-asked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Discard Edits never asked")
+	}
+
+	time.Sleep(200 * time.Millisecond)
+
+	var text string
+
+	onMain(t, func() { text = s.Workspace.Tab().SQL })
+
+	if text != "SELECT 'typed elsewhere'" {
+		t.Errorf("the other document's text = %q: the discard reverted it", text)
+	}
+}
+
 // TestReadOnlyLockSaveAs: Save As makes an editable copy of a locked
 // file; Save on a read-only file with edits saves a copy (the save panel
 // answered by savePanel), and the read-only file stays as it was.

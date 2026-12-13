@@ -180,6 +180,12 @@ func (s *Shell) discardReadOnlyEdits() {
 				return
 			}
 
+			// The question was modal: the window may have closed, or
+			// another document opened, meanwhile.
+			if s.closed || s.Workspace.DocKey() != key {
+				return
+			}
+
 			s.Workspace.RevertToFile()
 			s.showDocument()
 			s.updateTitle()
