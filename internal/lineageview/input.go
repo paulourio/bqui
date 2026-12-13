@@ -128,8 +128,13 @@ func moreCount(s string) int {
 // Input is the layout input of sc for view v in direction dir with
 // table names in detail nm, sized with m: each element's size from its
 // title, detail line and badges, insets for frames, lanes and expanded
-// boxes, and the spacing, all at m.Scale.
+// boxes, and the spacing, all at m.Scale. A scale that is not a finite
+// positive number reads as FixedMetrics(1).
 func Input(sc *Scene, v *View, dir dag.Dir, nm Names, m Metrics) dag.Input {
+	if !usableScale(m.Scale) {
+		m = FixedMetrics(1) // Metrics{} or a NaN scale would collapse or poison every size
+	}
+
 	g := GeomAt(m.Scale)
 	n := sc.Len()
 	sizes := make([]dag.Size, n)

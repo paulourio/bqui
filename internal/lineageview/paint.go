@@ -1,6 +1,7 @@
 package lineageview
 
 import (
+	"math"
 	"slices"
 
 	"github.com/paulourio/bqui/internal/dag"
@@ -41,10 +42,69 @@ func PaintList(sc *Scene, lay *dag.Layout, dirty dag.Rect, p *Paint) {
 	slices.SortFunc(p.Leaves, byDepth)
 
 	wide := dag.Rect{X: dirty.X - routeSlop, Y: dirty.Y - routeSlop, W: dirty.W + 2*routeSlop, H: dirty.H + 2*routeSlop}
-	p.Routes = lay.RoutesIn(wide, p.Routes[:0])
-	p.Routes = slices.DeleteFunc(p.Routes, func(k int32) bool { return lay.Routes[k].Back })
+	p.Routes = p.Routes[:0]
+
+	for k, rt := range lay.Routes {
+		if !rt.Back && meets(wide, routeBox(sc, lay, rt)) {
+			p.Routes = append(p.Routes, int32(k))
+		}
+	}
 
 	p.Back = BackTargets(sc, lay, p.Back)
+}
+
+// routeBox bounds what route rt draws: its ends' box, and for a Lane
+// route the elbow too, which runs past the lanes it joins (up to the far
+// side of the frame that holds them).
+func routeBox(sc *Scene, lay *dag.Layout, rt dag.Route) dag.Rect {
+	box := dag.Rect{X: min(rt.A.X, rt.B.X), Y: min(rt.A.Y, rt.B.Y), W: math.Abs(rt.A.X - rt.B.X), H: math.Abs(rt.A.Y - rt.B.Y)}
+
+	la, lb, ok := sc.siblingLanes(rt)
+	if !ok {
+		return box
+	}
+
+	far := laneFar(lay, la, lb)
+	if f := sc.D.Parent(la); f >= 0 && int(f) < len(lay.Rects) {
+		far = max(far, end(lay.Rects[f], lay.Dir))
+	}
+
+	if lay.Dir == dag.TopToBottom {
+		box.W = max(box.W, far-box.X)
+	} else {
+		box.H = max(box.H, far-box.Y)
+	}
+
+	return box
+}
+
+// meets reports whether a and b overlap, edges included.
+func meets(a, b dag.Rect) bool {
+	return a.X <= b.X+b.W && b.X <= a.X+a.W && a.Y <= b.Y+b.H && b.Y <= a.Y+a.H
+}
+
+// end is r's far side on the order axis of a layout in direction dir:
+// its right side top to bottom, its bottom left to right.
+func end(r dag.Rect, dir dag.Dir) float64 {
+	if dir == dag.TopToBottom {
+		return r.X + r.W
+	}
+
+	return r.Y + r.H
+}
+
+// laneFar is the far side on the order axis of lanes la and lb.
+func laneFar(lay *dag.Layout, la, lb int32) float64 {
+	return max(end(lay.Rects[la], lay.Dir), end(lay.Rects[lb], lay.Dir))
+}
+
+// siblingLanes are the lanes a Lane route joins (EdgeStyle).
+func (sc *Scene) siblingLanes(r dag.Route) (la, lb int32, ok bool) {
+	if EdgeStyle(sc, r) != Lane {
+		return -1, -1, false
+	}
+
+	return sc.laneOf(r.From), sc.laneOf(r.To), true
 }
 
 // BackTargets marks the elements a Back route ends at, unless the node
@@ -107,14 +167,25 @@ func EdgeStyle(sc *Scene, r dag.Route) Style {
 func isTable(k lineage.NodeKind) bool { return k == lineage.KindTable || k == lineage.KindTemp }
 
 // laneOf is the innermost lane holding element i, or -1.
-func (sc *Scene) laneOf(i int32) int32 {
-	for i = sc.D.Parent(i); i >= 0; i = sc.D.Parent(i) {
-		if sc.IsLane(i) {
-			return i
+func (sc *Scene) laneOf(i int32) int32 { return sc.lane[i] }
+
+// lanes maps each element to the innermost lane holding it, or -1;
+// parents come before their members.
+func (sc *Scene) lanes() []int32 {
+	out := make([]int32, sc.D.Len())
+
+	for i := range out {
+		switch p := sc.D.Parent(int32(i)); {
+		case p < 0:
+			out[i] = -1
+		case sc.IsLane(p):
+			out[i] = p
+		default:
+			out[i] = out[p]
 		}
 	}
 
-	return -1
+	return out
 }
 
 // curveSteps is how many segments approximate one route's curve.
@@ -152,8 +223,31 @@ func Arrow(b dag.Point, dir dag.Dir, size float64) [3]dag.Point {
 	return [3]dag.Point{{X: b.X - size, Y: b.Y - size/2}, b, {X: b.X - size, Y: b.Y + size/2}}
 }
 
-// Elbow is a Lane route's path: out of a across the order axis by out,
-// along to b's level, and into b, so it runs outside the lanes it joins.
+// LaneElbow is Lane route rt's path in lay: out of its start across the
+// order axis to out past the far side of both lanes it joins, along to
+// its end's level, and into its end, so the run between the levels lies
+// outside every lane it joins. out is at most the frame inset
+// (GeomAt(s).Inset): PaintList culls up to the frame's far side.
+func LaneElbow(sc *Scene, lay *dag.Layout, rt dag.Route, out float64) []dag.Point {
+	la, lb, ok := sc.siblingLanes(rt)
+	if !ok {
+		return Elbow(rt.A, rt.B, lay.Dir, out)
+	}
+
+	at := laneFar(lay, la, lb) + out
+	a, b := rt.A, rt.B
+
+	if lay.Dir == dag.TopToBottom {
+		return []dag.Point{a, {X: at, Y: a.Y}, {X: at, Y: b.Y}, b}
+	}
+
+	return []dag.Point{a, {X: a.X, Y: at}, {X: b.X, Y: at}, b}
+}
+
+// Elbow is a Lane route's path from its two ends alone: out of a across
+// the order axis by out, along to b's level, and into b. It knows no
+// lane, so the run can cross the lane of the end farther along the order
+// axis; LaneElbow runs outside both.
 func Elbow(a, b dag.Point, dir dag.Dir, out float64) []dag.Point {
 	if dir == dag.TopToBottom {
 		x := max(a.X, b.X) + out

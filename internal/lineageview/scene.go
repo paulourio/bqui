@@ -31,6 +31,7 @@ type Scene struct {
 
 	node  []int32 // element → lineage node, -1 for a frame
 	elem  []int32 // lineage node → element, its box's for a folded member, -1 when cut
+	lane  []int32 // element → the innermost lane holding it, -1 for none
 	index map[uint64]int32
 	names [numNames][]string // per detail, lineage node → shown table name, "" for other nodes
 }
@@ -67,11 +68,13 @@ func NewScene(g lineage.Graph, built time.Time, gen uint64, project string) (*Sc
 		}
 	}
 
+	// Depth stops at dag.MaxDepth, as the layout's does, so PaintList and
+	// dag.Layout.Hit break ties alike past it.
 	sc.Depth = make([]uint8, len(nodes))
 	for i, n := range nodes {
 		sc.Depth[i] = 1
 		if n.Parent >= 0 {
-			sc.Depth[i] = sc.Depth[n.Parent] + 1
+			sc.Depth[i] = min(sc.Depth[n.Parent]+1, dag.MaxDepth)
 		}
 	}
 
@@ -94,6 +97,8 @@ func NewScene(g lineage.Graph, built time.Time, gen uint64, project string) (*Sc
 
 		sc.node, sc.Depth = sc.node[:kept], sc.Depth[:kept]
 	}
+
+	sc.lane = sc.lanes()
 
 	sc.index = make(map[uint64]int32, len(sc.node))
 	for i := range n32(len(sc.node)) {
