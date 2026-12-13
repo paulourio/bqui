@@ -33,6 +33,7 @@ type strayAgent struct {
 	enc *json.Encoder
 
 	permDone   chan struct{}
+	sess2Open  chan struct{}
 	active     atomic.Int32
 	bothActive chan struct{}
 	bothOnce   sync.Once
@@ -55,7 +56,10 @@ func (a *strayAgent) text(sid, s string) {
 }
 
 func runStrayAgent(mode string, n int) int {
-	a := &strayAgent{enc: json.NewEncoder(os.Stdout), permDone: make(chan struct{}, 4), bothActive: make(chan struct{})}
+	a := &strayAgent{
+		enc: json.NewEncoder(os.Stdout), permDone: make(chan struct{}, 4), bothActive: make(chan struct{}),
+		sess2Open: make(chan struct{}),
+	}
 
 	sc := bufio.NewScanner(os.Stdin)
 	sc.Buffer(make([]byte, 0, 64<<10), 4<<20)
@@ -83,7 +87,21 @@ func runStrayAgent(mode string, n int) int {
 			}})
 		case "session/new":
 			sessions++
-			a.send(map[string]any{"id": m.ID, "result": map[string]any{"sessionId": fmt.Sprintf("sess-%d", sessions)}})
+			sid := fmt.Sprintf("sess-%d", sessions)
+
+			// early_updates: the second session's first updates come
+			// before its session/new reply, as some agents send them.
+			if mode == "early_updates" && sessions == 2 {
+				for range n {
+					a.update(sid, map[string]any{"sessionUpdate": "available_commands_update", "availableCommands": []any{}})
+				}
+			}
+
+			a.send(map[string]any{"id": m.ID, "result": map[string]any{"sessionId": sid}})
+
+			if mode == "early_updates" && sessions == 2 {
+				close(a.sess2Open)
+			}
 		case "session/prompt":
 			if a.active.Add(1) == 2 {
 				a.bothOnce.Do(func() { close(a.bothActive) })
@@ -115,6 +133,8 @@ func (a *strayAgent) prompt(mode string, n int, id json.RawMessage, sid string) 
 		} else {
 			time.Sleep(80 * time.Millisecond)
 		}
+	case "early_updates":
+		<-a.sess2Open
 	case "refused_tool":
 		a.text(sid, "start ")
 		a.send(map[string]any{"id": 888, "method": "session/request_permission", "params": map[string]any{
@@ -262,5 +282,38 @@ func TestRefusedToolUpdatesShowNoProgress(t *testing.T) {
 				t.Fatalf("refused: %v (%s), %d events", e, e.Which, events.Load())
 			}
 		})
+	}
+}
+
+// TestEarlyUpdatesOfANewSessionAreNotStrays: updates for a session whose
+// session/new reply has not been read yet are not unknown messages of
+// another running turn.
+func TestEarlyUpdatesOfANewSessionAreNotStrays(t *testing.T) {
+	a := startStrayAgent(t, "early_updates", MaxUnknown+1)
+
+	s1, err := a.NewSession(t.Context(), SessionParams{Cwd: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		wg  sync.WaitGroup
+		res Result
+	)
+
+	wg.Go(func() {
+		res, err = s1.Prompt(t.Context(), []ContentBlock{Text("hi")}, PromptOptions{Total: 10 * time.Second})
+	})
+
+	time.Sleep(100 * time.Millisecond) // the turn is running
+
+	if _, nerr := a.NewSession(t.Context(), SessionParams{Cwd: t.TempDir()}); nerr != nil {
+		t.Fatal(nerr)
+	}
+
+	wg.Wait()
+
+	if err != nil || res.Unknown != 0 {
+		t.Fatalf("turn of session 1: %v, Unknown=%d", err, res.Unknown)
 	}
 }

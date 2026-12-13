@@ -111,6 +111,16 @@ func (a *Agent) newSession(ctx context.Context, p SessionParams, reserved bool) 
 		params.SystemPrompt = &systemPrompt{Mode: "append", Content: []ContentBlock{Text(p.SystemPrompt)}}
 	}
 
+	a.mu.Lock()
+	a.newCalls++
+	a.mu.Unlock()
+
+	defer func() {
+		a.mu.Lock()
+		a.newCalls--
+		a.mu.Unlock()
+	}()
+
 	var res newSessionResult
 	if err := a.call(ctx, "session/new", params, &res); err != nil {
 		a.releaseOpening(reserved)
@@ -772,12 +782,15 @@ func (a *Agent) turnFor(sessionID string) *turn {
 	return nil
 }
 
-// isOpen reports whether sessionID names a session bqui opened.
-func (a *Agent) isOpen(sessionID string) bool {
+// knownSession reports whether sessionID names a session bqui opened, or
+// may name one a session/new in flight is creating: an agent may send its
+// first updates before the reply, or the reader may see them before the
+// caller registers the session.
+func (a *Agent) knownSession(sessionID string) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	return a.open[sessionID] != nil
+	return a.open[sessionID] != nil || a.newCalls > 0
 }
 
 // unattributed returns the turns a message that names no running turn
