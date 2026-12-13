@@ -198,18 +198,22 @@ func MsgIDs(id ID, sel string, args ...ID) ID {
 // bool, float64, Size and Point results, and Rect results on arm64, with
 // up to four integer-typed arguments skip purego's reflection, like Msg.
 func Send[T any](id ID, sel string, args ...any) T {
-	if intResult[T]() {
+	switch mode := resultMode[T](); mode {
+	case resBool, resInt:
 		var a [maxFastArgs]uintptr
 		if packInts(args, &a) {
-			return fromReg[T](msgSend(id, Sel(sel), &a))
+			return fromReg[T](msgSend(id, Sel(sel), &a), mode)
 		}
-	} else if !safeSend && floatWords[T]() > 0 {
-		var a [maxFastArgs]uintptr
-		if packInts(args, &a) {
-			_, f := send(msgSendFn, id, Sel(sel), &a)
+	case resFloat:
+		if !safeSend {
+			var a [maxFastArgs]uintptr
+			if packInts(args, &a) {
+				_, f := send(msgSendFn, id, Sel(sel), &a)
 
-			return fromFloatRegs[T](f)
+				return fromFloatRegs[T](f)
+			}
 		}
+	case resSlow:
 	}
 
 	return sendFunc[T]()(id, Sel(sel), args...)
@@ -223,7 +227,7 @@ func RespondsTo(id ID, sel string) bool {
 
 	a := [maxFastArgs]uintptr{uintptr(Sel(sel))}
 
-	return fromReg[bool](msgSend(id, Sel("respondsToSelector:"), &a))
+	return fromReg[bool](msgSend(id, Sel("respondsToSelector:"), &a), resBool)
 }
 
 // Retain retains id and returns it.
@@ -364,10 +368,10 @@ var superFuncs sync.Map
 // the variadic slice, which escapes to the reflective path. SendSuperIDs
 // allocates nothing.
 func SendSuperOf[T any](self, super ID, cmd SEL, args ...any) T {
-	if !safeSend && intResult[T]() {
+	if mode := resultMode[T](); !safeSend && (mode == resBool || mode == resInt) {
 		var a [maxFastArgs]uintptr
 		if packInts(args, &a) {
-			return fromReg[T](sendSuper(self, super, cmd, &a))
+			return fromReg[T](sendSuper(self, super, cmd, &a), mode)
 		}
 	}
 
@@ -440,4 +444,42 @@ func superFunc[T any]() func(*objcSuper, SEL, ...any) T {
 	}
 
 	return fn
+}
+
+// MsgBool sends sel with one BOOL argument without boxing or escaping.
+func MsgBool(id ID, sel string, v bool) ID {
+	var a [maxFastArgs]uintptr
+	if v {
+		a[0] = 1
+	}
+
+	return ID(msgSend(id, Sel(sel), &a))
+}
+
+// MsgInt sends sel with one signed 64-bit integer argument (NSInteger) without boxing.
+func MsgInt(id ID, sel string, v int64) ID {
+	a := [maxFastArgs]uintptr{signExtend(v)}
+
+	return ID(msgSend(id, Sel(sel), &a))
+}
+
+// MsgUint sends sel with one unsigned 64-bit integer argument (NSUInteger) without boxing.
+func MsgUint(id ID, sel string, v uint64) ID {
+	a := [maxFastArgs]uintptr{uintptr(v)}
+
+	return ID(msgSend(id, Sel(sel), &a))
+}
+
+// SendBoolInt sends sel with one NSInteger argument and returns a BOOL without boxing.
+func SendBoolInt(id ID, sel string, v int64) bool {
+	a := [maxFastArgs]uintptr{signExtend(v)}
+
+	return fromReg[bool](msgSend(id, Sel(sel), &a), resBool)
+}
+
+// SendIntID sends sel with one object argument and returns an NSInteger without boxing.
+func SendIntID(id ID, sel string, arg ID) int64 {
+	a := [maxFastArgs]uintptr{uintptr(arg)}
+
+	return fromReg[int64](msgSend(id, Sel(sel), &a), resInt)
 }

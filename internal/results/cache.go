@@ -379,10 +379,11 @@ const (
 	cellSize     = 24 // Cell{Kind, V}
 )
 
-// bytes is the memory a rendered row holds: its cells and line indexes,
+// bytes is the memory a rendered row holds: its cells (with the unused
+// ones of its line-0 slab) and line indexes,
 // the column headers (two slices and the extent) and the struct itself with its cache entry.
 func (r *renderedRow) bytes() int64 {
-	n, idx := int64(0), int64(0)
+	n, idx := int64(r.slack), int64(0)
 	for i := range r.cols {
 		n += int64(len(r.cols[i].cells))
 		idx += int64(len(r.cols[i].lines))

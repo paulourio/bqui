@@ -379,3 +379,165 @@ func TestFieldsFromRESTNilElements(t *testing.T) {
 		t.Errorf("FieldsFromREST with nil elements = %+v", got)
 	}
 }
+
+// TestRendererSetOverwritesDenseLine sets the same line of a column twice:
+// the second value replaces the first. A one-line row keeps its column
+// dense (cells without lines), where an append once left two cells for
+// one line. The two-line row is the control: it records line numbers and
+// always overwrote.
+func TestRendererSetOverwritesDenseLine(t *testing.T) {
+	first, second := Cell{Kind: Value, V: int64(1)}, Cell{Kind: Value, V: int64(2)}
+	for _, lines := range []int{1, 2} {
+		r := renderer{sparse: make([]column, 1), lines: lines}
+		r.set(0, 0, first)
+		r.set(0, 0, second)
+
+		c := &r.sparse[0]
+		if len(c.cells) != 1 {
+			t.Fatalf("lines=%d: %d cells after two sets of line 0, want 1", lines, len(c.cells))
+		}
+
+		if c.lines != nil && len(c.lines) != len(c.cells) {
+			t.Fatalf("lines=%d: %d line numbers for %d cells", lines, len(c.lines), len(c.cells))
+		}
+
+		if got := c.at(0); got != second {
+			t.Fatalf("lines=%d: line 0 = %+v, want %+v", lines, got, second)
+		}
+	}
+}
+
+// TestRenderRowAllocs pins the allocations of a row cache miss: the
+// rendered row, its columns and the line-0 slab, plus a cells slice per
+// array of two or more elements (and a lines slice when it does not fill
+// every line of the row). The slab cells no column uses count in the
+// row's cache bytes.
+func TestRenderRowAllocs(t *testing.T) {
+	const cols = 200
+	fields := make([]Field, cols)
+	row := make([]any, cols)
+	for i := range cols {
+		fields[i] = Field{Name: "c", Type: TypeInt64}
+		row[i] = int64(i)
+	}
+
+	if a := testing.AllocsPerRun(50, func() { _ = renderRow(fields, row, cols, 1) }); a != 3 {
+		t.Fatalf("renderRow(200 flat cols) allocs = %.1f, want 3", a)
+	}
+
+	if rr := renderRow(fields, row, cols, 1); rr.slack != 0 {
+		t.Fatalf("flat row slack = %d, want 0", rr.slack)
+	}
+
+	fields[cols-1].Repeated = true
+	items := make([]any, 100)
+	for i := range items {
+		items[i] = int64(i)
+	}
+	row[cols-1] = items
+	lines := Lines(fields, row)
+
+	if a := testing.AllocsPerRun(50, func() { _ = renderRow(fields, row, cols, lines) }); a != 4 {
+		t.Fatalf("renderRow(199 scalars + 100-elem array) allocs = %.1f, want 4", a)
+	}
+
+	rr := renderRow(fields, row, cols, lines)
+	if rr.slack != 1 {
+		t.Fatalf("array row slack = %d, want 1 (the array column's slab cell)", rr.slack)
+	}
+
+	if got, without := rr.bytes(), (&renderedRow{cols: rr.cols, lines: rr.lines}).bytes(); got-without != cellSize {
+		t.Fatalf("bytes() counts %d B of slack, want %d", got-without, cellSize)
+	}
+}
+
+// Row shapes for the B2 and B6 benchmarks: wide flat scalars (typical
+// table), scalars beside one long array, many short arrays (array-heavy),
+// nested arrays of structs, and one huge string (adversarial for spans).
+func benchShapes() []struct {
+	name   string
+	fields []Field
+	row    []any
+} {
+	ts := time.Date(2024, 1, 2, 3, 4, 5, 123000, time.UTC)
+
+	flatF := make([]Field, 0, 200)
+	flatR := make([]any, 0, 200)
+	for i := range 200 {
+		switch i % 5 {
+		case 0:
+			flatF, flatR = append(flatF, Field{Name: "id_col", Type: TypeInt64}), append(flatR, int64(i*12345))
+		case 1:
+			flatF, flatR = append(flatF, Field{Name: "amount", Type: TypeFloat64}), append(flatR, float64(i)*1.25)
+		case 2:
+			flatF, flatR = append(flatF, Field{Name: "label_text", Type: TypeString}), append(flatR, "São Paulo <x>")
+		case 3:
+			flatF, flatR = append(flatF, Field{Name: "created_at", Type: TypeTimestamp}), append(flatR, ts)
+		default:
+			flatF, flatR = append(flatF, Field{Name: "maybe", Type: TypeString}), append(flatR, nil)
+		}
+	}
+
+	longF := append(append([]Field(nil), flatF[:199]...), Field{Name: "arr", Type: TypeInt64, Repeated: true})
+	items := make([]any, 100)
+	for i := range items {
+		items[i] = int64(i)
+	}
+	longR := append(append([]any(nil), flatR[:199]...), items)
+
+	var arrF []Field
+	var arrR []any
+	for range 20 {
+		arrF = append(arrF, Field{Name: "xs", Type: TypeInt64, Repeated: true})
+		xs := make([]any, 50)
+		for j := range xs {
+			xs[j] = int64(j * 7)
+		}
+		arrR = append(arrR, xs)
+	}
+
+	nestF := []Field{
+		{Name: "id", Type: TypeInt64},
+		{Name: "orders", Type: TypeStruct, Repeated: true, Fields: []Field{
+			{Name: "sku", Type: TypeString},
+			{Name: "qty", Type: TypeInt64, Repeated: true},
+		}},
+	}
+	var orders []any
+	for i := range 30 {
+		orders = append(orders, []any{"sku-" + strings.Repeat("x", i%7), []any{int64(i), int64(i + 1), int64(i + 2)}})
+	}
+	nestR := []any{int64(7), orders}
+
+	hugeF := []Field{{Name: "id", Type: TypeInt64}, {Name: "payload", Type: TypeString}}
+	hugeR := []any{int64(1), strings.Repeat("abc<日\"", 1<<20/9)}
+
+	return []struct {
+		name   string
+		fields []Field
+		row    []any
+	}{
+		{"flat200", flatF, flatR},
+		{"long100", longF, longR},
+		{"arrays20x50", arrF, arrR},
+		{"nested30", nestF, nestR},
+		{"hugeString", hugeF, hugeR},
+	}
+}
+
+// BenchmarkRenderRow measures a grid row cache miss on each shape.
+func BenchmarkRenderRow(b *testing.B) {
+	for _, s := range benchShapes() {
+		cols := 0
+		for _, f := range s.fields {
+			cols += leafCount(f)
+		}
+		lines := Lines(s.fields, s.row)
+		b.Run(s.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				_ = renderRow(s.fields, s.row, cols, lines)
+			}
+		})
+	}
+}

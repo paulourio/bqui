@@ -13,7 +13,7 @@ import (
 // gridAllocBudget is the most Go heap allocations a grid cell may cost while
 // scrolling (row gutter, plain, number and null cells mixed). It keeps
 // the bridge work per cell from creeping back up.
-const gridAllocBudget = 7.0
+const gridAllocBudget = 4.5
 
 const (
 	allocCols     = 8

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"math/bits"
 	"strconv"
 	"strings"
 )
@@ -404,12 +405,43 @@ func (d decimal) trimFrac() decimal {
 // fracDigits is the count of fraction digits d carries.
 func (d decimal) fracDigits() int { return max(0, -d.exp) }
 
+// floorAbsU64 returns floor(|d|) in uint64 when d fits without big.Int.
+func (d decimal) floorAbsU64() (uint64, bool) {
+	if d.big != nil {
+		return 0, false
+	}
+
+	if d.small == 0 || d.exp == 0 {
+		return d.small, true
+	}
+
+	if d.exp > 0 {
+		if d.exp >= len(pow10U64) {
+			return 0, false
+		}
+
+		hi, lo := bits.Mul64(d.small, pow10U64[d.exp])
+		if hi != 0 {
+			return 0, false
+		}
+
+		return lo, true
+	}
+
+	if -d.exp >= len(pow10U64) {
+		return 0, true
+	}
+
+	return d.small / pow10U64[-d.exp], true
+}
+
 // fixed renders |d| with exactly decimals fraction digits in loc; d must
 // already be rounded to at most that many.
 func (d decimal) fixed(decimals int, loc Locale, group bool) string {
 	if d.big == nil {
-		if s, ok := d.fixedSmall(decimals, loc, group); ok {
-			return s
+		var out [MaxOutputBytes]byte
+		if b, ok := d.appendFixedSmall(out[:0], decimals, &loc, group); ok {
+			return string(b)
 		}
 	}
 
@@ -435,13 +467,12 @@ func (d decimal) fixed(decimals int, loc Locale, group bool) string {
 	return ip + loc.Decimal + fp
 }
 
-// fixedSmall formats a small decimal into stack buffers (one allocation for
-// the returned string). Returns ok = false if the digits exceed the stack cap.
-func (d decimal) fixedSmall(decimals int, loc Locale, group bool) (string, bool) {
+// appendFixedSmall appends |d| formatted to decimals fraction digits onto dst
+// without heap allocations when dst has enough capacity.
+func (d decimal) appendFixedSmall(dst []byte, decimals int, loc *Locale, group bool) ([]byte, bool) {
 	var (
 		raw    [20]byte
 		digits [128]byte
-		out    [MaxOutputBytes]byte
 	)
 
 	b := strconv.AppendUint(raw[:0], d.small, 10)
@@ -460,7 +491,7 @@ func (d decimal) fixedSmall(decimals int, loc Locale, group bool) (string, bool)
 	}
 
 	if lead+total > len(digits) {
-		return "", false
+		return dst, false
 	}
 
 	pos := 0
@@ -478,36 +509,32 @@ func (d decimal) fixedSmall(decimals int, loc Locale, group bool) (string, bool)
 
 	ipLen := pos - decimals
 
-	var (
-		dst []byte
-		ok  bool
-	)
-
+	var ok bool
 	if group {
-		dst, ok = loc.appendGroupBytes(out[:0], digits[:ipLen])
+		dst, ok = loc.appendGroupBytes(dst, digits[:ipLen])
 		if !ok {
-			return "", false
+			return dst, false
 		}
 	} else {
-		if ipLen > len(out) {
-			return "", false
+		if len(dst)+ipLen > cap(dst) {
+			return dst, false
 		}
 
-		dst = append(out[:0], digits[:ipLen]...)
+		dst = append(dst, digits[:ipLen]...)
 	}
 
 	if decimals == 0 {
-		return string(dst), true
+		return dst, true
 	}
 
-	if len(dst)+len(loc.Decimal)+decimals > len(out) {
-		return "", false
+	if len(dst)+len(loc.Decimal)+decimals > cap(dst) {
+		return dst, false
 	}
 
 	dst = append(dst, loc.Decimal...)
 	dst = append(dst, digits[ipLen:pos]...)
 
-	return string(dst), true
+	return dst, true
 }
 
 // sci renders |d| in scientific notation with frac mantissa fraction

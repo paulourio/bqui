@@ -197,3 +197,62 @@ func TestDurationOutputBound(t *testing.T) {
 		t.Errorf("huge duration: %q", got)
 	}
 }
+
+// decRat is d's exact value.
+func decRat(d decimal) *big.Rat {
+	r := new(big.Rat).SetInt(d.bigInt())
+	if d.neg {
+		r.Neg(r)
+	}
+
+	if d.exp >= 0 {
+		return r.Mul(r, new(big.Rat).SetInt(pow10(d.exp)))
+	}
+
+	return r.Quo(r, new(big.Rat).SetInt(pow10(-d.exp)))
+}
+
+// TestU64PathsMatchBig checks the uint64 fast paths of the duration and
+// byte formats against the big.Int paths they shortcut, across the 2^64
+// boundaries: a divisor at or above 2^64 (where 2|d| may still reach it)
+// and products that overflow 64 bits.
+func TestU64PathsMatchBig(t *testing.T) {
+	rng := rand.New(rand.NewPCG(3, 5))
+	qs := []int64{1, 1e3, 1e6, 1e9, 6e10, 3.6e12, 8.64e13, 1_844_674_408}
+	smalls := []uint64{0, 1, 5, 9_223_372_040_000_000_000, 9_223_372_039_999_999_999, math.MaxUint64, 1e6}
+
+	for range 200_000 {
+		var small uint64
+		if rng.IntN(4) == 0 {
+			small = smalls[rng.IntN(len(smalls))]
+		} else {
+			small = rng.Uint64() >> rng.IntN(64)
+		}
+
+		d := decimal{neg: rng.IntN(2) == 0, small: small, exp: rng.IntN(91) - 45}
+		q, qexp := qs[rng.IntN(len(qs))], rng.IntN(51)-25
+
+		if got, ok := d.quantaU64(q, qexp); ok {
+			if want := d.quanta(q, qexp); !want.IsUint64() || want.Uint64() != got {
+				t.Fatalf("quantaU64(%+v, %d, %d) = %d, want %s", d, q, qexp, got, want)
+			}
+		}
+
+		if got, ok := d.floorAbsU64(); ok {
+			if want := d.floorAbs(); !want.IsUint64() || want.Uint64() != got {
+				t.Fatalf("floorAbsU64(%+v) = %d, want %s", d, got, want)
+			}
+		}
+
+		p, dec, iec := rng.IntN(9), rng.IntN(6), rng.IntN(2) == 0
+		if got, want := divBytesRound(d, iec, p, dec), divBytes(d, iec, p).round(dec); decRat(got).Cmp(decRat(want)) != 0 {
+			t.Fatalf("divBytesRound(%+v, %v, %d, %d) = %+v, want %+v", d, iec, p, dec, got, want)
+		}
+	}
+
+	// The case that once rounded up: a divisor of at least 2^64 and |d|
+	// far below half of it.
+	if got, ok := (decimal{small: 1_000_000, exp: -20}).quantaU64(1e6, -5); !ok || got != 0 {
+		t.Fatalf("quantaU64 of 1e-14 in 1e-5 steps = %d, %v; want 0", got, ok)
+	}
+}

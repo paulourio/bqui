@@ -45,7 +45,7 @@ func setCellFill(cell, color objc.ID) {
 	if f.color != color {
 		f.color = color
 		if color != objc.Nil {
-			objc.Msg(f.box, "setFillColor:", color)
+			objc.MsgIDs(f.box, "setFillColor:", color)
 		}
 	}
 
@@ -55,7 +55,7 @@ func setCellFill(cell, color objc.ID) {
 func showCellFill(f *cellFill, selected bool) {
 	hide := f.color == objc.Nil || selected
 	if objc.Send[bool](f.box, "isHidden") != hide {
-		objc.Msg(f.box, "setHidden:", hide)
+		objc.MsgBool(f.box, "setHidden:", hide)
 	}
 }
 

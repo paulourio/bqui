@@ -139,7 +139,8 @@ func (fm Formatter) dateText(f Format, typ string, v any) (string, bool) {
 		return "", false
 	}
 
-	b := p.Append(make([]byte, 0, 48), t, names)
+	var buf [64]byte
+	b := p.Append(buf[:0], t, names)
 	if clock && typ == results.TypeTimestamp {
 		b = append(b, ' ')
 		b = t.AppendFormat(b, "MST")

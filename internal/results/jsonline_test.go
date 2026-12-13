@@ -392,3 +392,43 @@ func BenchmarkAppendRowJSONWholeRow(b *testing.B) {
 		AppendRowJSON(nil, fields, row)
 	}
 }
+
+func TestRowJSONLineAndSpansSingleAlloc(t *testing.T) {
+	fields, row := benchRow()
+	if a := testing.AllocsPerRun(50, func() { _, _ = RowJSONLine(fields, row, 4096) }); a != 1 {
+		t.Fatalf("RowJSONLine allocs = %.1f, want 1", a)
+	}
+
+	head, _ := RowJSONLine(fields, row, 1024)
+	line := string(head)
+	if a := testing.AllocsPerRun(50, func() { _ = JSONSpans(line) }); a != 1 {
+		t.Fatalf("JSONSpans allocs = %.1f, want 1", a)
+	}
+}
+
+// BenchmarkRowJSONLineShapes measures the JSON pane's line for each row
+// shape of benchShapes.
+func BenchmarkRowJSONLineShapes(b *testing.B) {
+	for _, s := range benchShapes() {
+		b.Run(s.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				_, _ = RowJSONLine(s.fields, s.row, 4096)
+			}
+		})
+	}
+}
+
+// BenchmarkJSONSpans measures the highlight spans of each shape's line.
+func BenchmarkJSONSpans(b *testing.B) {
+	for _, s := range benchShapes() {
+		head, _ := RowJSONLine(s.fields, s.row, 4096)
+		line := string(head)
+		b.Run(s.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				_ = JSONSpans(line)
+			}
+		})
+	}
+}

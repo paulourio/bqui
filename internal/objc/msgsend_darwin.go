@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -25,6 +26,7 @@ var (
 
 	selUTF8String         SEL
 	selStringWithUTF8Cstr SEL
+	clsNSString           atomic.Uintptr
 )
 
 func init() {
@@ -205,25 +207,68 @@ func msgSend(id ID, sel SEL, a *[maxFastArgs]uintptr) uintptr {
 	return r
 }
 
-// intResult reports whether T is returned in the integer result register
-// and can be read from it by truncation: integer kinds and bool.
-func intResult[T any]() bool {
-	switch reflect.TypeFor[T]().Kind() {
-	case reflect.Bool, reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
-		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
-		return true
+type resMode uint8
+
+const (
+	resSlow resMode = iota
+	resBool
+	resInt
+	resFloat
+)
+
+// resultMode classifies how T is read from objc_msgSend's return
+// registers: resBool and resInt from the integer result register (see
+// fromReg), resFloat (one float register for the
+// float64 kinds, two for Size and Point, four for Rect on arm64) or resSlow
+// (purego's reflective wrapper). Both ABIs return a double in xmm0/d0 and a
+// struct of two doubles in xmm0:xmm1 (SysV SSE/SSE) or d0:d1 (an AAPCS64
+// HFA); AAPCS64 returns a struct of four doubles in d0-d3 too, where amd64
+// returns it in memory (objc_msgSend_stret, purego's path). objc_msgSend
+// clears those registers for a nil receiver. float32 and other structs are
+// left to purego: no hot message returns them. The type switch covers the
+// hot result types without reflection; resultModeSlow classifies the rest
+// by kind.
+func resultMode[T any]() resMode {
+	var zero T
+	switch any(zero).(type) {
+	case bool:
+		return resBool
+	case int, int64, int32, uint, uint64, uint32, uintptr, ID, SEL, Class, Word:
+		return resInt
+	case float64, Size, Point:
+		return resFloat
+	case Rect:
+		if runtime.GOARCH == "arm64" {
+			return resFloat
+		}
+
+		return resSlow
 	default:
-		return false
+		return resultModeSlow[T]()
 	}
 }
 
-// fromReg converts the integer result register to T, which intResult
-// accepted. Both targets are little-endian, so the first sizeof(T) bytes of
-// r are its low bytes: reading them truncates, and the bits above the
-// result's width, which the callee leaves undefined, are ignored. BOOL is
-// normalized the way purego does it: any non-zero low byte is true.
-func fromReg[T any](r uintptr) T {
-	if reflect.TypeFor[T]().Kind() == reflect.Bool {
+func resultModeSlow[T any]() resMode {
+	switch k := reflect.TypeFor[T]().Kind(); {
+	case k == reflect.Bool:
+		return resBool
+	case k >= reflect.Int && k <= reflect.Uintptr:
+		return resInt
+	case k == reflect.Float64:
+		return resFloat
+	default:
+		return resSlow
+	}
+}
+
+// fromReg converts the integer result register to T, which resultMode
+// classified as mode (resBool or resInt). Both targets are little-endian, so
+// the first sizeof(T) bytes of r are its low bytes: reading them truncates,
+// and the bits above the result's width, which the callee leaves undefined,
+// are ignored. BOOL is normalized the way purego does it: any non-zero low
+// byte is true.
+func fromReg[T any](r uintptr, mode resMode) T {
+	if mode == resBool {
 		b := r&0xff != 0
 
 		return *(*T)(unsafe.Pointer(&b))
@@ -232,39 +277,58 @@ func fromReg[T any](r uintptr) T {
 	return *(*T)(unsafe.Pointer(&r))
 }
 
-// floatWords reports how many float result registers hold T: one for the
-// float64 kinds, two for Size and Point, four for Rect on arm64, zero
-// otherwise. Both ABIs return a double in xmm0/d0 and a struct of two
-// doubles in xmm0:xmm1 (SysV SSE/SSE) or d0:d1 (an AAPCS64 HFA); AAPCS64
-// returns a struct of four doubles in d0-d3 too, where amd64 returns it in
-// memory (objc_msgSend_stret, purego's path). objc_msgSend clears those
-// registers for a nil receiver. float32 and other structs are left to
-// purego: no hot message returns them.
-func floatWords[T any]() int {
-	t := reflect.TypeFor[T]()
-
-	switch {
-	case t.Kind() == reflect.Float64:
-		return 1
-	case t == reflect.TypeFor[Size]() || t == reflect.TypeFor[Point]():
-		return 2
-	case t == reflect.TypeFor[Rect]() && runtime.GOARCH == "arm64":
-		return 4
-	default:
-		return 0
-	}
-}
-
 // fromFloatRegs converts the float result registers to T, which
-// floatWords accepted: the bits of f[0], f[1] and so on, in field order.
+// resultMode classified as resFloat: the bits of f[0], f[1] and so on, in
+// field order.
 func fromFloatRegs[T any](f [4]uintptr) T {
 	return *(*T)(unsafe.Pointer(&f))
 }
 
+// cstrPoolBufSize covers a grid cell's text (results.MaxCellRunes, 500
+// runes, at most 2000 bytes of UTF-8) and its NUL without a heap
+// allocation per call; longer strings take purego's path. Pooled buffers
+// live on the Go heap, which does not move objects (see send).
+const cstrPoolBufSize = 2048
+
+var cstrBufs = sync.Pool{New: func() any { return new([cstrPoolBufSize]byte) }}
+
+func nsStringClass() ID {
+	if c := clsNSString.Load(); c != 0 {
+		return ID(c)
+	}
+
+	return nsStringClassSlow()
+}
+
+//go:noinline
+func nsStringClassSlow() ID {
+	c := Cls("NSString")
+	if c != Nil {
+		clsNSString.Store(uintptr(c))
+	}
+
+	return c
+}
+
 // newNSString returns [NSString stringWithUTF8String:s]. s is copied into a
-// NUL-terminated buffer unless it already ends with NUL (purego does the
+// NUL-terminated buffer (a pooled one when it fits, which the call keeps
+// alive) unless it is long and already ends with NUL (purego does the
 // same), so the C string ends at the first NUL either way.
 func newNSString(s string) ID {
+	cls := nsStringClass()
+	if !safeSend && uint(len(s)) < cstrPoolBufSize {
+		buf, _ := cstrBufs.Get().(*[cstrPoolBufSize]byte)
+		n := copy(buf[:len(s)], s)
+		buf[n] = 0
+
+		a := [maxFastArgs]uintptr{uintptr(unsafe.Pointer(&buf[0]))}
+		r := msgSend(cls, selStringWithUTF8Cstr, &a)
+		runtime.KeepAlive(buf)
+		cstrBufs.Put(buf)
+
+		return ID(r)
+	}
+
 	var b []byte
 	if strings.HasSuffix(s, "\x00") {
 		b = unsafe.Slice(unsafe.StringData(s), len(s))
@@ -275,7 +339,7 @@ func newNSString(s string) ID {
 
 	// The pointer conversion must stay inside the call expression: that is
 	// what makes SyscallN's go:uintptrescapes keep b alive and in place.
-	r, _, _ := purego.SyscallN(msgSendFn, uintptr(Cls("NSString")), uintptr(selStringWithUTF8Cstr),
+	r, _, _ := purego.SyscallN(msgSendFn, uintptr(cls), uintptr(selStringWithUTF8Cstr),
 		uintptr(unsafe.Pointer(&b[0])))
 	runtime.KeepAlive(b)
 

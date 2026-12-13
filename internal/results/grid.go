@@ -85,6 +85,7 @@ type chunkMeta struct {
 type renderedRow struct {
 	cols  []column
 	lines int
+	slack int // cells of the row's line-0 slab that no column uses (renderer.first)
 }
 
 // Grid indexes a growing result as chunks of rows and answers visual-line
@@ -284,17 +285,6 @@ func (g *Grid) Cell(line int64, col int) (Cell, Pos, error) {
 	return rr.cols[col].at(pos.Sub), pos, nil
 }
 
-// cellAt returns the cell on line sub of a rendered column. Line counts
-// come from ingest (RecordLines) and cells from Render; should the two ever
-// disagree, the extra lines read as blank instead of panicking.
-func cellAt(col []Cell, sub int) Cell {
-	if sub < 0 || sub >= len(col) {
-		return Cell{Kind: Blank}
-	}
-
-	return col[sub]
-}
-
 // LineCells appends the cells of every leaf column at a visual line to
 // dst[:0]: Cell for each column, with one lock and one lookup for the
 // whole line. Reusing dst across lines avoids allocations.
@@ -309,8 +299,15 @@ func (g *Grid) LineCells(line int64, dst []Cell) ([]Cell, Pos, error) {
 		return dst, Pos{}, err
 	}
 
-	for i := range rr.cols {
-		dst = append(dst, rr.cols[i].at(pos.Sub))
+	cols := rr.cols
+	if cap(dst) < len(cols) {
+		dst = make([]Cell, len(cols))
+	} else {
+		dst = dst[:len(cols)]
+	}
+
+	for i := range cols {
+		dst[i] = cols[i].at(pos.Sub)
 	}
 
 	return dst, pos, nil
@@ -328,8 +325,12 @@ func (g *Grid) LineRules(line int64, dst []bool) ([]bool, error) {
 
 	pos, _, err := g.locateLocked(line)
 	if err != nil || pos.Last() {
-		for range g.leaves {
-			dst = append(dst, false)
+		n := len(g.leaves)
+		if cap(dst) < n {
+			dst = make([]bool, n)
+		} else {
+			dst = dst[:n]
+			clear(dst)
 		}
 
 		return dst, err
@@ -340,8 +341,16 @@ func (g *Grid) LineRules(line int64, dst []bool) ([]bool, error) {
 		return dst, err
 	}
 
-	for i := range rr.cols {
-		dst = append(dst, int32(pos.Sub) < rr.cols[i].extent) //nolint:gosec // Sub < Lines ≤ MaxLinesPerRow
+	cols := rr.cols
+	if cap(dst) < len(cols) {
+		dst = make([]bool, len(cols))
+	} else {
+		dst = dst[:len(cols)]
+	}
+
+	sub := int32(pos.Sub) //nolint:gosec // Sub < Lines ≤ MaxLinesPerRow
+	for i := range cols {
+		dst[i] = sub < cols[i].extent
 	}
 
 	return dst, nil
@@ -427,7 +436,7 @@ func (g *Grid) renderLocked(line int64) (Pos, *renderedRow, error) {
 		return Pos{}, nil, err
 	}
 
-	rr := &renderedRow{cols: renderColumns(g.fields, row), lines: pos.Lines}
+	rr := renderRow(g.fields, row, len(g.leaves), pos.Lines)
 	g.rowCache.put(pos.Row, rr, rr.bytes())
 
 	return pos, rr, nil

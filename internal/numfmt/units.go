@@ -3,6 +3,7 @@ package numfmt
 import (
 	"math"
 	"math/big"
+	"math/bits"
 	"strconv"
 	"strings"
 )
@@ -43,6 +44,23 @@ func (d decimal) floorAbs() *big.Int {
 
 // bytePower is the largest p ≤ maxBytePower with base^p ≤ |d|.
 func bytePower(d decimal, base int64) int {
+	if ip, ok := d.floorAbsU64(); ok {
+		ubase := uint64(base) //nolint:gosec // base is 1000 or 1024
+		lim := ubase
+		p := 0
+
+		for p < maxBytePower && ip >= lim {
+			p++
+			if lim > math.MaxUint64/ubase {
+				break
+			}
+
+			lim *= ubase
+		}
+
+		return p
+	}
+
 	ip := d.floorAbs()
 	b := big.NewInt(base)
 	lim := new(big.Int).Set(b)
@@ -68,6 +86,59 @@ func divBytes(d decimal, iec bool, p int) decimal {
 	return decimalFromBig(d.neg, f.Mul(f, d.bigInt()), d.exp-10*p)
 }
 
+// divBytesRound computes divBytes(d, iec, p).round(dec), avoiding big.Int
+// allocations when d fits in 128-bit integer arithmetic.
+func divBytesRound(d decimal, iec bool, p, dec int) decimal {
+	if !iec {
+		return d.shift(-3 * p).round(dec)
+	}
+
+	if p == 0 {
+		return d.round(dec)
+	}
+
+	if d.big == nil && p <= 6 {
+		if q, ok := divPow2Round(d.small, d.exp+dec, uint(10*p)); ok {
+			return decimal{neg: d.neg, small: q, exp: -dec}
+		}
+	}
+
+	return divBytes(d, iec, p).round(dec)
+}
+
+// divPow2Round returns small × 10^e / 2^shift rounded half up, for
+// 1 <= shift <= 63, when the 128-bit product and the quotient fit.
+func divPow2Round(small uint64, e int, shift uint) (uint64, bool) {
+	switch {
+	case e >= 0 && e < len(pow10U64):
+		hi, lo := bits.Mul64(small, pow10U64[e])
+		if hi>>shift != 0 {
+			return 0, false
+		}
+
+		q := (lo >> shift) | (hi << (64 - shift))
+		if lo&((uint64(1)<<shift)-1) < uint64(1)<<(shift-1) {
+			return q, true
+		}
+
+		return q + 1, q != math.MaxUint64
+	case e < 0 && -e < len(pow10U64):
+		dhi, dlo := bits.Mul64(uint64(1)<<shift, pow10U64[-e])
+		if dhi != 0 {
+			return 0, false
+		}
+
+		q, rem := small/dlo, small%dlo
+		if rem >= dlo-rem {
+			q++
+		}
+
+		return q, true
+	default:
+		return 0, false
+	}
+}
+
 func (s Spec) byteCount(d decimal) (string, bool) {
 	iec, base, units := s.bytes == IEC, int64(1024), iecUnits
 	if !iec {
@@ -87,18 +158,20 @@ func (s Spec) byteCount(d decimal) (string, bool) {
 			dec = 2
 		}
 
-		r := divBytes(d, iec, p).round(dec)
+		r := divBytesRound(d, iec, p, dec)
 		if _, fixed := s.Decimals(); s.trim && !fixed {
 			r = r.trimFrac()
 			dec = r.fracDigits()
 		}
 
-		if !s.pinned && p < maxBytePower && r.floorAbs().Cmp(big.NewInt(base)) >= 0 {
-			p++ // rounding carried to the next prefix: 1023.999 KiB
-			continue
+		if !s.pinned && p < maxBytePower {
+			if carriesTo(r, base) {
+				p++ // rounding carried to the next prefix: 1023.999 KiB
+				continue
+			}
 		}
 
-		return s.pos(r, dec, dec) + " " + units[p], r.negative()
+		return s.posSigned(r, dec, dec, " ", units[p], r.negative())
 	}
 }
 
@@ -147,7 +220,7 @@ func (s Spec) si(d decimal) (string, bool) {
 			continue
 		}
 
-		return s.pos(r, dec, dec) + siPrefixes[k+siMaxPower], r.negative()
+		return s.posSigned(r, dec, dec, "", siPrefixes[k+siMaxPower], r.negative())
 	}
 }
 
@@ -199,9 +272,7 @@ func (s Spec) shortCurrency(d decimal) (string, bool) {
 			continue
 		}
 
-		body := s.pos(r, dec, sciFrac) + shortCurrencyUnits[p]
-
-		return s.currencyLayout(body, r.negative())
+		return s.currencySigned(r, dec, sciFrac, shortCurrencyUnits[p])
 	}
 }
 
