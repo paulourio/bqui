@@ -26,8 +26,8 @@
 // A job that runs past -timeout or prints nothing for -idle is ended:
 // its own local process group and, with -remote-dir, the processes of
 // that folder on its slot; the slot is checked again before reuse. With
-// --all the job waits until it is the oldest ticket, then holds every
-// HOST at once and runs COMMAND unchanged.
+// --all the job waits until it is the oldest ticket, then holds
+// DEFAULT_HOST and every HOST at once and runs COMMAND unchanged.
 package main
 
 import (
@@ -564,9 +564,9 @@ func describeSlots(sp Spool, hosts []string, slots map[string]Slot) string {
 	return strings.Join(parts, "; ")
 }
 
-// runAll takes every slot's lock in order, each lock file once, waiting
-// for each while listening for signals, then runs the command unchanged
-// while it holds them all.
+// runAll takes the Mini's lock and every slot's, each lock file once in
+// lockOrder, waiting for each while listening for signals, then runs the
+// command unchanged while it holds them all.
 func (q *queue) runAll(sigs chan os.Signal) int {
 	var files []*os.File
 	closeFiles := func() {

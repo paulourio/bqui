@@ -686,3 +686,160 @@ func TestKillScriptMatchesOnlyItsFolder(t *testing.T) {
 		t.Errorf("folder bqui-dev-x ended %v, want only its own app %s", got, own)
 	}
 }
+
+// TestSpoolLockOrder: an --all job takes the default host's lock first,
+// also when its hosts leave it out, then the others by lock file, each
+// file once, whatever order the hosts come in.
+func TestSpoolLockOrder(t *testing.T) {
+	sp := Spool{Dir: "/q/lk.queue", Lock: "/q/lk", Default: "mini"}
+
+	for _, c := range []struct {
+		hosts, want []string
+	}{
+		{[]string{"vm26", "vm1"}, []string{"mini", "vm1", "vm26"}},
+		{[]string{"vm1", "mini", "vm26"}, []string{"mini", "vm1", "vm26"}},
+		{[]string{"vm1", "vm1"}, []string{"mini", "vm1"}},
+		{[]string{"vm/1", "vm_1"}, []string{"mini", "vm/1"}},
+		{[]string{"mini"}, []string{"mini"}},
+	} {
+		if got := sp.lockOrder(c.hosts); !slices.Equal(got, c.want) {
+			t.Errorf("lockOrder(%v) = %v, want %v", c.hosts, got, c.want)
+		}
+	}
+}
+
+// TestQueueAllHoldsTheMini: an --all job whose hosts leave the Mini out
+// (VM_SLOTS=bqui-vm1 make vm-screen) still runs on the Mini, so it waits
+// for the Mini's lock and holds it while it runs.
+func TestQueueAllHoldsTheMini(t *testing.T) {
+	h := newHarness(t)
+	sp := Spool{Dir: h.lock + ".queue", Lock: h.lock, Default: "mini"}
+	held := filepath.Join(h.fake, "held")
+
+	mini, ok, err := sp.TryLock("mini")
+	if err != nil || !ok {
+		t.Fatalf("lock the Mini: %v %v", ok, err)
+	}
+
+	c := h.cmd([]string{"--all"}, "vm1", "--", "sh", "-c", "touch "+held+"; sleep 1")
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	time.Sleep(700 * time.Millisecond)
+
+	if _, err := os.Stat(held); err == nil {
+		t.Errorf("--all vm1 ran while another job held the Mini")
+	}
+
+	_ = mini.Close()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(held); err == nil {
+			break
+		}
+
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if !sp.Busy("mini") || !sp.Busy("vm1") {
+		t.Errorf("--all vm1 does not hold the Mini and vm1: mini %v, vm1 %v", sp.Busy("mini"), sp.Busy("vm1"))
+	}
+
+	if err := c.Wait(); err != nil {
+		t.Errorf("--all vm1: %v", err)
+	}
+}
+
+// TestMakeOpenWatchdogEndsOnlyItsApp runs the Makefile's open -W
+// watchdog (VM_OPEN_RUN, timed out after 1 s) here, under a temporary
+// HOME, against stand-in apps of ~/bqui-dev, ~/bqui-dev-x and
+// ~/old/bqui-dev-x, in bash and in zsh (the Mac's login shell, which
+// does not split unquoted variables). On bare metal, as here, VM_DIR
+// bqui-dev ends no app: it is the user's folder on the Mini. VM_DIR
+// bqui-dev-x ends its own app only.
+func TestMakeOpenWatchdogEndsOnlyItsApp(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("needs ps, awk and a POSIX shell")
+	}
+
+	if b, err := exec.Command("sysctl", "-n", "kern.hv_vmm_present").Output(); err == nil && strings.TrimSpace(string(b)) == "1" {
+		t.Skip("runs on bare metal only: in a macOS guest ~/bqui-dev is a job folder")
+	}
+
+	for _, shell := range []string{"bash", "zsh"} {
+		if _, err := exec.LookPath(shell); err != nil {
+			t.Logf("no %s", shell)
+
+			continue
+		}
+
+		t.Run(shell, func(t *testing.T) {
+			home := t.TempDir()
+			app := func(dir string) <-chan struct{} {
+				c := exec.Command("bash", "-c", `exec -a "$0" sleep 30`, filepath.Join(home, dir, "bqui.app/Contents/MacOS/bqui"))
+				if err := c.Start(); err != nil {
+					t.Fatal(err)
+				}
+
+				done := make(chan struct{})
+
+				go func() { _ = c.Wait(); close(done) }()
+
+				t.Cleanup(func() { _ = c.Process.Kill(); <-done })
+
+				return done
+			}
+			ended := func(done <-chan struct{}) bool {
+				select {
+				case <-done:
+					return true
+				case <-time.After(500 * time.Millisecond):
+					return false
+				}
+			}
+
+			user, own, nested := app("bqui-dev"), app("bqui-dev-x"), app("old/bqui-dev-x")
+			time.Sleep(300 * time.Millisecond)
+
+			run := func(dir string) string {
+				script, err := makeIn(t, "--eval", `print-open-run: ; @printf '%s\n' '$(call VM_OPEN_RUN,1,sleep 30)'`, "print-open-run", "VM_DIR="+dir)
+				if err != nil {
+					t.Fatalf("expand VM_OPEN_RUN: %v\n%s", err, script)
+				}
+
+				if err := os.MkdirAll(filepath.Join(home, dir), 0o755); err != nil {
+					t.Fatal(err)
+				}
+
+				// Bounded: a watchdog that ends its own shell leaves the
+				// stand-in "open" holding the output pipe for 30 s.
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+
+				c := exec.CommandContext(ctx, shell, "-c", script)
+				c.Dir = home
+				c.Env = append(os.Environ(), "HOME="+home)
+				c.WaitDelay = time.Second
+
+				out, _ := c.CombinedOutput()
+
+				return string(out)
+			}
+
+			if out := run("bqui-dev"); ended(user) || ended(own) || ended(nested) || !strings.Contains(out, "left running") {
+				t.Errorf("VM_DIR bqui-dev ended an app or said nothing:\n%s", out)
+			}
+
+			out := run("bqui-dev-x")
+			if !ended(own) {
+				t.Errorf("VM_DIR bqui-dev-x left its own app running:\n%s", out)
+			}
+
+			if ended(user) || ended(nested) {
+				t.Errorf("VM_DIR bqui-dev-x ended another folder's app (~/bqui-dev %v, ~/old/bqui-dev-x %v):\n%s", ended(user), ended(nested), out)
+			}
+		})
+	}
+}

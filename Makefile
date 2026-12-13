@@ -224,13 +224,24 @@ $(call check_rel,$(VM_SMOKE_OUT),VM_SMOKE_OUT)
 $(call check_rel,$(VM_RESTORE_OUT),VM_RESTORE_OUT)
 
 # Remote macOS hosts lack GNU timeout; guard open -W with a shell watchdog
-# that kills only this VM_DIR's bqui instance if it exceeds $(1) seconds.
+# that kills only this VM_DIR's bqui instance if it exceeds $(1) seconds:
+# the processes whose command starts with ~/$(VM_DIR)/bqui.app's
+# executable folder, matched as a fixed string. On bare metal (the Mini)
+# ~/bqui-dev holds the user's own builds, so its apps are left running.
+# The text goes inside the ssh command's single quotes: no single quotes.
 VM_OPEN_TIMEOUT    ?= 900
 VM_PROFILE_TIMEOUT ?= 1800
+VM_OPEN_KILL = if [ "$(VM_DIR)" = bqui-dev ] && [ "$$(sysctl -n kern.hv_vmm_present 2>/dev/null || echo 0)" = 0 ]; then \
+		echo "apps of ~/bqui-dev on the Mini left running: that folder holds builds of the user" >&2; \
+	else \
+		ps -axww -o pid=,command= | awk -v p="$$HOME/$(VM_DIR)/bqui.app/Contents/MacOS/" \
+			"{pid = \$$1; sub(/^[ \t]*[0-9]+[ \t]+/, \"\"); if (index(\$$0, p) == 1) print pid}" | \
+			xargs kill 2>/dev/null || true; \
+	fi
 VM_OPEN_RUN = rm -f -- "$(VM_DIR)/.timedout"; $(2) & open_pid=$$!; \
 	( trap "kill \$$sp 2>/dev/null; exit 0" TERM INT; sleep $(1) & sp=$$!; wait $$sp || exit 0; \
 		touch "$(VM_DIR)/.timedout"; echo "FAIL: remote open -W timed out after $(1)s" >&2; \
-		pkill -f "/$(VM_DIR)/bqui.app/Contents/MacOS/bqui" 2>/dev/null || true; \
+		$(VM_OPEN_KILL); \
 		kill $$open_pid 2>/dev/null || true ) & wd_pid=$$!; \
 	wait $$open_pid; open_rc=$$?; kill $$wd_pid 2>/dev/null || true; wait $$wd_pid 2>/dev/null || true; \
 	if [ -f "$(VM_DIR)/.timedout" ]; then open_rc=1; fi
