@@ -163,6 +163,7 @@ func (n *ndjsonWriter) Close() error { return nil }
 
 type csvWriter struct {
 	cw      *csv.Writer
+	w       io.Writer // under cw, for the quoted empty lone field
 	fields  []results.Field
 	cols    []results.Column
 	mode    CSVNesting
@@ -181,6 +182,7 @@ func newCSV(w io.Writer, fields []results.Field, opts Options) (*csvWriter, erro
 
 	c := &csvWriter{
 		cw:     csv.NewWriter(w),
+		w:      w,
 		fields: fields,
 		cols:   cols,
 		mode:   opts.CSVNesting,
@@ -229,6 +231,12 @@ func (c *csvWriter) WriteRows(rows [][]any) error {
 func (c *csvWriter) writeLines(row []any) error {
 	lines := c.sr.load(row)
 	if lines == 0 {
+		if len(c.rec) == 1 { // a lone empty array still is a row
+			c.rec[0] = ""
+
+			return c.writeRec()
+		}
+
 		return nil
 	}
 
@@ -248,7 +256,7 @@ func (c *csvWriter) writeFlatLine(row []any) error {
 		}
 	}
 
-	return c.cw.Write(c.rec)
+	return c.writeRec()
 }
 
 func (c *csvWriter) writeSparseLines(lines int) error {
@@ -263,7 +271,7 @@ func (c *csvWriter) writeSparseLines(lines int) error {
 		}
 	}
 
-	if err := c.cw.Write(c.rec); err != nil {
+	if err := c.writeRec(); err != nil {
 		return err
 	}
 
@@ -287,7 +295,7 @@ func (c *csvWriter) writeSparseLines(lines int) error {
 			}
 		}
 
-		if err := c.cw.Write(c.rec); err != nil {
+		if err := c.writeRec(); err != nil {
 			return err
 		}
 	}
@@ -320,7 +328,26 @@ func (c *csvWriter) writeJSONCells(row []any) error {
 		c.jsonBuf = nil
 	}
 
-	return c.cw.Write(c.rec)
+	return c.writeRec()
+}
+
+// writeRec writes c.rec. A record whose only field is empty (NULL, "" or
+// an empty array) goes out as `""`: encoding/csv writes it as an empty
+// line, which CSV readers skip, so the row would be lost.
+func (c *csvWriter) writeRec() error {
+	if len(c.rec) != 1 || c.rec[0] != "" {
+		return c.cw.Write(c.rec)
+	}
+
+	c.cw.Flush()
+
+	if err := c.cw.Error(); err != nil {
+		return err
+	}
+
+	_, err := io.WriteString(c.w, "\"\"\n")
+
+	return err
 }
 
 func (c *csvWriter) Close() error {
@@ -342,10 +369,10 @@ func NewRecordWriter(w io.Writer, f Format, schema *arrow.Schema) (RecordWriter,
 		props := parquet.NewWriterProperties(parquet.WithCompression(compress.Codecs.Zstd), parquet.WithDictionaryDefault(true))
 
 		target := schema
-		rewrite := schemaHasInterval(schema)
+		rewrite := schemaNeedsRewrite(schema)
 
 		if rewrite {
-			target = rewriteIntervalSchema(schema)
+			target = rewriteSchema(schema)
 		}
 
 		fw, err := pqarrow.NewFileWriter(target, w, props, pqarrow.NewArrowWriterProperties(pqarrow.WithStoreSchema()))
@@ -354,7 +381,7 @@ func NewRecordWriter(w io.Writer, f Format, schema *arrow.Schema) (RecordWriter,
 		}
 
 		if rewrite {
-			return &parquetIntervalWriter{fw: fw, schema: target, mem: memory.NewGoAllocator()}, nil
+			return &parquetRewriteWriter{fw: fw, schema: target, mem: memory.NewGoAllocator()}, nil
 		}
 
 		return fw, nil
@@ -364,16 +391,19 @@ func NewRecordWriter(w io.Writer, f Format, schema *arrow.Schema) (RecordWriter,
 	return nil, fmt.Errorf("export: %s is a row format", f)
 }
 
-type parquetIntervalWriter struct {
+// parquetRewriteWriter writes records whose types Parquet cannot hold
+// as STRING columns, at any depth: an INTERVAL as its BigQuery text, and
+// a STRUCT<> (no fields) as "{}". NULL stays NULL.
+type parquetRewriteWriter struct {
 	fw     *pqarrow.FileWriter
 	schema *arrow.Schema
 	mem    memory.Allocator
 }
 
-func (p *parquetIntervalWriter) Write(rec arrow.RecordBatch) error {
+func (p *parquetRewriteWriter) Write(rec arrow.RecordBatch) error {
 	cols := make([]arrow.Array, rec.NumCols())
 	for i := range cols {
-		arr, err := rewriteIntervalArray(p.mem, rec.Column(i), p.schema.Field(i).Type)
+		arr, err := rewriteArray(p.mem, rec.Column(i), p.schema.Field(i).Type)
 		if err != nil {
 			for j := range i {
 				cols[j].Release()
@@ -395,29 +425,31 @@ func (p *parquetIntervalWriter) Write(rec arrow.RecordBatch) error {
 	return p.fw.Write(out)
 }
 
-func (p *parquetIntervalWriter) Close() error { return p.fw.Close() }
+func (p *parquetRewriteWriter) Close() error { return p.fw.Close() }
 
-func schemaHasInterval(s *arrow.Schema) bool {
-	return slices.ContainsFunc(s.Fields(), func(f arrow.Field) bool { return hasIntervalType(f.Type) })
+func schemaNeedsRewrite(s *arrow.Schema) bool {
+	return slices.ContainsFunc(s.Fields(), func(f arrow.Field) bool { return needsRewrite(f.Type) })
 }
 
-func hasIntervalType(dt arrow.DataType) bool {
+// needsRewrite reports a type parquetRewriteWriter changes, or one
+// holding such a type.
+func needsRewrite(dt arrow.DataType) bool {
 	switch t := dt.(type) {
 	case *arrow.MonthDayNanoIntervalType:
 		return true
 	case *arrow.StructType:
-		return slices.ContainsFunc(t.Fields(), func(f arrow.Field) bool { return hasIntervalType(f.Type) })
+		return t.NumFields() == 0 || slices.ContainsFunc(t.Fields(), func(f arrow.Field) bool { return needsRewrite(f.Type) })
 	case arrow.ListLikeType:
-		return hasIntervalType(t.Elem())
+		return needsRewrite(t.Elem())
 	default:
 		return false
 	}
 }
 
-func rewriteIntervalSchema(s *arrow.Schema) *arrow.Schema {
+func rewriteSchema(s *arrow.Schema) *arrow.Schema {
 	fields := make([]arrow.Field, len(s.Fields()))
 	for i, f := range s.Fields() {
-		fields[i] = rewriteIntervalField(f)
+		fields[i] = rewriteField(f)
 	}
 
 	md := s.Metadata()
@@ -425,35 +457,39 @@ func rewriteIntervalSchema(s *arrow.Schema) *arrow.Schema {
 	return arrow.NewSchema(fields, &md)
 }
 
-func rewriteIntervalField(f arrow.Field) arrow.Field {
-	if !hasIntervalType(f.Type) {
+func rewriteField(f arrow.Field) arrow.Field {
+	if !needsRewrite(f.Type) {
 		return f
 	}
 
-	f.Type = rewriteIntervalType(f.Type)
+	f.Type = rewriteType(f.Type)
 
 	return f
 }
 
-func rewriteIntervalType(dt arrow.DataType) arrow.DataType {
+func rewriteType(dt arrow.DataType) arrow.DataType {
 	switch t := dt.(type) {
 	case *arrow.MonthDayNanoIntervalType:
 		return arrow.BinaryTypes.String
 	case *arrow.StructType:
+		if t.NumFields() == 0 {
+			return arrow.BinaryTypes.String
+		}
+
 		fs := make([]arrow.Field, t.NumFields())
 		for i, f := range t.Fields() {
-			fs[i] = rewriteIntervalField(f)
+			fs[i] = rewriteField(f)
 		}
 
 		return arrow.StructOf(fs...)
 	case *arrow.ListType:
-		return arrow.ListOfField(rewriteIntervalField(t.ElemField()))
+		return arrow.ListOfField(rewriteField(t.ElemField()))
 	case *arrow.LargeListType:
-		return arrow.LargeListOfField(rewriteIntervalField(t.ElemField()))
+		return arrow.LargeListOfField(rewriteField(t.ElemField()))
 	case *arrow.FixedSizeListType:
-		return arrow.FixedSizeListOfField(t.Len(), rewriteIntervalField(t.ElemField()))
+		return arrow.FixedSizeListOfField(t.Len(), rewriteField(t.ElemField()))
 	case *arrow.MapType:
-		m := arrow.MapOfFields(rewriteIntervalField(t.KeyField()), rewriteIntervalField(t.ItemField()))
+		m := arrow.MapOfFields(rewriteField(t.KeyField()), rewriteField(t.ItemField()))
 		m.KeysSorted = t.KeysSorted
 
 		return m
@@ -462,8 +498,8 @@ func rewriteIntervalType(dt arrow.DataType) arrow.DataType {
 	}
 }
 
-func rewriteIntervalArray(mem memory.Allocator, arr arrow.Array, target arrow.DataType) (arrow.Array, error) {
-	if !hasIntervalType(arr.DataType()) {
+func rewriteArray(mem memory.Allocator, arr arrow.Array, target arrow.DataType) (arrow.Array, error) {
+	if !needsRewrite(arr.DataType()) {
 		arr.Retain()
 
 		return arr, nil
@@ -486,25 +522,47 @@ func rewriteIntervalArray(mem memory.Allocator, arr arrow.Array, target arrow.Da
 
 		return sb.NewArray(), nil
 	case *array.Struct:
+		if a.NumField() == 0 {
+			return emptyStructStrings(mem, a), nil
+		}
+
 		st, ok := target.(*arrow.StructType)
 		if !ok {
 			return nil, fmt.Errorf("unexpected struct target %s", target)
 		}
 
-		return rewriteIntervalStruct(mem, a, st)
+		return rewriteStruct(mem, a, st)
 	case array.ListLike:
 		lt, ok := target.(arrow.ListLikeType)
 		if !ok {
 			return nil, fmt.Errorf("unexpected list target %s", target)
 		}
 
-		return rewriteIntervalList(mem, a, lt)
+		return rewriteList(mem, a, lt)
 	default:
-		return nil, fmt.Errorf("unsupported interval container %s", arr.DataType())
+		return nil, fmt.Errorf("unsupported container %s", arr.DataType())
 	}
 }
 
-func rewriteIntervalStruct(mem memory.Allocator, a *array.Struct, target *arrow.StructType) (arrow.Array, error) {
+// emptyStructStrings is a STRUCT<> column as strings: "{}", or NULL.
+func emptyStructStrings(mem memory.Allocator, a *array.Struct) arrow.Array {
+	sb := array.NewStringBuilder(mem)
+	defer sb.Release()
+
+	sb.Reserve(a.Len())
+
+	for i := range a.Len() {
+		if a.IsNull(i) {
+			sb.AppendNull()
+		} else {
+			sb.Append("{}")
+		}
+	}
+
+	return sb.NewArray()
+}
+
+func rewriteStruct(mem memory.Allocator, a *array.Struct, target *arrow.StructType) (arrow.Array, error) {
 	children := make([]arrow.ArrayData, a.NumField())
 	owned := make([]arrow.Array, 0, a.NumField())
 
@@ -515,7 +573,7 @@ func rewriteIntervalStruct(mem memory.Allocator, a *array.Struct, target *arrow.
 	}()
 
 	for i := range a.NumField() {
-		child, err := rewriteIntervalArray(mem, a.Field(i), target.Field(i).Type)
+		child, err := rewriteArray(mem, a.Field(i), target.Field(i).Type)
 		if err != nil {
 			return nil, err
 		}
@@ -549,8 +607,8 @@ func rewriteIntervalStruct(mem memory.Allocator, a *array.Struct, target *arrow.
 	return array.NewStructData(data), nil
 }
 
-func rewriteIntervalList(mem memory.Allocator, a array.ListLike, target arrow.ListLikeType) (arrow.Array, error) {
-	vals, err := rewriteIntervalArray(mem, a.ListValues(), target.Elem())
+func rewriteList(mem memory.Allocator, a array.ListLike, target arrow.ListLikeType) (arrow.Array, error) {
+	vals, err := rewriteArray(mem, a.ListValues(), target.Elem())
 	if err != nil {
 		return nil, err
 	}
