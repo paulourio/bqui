@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/settings"
 	"github.com/paulourio/bqui/internal/store"
@@ -84,6 +85,19 @@ func TestSettingsStaysOnTheLibraryItWasShownFor(t *testing.T) {
 			t.Errorf("after the write the tab shows %s, want library 1 %s", got, lib1.Root)
 		}
 
+		// Window 1 closes; Settings stays on library 1 instead of falling
+		// back to the main window's library 2.
+		w1.Close()
+		p.commit("format.indentation", int64(4))
+
+		if got := filepath.Clean(p.view.Tab.Dir); got != filepath.Clean(lib1.Root) {
+			t.Errorf("after window 1 closed, the tab shows %s, want library 1 %s", got, lib1.Root)
+		}
+
+		if flash := appkit.StringValue(p.status); !strings.Contains(flash, "format.indentation") {
+			t.Errorf("status line %q after window 1 closed, want the saved key", flash)
+		}
+
 		// Control: shown from window 2, Settings follows library 2.
 		w2.ShowPreferences()
 
@@ -96,8 +110,9 @@ func TestSettingsStaysOnTheLibraryItWasShownFor(t *testing.T) {
 		return
 	}
 
-	if b, err := os.ReadFile(settings.FolderTab(settings.LevelLibrary, lib1.Root).Path); err != nil || !strings.Contains(string(b), "soft_max_cols = 100") {
-		t.Errorf("library 1's file: %q, %v; want soft_max_cols = 100", b, err)
+	if b, err := os.ReadFile(settings.FolderTab(settings.LevelLibrary, lib1.Root).Path); err != nil ||
+		!strings.Contains(string(b), "soft_max_cols = 100") || !strings.Contains(string(b), "indentation = 4") {
+		t.Errorf("library 1's file: %q, %v; want soft_max_cols = 100 and indentation = 4", b, err)
 	}
 
 	if _, err := os.Stat(settings.FolderTab(settings.LevelLibrary, lib2.Root).Path); !os.IsNotExist(err) {
