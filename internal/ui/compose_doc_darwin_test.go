@@ -29,7 +29,7 @@ func TestComposeStatusResolvesQueryOffMain(t *testing.T) {
 	}
 
 	for i := range n {
-		body := fmt.Sprintf("/* bqui\nid = \"doc-%04d\"\ntitle = \"Query %04d\"\n*/\nSELECT %d;\n", i, i, i)
+		body := fmt.Sprintf("/* bqui\nid = \"doc-%04d\"\n*/\nSELECT %d;\n", i, i)
 		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("q%04d.sql", i)), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -105,12 +105,12 @@ func TestComposeStatusResolvesQueryOffMain(t *testing.T) {
 		t.Fatalf("on main: %v, %q", took, text)
 	}
 
-	if got := waitText("Compose ready in Query 2999"); got != "Compose ready in Query 2999" {
+	if got := waitText("Compose ready in q2999"); got != "Compose ready in q2999" {
 		t.Fatalf("after the background lookup: %q", got)
 	}
 
 	// The answer is remembered: the next status names it at once.
-	if took, text = status("doc-2999"); took > 10*time.Millisecond || text != "Compose ready in Query 2999" {
+	if took, text = status("doc-2999"); took > 10*time.Millisecond || text != "Compose ready in q2999" {
 		t.Fatalf("remembered: %v, %q", took, text)
 	}
 
