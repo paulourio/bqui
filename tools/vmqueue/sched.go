@@ -115,9 +115,10 @@ func awaitsCheck(t Ticket, s Slot) bool {
 // it, so me gets a slot only after every older ticket that can run has
 // one. A free slot never checked, which a ticket's need depends on, is
 // held for that ticket until its first check lands (the ticket probes it
-// outside the queue mutex), so a younger ticket cannot take it meanwhile. An --all ticket claims every slot, free or busy, so younger
-// tickets wait behind it; it starts (taking its locks in order) once it
-// is the oldest.
+// outside the queue mutex), so a younger ticket cannot take it meanwhile.
+// An --all ticket claims every slot, free or busy, so younger tickets
+// wait behind it; it starts (taking its locks in order) once it is the
+// oldest.
 func Pick(queue []Ticket, slots map[string]Slot, me string) (host string, ok bool) {
 	free := make(map[string]bool, len(slots))
 	for h, s := range slots {
