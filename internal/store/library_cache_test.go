@@ -243,6 +243,10 @@ func TestCachedQueriesLibraryWritesInvalidate(t *testing.T) {
 			_, err := l.CreateNamedQuery("wb", "named", "")
 			check(t, err)
 		}},
+		{"CreateExactQuery", func(t *testing.T, l *Library, _ Query) {
+			_, err := l.CreateExactQuery("wb", "exact", "")
+			check(t, err)
+		}},
 		{"RenameWorkbook", func(t *testing.T, l *Library, _ Query) {
 			_, err := l.RenameWorkbook("other", "renamed")
 			check(t, err)

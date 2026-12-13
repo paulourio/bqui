@@ -118,3 +118,41 @@ func TestNewNamedQueryBound(t *testing.T) {
 		t.Errorf("at the bound: open %s holding %d bytes", cur.Name, len(w.Tab().SQL))
 	}
 }
+
+func TestNewExactQuery(t *testing.T) {
+	w, lib := runAgainWorkspace(t)
+	open, _ := w.CurrentQuery()
+	w.Edited("SELECT 'saved_before_switch'", 1, 1)
+
+	q, err := w.NewExactQuery(open.Workbook, "Q4: Revenue / Margin", "SELECT 1")
+	if err != nil || q.DisplayTitle() != "Q4: Revenue / Margin" {
+		t.Fatalf("NewExactQuery = %+v %v", q, err)
+	}
+
+	if cur, ok := w.CurrentQuery(); !ok || cur.Path != q.Path || cur.DisplayTitle() != "Q4: Revenue / Margin" {
+		t.Errorf("current = %+v (%v), want %+v", cur, ok, q)
+	}
+
+	if before, readErr := os.ReadFile(open.Path); readErr != nil || !strings.Contains(string(before), "SELECT 'saved_before_switch'") {
+		t.Fatalf("previous query not saved: %q %v", before, readErr)
+	}
+
+	// Duplicate fails with store.ErrExists and leaves the open query unchanged.
+	if _, dupErr := w.NewExactQuery(open.Workbook, "Q4: Revenue / Margin", "SELECT 2"); !errors.Is(dupErr, store.ErrExists) {
+		t.Errorf("duplicate = %v, want ErrExists", dupErr)
+	}
+
+	if cur, _ := w.CurrentQuery(); cur.Path != q.Path {
+		t.Errorf("current changed after duplicate error: %s", cur.Path)
+	}
+
+	// Over MaxNewQueryTextBytes writes nothing and keeps current open.
+	base, _, _ := lib.Queries(open.Workbook)
+	if _, overErr := w.NewExactQuery(open.Workbook, "over", strings.Repeat("x", store.MaxNewQueryTextBytes+1)); !errors.Is(overErr, fsbound.ErrTooLarge) {
+		t.Errorf("over bound = %v, want ErrTooLarge", overErr)
+	}
+
+	if qs, _, _ := lib.Queries(open.Workbook); len(qs) != len(base) {
+		t.Errorf("queries after over-bound = %d, want %d", len(qs), len(base))
+	}
+}
