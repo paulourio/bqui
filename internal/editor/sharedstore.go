@@ -394,6 +394,26 @@ func (ss *SharedStores) closed(u unused) {
 // it made its own).
 func (b *Bridge) SharedStore() *catalog.Store { return b.opts.LSP.Store }
 
+// WaitClosing waits until the stores being closed (on their goroutines,
+// see closed) have closed, or ctx ends; it returns ctx's error then. App
+// quit calls it with a short deadline, so a store's disk cache is flushed
+// and its lease released before the process exits.
+func (ss *SharedStores) WaitClosing(ctx context.Context) error {
+	done := make(chan struct{})
+
+	go func() {
+		ss.closing.Wait()
+		close(done)
+	}()
+
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // Len reports how many stores are open (tests and smoke checks).
 func (ss *SharedStores) Len() int {
 	ss.mu.Lock()

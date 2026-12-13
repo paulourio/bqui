@@ -2,6 +2,7 @@ package editor
 
 import (
 	"context"
+	"errors"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -422,5 +423,43 @@ func TestSharedStoresCloseOutsideTheirLock(t *testing.T) {
 
 	if ss.Len() != 0 {
 		t.Errorf("%d stores open, want 0", ss.Len())
+	}
+}
+
+// WaitClosing waits for the stores being closed in the background, up to
+// its context's deadline: quit calls it so a store finishes closing
+// before the process exits. A close that takes longer than the deadline
+// returns the context's error; once it ends, a second wait returns at
+// once (control).
+func TestSharedStoresWaitClosing(t *testing.T) {
+	ss := NewSharedStores(nil)
+	gate := make(chan struct{})
+
+	orig := closeStore
+	closeStore = func(st *catalog.Store) error {
+		<-gate
+
+		return orig(st)
+	}
+
+	t.Cleanup(func() { closeStore = orig })
+
+	b := newSharedBridge(t, ss, projectOptions("p1"))
+	_ = b.Close() // the last bridge: its store closes in the background
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+
+	if err := ss.WaitClosing(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WaitClosing with the close held = %v, want the deadline", err)
+	}
+
+	close(gate)
+
+	ctx2, cancel2 := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel2()
+
+	if err := ss.WaitClosing(ctx2); err != nil {
+		t.Fatalf("WaitClosing after the close went on = %v, want nil", err)
 	}
 }

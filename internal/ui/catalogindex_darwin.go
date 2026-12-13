@@ -3,8 +3,10 @@
 package ui
 
 import (
+	"context"
 	"log/slog"
 	"reflect"
+	"time"
 
 	"github.com/paulourio/bqlang/bqconfig"
 	"github.com/paulourio/bqlang/catalog"
@@ -151,6 +153,19 @@ func (a *App) onCatalogStatus() {
 
 	if a.prefs != nil {
 		a.prefs.syncCopyProblem(app.CopyErrorText(st))
+	}
+}
+
+// WaitCatalogStores waits up to timeout for the shared catalog stores
+// closing in the background (the last window closed) to finish, so their
+// disk caches are flushed and their index leases released before the
+// process exits. Quit (WillTerminate) calls it.
+func (a *App) WaitCatalogStores(timeout time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	if err := a.stores.WaitClosing(ctx); err != nil {
+		slog.Default().Warn("catalog stores still closing at quit", "timeout", timeout, "err", err)
 	}
 }
 
