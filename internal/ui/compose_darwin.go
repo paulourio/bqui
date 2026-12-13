@@ -631,7 +631,7 @@ func (s *Shell) resolveComposeDocLater(doc string, fn func(path, name string)) {
 			return
 		}
 
-		objc.Main(func() {
+		s.main(func() { // a closed window takes nothing
 			s.rememberComposeDoc(composeDoc{key: doc, path: path, name: name})
 			fn(path, name)
 		})
