@@ -170,12 +170,12 @@ notes
 
 // TestVarUsesControl is the negative control: names that only look like
 // the variable (a string, a comment, a field, a function, an alias, a
-// parameter, a backquoted column) draw no edge, and a variable holding a
+// parameter, a backquoted path) draw no edge, and a variable holding a
 // constant draws nothing.
 func TestVarUsesControl(t *testing.T) {
 	g := buildSQL(t, `DECLARE v INT64 DEFAULT (SELECT 1 FROM a);
 DECLARE c INT64 DEFAULT 5;
-SELECT 'v', "v", r'v', t.v, v(1), x AS v, @v, `+"`v`"+`, c -- v
+SELECT 'v', "v", r'v', t.v, v(1), x AS v, @v, `+"`t.v`"+`, c -- v
 FROM b /* v */`)
 
 	for i := range g.Nodes {

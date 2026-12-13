@@ -270,7 +270,7 @@ func (w *walker) keyword(n node, kw string) int32 {
 	s, e := sqlorder.Span(n)
 	s, e = max(0, min(s, len(w.sql))), max(0, min(e, len(w.sql)))
 
-	if i := indexFold(w.sql[s:max(s, e)], kw, true); i >= 0 {
+	if i := codeIndexFold(w.sql[s:max(s, e)], kw); i >= 0 {
 		return w.at(s + i)
 	}
 
@@ -292,9 +292,19 @@ func (w *walker) keywordAfter(prev, n node, kw string) int32 {
 	return w.at(hi)
 }
 
-// codeIndexFold is the first whole-word index of kw in s outside "--",
-// "#" and "/* */" comments, or -1.
+// codeIndexFold is the first whole-word index of the upper-case keyword
+// kw in s outside "--", "#" and "/* */" comments, string literals and
+// backquoted names, or -1.
 func codeIndexFold(s, kw string) int {
+	return codeIndex(s, func(i int) bool {
+		return indexFold(s[i:min(len(s), i+len(kw)+1)], kw, false) == 0 && (i == 0 || !identByte(s[i-1])) &&
+			(i+len(kw) == len(s) || !identByte(s[i+len(kw)]))
+	})
+}
+
+// codeIndex is the first index i of s outside comments, string literals
+// and backquoted names where at(i) holds, or -1.
+func codeIndex(s string, at func(i int) bool) int {
 	for i := 0; i < len(s); {
 		switch {
 		case strings.HasPrefix(s[i:], "--") || s[i] == '#':
@@ -311,9 +321,12 @@ func codeIndexFold(s, kw string) int {
 			}
 
 			i += j + 4
+		case s[i] == '\'' || s[i] == '"':
+			i = skipString(s, i)
+		case s[i] == '`':
+			i = skipBacktick(s, i)
 		default:
-			if indexFold(s[i:min(len(s), i+len(kw)+1)], kw, false) == 0 && (i == 0 || !identByte(s[i-1])) &&
-				(i+len(kw) == len(s) || !identByte(s[i+len(kw)])) {
+			if at(i) {
 				return i
 			}
 
@@ -322,6 +335,37 @@ func codeIndexFold(s, kw string) int {
 	}
 
 	return -1
+}
+
+// codeText is s without its comments, its blanks collapsed to single
+// spaces and trimmed.
+func codeText(s string) string {
+	var b strings.Builder
+
+	for i := 0; i < len(s); {
+		j := skipSpace(s, i)
+		if j > i {
+			b.WriteByte(' ')
+
+			i = j
+
+			continue
+		}
+
+		k := i + 1
+
+		switch s[i] {
+		case '\'', '"':
+			k = skipString(s, i)
+		case '`':
+			k = skipBacktick(s, i)
+		}
+
+		b.WriteString(s[i:k])
+		i = k
+	}
+
+	return strings.TrimSpace(b.String())
 }
 
 // stmts walks a statement list.
@@ -585,8 +629,8 @@ func (w *walker) labelTail(n node, sh shape, name string) string {
 		return ""
 	case OpSet:
 		t := w.text(n)
-		if i := strings.IndexByte(t, '='); i > 3 {
-			return t[3:i]
+		if i := codeIndex(t, func(i int) bool { return t[i] == '=' }); i > 3 {
+			return codeText(t[3:i])
 		}
 
 		return ""
