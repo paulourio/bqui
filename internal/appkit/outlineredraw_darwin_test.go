@@ -3,10 +3,9 @@
 package appkit
 
 import (
-	"testing"
-
 	"fmt"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/paulourio/bqui/internal/objc"

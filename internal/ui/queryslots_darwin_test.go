@@ -9,12 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/paulourio/bqlang/bqconfig"
+
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
-
-	"github.com/paulourio/bqlang/bqconfig"
 )
 
 // openQueryMenuKey returns the key equivalent and modifier mask of Query ▸

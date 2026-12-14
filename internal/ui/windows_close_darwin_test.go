@@ -3,22 +3,20 @@
 package ui
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"crypto/sha256"
-	"encoding/hex"
-
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/compose"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
-
-	"github.com/paulourio/bqui/internal/compose"
 )
 
 // Closing a window whose query cannot be saved keeps the window, with the

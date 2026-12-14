@@ -3,12 +3,11 @@
 package ui
 
 import (
+	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
-
-	"fmt"
-	"slices"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/objc"

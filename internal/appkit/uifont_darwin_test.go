@@ -3,12 +3,10 @@
 package appkit
 
 import (
+	"math"
 	"testing"
 
-	"math"
-
 	"github.com/paulourio/bqui/internal/objc"
-
 	"github.com/paulourio/bqui/internal/theme"
 )
 

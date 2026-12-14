@@ -3,16 +3,15 @@
 package objc
 
 import (
+	"bytes"
 	"fmt"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
-
-	"bytes"
-	"strings"
-	"sync/atomic"
 
 	"github.com/ebitengine/purego"
 )

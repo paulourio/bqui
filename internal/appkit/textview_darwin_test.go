@@ -3,12 +3,11 @@
 package appkit
 
 import (
-	"slices"
-	"testing"
-
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/paulourio/bqui/internal/objc"

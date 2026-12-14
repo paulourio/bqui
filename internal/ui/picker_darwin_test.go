@@ -4,6 +4,7 @@ package ui
 
 import (
 	"context"
+	"maps"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -11,15 +12,12 @@ import (
 
 	bigquery "google.golang.org/api/bigquery/v2"
 
-	"maps"
-
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/app/picker"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
-
-	"github.com/paulourio/bqui/internal/app/picker"
 )
 
 // The preview lane is held until the next main-thread turn. A finished read

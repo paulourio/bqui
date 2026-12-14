@@ -4,6 +4,7 @@ package ui
 
 import (
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,15 +12,12 @@ import (
 
 	bigquery "google.golang.org/api/bigquery/v2"
 
-	"slices"
-
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/bq"
-	"github.com/paulourio/bqui/internal/objc"
-	"github.com/paulourio/bqui/internal/store"
-
 	"github.com/paulourio/bqui/internal/colstyle"
+	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/sqlorder"
+	"github.com/paulourio/bqui/internal/store"
 )
 
 const (

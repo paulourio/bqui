@@ -4,13 +4,12 @@ package ui
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/paulourio/bqlang/catalog"
 	bigquery "google.golang.org/api/bigquery/v2"
-
-	"sync/atomic"
 )
 
 // twoLiveWindows opens a second window beside a library shell, both live,

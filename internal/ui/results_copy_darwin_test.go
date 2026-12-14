@@ -5,19 +5,17 @@ package ui
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"slices"
-
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/colstyle"
 	"github.com/paulourio/bqui/internal/export"
 	"github.com/paulourio/bqui/internal/objc"
-
-	"github.com/paulourio/bqui/internal/colstyle"
 	"github.com/paulourio/bqui/internal/results"
 )
 
