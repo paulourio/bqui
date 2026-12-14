@@ -367,7 +367,10 @@ vm-profile-locked:
 # Empty runs every test. A binary with no matching test passes, but the
 # run lists such binaries at the end so a mistyped pattern shows. A
 # value with a single quote is refused: it could not be quoted for the
-# remote shell.
+# remote shell. VMTEST_COUNT (default 1) is passed as -test.count, to
+# repeat the selected tests when checking a flaky one:
+# make vm-test-one VMTEST_RUN='^(TestA)$' VMTEST_COUNT=20. Anything but a
+# positive integer is refused.
 VMTEST := $(DIST)/vmtest
 $(call check_rel,$(VMTEST),VMTEST)
 $(call check_under,$(VMTEST),VMTEST)
@@ -381,6 +384,11 @@ VMTEST_RUN ?=
 VMTEST_RUN_RE := $(value VMTEST_RUN)
 ifneq (,$(findstring ',$(VMTEST_RUN_RE)))
 $(error VMTEST_RUN must not contain a single quote)
+endif
+VMTEST_COUNT ?= 1
+VMTEST_COUNT_REST := $(subst 0,,$(subst 1,,$(subst 2,,$(subst 3,,$(subst 4,,$(subst 5,,$(subst 6,,$(subst 7,,$(subst 8,,$(subst 9,,$(value VMTEST_COUNT)))))))))))
+ifneq (1-,$(words $(value VMTEST_COUNT))-$(VMTEST_COUNT_REST)$(filter 0%,$(value VMTEST_COUNT)))
+$(error VMTEST_COUNT must be a positive integer)
 endif
 # -test.run in remote single quotes, inside the local single-quoted
 # command (hence '\'').
@@ -440,7 +448,7 @@ vm-test-bin:
 		'$(VMTEST)/$(VMTEST_BIN).d/' $(VM_HOST):$(VM_DIR)/vmtest/$(VMTEST_BIN).d/)
 	$(SSH) 'cd $(VM_DIR)/vmtest && rc=0; zero=""; b=$(VMTEST_BIN); wd=.; if [ -d "$$b.d" ]; then wd=$$b.d; fi; \
 		to=$(VMTEST_TIMEOUT); case $$b in *_internal_ui.test) to=$(VMTEST_UI_TIMEOUT);; esac; \
-		run() { { (cd "$$wd" && "$$OLDPWD/$$b" -test.count=1 -test.timeout $$to $(VMTEST_RUN_FLAG)); echo $$? > .status.$$b; } 2>&1 | tee .out.$$b; \
+		run() { { (cd "$$wd" && "$$OLDPWD/$$b" -test.count=$(VMTEST_COUNT) -test.timeout $$to $(VMTEST_RUN_FLAG)); echo $$? > .status.$$b; } 2>&1 | tee .out.$$b; \
 			[ "$$(cat .status.$$b)" = 0 ] || rc=1; if grep -q "no tests to run" .out.$$b; then zero="$$zero $$1"; fi; }; \
 		echo "== $$b"; run "$$b"; \
 		case $$b in *_internal_appkit.test) echo "== $$b (BQUI_OBJC_SAFE=1)"; BQUI_OBJC_SAFE=1 run "$$b (BQUI_OBJC_SAFE=1)";; esac; \

@@ -107,6 +107,41 @@ func TestMakeVMTestRunKeepsDollar(t *testing.T) {
 	})
 }
 
+// TestMakeVMTestCount: VMTEST_COUNT reaches -test.count, 1 by default,
+// and anything but a positive integer is refused before a job is queued.
+func TestMakeVMTestCount(t *testing.T) {
+	for _, c := range []struct {
+		count, want string
+	}{
+		{"", "-test.count=1 "},
+		{"1", "-test.count=1 "},
+		{"20", "-test.count=20 "},
+	} {
+		args := []string{"-n", "vm-test-bin", "VMTEST_BIN=x.test"}
+		if c.count != "" {
+			args = append(args, "VMTEST_COUNT="+c.count)
+		}
+
+		out, err := makeFile(t, nil, args...)
+		if err != nil || !strings.Contains(out, c.want) {
+			t.Errorf("VMTEST_COUNT=%q: want %q in the remote command: %v\n%s", c.count, c.want, err, out)
+		}
+	}
+
+	for _, bad := range []string{"0", "01", "-1", "1.5", "abc", "1 2", "$x", "1'"} {
+		out, err := makeFile(t, nil, "-n", "vm-test-bin", "VMTEST_BIN=x.test", "VMTEST_COUNT="+bad)
+		if err == nil || !strings.Contains(out, "VMTEST_COUNT must be a positive integer") {
+			t.Errorf("VMTEST_COUNT=%q: want a refusal, got err=%v\n%s", bad, err, out)
+		}
+	}
+
+	// An empty value set on purpose is refused too, from the environment.
+	out, err := makeFile(t, []string{"VMTEST_COUNT="}, "-n", "vm-test-bin", "VMTEST_BIN=x.test")
+	if err == nil || !strings.Contains(out, "VMTEST_COUNT must be a positive integer") {
+		t.Errorf("empty VMTEST_COUNT: want a refusal, got err=%v\n%s", err, out)
+	}
+}
+
 // TestMakeRefusesUnsafeDeletePaths: the folders that recipes delete with
 // rm -rf (XTEST, VMTEST) refuse ., .., absolute values and folders outside
 // dist/; VM_DIR refuses other spellings of a folder (./, a trailing /, a
