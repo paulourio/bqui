@@ -386,11 +386,43 @@ func (w *walker) limit(lo *googlesql.ASTLimitOffset, top bool) {
 func (w *walker) pipeQuery(q *googlesql.ASTQuery, kids []node, parent int32, top bool) int32 {
 	b := w.newBlock(parent, w.span(q), true)
 
+	var first, prev node // the input's first step and the step before c
+
 	for _, c := range kids {
+		switch c.(type) {
+		case *googlesql.ASTWithClause:
+		case *googlesql.ASTPipeSetOperation, *googlesql.ASTPipeRecursiveUnion:
+			if first != nil {
+				w.pipeBranches(c, Span{w.span(first).Start, w.span(prev).End})
+			}
+
+			prev = c
+		default:
+			if first == nil {
+				first = c
+			}
+
+			prev = c
+		}
+
 		w.pipeOp(c, b, top)
 	}
 
 	return b
+}
+
+// pipeBranches records a pipe set operation (|> UNION ALL (…), …, or |>
+// RECURSIVE UNION) as one set operation whose operands are the pipe
+// input (in) and each parenthesized query.
+func (w *walker) pipeBranches(c node, in Span) {
+	op := int32(len(w.d.operands)) //nolint:gosec // bounded by MaxIndexNodes
+	w.d.operands = append(w.d.operands, operand{op: op, span: in})
+
+	for _, k := range sqlorder.Children(c) {
+		if _, ok := k.(*googlesql.ASTQuery); ok {
+			w.d.operands = append(w.d.operands, operand{op: op, span: w.span(k)})
+		}
+	}
 }
 
 func (w *walker) pipeOp(c node, b int32, top bool) {

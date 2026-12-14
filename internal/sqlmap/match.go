@@ -30,6 +30,9 @@ type matcher struct {
 	omitted map[int64]bool
 	// knowing marks the UNNEST sources whose knownCols is in progress.
 	knowing map[int32]bool
+	// fixedAt is the stages' stageMatch.fixedAt buffer, reused: stages
+	// are matched one at a time.
+	fixedAt []Span
 }
 
 // foreignStage reports a stage whose data comes only from tables the SQL
@@ -246,6 +249,10 @@ type stageMatch struct {
 	boxes []Box
 	// fixed are the blocks a step of this stage matched with certainty.
 	fixed map[int32]bool
+	// fixedAt are the spans of the boxes drawn in those blocks; a pipe
+	// query is one block across its set operation's branches, so the
+	// branch a stage reads shows in these spans, not in the block's.
+	fixedAt []Span
 	// aggBlocks are, per step, the blocks of its matched aggregates.
 	aggBlocks map[int]map[int32]bool
 	// pending are steps with several options, settled by affinity.
@@ -266,7 +273,7 @@ func (m *matcher) stage(ctx context.Context, s plan.Stage) ([]Box, error) {
 		return nil, nil
 	}
 
-	st := &stageMatch{m: m, s: s, sv: sv, fixed: make(map[int32]bool), aggBlocks: make(map[int]map[int32]bool)}
+	st := &stageMatch{m: m, s: s, sv: sv, fixed: make(map[int32]bool), fixedAt: m.fixedAt[:0], aggBlocks: make(map[int]map[int32]bool)}
 	st.foreign = m.foreignStage(s.ID)
 
 	st.countShapes()
@@ -284,6 +291,8 @@ func (m *matcher) stage(ctx context.Context, s plan.Stage) ([]Box, error) {
 	}
 
 	st.settle()
+
+	m.fixedAt = st.fixedAt[:0]
 
 	return st.boxes, nil
 }
@@ -356,6 +365,10 @@ func (st *stageMatch) add(block int32, b ...Box) {
 
 	if block >= 0 {
 		st.fixed[block] = true
+
+		for _, x := range b {
+			st.fixedAt = append(st.fixedAt, Span{x.Start, x.End})
+		}
 	}
 }
 
