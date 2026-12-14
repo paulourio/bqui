@@ -267,7 +267,7 @@ func walk(start time.Time, lo, hi int64, keep func(time.Time) bool, next func(ti
 
 // TimeAxis lays out a time axis over d, in Unix microseconds, with
 // calendar steps in loc (nil means UTC): milliseconds to minutes aligned
-// in local time, local hours, days, weeks starting on o.WeekStart,
+// in local time, local hours, days, weeks starting on Sunday,
 // months, quarters and years. Steps stay on local boundaries across DST
 // changes: a fall-back night has two 1:00 ticks, a spring-forward night
 // none at 2:00, and a day whose midnight is skipped starts at its first
