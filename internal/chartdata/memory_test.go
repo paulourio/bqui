@@ -16,8 +16,9 @@ type pane struct {
 	shown *Chart
 
 	mu       sync.Mutex
-	catchUps int // catch-up builds run
-	shrank   int // swaps that lowered the rows charted
+	catchUps int  // catch-up builds run
+	shrank   int  // swaps that lowered the rows charted
+	idle     bool // the catch-up loop waits for freed memory, or ended
 }
 
 func (p *pane) build(t *testing.T) {
@@ -33,11 +34,17 @@ func (p *pane) build(t *testing.T) {
 
 // catchUp runs the catch-up loop until the chart is whole or stop.
 func (p *pane) catchUp(t *testing.T, stop <-chan struct{}) (rebuilds int) {
+	defer p.setIdle(true)
+
 	for p.shown.Rows.MemoryCut {
 		cu, freed := p.t.CanChartMore(p.shown)
 		if cu == nil {
+			p.setIdle(true)
+
 			select {
 			case <-freed:
+				p.setIdle(false)
+
 				continue
 			case <-stop:
 				return rebuilds
@@ -64,6 +71,35 @@ func (p *pane) catchUp(t *testing.T, stop <-chan struct{}) (rebuilds int) {
 	}
 
 	return rebuilds
+}
+
+func (p *pane) setIdle(idle bool) {
+	p.mu.Lock()
+	p.idle = idle
+	p.mu.Unlock()
+}
+
+// waitIdle waits until every pane's catch-up loop waits for freed memory
+// or has ended, failing after five seconds.
+func waitIdle(t *testing.T, ps []*pane) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+
+	for time.Now().Before(deadline) {
+		if !slices.ContainsFunc(ps, func(p *pane) bool {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+
+			return !p.idle
+		}) {
+			return
+		}
+
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	t.Fatal("the catch-up loops did not settle in 5 s")
 }
 
 func (p *pane) state() (rows int64, catchUps, shrank int) {
@@ -403,7 +439,7 @@ func TestCatchUpsSettleUnderContention(t *testing.T) {
 		go func() { done[i] <- p.catchUp(t, stops[i]) }()
 	}
 
-	time.Sleep(2 * time.Second) // both open, contending
+	waitIdle(t, ps) // both open, contending until neither can gain
 
 	var during [2]int
 
