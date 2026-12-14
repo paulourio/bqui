@@ -133,7 +133,7 @@ Everything cross-compiles from Linux with `CGO_ENABLED=0`:
 
 ```sh
 make test                         # app, results, plan, export, store, theme, … (Linux)
-make lint                         # golangci-lint for linux, darwin/arm64, darwin/amd64
+make lint                         # golangci-lint for linux, darwin/arm64, darwin/amd64; a direct GOOS=darwin run needs CGO_ENABLED=0 too
 make release-arm64                # dist/bqui-<version>-darwin-arm64.zip
 make vm-smoke                     # scripted UI smoke test in the macOS VM (fixture backend)
 make vm-smoke-quick               # the same without its slow flows; FLOWS=compose,undo adds some back
