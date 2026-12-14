@@ -199,31 +199,15 @@ type EditorPane struct {
 	Web    *webkit.WebView
 	Bridge *editor.Bridge
 
-	opts       EditorOptions
-	ready      chan struct{}
-	readyOnce  sync.Once
-	selfTest   chan json.RawMessage
-	menuProbe  chan json.RawMessage
-	optsProbe  chan json.RawMessage
-	lspProbe   chan json.RawMessage
-	compProbe  chan json.RawMessage
-	tableProbe chan json.RawMessage
-	markProbe  chan json.RawMessage
-	undoProbe  chan json.RawMessage
-	keyProbe   chan json.RawMessage
-	// searchDone hears what the page did on a finished live catalog
-	// search (catalogSearchDone).
-	searchDone chan json.RawMessage
-	dropProbe  chan json.RawMessage
-	refProbe   chan json.RawMessage
-	syncProbe  chan json.RawMessage
-	ruleProbe  chan json.RawMessage
-	alignProbe chan json.RawMessage
+	opts      EditorOptions
+	ready     chan struct{}
+	readyOnce sync.Once
+	// probes holds one channel per page message in probeReplies, each
+	// with room for one report (deliverProbe). Fixed at construction.
+	probes map[string]chan json.RawMessage
 
-	// compose runs the Compose boxes; composeProbe receives the page's
-	// reports to smoke checks.
-	compose      *compose.Controller
-	composeProbe chan json.RawMessage
+	// compose runs the Compose boxes.
+	compose *compose.Controller
 
 	// editsPending maps ApplyEdits calls awaiting the page's answer by
 	// id (main thread; editor_edits_darwin.go).
@@ -283,7 +267,7 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 		opts.Schedule = objc.MainQueued // app-wide: flush checks Bridge.closed
 	}
 
-	p := &EditorPane{opts: opts, ready: make(chan struct{}), selfTest: make(chan json.RawMessage, 1), menuProbe: make(chan json.RawMessage, 1), optsProbe: make(chan json.RawMessage, 1), lspProbe: make(chan json.RawMessage, 1), compProbe: make(chan json.RawMessage, 1), tableProbe: make(chan json.RawMessage, 1), markProbe: make(chan json.RawMessage, 1), undoProbe: make(chan json.RawMessage, 1), keyProbe: make(chan json.RawMessage, 1), searchDone: make(chan json.RawMessage, 1), dropProbe: make(chan json.RawMessage, 1), refProbe: make(chan json.RawMessage, 1), syncProbe: make(chan json.RawMessage, 1), ruleProbe: make(chan json.RawMessage, 1), composeProbe: make(chan json.RawMessage, 1), alignProbe: make(chan json.RawMessage, 1), layoutSlots: make(chan struct{}, maxLayoutsInFlight)}
+	p := &EditorPane{opts: opts, ready: make(chan struct{}), probes: newProbes(), layoutSlots: make(chan struct{}, maxLayoutsInFlight)}
 
 	web, err := webkit.New(webkit.Options{
 		Scheme:      editorScheme,
@@ -990,7 +974,7 @@ func (p *EditorPane) RunSelfTest(sql string, line, column int, timeout time.Dura
 	p.opts.Post(func() { p.Web.Eval(js) })
 
 	select {
-	case r := <-p.selfTest:
+	case r := <-p.reply("selftest"):
 		return r, nil
 	case <-time.After(timeout):
 		return nil, errors.New("editor self-test timed out")
@@ -1003,7 +987,7 @@ func (p *EditorPane) ProbeContextMenu(timeout time.Duration) (json.RawMessage, e
 	p.opts.Post(func() { p.Web.Eval("window.bqui.menuProbe()") })
 
 	select {
-	case r := <-p.menuProbe:
+	case r := <-p.reply("menuProbe"):
 		return r, nil
 	case <-time.After(timeout):
 		return nil, errors.New("editor context menu probe timed out")
@@ -1016,7 +1000,7 @@ func (p *EditorPane) ProbeOptions(timeout time.Duration) (json.RawMessage, error
 	p.opts.Post(func() { _ = p.Bridge.SendApp("probeOptions", nil) })
 
 	select {
-	case r := <-p.optsProbe:
+	case r := <-p.reply("optionsProbe"):
 		return r, nil
 	case <-time.After(timeout):
 		return nil, errors.New("editor options probe timed out")
@@ -1031,7 +1015,7 @@ func (p *EditorPane) ProbeLSP(fixSQL, fixCode string, timeout time.Duration) (js
 	p.opts.Post(func() { p.Web.Eval(js) })
 
 	select {
-	case r := <-p.lspProbe:
+	case r := <-p.reply("lspProbe"):
 		return r, nil
 	case <-time.After(timeout):
 		return nil, errors.New("editor LSP probe timed out")
@@ -1045,7 +1029,7 @@ func (p *EditorPane) ProbeCompletion(text string, timeout time.Duration) (json.R
 	p.opts.Post(func() { _ = p.Bridge.SendApp("completionProbe", map[string]string{"text": text}) })
 
 	select {
-	case r := <-p.compProbe:
+	case r := <-p.reply("completionProbe"):
 		return r, nil
 	case <-time.After(timeout):
 		return nil, errors.New("editor completion probe timed out")
@@ -1061,7 +1045,7 @@ func (p *EditorPane) ProbeTableCompletion(prefix string, steps []string, timeout
 	})
 
 	select {
-	case r := <-p.tableProbe:
+	case r := <-p.reply("tableCompletionProbe"):
 		return r, nil
 	case <-time.After(timeout):
 		return nil, errors.New("editor table completion probe timed out")
@@ -1248,18 +1232,10 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		if json.Unmarshal(params, &r) == nil {
 			_ = p.Bridge.SendApp("clipboardText", map[string]any{"id": r.ID, "text": appkit.PasteboardString()})
 		}
-	case "optionsProbe":
-		deliverProbe(p.optsProbe, params)
-	case "menuProbe":
-		deliverProbe(p.menuProbe, params)
-	case "completionProbe":
-		deliverProbe(p.compProbe, params)
-	case "tableCompletionProbe":
-		deliverProbe(p.tableProbe, params)
-	case "lspProbe":
-		deliverProbe(p.lspProbe, params)
-	case "selftest":
-		deliverProbe(p.selfTest, params)
+	case "optionsProbe", "menuProbe", "completionProbe", "tableCompletionProbe", "lspProbe", "selftest",
+		"runMarkProbe", "undoProbe", "keyProbe", "focusRuleProbe", "syncProbe", "alignProbe", "dropProbe",
+		"referenceProbe":
+		deliverProbe(p.reply(method), params)
 	case "editsApplied":
 		p.onEditsApplied(params)
 	case "lockedEdit":
@@ -1271,25 +1247,9 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		if json.Unmarshal(params, &e) == nil && p.opts.OnLockedEdit != nil {
 			p.opts.OnLockedEdit(e.Doc, e.What)
 		}
-	case "runMarkProbe":
-		deliverProbe(p.markProbe, params)
-	case "undoProbe":
-		deliverProbe(p.undoProbe, params)
-	case "keyProbe":
-		deliverProbe(p.keyProbe, params)
 	case "catalogSearchDone":
 		slog.Debug("editor: live catalog search done", "page", string(params))
-		deliverProbe(p.searchDone, params)
-	case "focusRuleProbe":
-		deliverProbe(p.ruleProbe, params)
-	case "syncProbe":
-		deliverProbe(p.syncProbe, params)
-	case "alignProbe":
-		deliverProbe(p.alignProbe, params)
-	case "dropProbe":
-		deliverProbe(p.dropProbe, params)
-	case "referenceProbe":
-		deliverProbe(p.refProbe, params)
+		deliverProbe(p.reply(method), params)
 	case "runMarkCleared":
 		p.onRunMarkCleared(params)
 	case "runMarkPlaced":
@@ -1495,6 +1455,36 @@ func (p *EditorPane) onRunMarkPlaced(params json.RawMessage) {
 	}
 }
 
+// probeReplies are the page messages that answer a probe: each has its
+// channel in EditorPane.probes.
+var probeReplies = []string{
+	"selftest", "menuProbe", "optionsProbe", "lspProbe", "completionProbe", "tableCompletionProbe",
+	"runMarkProbe", "undoProbe", "keyProbe", "catalogSearchDone", "dropProbe", "referenceProbe",
+	"syncProbe", "focusRuleProbe", "alignProbe", "composeProbe",
+}
+
+// newProbes makes the probe table: one channel per reply, room for one
+// report each.
+func newProbes() map[string]chan json.RawMessage {
+	m := make(map[string]chan json.RawMessage, len(probeReplies))
+	for _, k := range probeReplies {
+		m[k] = make(chan json.RawMessage, 1)
+	}
+
+	return m
+}
+
+// reply is the channel of the page message key. A key not in
+// probeReplies is a programming error.
+func (p *EditorPane) reply(key string) chan json.RawMessage {
+	ch, ok := p.probes[key]
+	if !ok {
+		panic("ui: no editor probe answers " + key)
+	}
+
+	return ch
+}
+
 // deliverProbe hands a probe's report to its waiter, if one is waiting
 // (the channel holds one report).
 func deliverProbe(ch chan json.RawMessage, params json.RawMessage) {
@@ -1508,14 +1498,14 @@ func deliverProbe(ch chan json.RawMessage, params json.RawMessage) {
 // undoes twice, reporting the text at each step (smoke checks). Call from
 // a worker goroutine.
 func (p *EditorPane) ProbeUndo(timeout time.Duration) (json.RawMessage, error) {
-	return p.probe("undoProbe", nil, p.undoProbe, timeout)
+	return p.probe("undoProbe", nil, timeout)
 }
 
 // ProbeKeys reports how many ⌘Z key presses reached the page and whether
 // Monaco and the page have the focus (smoke checks). Call from a worker
 // goroutine.
 func (p *EditorPane) ProbeKeys(timeout time.Duration) (json.RawMessage, error) {
-	return p.probe("keyProbe", nil, p.keyProbe, timeout)
+	return p.probe("keyProbe", nil, timeout)
 }
 
 // ProbeSync makes one kind of edit in the page (do: type, multi, paste,
@@ -1523,7 +1513,7 @@ func (p *EditorPane) ProbeKeys(timeout time.Duration) (json.RawMessage, error) {
 // text and model version after it (smoke checks). Call from a worker
 // goroutine.
 func (p *EditorPane) ProbeSync(do, text string, timeout time.Duration) (json.RawMessage, error) {
-	return p.probe("syncProbe", map[string]string{"do": do, "text": text}, p.syncProbe, timeout)
+	return p.probe("syncProbe", map[string]string{"do": do, "text": text}, timeout)
 }
 
 // ProbeFocusRule runs the page's focus rule with a selection outside the
@@ -1531,7 +1521,7 @@ func (p *EditorPane) ProbeSync(do, text string, timeout time.Duration) (json.Raw
 // whether Monaco took the focus in the control (smoke checks). Call from
 // a worker goroutine.
 func (p *EditorPane) ProbeFocusRule(timeout time.Duration) (json.RawMessage, error) {
-	return p.probe("focusRuleProbe", nil, p.ruleProbe, timeout)
+	return p.probe("focusRuleProbe", nil, timeout)
 }
 
 // ProbeDrop drops each text on the page after "FROM " in a fixed query,
@@ -1539,7 +1529,7 @@ func (p *EditorPane) ProbeFocusRule(timeout time.Duration) (json.RawMessage, err
 // text, like a file), with the drop limit lowered to maxChars, and
 // reports what each drop made (tests). Call from a worker goroutine.
 func (p *EditorPane) ProbeDrop(maxChars int, texts []string, timeout time.Duration) (json.RawMessage, error) {
-	return p.probe("dropProbe", map[string]any{"max": maxChars, "drops": texts}, p.dropProbe, timeout)
+	return p.probe("dropProbe", map[string]any{"max": maxChars, "drops": texts}, timeout)
 }
 
 // ReferenceCase is one InsertReference run of ProbeReferences: the text,
@@ -1563,12 +1553,13 @@ func (p *EditorPane) ProbeReferences(cases []ReferenceCase, timeout time.Duratio
 		}
 	}
 
-	return p.probe("referenceProbe", map[string]any{"cases": items}, p.refProbe, timeout)
+	return p.probe("referenceProbe", map[string]any{"cases": items}, timeout)
 }
 
 // probe sends an app message with params and waits for the page's
 // report on ch.
-func (p *EditorPane) probe(method string, params any, ch chan json.RawMessage, timeout time.Duration) (json.RawMessage, error) {
+func (p *EditorPane) probe(method string, params any, timeout time.Duration) (json.RawMessage, error) {
+	ch := p.reply(method)
 	p.opts.Post(func() { _ = p.Bridge.SendApp(method, params) })
 
 	select {
@@ -1585,11 +1576,11 @@ func (p *EditorPane) probe(method string, params any, ch chan json.RawMessage, t
 // a worker goroutine.
 func (p *EditorPane) ProbeCatalogSearchDone(timeout time.Duration) (json.RawMessage, error) {
 	select { // a reply to the bridge's own notice is not this probe's
-	case <-p.searchDone:
+	case <-p.reply("catalogSearchDone"):
 	default:
 	}
 
-	return p.probe("catalogSearchDone", map[string]string{"uri": p.ActiveURI()}, p.searchDone, timeout)
+	return p.probe("catalogSearchDone", map[string]string{"uri": p.ActiveURI()}, timeout)
 }
 
 // Edit runs an Edit menu command ("undo" or "redo") in the page.
@@ -1623,7 +1614,7 @@ func (p *EditorPane) ClearRunMark() { _ = p.Bridge.SendApp("runMarkClear", nil) 
 // ProbeRunMark reports the run mark's lines, its classes and the run
 // error markers (smoke checks). Call from a worker goroutine.
 func (p *EditorPane) ProbeRunMark(timeout time.Duration) (json.RawMessage, error) {
-	return p.probe("runMarkProbe", nil, p.markProbe, timeout)
+	return p.probe("runMarkProbe", nil, timeout)
 }
 
 // SetKeybindings replaces the keybindings.json rules the editor applies

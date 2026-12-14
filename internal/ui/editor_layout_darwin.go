@@ -115,5 +115,5 @@ type AlignStep struct {
 // after each, and reports the text after each step and the page's
 // counters (smoke checks). Call from a worker goroutine.
 func (p *EditorPane) ProbeAlign(steps []AlignStep, timeout time.Duration) (json.RawMessage, error) {
-	return p.probe("alignProbe", map[string]any{"steps": steps}, p.alignProbe, timeout)
+	return p.probe("alignProbe", map[string]any{"steps": steps}, timeout)
 }

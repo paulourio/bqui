@@ -366,7 +366,7 @@ func ghostPage(t *testing.T, s *Shell) func(string) string {
 })()`
 		onMain(t, func() { s.Editor.Web.Eval(js) })
 		select {
-		case raw := <-s.Editor.keyProbe:
+		case raw := <-s.Editor.reply("keyProbe"):
 			var result struct{ Value string }
 			if err := json.Unmarshal(raw, &result); err != nil {
 				t.Fatal(err)
