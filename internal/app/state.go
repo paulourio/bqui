@@ -258,14 +258,6 @@ func (w Window) LaunchFrame() (frame string, splits *store.Splits) {
 	return l.Frame, splits
 }
 
-// LaunchLibrary returns the folder path saved for this window at quit ("" for
-// the default library).
-func (w Window) LaunchLibrary() string {
-	l, _ := w.s.launch.Window(w.id)
-
-	return l.Library
-}
-
 // Library returns the folder path recorded for this window ("" for the default
 // library).
 func (w Window) Library() string {

@@ -17,7 +17,6 @@ const (
 	NoteHeat                            // "Showing 500 of 812 columns and 100 of 140 rows"
 	NoteLogSkipped                      // "Log scale skips 12 zero or negative values"
 	NoteAutoY                           // "Automatic choice uses the first 32 number columns"
-	NoteDownsampled                     // "downsampled" (added by Lines' caller)
 	NoteNarrowBars                      // "Showing 400 of 1,000 bars (2 px each)" (from Bands)
 	NotePercentNegative                 // "Shares use the size of negative values in 3 groups"
 )

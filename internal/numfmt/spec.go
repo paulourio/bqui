@@ -153,9 +153,6 @@ func (s Spec) WithTrimmedZeros(on bool) Spec {
 	return s
 }
 
-// TrimmedZeros reports whether WithTrimmedZeros is on.
-func (s Spec) TrimmedZeros() bool { return s.trim }
-
 // WithShort abbreviates a Currency amount with k, M, B or T suffixes:
 // amounts under 1,000 drop cents (0 decimals), and scaled amounts keep
 // at most one trimmed decimal ("$501", "$1k", "$1.2k", "$1.5M"). Only
