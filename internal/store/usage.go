@@ -133,31 +133,6 @@ func (d *DB) UsageRange(ctx context.Context, fromDay, toDay string) ([]DailyUsag
 	return out, rows.Err()
 }
 
-// PruneUsage deletes daily usage and dedup entries strictly older than
-// cutoffDay (YYYY-MM-DD).
-func (d *DB) PruneUsage(ctx context.Context, cutoffDay string) error {
-	tx, err := d.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("store: prune usage: %w", err)
-	}
-
-	defer func() { _ = tx.Rollback() }()
-
-	if _, err := tx.ExecContext(ctx, `DELETE FROM daily_usage WHERE day < ?`, cutoffDay); err != nil {
-		return fmt.Errorf("store: prune daily usage: %w", err)
-	}
-
-	if _, err := tx.ExecContext(ctx, `DELETE FROM usage_jobs WHERE day < ?`, cutoffDay); err != nil {
-		return fmt.Errorf("store: prune usage jobs: %w", err)
-	}
-
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("store: commit prune usage: %w", err)
-	}
-
-	return nil
-}
-
 // UserUsageJob is one user-owned BigQuery job cached for user-wide usage
 // estimation. Upserting the same (project, JobID) replaces its previous stats
 // (e.g. when a running job finishes) without double-counting.
