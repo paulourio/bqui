@@ -177,6 +177,12 @@ type EditorOptions struct {
 	// OnComposeWindow takes a message for the Compose window, which holds
 	// a box's conversation while the agent asks (main thread).
 	OnComposeWindow func(m compose.Message)
+	// OnVimMode receives editor Vim mode and pending key sequence updates (main thread).
+	OnVimMode func(mode, pending string)
+	// OnVimNav receives Vimium pane-focus or hint-mode requests from Monaco (main thread).
+	OnVimNav func(action, dir string)
+	// OnVimSave runs when :w is executed in editor Vim mode (main thread).
+	OnVimSave func()
 	// Post runs deferred work on the main thread (Shell.main; nil:
 	// objc.Main).
 	Post func(func())
@@ -230,6 +236,7 @@ type EditorPane struct {
 	focusCancelledUntil time.Time
 	cancelEvent         objc.ID
 	closed              bool
+	onResponderChange   func()
 
 	mu            sync.Mutex
 	uri           string
@@ -853,6 +860,9 @@ func (p *EditorPane) onFirstResponderChanged(win objc.ID) {
 
 	if p.hasViewFirstResponder(win) {
 		p.focusActive = true
+		if p.onResponderChange != nil {
+			p.onResponderChange()
+		}
 
 		return
 	}
@@ -865,6 +875,10 @@ func (p *EditorPane) onFirstResponderChanged(win objc.ID) {
 			p.focusCancelledUntil = time.Now().Add(focusCancelGuard)
 			p.cancelEvent = objc.Msg(appkit.SharedApplication(), "currentEvent")
 		}
+	}
+
+	if p.onResponderChange != nil {
+		p.onResponderChange()
 	}
 }
 
@@ -1254,6 +1268,8 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		p.onRunMarkCleared(params)
 	case "runMarkPlaced":
 		p.onRunMarkPlaced(params)
+	case "vimMode", "vimNav", "vimSave":
+		p.onVimApp(method, params)
 	case "console":
 		p.console(params)
 	case "bootError":
@@ -1267,6 +1283,33 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 		p.bootError = e.Message
 		p.mu.Unlock()
 		fmt.Fprintln(os.Stderr, "bqui editor: boot error:", e.Message)
+	}
+}
+
+func (p *EditorPane) onVimApp(method string, params json.RawMessage) {
+	switch method {
+	case "vimMode":
+		var v struct {
+			Mode    string `json:"mode"`
+			Pending string `json:"pending"`
+		}
+
+		if json.Unmarshal(params, &v) == nil && p.opts.OnVimMode != nil {
+			p.opts.OnVimMode(v.Mode, v.Pending)
+		}
+	case "vimNav":
+		var v struct {
+			Action string `json:"action"`
+			Dir    string `json:"dir"`
+		}
+
+		if json.Unmarshal(params, &v) == nil && p.opts.OnVimNav != nil {
+			p.opts.OnVimNav(v.Action, v.Dir)
+		}
+	case "vimSave":
+		if p.opts.OnVimSave != nil {
+			p.opts.OnVimSave()
+		}
 	}
 }
 

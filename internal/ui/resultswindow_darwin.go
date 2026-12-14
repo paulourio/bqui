@@ -76,6 +76,7 @@ type ResultsWindow struct {
 	noticeGen   int
 	chartPicks  *chartdata.Picks // initial chart picks, hydrated when TabChart shows
 	chartShown  bool
+	vim         *vimController
 }
 
 // ResultsWindows lists the open results windows (smoke checks).
@@ -268,6 +269,8 @@ func (w *ResultsWindow) build(title string, initialTab int) {
 	objc.Msg(w.Window, "setRestorable:", false)
 	appkit.SetKeyEquivalentHandler(w.Window, w.handleKey)
 	appkit.SetWindowCloseHandlers(w.Window, appkit.WindowCloseHandlers{WillClose: w.Close})
+	w.vim = newStandaloneVimController(w.Window, resultsVimHost{w})
+	w.vim.setEnabled(w.app.vimCfg.Navigation, w.app.vimCfg.HintChars)
 	objc.Msg(objc.Msg(w.split, "view"), "setFrame:", appkit.MakeRect(0, 0, resultsWindowWidth, resultsWindowHeight))
 	objc.Msg(w.Window, "setContentViewController:", w.split)
 	objc.Msg(w.Window, "setContentSize:", appkit.Size{Width: resultsWindowWidth, Height: resultsWindowHeight})
@@ -696,6 +699,7 @@ func (w *ResultsWindow) Close() {
 	}
 
 	w.closed = true
+	w.vim.close()
 	w.run, w.chartRun, w.focusChild = nil, nil, nil
 	w.pick.drop(nil)
 	w.drawer.rows.Close()
@@ -826,6 +830,15 @@ func (w *ResultsWindow) runCommand(id string) {
 		w.stepZoom(-1)
 	case "bqui.actualSize":
 		w.setZoom(0)
+	case "bqui.vimHints":
+		w.ShowVimHints()
+	}
+}
+
+// ShowVimHints opens or toggles Hint Mode in this results window.
+func (w *ResultsWindow) ShowVimHints() {
+	if w != nil && !w.closed && w.vim != nil && w.app.vimCfg.Navigation && windowCanShowHints(w.Window) {
+		w.vim.showHints()
 	}
 }
 
@@ -838,6 +851,8 @@ func (w *ResultsWindow) commandEnabled(id string) bool {
 		return w.zoomEnabled(-1)
 	case "bqui.actualSize":
 		return w.zoomEnabled(0)
+	case "bqui.vimHints":
+		return w.app.vimCfg.Navigation && windowCanShowHints(w.Window)
 	}
 
 	return false
@@ -1047,6 +1062,22 @@ func (d *rowDrawer) heading() {
 	if has {
 		appkit.SetIconTip(d.copyBtn, copyIcon, d.rows.CopyTip())
 	}
+}
+
+func (d *rowDrawer) addVimTargets(c *targetCollector, viewport bool) {
+	if c.full() || d == nil || !d.open() {
+		return
+	}
+
+	if viewport {
+		if d.rows != nil {
+			c.addOutlineTargets(d.rows.values)
+		}
+
+		return
+	}
+
+	c.addButton(d.copyBtn)
 }
 
 // item is the drawer's split view item.

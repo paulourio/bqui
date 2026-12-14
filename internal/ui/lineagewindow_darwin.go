@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
 )
@@ -31,6 +32,7 @@ type lineageWindow struct {
 	ctl    *lineageCtl
 	window objc.ID
 	pane   *LineagePane
+	vim    *vimController
 }
 
 // openWindow opens the lineage window, or brings it forward.
@@ -55,10 +57,14 @@ func (c *lineageCtl) openWindow() {
 	appkit.SetIdentifier(content, "lineage-window")
 	appkit.AddFilling(content, w.pane.View, 0)
 	appkit.SetWindowCloseHandlers(w.window, appkit.WindowCloseHandlers{WillClose: w.closed})
+	w.vim = newStandaloneVimController(w.window, lineageVimHost{w})
+	w.vim.setEnabled(c.s.vimCfg.Navigation, c.s.vimCfg.HintChars)
+	appkit.SetKeyEquivalentHandler(w.window, w.handleKey)
 
 	c.win = w
 	c.sync()
 	objc.Msg(w.window, "makeKeyAndOrderFront:", objc.Nil)
+	objc.Msg(w.window, "makeFirstResponder:", w.pane.Canvas)
 }
 
 // lineageAutosaveName is the frame autosave name of s's lineage window.
@@ -86,11 +92,17 @@ func (s *Shell) ownsLineageWindow(win objc.ID) bool {
 	return win != objc.Nil && s.lineage != nil && s.lineage.win != nil && s.lineage.win.window == win
 }
 
-// runCommand runs View ▸ Zoom In, Zoom Out and Actual Size on the canvas
-// while the lineage window is key; its editor window runs the rest. The
-// canvas magnifies around the centre of what shows, and the canvas size
-// and the minimap follow, as Zoom to Fit does.
+// runCommand runs View ▸ Zoom In, Zoom Out, Actual Size, and Vim Hints on
+// the canvas while the lineage window is key; its editor window runs the
+// rest. The canvas magnifies around the centre of what shows, and the canvas
+// size and the minimap follow, as Zoom to Fit does.
 func (w *lineageWindow) runCommand(id string) {
+	if id == "bqui.vimHints" {
+		w.ShowVimHints()
+
+		return
+	}
+
 	p := w.pane
 	mag := objc.Send[float64](p.Scroll, "magnification")
 
@@ -119,8 +131,13 @@ func (w *lineageWindow) runCommand(id string) {
 	p.minimap.update()
 }
 
-// commandEnabled reports whether a zoom command would change the canvas.
+// commandEnabled reports whether a zoom or Vim Hints command would act on
+// the canvas.
 func (w *lineageWindow) commandEnabled(id string) bool {
+	if id == "bqui.vimHints" {
+		return w != nil && w.ctl != nil && w.ctl.s != nil && w.ctl.s.vimCfg.Navigation && windowCanShowHints(w.window)
+	}
+
 	const eps = 1e-6
 
 	mag := objc.Send[float64](w.pane.Scroll, "magnification")
@@ -162,6 +179,7 @@ func (w *lineageWindow) closed() {
 		return
 	}
 
+	w.vim.close()
 	w.pane.capture(c.winViews.Get(c.doc))
 	c.win = nil
 	c.sync()
@@ -173,6 +191,35 @@ func (w *lineageWindow) closed() {
 		appkit.DetachContent(win)
 		objc.Release(win)
 	})
+}
+
+func (w *lineageWindow) ShowVimHints() {
+	if w != nil && w.window != objc.Nil && w.ctl != nil && w.ctl.s != nil && w.vim != nil && w.ctl.s.vimCfg.Navigation && windowCanShowHints(w.window) {
+		w.vim.showHints()
+	}
+}
+
+func (w *lineageWindow) handleKey(ev appkit.KeyEvent) bool {
+	if w.ctl == nil || w.ctl.s == nil || !w.ctl.s.vimCfg.Navigation || w.vim == nil {
+		return false
+	}
+
+	cands := app.KeyCandidates(ev.Chars, ev.Unshifted, app.ModsFromFlags(ev.Flags))
+	if len(cands) == 0 || !cands[0].Dispatchable() {
+		return false
+	}
+
+	_, ctx := focusContext(w.window)
+	cmd, editor, ok := w.ctl.s.keys.keymap.Lookup(cands, ctx)
+	if !ok || editor || cmd != "bqui.vimHints" {
+		return false
+	}
+
+	if !ev.Repeat {
+		w.ShowVimHints()
+	}
+
+	return true
 }
 
 // --- Accessors for smoke and VM tests ---------------------------------------

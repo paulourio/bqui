@@ -183,3 +183,59 @@ func (v *runPanes) closePanes() {
 	v.Job.Close()
 	v.Script.hide()
 }
+
+func (v *runPanes) addVimHeaderTargets(c *targetCollector, tab int) {
+	if c.full() || v == nil {
+		return
+	}
+
+	switch tab {
+	case TabResults:
+		if v.Results != nil {
+			c.addButton(v.Results.exportButton)
+		}
+	case TabChart:
+		if v.Chart != nil {
+			c.addButton(v.Chart.auto)
+			c.addChartToolbarTargets(v.Chart.tb)
+		}
+	case TabGraph:
+		if v.Graph != nil {
+			c.addButton(v.Graph.Copy)
+			c.addButton(v.Graph.callClear)
+		}
+
+		if v.Statement != nil {
+			c.addButton(v.Statement.Fold)
+		}
+	}
+}
+
+func (v *runPanes) addVimViewportTargets(c *targetCollector, tab int) {
+	if c.full() || v == nil {
+		return
+	}
+
+	switch tab {
+	case TabResults:
+		if v.Results != nil {
+			c.addTableTargets(v.Results.Table, true)
+		}
+	case TabJSON:
+		if v.JSON != nil {
+			c.addTableTargets(v.JSON.Table, false)
+		}
+	case TabPlan:
+		if v.Plan != nil {
+			c.addOutlineTargets(v.Plan.Outline)
+		}
+	case TabGraph:
+		if v.Graph != nil {
+			c.addGraphTargets(v.Graph)
+		}
+	case TabJob:
+		if v.Job != nil {
+			c.addOutlineTargets(v.Job.Outline)
+		}
+	}
+}

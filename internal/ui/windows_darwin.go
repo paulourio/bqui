@@ -284,6 +284,7 @@ func (s *Shell) Close() {
 	}
 
 	s.closed = true
+	s.vim.close()
 
 	s.closePicker()
 	s.closeComposeWindow()

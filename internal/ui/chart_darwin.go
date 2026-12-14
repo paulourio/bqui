@@ -214,6 +214,7 @@ func newChartPane(h chartHost) *ChartPane {
 	})
 
 	p.Canvas = appkit.NewCanvas(p)
+	appkit.SetCanvasFocusable(p.Canvas, true)
 	p.liveResize = func() bool { return objc.Send[bool](p.Canvas, "inLiveResize") }
 	p.tb = newChartToolbar(p)
 	p.notes = appkit.Label("", 11)

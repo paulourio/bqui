@@ -110,6 +110,7 @@ const (
 func newGraphPane(post func(func()), notify func(string), onStage func(*plan.Plan, int64)) *GraphPane {
 	g := &GraphPane{post: orMain(post), notify: orDrop(notify), onStage: onStage, selected: -1, scale: 1}
 	g.Canvas = appkit.NewCanvas(g)
+	appkit.SetCanvasFocusable(g.Canvas, true)
 	g.Scroll = appkit.MagnifyingScroll(g.Canvas, 0.2, 2.0)
 	g.note = appkit.SecondaryLabel(noPlan)
 
@@ -433,6 +434,12 @@ func (g *GraphPane) fit() {
 	}
 
 	fitCanvas(g.Scroll, g.Canvas, g.layout.Width, g.layout.Height, dag.TopToBottom)
+}
+
+func (g *GraphPane) resetZoom() {
+	objc.Msg(g.Scroll, "setMagnification:", 1.0)
+	g.fit()
+	g.minimap.update()
 }
 
 // RescaleUI implements appkit.UIRescaler: lays the graph out again at

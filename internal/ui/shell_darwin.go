@@ -27,6 +27,7 @@ import (
 	"github.com/paulourio/bqui/internal/plan"
 	"github.com/paulourio/bqui/internal/results"
 	"github.com/paulourio/bqui/internal/store"
+	"github.com/paulourio/bqui/internal/vimnav"
 )
 
 // AppName is the user-visible application name.
@@ -337,6 +338,10 @@ type Shell struct {
 	// ⌘-scrolls (zoom_darwin.go).
 	zoom       app.Zoom
 	zoomWheels [app.ZoomPreview + 1]app.ZoomWheel
+
+	vim              *vimController
+	editorVimMode    string
+	editorVimPending string
 }
 
 // newWindow builds a window, its toolbar and panes, showing ws (nil: an
@@ -388,6 +393,9 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 		OnComposeWindow:            s.onComposeWindow,
 		OnLockedEdit:               s.onLockedEdit,
 		OnNote:                     s.status,
+		OnVimMode:                  s.onVimMode,
+		OnVimNav:                   s.onVimNav,
+		OnVimSave:                  func() { s.RunCommand("bqui.save") },
 		OnConsole: func(level, msg string) {
 			if level == "error" || level == "warn" {
 				fmt.Fprintf(os.Stderr, "bqui editor [%s] %s\n", level, msg)
@@ -399,6 +407,9 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	}
 
 	s.Editor = ed
+	if a.vimCfg.Editor || a.vimCfg.Navigation {
+		s.Editor.SetOptions(map[string]any{"bquiVim": a.vimCfg})
+	}
 	a.windows = append(a.windows, s)
 	a.last = s
 	s.RebuildMenus()
@@ -506,6 +517,9 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.fitSidebarMin()
 
 	s.Window = appkit.NewWindow(AppName, appkit.MakeRect(0, 0, defaultWidth, defaultHeight))
+	s.vim = newVimController(s.Window, shellVimHost{s})
+	s.Editor.onResponderChange = func() { s.vim.onResponderChanged() }
+	s.vim.setEnabled(a.vimCfg.Navigation, a.vimCfg.HintChars)
 	s.Editor.WatchFocus(s.Window)
 	// An autosave (on the timer goroutine) clears the edited dot.
 	s.Workspace.SetOnWrite(func() { s.main(s.showTitle) })
@@ -814,6 +828,7 @@ func (s *Shell) applyUserSettings() {
 	opts, warnings := app.EditorOptions(cfg.UI)
 	_, appearanceWarnings := app.ReadAppearance(cfg.UI) // App applies these across windows
 	warnings = append(warnings, appearanceWarnings...)
+	s.syncEditorVimOff(opts)
 	s.applyGhostOptions(opts)
 	s.Editor.SetOptions(opts)
 	s.refreshTables() // the open query's configuration may set other defaults
@@ -1557,6 +1572,61 @@ func (s *Shell) SetPrompt(fn func(message, info, value string) (string, bool)) {
 
 // CostText returns the estimate shown in the status bar (smoke checks).
 func (s *Shell) CostText() string { return appkit.StringValue(s.Cost) }
+
+func (s *Shell) syncEditorVimOff(opts map[string]any) {
+	if vc, ok := opts["bquiVim"].(app.VimConfig); ok && !vc.Editor {
+		s.editorVimMode, s.editorVimPending = "", ""
+		if !s.vimCfg.Navigation && s.Bar != nil {
+			s.Bar.SetVimStatus("", "")
+		}
+	}
+}
+
+// ShowVimHints opens or toggles Hint Mode on the window when [ui.vim] navigation is enabled.
+func (s *Shell) ShowVimHints() {
+	if s != nil && !s.closed && s.vim != nil && s.vimCfg.Navigation && windowCanShowHints(s.Window) {
+		s.vim.showHints()
+	}
+}
+
+func (s *Shell) onVimMode(mode, pending string) {
+	s.editorVimMode, s.editorVimPending = mode, pending
+	if s.Bar == nil {
+		return
+	}
+
+	if s.vim != nil && s.vim.state.Mode() == vimnav.ModeHints {
+		return
+	}
+
+	if !s.vimCfg.Navigation {
+		s.Bar.SetVimStatus(mode, pending)
+
+		return
+	}
+
+	if s.vim != nil {
+		kind := s.vim.currentFocusKind()
+		if kind == vimnav.FocusVimEditor || (kind == vimnav.FocusEditor && s.vim.state.Pending() == "") {
+			s.Bar.SetVimStatus(mode, pending)
+		}
+	}
+}
+
+func (s *Shell) onVimNav(action, dir string) {
+	if s == nil || s.closed || !s.vimCfg.Navigation || s.vim == nil {
+		return
+	}
+
+	switch action {
+	case "hints":
+		s.ShowVimHints()
+	case "pane":
+		if d, ok := vimnav.ParsePaneDir(dir); ok {
+			s.vim.focusPane(d, 1)
+		}
+	}
+}
 
 // ResolveBillingProject fills in the billing project from gcloud/env when
 // none is saved yet (runs gcloud off the main thread).

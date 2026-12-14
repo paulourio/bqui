@@ -106,10 +106,10 @@ type secondaryCommandWindow interface {
 
 // secondaryTarget returns the key lineage, results or inspector window if
 // command id acts on it, or nil to let the editor window handle id. The
-// lineage window takes only the zoom commands; the others act on its
-// editor window (App.Main).
+// lineage window takes only the zoom commands and bqui.vimHints; the others
+// act on its editor window (App.Main).
 func (s *Shell) secondaryTarget(id string) secondaryCommandWindow {
-	if isZoomCommand(id) {
+	if isZoomCommand(id) || id == "bqui.vimHints" {
 		if w := s.keyLineageWindow(); w != nil {
 			return w
 		}
@@ -346,7 +346,7 @@ func (a *App) reloadKeybindings() {
 	}
 
 	a.keys.loading = true
-	tabs := app.Tabs{Lineage: a.lineageOn}
+	tabs := app.Tabs{Lineage: a.lineageOn, VimNav: a.vimCfg.Navigation}
 
 	go func() {
 		km, warnings := app.LoadKeybindings(path, tabs)
