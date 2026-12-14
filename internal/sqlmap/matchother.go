@@ -930,14 +930,24 @@ func (st *stageMatch) limitStep(i int, step plan.Step) {
 }
 
 // inBranch reports whether text at s can belong to this stage: not in
-// another operand of a set operation than every block a READ of the
-// stage matched. A stage with no matched block may reach anything.
+// another operand of a set operation than every box the stage drew in a
+// matched block. A stage with no matched block may reach anything.
 func (st *stageMatch) inBranch(s Span) bool {
 	if len(st.fixed) == 0 {
 		return true
 	}
 
-	for b := range st.fixed {
+	for _, at := range st.fixedAt {
+		if !st.m.d.apart(at, s) {
+			return true
+		}
+	}
+
+	if len(st.fixedAt) > 0 {
+		return false
+	}
+
+	for b := range st.fixed { // blocks matched without a box
 		if !st.m.d.apart(st.m.d.Blocks[b].Span, s) {
 			return true
 		}

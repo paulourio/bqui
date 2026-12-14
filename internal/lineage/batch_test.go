@@ -8,7 +8,7 @@ import (
 
 	"github.com/paulourio/bqlang/lsp"
 
-	"github.com/paulourio/bqui/internal/sqlorder"
+	"github.com/paulourio/bqui/internal/sqlast"
 	"github.com/paulourio/bqui/internal/workload"
 )
 
@@ -20,7 +20,7 @@ func aloneBuild(t testing.TB, stmts []lsp.StatementInfo) Graph {
 	b := &Builder{memo: make(map[string]*facts)}
 
 	for _, st := range stmts {
-		if len(st.Text) <= sqlorder.MaxSQLBytes && mayDraw(st.Text) {
+		if len(st.Text) <= sqlast.MaxSQLBytes && mayDraw(st.Text) {
 			b.memo[st.Text] = parse(st.Text)
 		}
 	}

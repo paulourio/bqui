@@ -10,7 +10,6 @@ import (
 	"github.com/paulourio/bqui/internal/lineage"
 	"github.com/paulourio/bqui/internal/lineageview"
 	"github.com/paulourio/bqui/internal/objc"
-	"github.com/paulourio/bqui/internal/plan"
 )
 
 // Lineage canvas zoom bounds (docs/lineage.md, Interaction).
@@ -481,11 +480,11 @@ func (p *LineagePane) docSize() (w, h float64, ok bool) {
 
 // drawOverview implements minimapSource: routes as lines, groups as
 // outlines, leaves filled.
-func (p *LineagePane) drawOverview(geo plan.Minimap) {
+func (p *LineagePane) drawOverview(geo dag.Minimap) {
 	edge := appkit.SystemColor("tertiaryLabelColor")
 	for _, r := range p.lay.Routes {
 		if !r.Back {
-			appkit.StrokeLine(appkit.Point(geo.ToMap(plan.Point(r.A))), appkit.Point(geo.ToMap(plan.Point(r.B))), 0.5, edge, nil)
+			appkit.StrokeLine(appkit.Point(geo.ToMap(r.A)), appkit.Point(geo.ToMap(r.B)), 0.5, edge, nil)
 		}
 	}
 
@@ -494,12 +493,12 @@ func (p *LineagePane) drawOverview(geo plan.Minimap) {
 
 	p.overview.Groups = p.lay.GroupsIn(all, p.overview.Groups[:0])
 	for _, i := range p.overview.Groups {
-		appkit.StrokeRoundedRect(mapRect(geo.ToMapRect(plan.Rect(p.lay.Rects[i]))), 1.5, 0.5, frame)
+		appkit.StrokeRoundedRect(mapRect(geo.ToMapRect(p.lay.Rects[i])), 1.5, 0.5, frame)
 	}
 
 	p.overview.Leaves = p.lay.NodesIn(all, p.overview.Leaves[:0])
 	for _, i := range p.overview.Leaves {
-		appkit.FillRoundedRect(mapRect(geo.ToMapRect(plan.Rect(p.lay.Rects[i]))), 1.5, fill)
+		appkit.FillRoundedRect(mapRect(geo.ToMapRect(p.lay.Rects[i])), 1.5, fill)
 	}
 }
 

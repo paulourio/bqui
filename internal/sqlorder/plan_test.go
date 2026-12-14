@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 func p(parts ...string) []string { return parts }
@@ -198,7 +200,7 @@ func TestPlanRefusals(t *testing.T) {
 		"FROM t |> AGGREGATE COUNT(*) DESC GROUP BY total":   "expression without a name",
 		"FROM t |> AGGREGATE COUNT(*) GROUP BY k |> LIMIT 3": "no name",
 		"SELECT FROM": "does not parse",
-		strings.Repeat(" ", MaxSQLBytes) + "SELECT 1": "over 1 MiB",
+		strings.Repeat(" ", sqlast.MaxSQLBytes) + "SELECT 1": "over 1 MiB",
 	}
 
 	for sql, want := range cases {
@@ -343,5 +345,31 @@ func TestPlanAtOrdinal(t *testing.T) {
 		if got := Apply(c.before, edits); got != c.after {
 			t.Errorf("%s:\n got %q\nwant %q", c.name, got, c.after)
 		}
+	}
+}
+
+// TestPlanPipeAggregateKeysAfterAggregate: a sort after |> AGGREGATE names its group keys by their
+// output names: the range variable o and the struct s are out of scope
+// there.
+func TestPlanPipeAggregateKeysAfterAggregate(t *testing.T) {
+	sqlRange := "FROM orders AS o |> AGGREGATE COUNT(*) AS cnt GROUP BY o.status ASC"
+	edits1, err := Plan(sqlRange, []string{"status"}, true)
+	if err != nil {
+		t.Fatalf("Plan(%q) unexpected err: %v", sqlRange, err)
+	}
+	got1 := Apply(sqlRange, edits1)
+	want1 := "FROM orders AS o |> AGGREGATE COUNT(*) AS cnt GROUP BY o.status |> ORDER BY status DESC"
+	if got1 != want1 {
+		t.Errorf("Plan leaked out-of-scope range variable o.status and failed to deduplicate status:\n  got:  %s\n  want: %s", got1, want1)
+	}
+
+	sqlStruct := "FROM orders |> AGGREGATE COUNT(*) AS cnt GROUP BY s.field ASC"
+	edits2, err := Plan(sqlStruct, []string{"cnt"}, true)
+	if err != nil {
+		t.Fatalf("Plan(%q) unexpected err: %v", sqlStruct, err)
+	}
+	got2 := Apply(sqlStruct, edits2)
+	if strings.Contains(got2, "|> ORDER BY cnt DESC, s.field") {
+		t.Fatalf("Plan emitted unprojected struct path s.field after |> AGGREGATE (only 'field' is in scope):\n  got:  %s\n  want: FROM orders |> AGGREGATE COUNT(*) AS cnt GROUP BY s.field |> ORDER BY cnt DESC, field ASC", got2)
 	}
 }

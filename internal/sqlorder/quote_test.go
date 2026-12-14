@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/goccy/go-googlesql"
+
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 // parsedIdent parses sql and returns its statement count and its first
@@ -13,7 +15,7 @@ func parsedIdent(t *testing.T, sql string) (n int, first string) {
 	t.Helper()
 
 	found := false
-	err := ParseScript(sql, func(stmts []googlesql.ASTNode) {
+	err := sqlast.ParseScript(sql, func(stmts []googlesql.ASTNode) {
 		n = len(stmts)
 
 		var walk func(googlesql.ASTNode)
@@ -29,7 +31,7 @@ func parsedIdent(t *testing.T, sql string) (n int, first string) {
 				return
 			}
 
-			for _, c := range Children(x) {
+			for _, c := range sqlast.Children(x) {
 				walk(c)
 			}
 		}

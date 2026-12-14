@@ -8,7 +8,7 @@ import (
 
 	"github.com/goccy/go-googlesql"
 
-	"github.com/paulourio/bqui/internal/sqlorder"
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 // query indexes a query and returns the block that defines its output
@@ -32,7 +32,7 @@ func (w *walker) query(q *googlesql.ASTQuery, parent, outer int32, top bool) int
 		w.ctes = w.ctes[:len(w.ctes)-1]
 	}()
 
-	kids := sqlorder.Children(q)
+	kids := sqlast.Children(q)
 	if slices.ContainsFunc(kids, isPipe) {
 		return w.pipeQuery(q, kids, parent, top)
 	}
@@ -85,7 +85,7 @@ func (w *walker) body(n node, parent int32) (int32, bool) {
 
 		first := int32(-1)
 
-		kids := sqlorder.Children(x)
+		kids := sqlast.Children(x)
 
 		// This operation's operands go in one run, before any nested
 		// operation's.
@@ -132,8 +132,8 @@ func (w *walker) with(n *googlesql.ASTWithClause, parent int32) {
 
 	var entries []entry
 
-	for _, e := range sqlorder.Children(n) {
-		for _, c := range sqlorder.Children(e) {
+	for _, e := range sqlast.Children(n) {
+		for _, c := range sqlast.Children(e) {
 			aq, ok := c.(*googlesql.ASTAliasedQuery)
 			if !ok {
 				continue
@@ -173,7 +173,7 @@ func (w *walker) selectBlock(sel *googlesql.ASTSelect, parent int32) int32 {
 
 	var list, where, group, having, qualify node
 
-	for _, c := range sqlorder.Children(sel) {
+	for _, c := range sqlast.Children(sel) {
 		switch c.(type) {
 		case *googlesql.ASTFromClause:
 			w.from(c, b)
@@ -209,7 +209,7 @@ func (w *walker) clausePreds(n node, b int32, cl Clause) {
 		return
 	}
 
-	for _, c := range sqlorder.Children(n) {
+	for _, c := range sqlast.Children(n) {
 		w.preds(c, b, cl)
 	}
 }
@@ -221,7 +221,7 @@ func (w *walker) selectList(list node, b int32) {
 	}
 	defer w.leave()
 
-	for _, col := range sqlorder.Children(list) {
+	for _, col := range sqlast.Children(list) {
 		w.selectItem(col, b)
 	}
 }
@@ -232,7 +232,7 @@ func (w *walker) selectItem(col node, b int32) {
 		name string
 	)
 
-	for _, c := range sqlorder.Children(col) {
+	for _, c := range sqlast.Children(col) {
 		if a, ok := c.(*googlesql.ASTAlias); ok {
 			name, _ = a.GetAsString()
 		} else if expr == nil {
@@ -290,12 +290,12 @@ func (w *walker) groupBy(g *googlesql.ASTGroupBy, b int32) {
 		}
 	}
 
-	for _, gi := range sqlorder.Children(g) {
+	for _, gi := range sqlast.Children(g) {
 		if _, ok := gi.(*googlesql.ASTGroupingItem); !ok {
 			continue
 		}
 
-		for _, e := range sqlorder.Children(gi) {
+		for _, e := range sqlast.Children(gi) {
 			gr.Items = append(gr.Items, w.itemCols(e, b, InGroup))
 		}
 	}
@@ -341,7 +341,7 @@ func (w *walker) order(ob *googlesql.ASTOrderBy, b int32, top bool) {
 
 	o := Order{Block: b, Span: w.span(ob), Top: top}
 
-	for _, c := range sqlorder.Children(ob) {
+	for _, c := range sqlast.Children(ob) {
 		oe, ok := c.(*googlesql.ASTOrderingExpression)
 		if !ok {
 			continue
@@ -352,7 +352,7 @@ func (w *walker) order(ob *googlesql.ASTOrderBy, b int32, top bool) {
 
 		var cols []string
 
-		for _, e := range sqlorder.Children(oe) {
+		for _, e := range sqlast.Children(oe) {
 			if isExpr(e) {
 				cols = w.itemCols(e, b, InOrder)
 
@@ -370,9 +370,9 @@ func (w *walker) order(ob *googlesql.ASTOrderBy, b int32, top bool) {
 func (w *walker) limit(lo *googlesql.ASTLimitOffset, top bool) {
 	l := Limit{Span: w.span(lo), Top: top}
 
-	for _, c := range sqlorder.Children(lo) {
+	for _, c := range sqlast.Children(lo) {
 		if lim, ok := c.(*googlesql.ASTLimit); ok {
-			for _, v := range sqlorder.Children(lim) {
+			for _, v := range sqlast.Children(lim) {
 				l.Lit, _ = w.literal(v)
 			}
 		}
@@ -386,11 +386,43 @@ func (w *walker) limit(lo *googlesql.ASTLimitOffset, top bool) {
 func (w *walker) pipeQuery(q *googlesql.ASTQuery, kids []node, parent int32, top bool) int32 {
 	b := w.newBlock(parent, w.span(q), true)
 
+	var first, prev node // the input's first step and the step before c
+
 	for _, c := range kids {
+		switch c.(type) {
+		case *googlesql.ASTWithClause:
+		case *googlesql.ASTPipeSetOperation, *googlesql.ASTPipeRecursiveUnion:
+			if first != nil {
+				w.pipeBranches(c, Span{w.span(first).Start, w.span(prev).End})
+			}
+
+			prev = c
+		default:
+			if first == nil {
+				first = c
+			}
+
+			prev = c
+		}
+
 		w.pipeOp(c, b, top)
 	}
 
 	return b
+}
+
+// pipeBranches records a pipe set operation (|> UNION ALL (…), …, or |>
+// RECURSIVE UNION) as one set operation whose operands are the pipe
+// input (in) and each parenthesized query.
+func (w *walker) pipeBranches(c node, in Span) {
+	op := int32(len(w.d.operands)) //nolint:gosec // bounded by MaxIndexNodes
+	w.d.operands = append(w.d.operands, operand{op: op, span: in})
+
+	for _, k := range sqlast.Children(c) {
+		if _, ok := k.(*googlesql.ASTQuery); ok {
+			w.d.operands = append(w.d.operands, operand{op: op, span: w.span(k)})
+		}
+	}
 }
 
 func (w *walker) pipeOp(c node, b int32, top bool) {
@@ -398,7 +430,7 @@ func (w *walker) pipeOp(c node, b int32, top bool) {
 	case *googlesql.ASTWithClause:
 		w.with(x, w.d.Blocks[b].Parent)
 	case *googlesql.ASTFromQuery:
-		for _, f := range sqlorder.Children(x) {
+		for _, f := range sqlast.Children(x) {
 			w.from(f, b)
 		}
 	case *googlesql.ASTSelect:
@@ -430,7 +462,7 @@ func (w *walker) pipeTarget(x node, b int32) {
 		return
 	}
 
-	for _, pe := range sqlorder.Children(stmt) {
+	for _, pe := range sqlast.Children(stmt) {
 		if p, ok := pe.(*googlesql.ASTPathExpression); ok {
 			w.target(p, b, false)
 
@@ -446,7 +478,7 @@ func (w *walker) pipeAggregate(x *googlesql.ASTPipeAggregate, b int32) {
 		return
 	}
 
-	for _, c := range sqlorder.Children(sel) {
+	for _, c := range sqlast.Children(sel) {
 		switch y := c.(type) {
 		case *googlesql.ASTSelectList:
 			w.selectList(y, b)
@@ -464,12 +496,17 @@ func (w *walker) pipeOther(c node, b int32) {
 	}
 	defer w.leave()
 
-	for _, k := range sqlorder.Children(c) {
-		switch k.(type) {
+	for _, k := range sqlast.Children(c) {
+		switch x := k.(type) {
 		case *googlesql.ASTJoin, *googlesql.ASTTablePathExpression, *googlesql.ASTTableSubquery, *googlesql.ASTTVF:
 			w.tableExpr(k, b)
 		case *googlesql.ASTOnClause:
 			w.clausePreds(k, b, InOn)
+		case *googlesql.ASTPipeLimitOffset:
+			// a |> LIMIT inside a pipe set operation's operand
+			if lo, ok := firstKid(x).(*googlesql.ASTLimitOffset); ok {
+				w.limit(lo, false)
+			}
 		default:
 			if isExpr(k) {
 				w.expr(k, b, InOther)
@@ -482,7 +519,7 @@ func (w *walker) pipeOther(c node, b int32) {
 
 // firstKid is n's first child, or nil.
 func firstKid(n node) node {
-	if k := sqlorder.Children(n); len(k) > 0 {
+	if k := sqlast.Children(n); len(k) > 0 {
 		return k[0]
 	}
 

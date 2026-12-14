@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/goccy/go-googlesql"
+
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 // testAnalyzer runs GoogleSQL's semantic analysis over a small catalog,
@@ -23,7 +25,7 @@ func (a testAnalyzer) analyze(sql string) error {
 func newTestAnalyzer(t testing.TB) testAnalyzer {
 	t.Helper()
 
-	_ = ParseScript("SELECT 1", func([]googlesql.ASTNode) {}) // loads the parser
+	_ = sqlast.ParseScript("SELECT 1", func([]googlesql.ASTNode) {}) // loads the parser
 
 	tf, err := googlesql.NewTypeFactory()
 	if err != nil {

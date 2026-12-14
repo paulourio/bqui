@@ -6,7 +6,7 @@ import (
 
 	"github.com/goccy/go-googlesql"
 
-	"github.com/paulourio/bqui/internal/sqlorder"
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 type node = googlesql.ASTNode
@@ -95,7 +95,7 @@ func withLiterals(ctx context.Context, f *facts, pending []literal) (*facts, err
 // run parses sql and walks its top-level statements; false when it does
 // not parse.
 func (w *walker) run(sql string) bool {
-	err := sqlorder.ParseScript(sql, func(stmts []node) {
+	err := sqlast.ParseScript(sql, func(stmts []node) {
 		for _, st := range stmts {
 			if !w.visit() {
 				break
@@ -234,7 +234,7 @@ func (w *walker) kids(n node) []node {
 
 // text is n's source text.
 func (w *walker) text(n node) string {
-	s, e := sqlorder.Span(n)
+	s, e := sqlast.Span(n)
 	s = max(0, min(s, len(w.sql)))
 	e = max(s, min(e, len(w.sql)))
 
@@ -262,12 +262,12 @@ func (w *walker) at(off int) int32 {
 }
 
 // offset is where n starts in the statement text.
-func (w *walker) offset(n node) int32 { return w.at(sqlorder.Start(n)) }
+func (w *walker) offset(n node) int32 { return w.at(sqlast.Start(n)) }
 
 // keyword is where the keyword kw starts in n's text (after a label,
 // say), or n's start when it is not found.
 func (w *walker) keyword(n node, kw string) int32 {
-	s, e := sqlorder.Span(n)
+	s, e := sqlast.Span(n)
 	s, e = max(0, min(s, len(w.sql))), max(0, min(e, len(w.sql)))
 
 	if i := codeIndexFold(w.sql[s:max(s, e)], kw); i >= 0 {
@@ -281,8 +281,8 @@ func (w *walker) keyword(n node, kw string) int32 {
 // prev and the start of n (ELSE after the previous branch), outside
 // comments; n's start when there is none.
 func (w *walker) keywordAfter(prev, n node, kw string) int32 {
-	lo := sqlorder.End(prev)
-	hi := sqlorder.Start(n)
+	lo := sqlast.End(prev)
+	hi := sqlast.Start(n)
 	lo, hi = max(0, min(lo, len(w.sql))), max(0, min(hi, len(w.sql)))
 
 	if i := codeIndexFold(w.sql[lo:max(lo, hi)], kw); i >= 0 {

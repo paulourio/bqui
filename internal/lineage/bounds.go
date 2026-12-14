@@ -4,7 +4,7 @@ import (
 	"math"
 	"strconv"
 
-	"github.com/paulourio/bqui/internal/sqlorder"
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 // Bounds of one build (see docs/lineage.md, Bounds).
@@ -12,7 +12,7 @@ const (
 	// MaxDocBytes bounds the document Build parses (statement text
 	// bytes, summed): the build stops at the statement that crosses it.
 	// It is the parser's own limit on one text.
-	MaxDocBytes = sqlorder.MaxSQLBytes
+	MaxDocBytes = sqlast.MaxSQLBytes
 	// MaxWalkNodes bounds the syntax nodes one build visits, counting the
 	// remembered statements' visits too, so the cut does not depend on
 	// what the memo holds.

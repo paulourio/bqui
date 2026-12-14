@@ -2,7 +2,10 @@ package plan
 
 import (
 	"strconv"
+	"strings"
 	"testing"
+
+	bigquery "google.golang.org/api/bigquery/v2"
 )
 
 // hopVars lists an explanation's hops as "S09 $302" strings.
@@ -247,5 +250,55 @@ func TestVarOrder(t *testing.T) {
 
 	if n := len(NewResolver(big).VarOrder()); n < maxOrderVars || n > maxOrderVars+17 {
 		t.Errorf("capped order has %d variables", n)
+	}
+}
+
+// TestTupleUnpackLabelAndRepeatedStageID: an element of an unpacked tuple is labelled with its own
+// column only, and a layout counts a repeated stage ID once.
+func TestTupleUnpackLabelAndRepeatedStageID(t *testing.T) {
+	j := &bigquery.Job{
+		Statistics: &bigquery.JobStatistics{
+			Query: &bigquery.JobStatistics2{
+				QueryPlan: []*bigquery.ExplainQueryStage{
+					{
+						Id:   0,
+						Name: "S00: TupleStage",
+						Steps: []*bigquery.ExplainQueryStep{
+							{Kind: "READ", Substeps: []string{"$1:price, $2:secret_col", "FROM proj.ds.t0"}},
+							{Kind: "COMPUTE", Substeps: []string{
+								"$9 := { { add($1, 1) }, { $2 } }",
+								"{$10, $11} := $9",
+							}},
+						},
+					},
+					{
+						Id:   1,
+						Name: "S01: First",
+						Steps: []*bigquery.ExplainQueryStep{
+							{Kind: "READ", Substeps: []string{"$3:a", "FROM proj.ds.t1"}},
+						},
+					},
+					{
+						Id:   1,
+						Name: "S01: DuplicateID",
+						Steps: []*bigquery.ExplainQueryStep{
+							{Kind: "READ", Substeps: []string{"$4:other", "FROM proj.ds.t2"}},
+						},
+					},
+				},
+			},
+		},
+	}
+	p := FromJob(j)
+	r := NewResolver(p)
+
+	if lbl := r.Label(0, 10); strings.Contains(lbl, "secret_col") {
+		t.Errorf("Label(0, 10) for element 0 of unpacked tuple leaked element 1's column: got %q", lbl)
+	}
+
+	lay := p.Layout()
+	if lay.Stages()+lay.Dropped != len(p.Stages) {
+		t.Fatalf("Layout.Stages()+Dropped = %d+%d (%d), want len(p.Stages)=%d",
+			lay.Stages(), lay.Dropped, lay.Stages()+lay.Dropped, len(p.Stages))
 	}
 }

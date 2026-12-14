@@ -158,3 +158,128 @@ func TestDottedAlias(t *testing.T) {
 		t.Errorf("control: the sort by the item = %q", control)
 	}
 }
+
+// pipeBranch is a plan stage that reads tables t1 and t2, joins them
+// with a CROSS JOIN, maybe limits, and writes its output.
+func pipeBranch(t1, t2, limit string) steps {
+	s := steps{
+		{"READ", "$1:word, $2:x", "FROM " + t1},
+		{"READ", "$3:y", "FROM " + t2},
+		{"JOIN", "$20 := $1", "CROSS ALL  WITH ALL"},
+	}
+	if limit != "" {
+		s = append(s, []string{"LIMIT", limit})
+	}
+
+	return append(s, []string{"WRITE", "$20", "TO __stage00_output"})
+}
+
+// TestPipeSetOperationBranches: in FROM … |> UNION ALL (FROM …), the
+// pipe input and each parenthesized operand are branches of one set
+// operation. A stage reading one branch boxes its own CROSS JOIN and
+// LIMIT and never another branch's, in both directions and for
+// INTERSECT and EXCEPT too.
+func TestPipeSetOperationBranches(t *testing.T) {
+	const (
+		in    = "FROM proj.ds.alpha1 a CROSS JOIN proj.ds.alpha2 b |> SELECT a.word |> LIMIT 10\n"
+		other = "(FROM proj.ds.beta1 c JOIN proj.ds.beta2 d ON c.x = d.y |> SELECT c.word)"
+		cross = "(FROM proj.ds.gamma1 e CROSS JOIN proj.ds.gamma2 f |> SELECT e.word |> LIMIT 10)"
+	)
+
+	for _, op := range []string{"UNION ALL", "INTERSECT DISTINCT", "EXCEPT DISTINCT"} {
+		sql := in + "|> " + op + " " + other + ", " + cross
+		stage := func(t1, t2 string) []string {
+			return mapLines(t, sql, stagesPlan([]string{"S00: Branch"}, []steps{pipeBranch(t1, t2, "LIMIT 10")}))
+		}
+
+		alpha := stage("proj.ds.alpha1", "proj.ds.alpha2")
+		if !hasBox(alpha, "S00", "Join", "CROSS JOIN proj.ds.alpha2 b") {
+			t.Errorf("%s: the input's own CROSS JOIN = %q", op, alpha)
+		}
+
+		if !slices.Contains(alpha, `S00 Limit "LIMIT 10" @70 weak`) {
+			t.Errorf("%s: the input's own LIMIT = %q", op, alpha)
+		}
+
+		beta := stage("proj.ds.beta1", "proj.ds.beta2")
+		noBoxIn(t, beta, "S00", "Join")
+		noBoxIn(t, beta, "S00", "Limit")
+
+		gamma := stage("proj.ds.gamma1", "proj.ds.gamma2")
+		if !hasBox(gamma, "S00", "Join", "CROSS JOIN proj.ds.gamma2 f") {
+			t.Errorf("%s: the operand's own CROSS JOIN = %q", op, gamma)
+		}
+
+		limits := 0
+
+		for _, l := range gamma {
+			if !strings.Contains(l, " Limit ") {
+				continue
+			}
+
+			limits++
+
+			if strings.Contains(l, "@70") {
+				t.Errorf("%s: an operand's stage boxes the input's LIMIT: %s", op, l)
+			}
+		}
+
+		if limits != 1 {
+			t.Errorf("%s: the operand's own |> LIMIT = %q", op, gamma)
+		}
+	}
+}
+
+// TestPipeSetOperationAfterSteps: a pipe set operation's input is every
+// step before it, so a second |> UNION ALL takes the first one's operand
+// into its input; a CROSS JOIN after the set operation reads the union
+// and belongs to no branch.
+func TestPipeSetOperationAfterSteps(t *testing.T) {
+	sql := "FROM proj.ds.alpha1 a CROSS JOIN proj.ds.alpha2 b |> SELECT a.word\n" +
+		"|> UNION ALL (FROM proj.ds.beta1 c CROSS JOIN proj.ds.beta2 d |> SELECT c.word)\n" +
+		"|> UNION ALL (FROM proj.ds.gamma1 e JOIN proj.ds.gamma2 f ON e.x = f.y |> SELECT e.word)"
+
+	beta := mapLines(t, sql, stagesPlan([]string{"S00: Branch"}, []steps{pipeBranch("proj.ds.beta1", "proj.ds.beta2", "")}))
+	if !hasBox(beta, "S00", "Join", "CROSS JOIN proj.ds.beta2 d") {
+		t.Errorf("the first operand's own CROSS JOIN = %q", beta)
+	}
+
+	gamma := mapLines(t, sql, stagesPlan([]string{"S00: Branch"}, []steps{pipeBranch("proj.ds.gamma1", "proj.ds.gamma2", "")}))
+	noBoxIn(t, gamma, "S00", "Join")
+}
+
+// TestPipeRecursiveUnionBranches: |> RECURSIVE UNION ALL (…) is a set
+// operation too; the base's CROSS JOIN is not the recursive term's.
+func TestPipeRecursiveUnionBranches(t *testing.T) {
+	sql := "WITH RECURSIVE r AS (SELECT 1 AS n)\n" +
+		"FROM proj.ds.alpha1 a CROSS JOIN proj.ds.alpha2 b |> SELECT a.word\n" +
+		"|> RECURSIVE UNION ALL (FROM proj.ds.beta1 c JOIN proj.ds.beta2 d ON c.x = d.y |> SELECT c.word) AS r2"
+
+	beta := mapLines(t, sql, stagesPlan([]string{"S00: Branch"}, []steps{pipeBranch("proj.ds.beta1", "proj.ds.beta2", "")}))
+	noBoxIn(t, beta, "S00", "Join")
+
+	alpha := mapLines(t, sql, stagesPlan([]string{"S00: Branch"}, []steps{pipeBranch("proj.ds.alpha1", "proj.ds.alpha2", "")}))
+	if !hasBox(alpha, "S00", "Join", "CROSS JOIN proj.ds.alpha2 b") {
+		t.Errorf("control: the base's own CROSS JOIN = %q", alpha)
+	}
+}
+
+// TestFilterEscapedStringOtherBranch: a filter on 'a\nb' boxes the branch that has that literal,
+// not the branch with 'anb'.
+func TestFilterEscapedStringOtherBranch(t *testing.T) {
+	sql := "SELECT word FROM `" + shk + "` WHERE corpus = 'anb'\n" +
+		"UNION ALL\n" +
+		"SELECT word FROM `" + shk + "` WHERE corpus = 'a\\nb'"
+
+	// S01 runs branch 2 ('a\nb').
+	got := mapLines(t, sql, stagesPlan([]string{"S01: Branch2"}, []steps{{
+		{"READ", "$1:word, $2:corpus", "FROM " + shk, "WHERE equal($2, 'a\\nb')"},
+		{"WRITE", "$1", "TO __stage01_output"},
+	}}))
+
+	for _, line := range got {
+		if strings.Contains(line, `"corpus = 'anb'"`) || strings.Contains(line, "@7") || strings.Contains(line, "@17") {
+			t.Fatalf("Stage S01 (executing WHERE corpus = 'a\\nb' in branch 2) drew false-positive boxes on branch 1 ('anb'):\n  %v", got)
+		}
+	}
+}

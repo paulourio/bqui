@@ -10,6 +10,8 @@ import (
 
 	"github.com/goccy/go-googlesql"
 	"github.com/paulourio/bqlang"
+
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 // Bounds on user-entered ORDER BY clauses and rolling window sizes.
@@ -425,7 +427,7 @@ func parseOrderByClause(clause string, cols []string) ([]OrderItem, error) {
 			return errParse
 		}
 
-		for _, c := range children(lq.orderBy) {
+		for _, c := range sqlast.Children(lq.orderBy) {
 			oe, ok := c.(*googlesql.ASTOrderingExpression)
 			if !ok {
 				continue
@@ -465,7 +467,7 @@ func (lq *lastQuery) parseOrderingItem(oe *googlesql.ASTOrderingExpression, cols
 
 	var exprNode googlesql.ASTNode
 
-	for i, part := range children(oe) {
+	for i, part := range sqlast.Children(oe) {
 		if i > 0 {
 			lq.modifier(&k, part)
 
@@ -837,7 +839,7 @@ func (lq *lastQuery) replaceTrailingPipeOrder(p *googlesql.ASTPipeOrderBy, spec 
 		return Edit{}, false
 	}
 
-	pStart, _ := span(p)
+	pStart, _ := sqlast.Span(p)
 	text := extStep
 	if len(spec.OrderBy) > 0 {
 		text += lq.stepSeparator(pStart) + OrderByClause(spec.OrderBy, kw.lower)
@@ -853,7 +855,7 @@ func (lq *lastQuery) planClassicExtend(spec ExtendSpec, kw keywords, extStep, st
 
 	// Parenthesize an unparenthesized set operation when pipes attach directly to it.
 	if _, isSetOp := lq.expr.(*googlesql.ASTSetOperation); isSetOp && lq.limit == nil && (lq.orderBy == nil || dropOrder) {
-		es, ee := span(lq.expr)
+		es, ee := sqlast.Span(lq.expr)
 		edits = append(edits,
 			Edit{Start: es, End: es, Text: "("},
 			Edit{Start: ee, End: ee, Text: ")"},
@@ -899,7 +901,7 @@ func (lq *lastQuery) stepSeparator(anchor int) string {
 // orderByCutStart returns the start offset for removing ob along with its
 // preceding blanks (and its own leading newline if ob starts its line).
 func (lq *lastQuery) orderByCutStart(ob *googlesql.ASTOrderBy) int {
-	cut, _ := span(ob)
+	cut, _ := sqlast.Span(ob)
 
 	for cut > lq.start && (lq.sql[cut-1] == ' ' || lq.sql[cut-1] == '\t') {
 		cut--

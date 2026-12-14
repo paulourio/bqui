@@ -10,8 +10,8 @@ import (
 
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/colorscale"
+	"github.com/paulourio/bqui/internal/dag"
 	"github.com/paulourio/bqui/internal/objc"
-	"github.com/paulourio/bqui/internal/plan"
 	"github.com/paulourio/bqui/internal/ui"
 )
 
@@ -33,10 +33,10 @@ type minimapResult struct {
 	// FitShown: the overview at the smallest magnification, where the
 	// whole graph fits (the control). ZoomShown at 2×, where it does not.
 	FitShown, ZoomShown, ZoomOverflow bool
-	Geo                               plan.Minimap
+	Geo                               dag.Minimap
 	// Where a click and then a drag in the overview should move the
 	// visible area's origin, and where it went.
-	ClickWant, ClickGot, DragWant, DragGot plan.Point
+	ClickWant, ClickGot, DragWant, DragGot dag.Point
 	Shot                                   string
 	Err                                    string
 	// Copy: the whole graph copied as an image, at 2× magnification.
@@ -85,13 +85,13 @@ func minimapFlow(s *ui.Shell, dir string) minimapResult {
 
 		magnify(2)
 		l := s.Graph.Layout()
-		r.ZoomOverflow = plan.Overflows(l.Width, l.Height, s.Graph.VisibleRect())
+		r.ZoomOverflow = dag.Overflows(l.Width, l.Height, s.Graph.VisibleRect())
 		r.ZoomShown = s.Graph.MinimapShown()
 		r.Geo = s.Graph.Minimap()
 	})
 
 	// Click over the last stage, then drag to the first.
-	pan := func(typ uint64, id int64) (want, got plan.Point) {
+	pan := func(typ uint64, id int64) (want, got dag.Point) {
 		onMain(func() {
 			// The overview's size follows its geometry on a later turn:
 			// lay it out first, as a real click comes after a redraw.
@@ -99,14 +99,14 @@ func minimapFlow(s *ui.Shell, dir string) minimapResult {
 
 			l := s.Graph.Layout()
 			n := l.Nodes[id]
-			at := r.Geo.ToMap(plan.Point{X: n.X + l.NodeW/2, Y: n.Y + l.NodeH/2})
+			at := r.Geo.ToMap(dag.Point{X: n.X + l.NodeW/2, Y: n.Y + l.NodeH/2})
 			v := s.Graph.VisibleRect()
 			want = r.Geo.PanTo(at, v.W, v.H)
 
 			sendMouse(s.Graph.MinimapView(), typ, objc.Point(at))
 
 			v = s.Graph.VisibleRect()
-			got = plan.Point{X: v.X, Y: v.Y}
+			got = dag.Point{X: v.X, Y: v.Y}
 		})
 
 		return want, got
@@ -192,7 +192,7 @@ func sendMouse(view objc.ID, typ uint64, p objc.Point) {
 }
 
 func minimapChecks(rep *Report, r minimapResult) {
-	near := func(a, b plan.Point) bool {
+	near := func(a, b dag.Point) bool {
 		return math.Abs(a.X-b.X) <= minimapTolerance && math.Abs(a.Y-b.Y) <= minimapTolerance
 	}
 

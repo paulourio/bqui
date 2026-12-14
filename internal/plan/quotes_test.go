@@ -3,6 +3,8 @@ package plan
 import (
 	"reflect"
 	"testing"
+
+	bigquery "google.golang.org/api/bigquery/v2"
 )
 
 // TestParseQuotedForms checks each kind of literal as the item before
@@ -36,5 +38,38 @@ func TestParseQuotedForms(t *testing.T) {
 		if !reflect.DeepEqual(vars, []int{5, 1, 6, 7}) {
 			t.Errorf("%s: variables %v", lit, vars)
 		}
+	}
+}
+
+// TestParseStageEscapedBacktickIdentifier: a backtick identifier with an escaped backtick (`col\`$99`)
+// holds no variable, and the definitions after it still parse.
+func TestParseStageEscapedBacktickIdentifier(t *testing.T) {
+	j := &bigquery.Job{
+		Statistics: &bigquery.JobStatistics{
+			Query: &bigquery.JobStatistics2{
+				QueryPlan: []*bigquery.ExplainQueryStage{
+					{
+						Id:   0,
+						Name: "S00: Compute",
+						Steps: []*bigquery.ExplainQueryStep{
+							{Kind: "COMPUTE", Substeps: []string{"$10 := `col\\`$99`, $20 := 42"}},
+						},
+					},
+				},
+			},
+		},
+	}
+	p := FromJob(j)
+	sv, ok := p.ParseStage(0)
+	if !ok {
+		t.Fatal("ParseStage(0) failed")
+	}
+	for _, pc := range sv.Lines[0][0] {
+		if pc.Var == 99 {
+			t.Errorf("Pieces falsely extracted $99 from inside backtick identifier `col\\`$99`: %+v", sv.Lines[0][0])
+		}
+	}
+	if _, ok := sv.Defs[20]; !ok {
+		t.Fatalf("ParseStage dropped definition of $20 after escaped backtick identifier; got Defs=%+v", sv.Defs)
 	}
 }

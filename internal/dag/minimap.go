@@ -1,4 +1,4 @@
-package plan
+package dag
 
 import "math"
 
@@ -15,9 +15,6 @@ type Minimap struct {
 	// docW and docH are the graph's size.
 	docW, docH float64
 }
-
-// Rect is an axis-aligned rectangle (origin at its top-left corner).
-type Rect struct{ X, Y, W, H float64 }
 
 // NewMinimap fits a docW × docH graph into at most maxW × maxH, keeping its
 // aspect ratio, with pad on every side. A graph smaller than the box is

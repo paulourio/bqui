@@ -1,6 +1,7 @@
 package sqlmap
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/paulourio/bqui/internal/plan"
@@ -35,6 +36,21 @@ func TestUnnestPairInSubqueryTerminates(t *testing.T) {
 
 		if got := m.knownCols(int32(s)).names; got != nil {
 			t.Errorf("UNNEST source %d: knownCols = %v, want nil (unknown)", s, got)
+		}
+	}
+}
+
+// TestUnnestSubqueryOuterField: a stage that reads a table inside UNNEST(ARRAY(SELECT …)) boxes
+// no column of the outer constant field e.val.
+func TestUnnestSubqueryOuterField(t *testing.T) {
+	sql := "SELECT e.val FROM (SELECT 1), UNNEST(ARRAY(SELECT AS STRUCT 10 AS val FROM `" + shk + "` u WHERE u.word_count = 42)) AS e"
+	got := mapLines(t, sql, stagesPlan([]string{"S00: ReadU"}, []steps{{
+		{"READ", "$1:word_count", "FROM " + shk, "WHERE equal($1, 42)"},
+		{"WRITE", "$1", "TO __stage00_output"},
+	}}))
+	for _, line := range got {
+		if strings.Contains(line, `"e.val"`) {
+			t.Fatalf("Stage reading u.word_count inside subquery drew false-positive KColumn box on outer constant field e.val:\n  %v", got)
 		}
 	}
 }

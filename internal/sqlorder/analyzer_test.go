@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/goccy/go-googlesql"
+
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 // TestPlanResultAnalyzes: a server-side sort either writes SQL that
@@ -213,8 +215,150 @@ func FuzzPlanAnalyzes(f *testing.F) {
 		}
 
 		var stmts int
-		if err := ParseScript(after, func(s []googlesql.ASTNode) { stmts = len(s) }); err != nil || stmts != 1 {
+		if err := sqlast.ParseScript(after, func(s []googlesql.ASTNode) { stmts = len(s) }); err != nil || stmts != 1 {
 			t.Fatalf("edit changed the statement count (%d, %v): %s", stmts, err, after)
 		}
 	})
+}
+
+// TestPlanKeepsOrderByComments: a sort that rewrites an ORDER BY keeps
+// every comment between its keys, and a comment moves with the key it
+// follows: the text between a key and its comma, and a line comment on
+// the same line after that comma. Other text between keys (line breaks,
+// indentation, comments on their own line) stays in its place in the
+// list. The result analyzes.
+func TestPlanKeepsOrderByComments(t *testing.T) {
+	a := newTestAnalyzer(t)
+
+	const head = "SELECT a, b, c\nFROM t\nORDER BY\n  "
+
+	cases := []struct {
+		name, sql string
+		path      []string
+		want      string
+	}{
+		{
+			"line comment after a key's comma", head + "a, -- keep this comment\n  b", p("b"),
+			head + "b DESC,\n  a -- keep this comment",
+		},
+		{
+			"line comments after both keys' commas", head + "a, -- about a\n  b, -- about b\n  c", p("b"),
+			head + "b DESC, -- about b\n  a, -- about a\n  c",
+		},
+		{
+			"comment before the clicked key's comma", "SELECT a, b, c FROM t ORDER BY a, b -- why b\n, c", p("b"),
+			"SELECT a, b, c FROM t ORDER BY b DESC -- why b\n, a, c",
+		},
+		{
+			"comment after another key", head + "a, -- about a\n  b,\n  c", p("c"),
+			head + "c DESC,\n  a, -- about a\n  b",
+		},
+		{
+			"line comment moved before a gap without a line break", head + "a, -- about a\n  b, c", p("c"),
+			head + "c DESC,\n  a, -- about a\n b",
+		},
+		{
+			"comment after the last key", "SELECT a, b FROM t ORDER BY a, b -- last\n", p("a"),
+			"SELECT a, b FROM t ORDER BY a DESC, b -- last\n",
+		},
+		{
+			"comment after the clicked first key", head + "a -- about a\n  , b", p("a"),
+			head + "a DESC -- about a\n  , b",
+		},
+		{
+			"hash comment", head + "a, # about a\n  b", p("b"),
+			head + "b DESC,\n  a # about a",
+		},
+		{
+			"block comments", "SELECT a, b, c FROM t ORDER BY a /* one */, b, /* two */ c", p("b"),
+			"SELECT a, b, c FROM t ORDER BY b DESC, a /* one */, /* two */ c",
+		},
+		{
+			"duplicate key keeps both comments", "SELECT a, b FROM t ORDER BY a /*1*/, b /*2*/, a", p("a"),
+			"SELECT a, b FROM t ORDER BY a DESC /*1*/, b /*2*/",
+		},
+		{
+			"comment with a comma stays in place", "SELECT a, b, c FROM t ORDER BY a, /* x, y */ b, c", p("c"),
+			"SELECT a, b, c FROM t ORDER BY c DESC, /* x, y */ a, b",
+		},
+		{
+			"key with COLLATE", "SELECT id, va FROM a ORDER BY id, -- note\n  va COLLATE 'und:ci'", p("va"),
+			"SELECT id, va FROM a ORDER BY va COLLATE 'und:ci' DESC,\n  id -- note",
+		},
+		{
+			"new key", head + "a, -- x\n  b", p("c"),
+			head + "c DESC, a, -- x\n  b",
+		},
+		{
+			"pipe ORDER BY", "FROM t\n|> ORDER BY a, -- x\n  b", p("b"),
+			"FROM t\n|> ORDER BY b DESC,\n  a -- x",
+		},
+		{
+			"line comment ends before text after the list", "FROM t\n|> ORDER BY a, -- x\n  b /* end */", p("b"),
+			"FROM t\n|> ORDER BY b DESC,\n  a -- x\n /* end */",
+		},
+		{
+			"leading commas keep their layout", head + "a\n  , b\n  , c", p("c"),
+			head + "c DESC\n  , a\n  , b",
+		},
+		{
+			"line comment ends before a semicolon after a quoted /*", "FROM t |> ORDER BY IF(a = 1, '/*', 'x'), -- note\n b;", p("b"),
+			"FROM t |> ORDER BY b DESC,\n IF(a = 1, '/*', 'x') -- note\n;",
+		},
+		{
+			"line comment ends before a block comment after a quoted /*", "FROM t |> ORDER BY IF(a = 1, '/*', 'x'), -- note\n b /* end */", p("b"),
+			"FROM t |> ORDER BY b DESC,\n IF(a = 1, '/*', 'x') -- note\n /* end */",
+		},
+		// Control: the same without the quoted /*.
+		{
+			"line comment ends before a semicolon", "FROM t |> ORDER BY IF(a = 1, 'y', 'x'), -- note\n b;", p("b"),
+			"FROM t |> ORDER BY b DESC,\n IF(a = 1, 'y', 'x') -- note\n;",
+		},
+		{"form feed", "SELECT a, b FROM t ORDER BY a,\fb", p("b"), "SELECT a, b FROM t ORDER BY b DESC,\fa"},
+		{"vertical tab", "SELECT a, b FROM t ORDER BY a,\vb", p("b"), "SELECT a, b FROM t ORDER BY b DESC,\va"},
+		{"multi-line keys keep their lines", head + "a,\n  b,\n  c", p("c"), head + "c DESC,\n  a,\n  b"},
+		// Control: a one-line clause without comments, as before.
+		{"no comments", "SELECT a, b, c FROM t ORDER BY a, b, c", p("b"), "SELECT a, b, c FROM t ORDER BY b DESC, a, c"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			edits, err := Plan(c.sql, c.path, true)
+			if err != nil {
+				t.Fatalf("refused: %v", err)
+			}
+
+			got := Apply(c.sql, edits)
+			if got != c.want {
+				t.Errorf("got  %q\nwant %q", got, c.want)
+			}
+
+			if err := a.analyze(got); err != nil {
+				t.Errorf("edited SQL does not analyze: %v\n%s", err, got)
+			}
+		})
+	}
+}
+
+// TestCommaAt: the text between two ORDER BY keys splits only when it
+// is blanks (every GoogleSQL whitespace), comments and one comma; any
+// other text refuses the rewrite.
+func TestCommaAt(t *testing.T) {
+	for sep, want := range map[string]int{
+		", ":                   0,
+		"\f,\v":                1,
+		" ,\b":                 2,
+		" /* a, b */ , -- c\n": 12,
+		" # x\r,":              5,
+		") ,":                  -1, // text
+		" x, ":                 -1,
+		",,":                   -1, // two commas
+		" ":                    -1, // none
+		", /* open":            -1,
+		", -- no line end":     -1,
+	} {
+		if got := commaAt(sep); got != want {
+			t.Errorf("commaAt(%q) = %d, want %d", sep, got, want)
+		}
+	}
 }

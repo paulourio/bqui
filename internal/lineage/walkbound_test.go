@@ -124,7 +124,7 @@ func TestWalkedCounts(t *testing.T) {
 	}
 }
 
-// TestStatementSizeBound: a statement over sqlorder.MaxSQLBytes does not
+// TestStatementSizeBound: a statement over sqlast.MaxSQLBytes does not
 // parse; one of exactly that size does.
 func TestStatementSizeBound(t *testing.T) {
 	pad := func(n int) string {

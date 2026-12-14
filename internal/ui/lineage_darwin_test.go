@@ -15,7 +15,6 @@ import (
 	"github.com/paulourio/bqui/internal/dag"
 	"github.com/paulourio/bqui/internal/lineage"
 	"github.com/paulourio/bqui/internal/lineageview"
-	"github.com/paulourio/bqui/internal/plan"
 )
 
 // lineageTestSQL is two statements, the second with two CTEs; daily is
@@ -194,7 +193,7 @@ func TestLineageHiddenReleases(t *testing.T) {
 	onMain(t, func() {
 		p := s.Lineage()
 		p.Draw(appkit.Rect{Size: appkit.Size{Width: p.Layout().Width, Height: p.Layout().Height}})
-		p.drawOverview(plan.NewMinimap(p.Layout().Width, p.Layout().Height, 100, 100, 2))
+		p.drawOverview(dag.NewMinimap(p.Layout().Width, p.Layout().Height, 100, 100, 2))
 
 		if p.cteScene == nil {
 			t.Fatal("drawing cached no CTE counts: the check below would prove nothing")

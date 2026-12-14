@@ -1,6 +1,9 @@
 package sqlorder
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestAnalyze(t *testing.T) {
 	k := func(desc bool, path ...string) Key { return Key{Path: path, Desc: desc} }
@@ -51,5 +54,32 @@ func TestAnalyze(t *testing.T) {
 				t.Errorf("%q key %d: %+v, want %+v", c.sql, i, got.Keys[i], c.want.Keys[i])
 			}
 		}
+	}
+}
+
+// TestAnalyzeStarExceptAndNestedAlias: a column * EXCEPT drops is no output column, so ORDER BY on it
+// has no key; o1.s.a AS s is the output column s.
+func TestAnalyzeStarExceptAndNestedAlias(t *testing.T) {
+	// o1.* EXCEPT (id) drops id: ORDER BY o1.id is no output column.
+	sqlExcept := "SELECT o1.* EXCEPT (id), o2.name FROM orders AS o1 JOIN users AS o2 ON o1.uid = o2.id ORDER BY o1.id" //nolint:unqueryvet // tests SELECT * EXCEPT
+	ordExcept := Analyze(sqlExcept)
+	if len(ordExcept.Keys) > 0 && len(ordExcept.Keys[0].Path) == 1 && strings.EqualFold(ordExcept.Keys[0].Path[0], "id") {
+		t.Errorf("Analyze(%q) falsely mapped ORDER BY o1.id to excluded column id: %+v", sqlExcept, ordExcept.Keys)
+	}
+	if inf := InferOrderBy(sqlExcept, []string{"name"}); inf != "" {
+		t.Errorf("InferOrderBy(%q) = %q, want \"\"", sqlExcept, inf)
+	}
+
+	// So does * EXCEPT (id) over one table.
+	sqlSingleExcept := "SELECT * EXCEPT (id) FROM orders AS o1 ORDER BY o1.id" //nolint:unqueryvet // tests SELECT * EXCEPT
+	if ord := Analyze(sqlSingleExcept); len(ord.Keys) > 0 {
+		t.Errorf("Analyze(%q) = %+v, want no keys for excluded column", sqlSingleExcept, ord.Keys)
+	}
+
+	// o1.s.a AS s is the output column s, not a.
+	sqlNested := "SELECT o1.s.a AS s FROM orders AS o1 ORDER BY o1.s.a"
+	ordNested := Analyze(sqlNested)
+	if len(ordNested.Keys) != 1 || len(ordNested.Keys[0].Path) != 1 || ordNested.Keys[0].Path[0] != "s" {
+		t.Errorf("Analyze(%q) = %+v, want [Key{Path:[s]}]", sqlNested, ordNested.Keys)
 	}
 }

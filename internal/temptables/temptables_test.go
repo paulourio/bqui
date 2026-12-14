@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/paulourio/bqui/internal/sqlorder"
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 func names(cs []Create) []string {
@@ -86,17 +86,17 @@ func TestFindOffsets(t *testing.T) {
 }
 
 func TestFindErrors(t *testing.T) {
-	if _, err := Find("CREATE TEMP TABLE AS SELECT"); !errors.Is(err, sqlorder.ErrScriptParse) {
+	if _, err := Find("CREATE TEMP TABLE AS SELECT"); !errors.Is(err, sqlast.ErrScriptParse) {
 		t.Errorf("syntax error: err = %v", err)
 	}
 
 	// Control just under the bound parses; one byte over is refused.
 	pad := func(n int) string { return "SELECT 1" + strings.Repeat(" ", n-len("SELECT 1")) }
-	if _, err := Find(pad(sqlorder.MaxSQLBytes)); err != nil {
+	if _, err := Find(pad(sqlast.MaxSQLBytes)); err != nil {
 		t.Errorf("at the bound: %v", err)
 	}
 
-	if _, err := Find(pad(sqlorder.MaxSQLBytes + 1)); !errors.Is(err, sqlorder.ErrScriptTooLarge) {
+	if _, err := Find(pad(sqlast.MaxSQLBytes + 1)); !errors.Is(err, sqlast.ErrScriptTooLarge) {
 		t.Errorf("over the bound: err = %v", err)
 	}
 }
@@ -129,5 +129,26 @@ func TestTarget(t *testing.T) {
 		if got, ok := Target(tc.sql); got != tc.want || ok != tc.ok {
 			t.Errorf("Target(%q) = %q, %v; want %q, %v", tc.sql, got, ok, tc.want, tc.ok)
 		}
+	}
+}
+
+// TestPipeCreateTempAndSessionTable: |> CREATE TEMP TABLE and CREATE TABLE _SESSION.x are temp
+// tables for Find and Target.
+func TestPipeCreateTempAndSessionTable(t *testing.T) {
+	sql := "FROM src |> CREATE TEMP TABLE tmp_pipe;\nCREATE TABLE _SESSION.tmp_sess AS SELECT 1;"
+	got, err := Find(sql)
+	if err != nil {
+		t.Fatalf("Find unexpected err: %v", err)
+	}
+	if len(got) != 2 {
+		t.Errorf("Find(%q) = %+v, want 2 temp tables (tmp_pipe and tmp_sess)", sql, got)
+	}
+
+	if name, ok := Target("FROM src |> CREATE TEMP TABLE tmp_pipe"); !ok || name != "tmp_pipe" {
+		t.Errorf("Target(pipe CREATE TEMP TABLE) = (%q, %v), want (\"tmp_pipe\", true)", name, ok)
+	}
+
+	if name, ok := Target("CREATE TABLE _SESSION.tmp_sess AS SELECT 1"); !ok || name != "tmp_sess" {
+		t.Fatalf("Target(CREATE TABLE _SESSION.tmp_sess) = (%q, %v), want (\"tmp_sess\", true)", name, ok)
 	}
 }

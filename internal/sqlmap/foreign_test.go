@@ -166,3 +166,41 @@ func containsLine(lines []string, want string) bool {
 
 	return false
 }
+
+// TestSortWindowOtherTableAndForeignColumns: a stage that reads alpha boxes no sort or window of the beta
+// branch, and a sort or window on a foreign view's columns boxes none in
+// the statement.
+func TestSortWindowOtherTableAndForeignColumns(t *testing.T) {
+	// S00 reads proj.ds.alpha only.
+	sql := "SELECT a.x, 0 AS rn FROM proj.ds.alpha a\n" +
+		"UNION ALL\n" +
+		"(SELECT b.x, ROW_NUMBER() OVER (PARTITION BY b.x ORDER BY b.y) AS rn FROM proj.ds.beta b ORDER BY b.x)"
+	got := mapLines(t, sql, stagesPlan([]string{"S00: AlphaOnly"}, []steps{{
+		{"READ", "$1:x, $2:y", "FROM proj.ds.alpha"},
+		{"SORT", "$1 ASC"},
+		{"ANALYTIC_FUNCTION", "$10 := ROW_NUMBER() OVER (PARTITION BY $1 ORDER BY $2 ASC)"},
+		{"WRITE", "$1, $10", "TO __stage00_output"},
+	}}))
+	for _, line := range got {
+		if strings.Contains(line, "Window") || strings.Contains(line, "Sort") {
+			t.Errorf("Alpha stage drew false-positive Window/Sort boxes on Beta query:\n  %v", got)
+			break
+		}
+	}
+
+	// A stage reads alpha and a view's base table, and sorts and windows
+	// on the view's columns.
+	sqlMixed := "SELECT a.x, ROW_NUMBER() OVER (PARTITION BY a.x ORDER BY a.y) FROM proj.ds.alpha a ORDER BY a.x"
+	gotMixed := mapLines(t, sqlMixed, stagesPlan([]string{"S00: MixedView"}, []steps{{
+		{"READ", "$1:x", "FROM proj.ds.alpha"},
+		{"READ", "$2:secret_col, $3:secret_ts", "FROM proj.ds.hidden_view_base"},
+		{"SORT", "$2 ASC"},
+		{"ANALYTIC_FUNCTION", "$10 := ROW_NUMBER() OVER (PARTITION BY $2 ORDER BY $3 ASC)"},
+		{"WRITE", "$1, $10", "TO __stage00_output"},
+	}}))
+	for _, line := range gotMixed {
+		if strings.Contains(line, "Window") || strings.Contains(line, "Sort") {
+			t.Fatalf("Foreign view columns ($2, $3) degraded to weak match and drew false-positive boxes on user SQL:\n  %v", gotMixed)
+		}
+	}
+}

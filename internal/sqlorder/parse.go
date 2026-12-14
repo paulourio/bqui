@@ -8,11 +8,9 @@ import (
 	"github.com/goccy/go-googlesql"
 	"github.com/paulourio/bqlang"
 	"github.com/paulourio/bqlang/extensions"
-)
 
-// MaxSQLBytes bounds the SQL that Analyze and Plan parse; longer SQL is
-// "not sure" and gets no edit.
-const MaxSQLBytes = 1 << 20
+	"github.com/paulourio/bqui/internal/sqlast"
+)
 
 // RefusalError says why a query gets no ORDER BY edit; Reason completes
 // "Query not changed: …".
@@ -51,7 +49,7 @@ type lastQuery struct {
 // (bqlang.ParseScriptLocked). fn therefore must not keep lq or its nodes,
 // and must not parse: the lock is not reentrant.
 func withLast(sql string, fn func(lq *lastQuery) error) error {
-	if len(sql) > MaxSQLBytes {
+	if len(sql) > sqlast.MaxSQLBytes {
 		return errTooLarge
 	}
 
@@ -91,9 +89,9 @@ func lastOf(sql string, out *googlesql.ParserOutput) (*lastQuery, error) {
 
 	var stmts []googlesql.ASTNode
 
-	for _, c := range children(script) {
+	for _, c := range sqlast.Children(script) {
 		if _, ok := c.(*googlesql.ASTStatementList); ok {
-			stmts = children(c)
+			stmts = sqlast.Children(c)
 		}
 	}
 
@@ -112,9 +110,9 @@ func lastOf(sql string, out *googlesql.ParserOutput) (*lastQuery, error) {
 
 	lq := &lastQuery{sql: sql}
 
-	for _, c := range children(qs) {
+	for _, c := range sqlast.Children(qs) {
 		if q, ok := c.(*googlesql.ASTQuery); ok {
-			lq.start, lq.end = span(q)
+			lq.start, lq.end = sqlast.Span(q)
 			lq.split(q)
 		}
 	}
@@ -128,7 +126,7 @@ func lastOf(sql string, out *googlesql.ParserOutput) (*lastQuery, error) {
 
 // split sorts the query's children into its parts.
 func (lq *lastQuery) split(q *googlesql.ASTQuery) {
-	for _, c := range children(q) {
+	for _, c := range sqlast.Children(q) {
 		switch n := c.(type) {
 		case *googlesql.ASTWithClause:
 		case *googlesql.ASTOrderBy:
@@ -166,56 +164,9 @@ func controlFlow(st googlesql.ASTNode) bool {
 	return err != nil || script
 }
 
-// children lists n's child nodes.
-func children(n googlesql.ASTNode) []googlesql.ASTNode {
-	k, err := n.NumChildren()
-	if err != nil {
-		return nil
-	}
-
-	out := make([]googlesql.ASTNode, 0, k)
-
-	for i := range k {
-		if c, err := n.Child(i); err == nil && c != nil {
-			out = append(out, c)
-		}
-	}
-
-	return out
-}
-
-// span is n's byte range in the parsed SQL.
-func span(n googlesql.ASTNode) (start, end int) {
-	return startOf(n), endOf(n)
-}
-
-// startOf is where n starts in the parsed SQL. Each location accessor
-// crosses into the parser, so a caller that needs one end asks for it
-// alone.
-func startOf(n googlesql.ASTNode) int {
-	if s, err := n.StartLocation(); err == nil {
-		if o, err := s.GetByteOffset(); err == nil {
-			return int(o)
-		}
-	}
-
-	return 0
-}
-
-// endOf is where n ends in the parsed SQL.
-func endOf(n googlesql.ASTNode) int {
-	if e, err := n.EndLocation(); err == nil {
-		if o, err := e.GetByteOffset(); err == nil {
-			return int(o)
-		}
-	}
-
-	return 0
-}
-
 // text is n's source text.
 func (lq *lastQuery) text(n googlesql.ASTNode) string {
-	s, e := span(n)
+	s, e := sqlast.Span(n)
 
 	return lq.sql[s:e]
 }

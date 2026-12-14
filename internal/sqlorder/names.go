@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"github.com/goccy/go-googlesql"
+
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 var (
@@ -26,7 +28,7 @@ func (lq *lastQuery) namingList() (list googlesql.ASTNode, includeGroupBy, hasJo
 		case *googlesql.ASTPipeWhere, *googlesql.ASTPipeOrderBy, *googlesql.ASTPipeLimitOffset:
 			continue
 		case *googlesql.ASTPipeSelect:
-			for _, c := range children(p) {
+			for _, c := range sqlast.Children(p) {
 				if sel, ok := c.(*googlesql.ASTSelect); ok {
 					return sel, false, false
 				}
@@ -34,7 +36,7 @@ func (lq *lastQuery) namingList() (list googlesql.ASTNode, includeGroupBy, hasJo
 
 			return nil, false, false
 		case *googlesql.ASTPipeAggregate:
-			for _, c := range children(p) {
+			for _, c := range sqlast.Children(p) {
 				if sel, ok := c.(*googlesql.ASTSelect); ok {
 					return sel, true, false
 				}
@@ -56,7 +58,7 @@ func (lq *lastQuery) namingList() (list googlesql.ASTNode, includeGroupBy, hasJo
 
 // fromJoins reports a join in a SELECT's FROM clause.
 func fromJoins(sel *googlesql.ASTSelect) bool {
-	for _, c := range children(sel) {
+	for _, c := range sqlast.Children(sel) {
 		if from, ok := c.(*googlesql.ASTFromClause); ok && fromClauseJoins(from) {
 			return true
 		}
@@ -70,7 +72,7 @@ func fromJoins(sel *googlesql.ASTSelect) bool {
 // includeGroupBy is true (|> AGGREGATE only). star reports a * item,
 // whose names are not listed.
 func (lq *lastQuery) outputNames(sel googlesql.ASTNode, includeGroupBy bool) (names []string, star bool) {
-	for _, c := range children(sel) {
+	for _, c := range sqlast.Children(sel) {
 		switch n := c.(type) {
 		case *googlesql.ASTSelectList:
 			var hasStar bool
@@ -89,7 +91,7 @@ func (lq *lastQuery) outputNames(sel googlesql.ASTNode, includeGroupBy bool) (na
 func (lq *lastQuery) appendItemNames(list googlesql.ASTNode, names []string) ([]string, bool) {
 	star := false
 
-	for _, item := range children(list) {
+	for _, item := range sqlast.Children(list) {
 		name, isStar := lq.itemName(item)
 		star = star || isStar
 
@@ -104,10 +106,10 @@ func (lq *lastQuery) appendItemNames(list googlesql.ASTNode, names []string) ([]
 // itemName is a select column's or grouping item's output name ("": an
 // unnamed expression), and whether it is a * item.
 func (lq *lastQuery) itemName(item googlesql.ASTNode) (name string, star bool) {
-	for _, c := range children(item) {
+	for _, c := range sqlast.Children(item) {
 		switch e := c.(type) {
 		case *googlesql.ASTAlias:
-			for _, id := range children(e) {
+			for _, id := range sqlast.Children(e) {
 				return lq.ident(id), false
 			}
 		case *googlesql.ASTPathExpression:
@@ -142,20 +144,20 @@ func (lq *lastQuery) ordinalName(ord int) (name string, known bool) {
 		// In |> AGGREGATE, GROUP BY keys precede AGGREGATE columns in output order.
 		var aggs []googlesql.ASTNode
 
-		for _, c := range children(list) {
+		for _, c := range sqlast.Children(list) {
 			switch n := c.(type) {
 			case *googlesql.ASTGroupBy:
-				items = append(items, children(n)...)
+				items = append(items, sqlast.Children(n)...)
 			case *googlesql.ASTSelectList:
-				aggs = children(n)
+				aggs = sqlast.Children(n)
 			}
 		}
 
 		items = append(items, aggs...)
 	} else {
-		for _, c := range children(list) {
+		for _, c := range sqlast.Children(list) {
 			if sl, ok := c.(*googlesql.ASTSelectList); ok {
-				items = children(sl)
+				items = sqlast.Children(sl)
 
 				break
 			}
@@ -213,7 +215,7 @@ func firstSelect(n googlesql.ASTNode) *googlesql.ASTSelect {
 func queryExpr(q *googlesql.ASTQuery) googlesql.ASTNode {
 	var expr googlesql.ASTNode
 
-	for _, c := range children(q) {
+	for _, c := range sqlast.Children(q) {
 		switch c.(type) {
 		case *googlesql.ASTWithClause, *googlesql.ASTOrderBy, *googlesql.ASTLimitOffset:
 		default:
@@ -231,7 +233,7 @@ func queryExpr(q *googlesql.ASTQuery) googlesql.ASTNode {
 }
 
 func setOpFirst(s *googlesql.ASTSetOperation) googlesql.ASTNode {
-	for _, c := range children(s) {
+	for _, c := range sqlast.Children(s) {
 		if _, meta := c.(*googlesql.ASTSetOperationMetadataList); !meta {
 			return c
 		}
@@ -314,7 +316,7 @@ func (lq *lastQuery) matchSelectItemPath(list googlesql.ASTNode, path []string, 
 
 	col := path[1]
 
-	for _, item := range children(sl) {
+	for _, item := range sqlast.Children(sl) {
 		name, _ := lq.itemName(item)
 		if !strings.EqualFold(name, col) {
 			continue
@@ -329,7 +331,7 @@ func (lq *lastQuery) matchSelectItemPath(list googlesql.ASTNode, path []string, 
 func (lq *lastQuery) matchItemExprPath(item googlesql.ASTNode, outName string, path []string, hasJoin bool) ([]string, bool) {
 	var expr googlesql.ASTNode
 
-	for _, ic := range children(item) {
+	for _, ic := range sqlast.Children(item) {
 		if _, isAlias := ic.(*googlesql.ASTAlias); !isAlias && expr == nil {
 			expr = ic
 		}
@@ -378,8 +380,8 @@ func (lq *lastQuery) matchStar(list googlesql.ASTNode, path []string, hasJoin bo
 }
 
 func (lq *lastQuery) scanStars(sl *googlesql.ASTSelectList, path []string, hasJoin bool) (dotStars, bareStars int, matchedDot bool) {
-	for _, item := range children(sl) {
-		for _, ic := range children(item) {
+	for _, item := range sqlast.Children(sl) {
+		for _, ic := range sqlast.Children(item) {
 			switch e := ic.(type) {
 			case *googlesql.ASTStar, *googlesql.ASTStarWithModifiers:
 				if hasJoin || lq.starDropsCol(starModifiers(e), path[1]) {
@@ -424,7 +426,7 @@ func (lq *lastQuery) starDropsCol(mod *googlesql.ASTStarModifiers, col string) b
 		return true
 	}
 
-	for _, c := range children(mod) {
+	for _, c := range sqlast.Children(mod) {
 		if ri, ok := c.(*googlesql.ASTStarReplaceItem); ok {
 			if al, err := ri.Alias(); err == nil && al != nil && strings.EqualFold(lq.ident(al), col) {
 				return true
@@ -436,7 +438,7 @@ func (lq *lastQuery) starDropsCol(mod *googlesql.ASTStarModifiers, col string) b
 }
 
 func selectListNode(list googlesql.ASTNode) *googlesql.ASTSelectList {
-	for _, c := range children(list) {
+	for _, c := range sqlast.Children(list) {
 		if sl, ok := c.(*googlesql.ASTSelectList); ok {
 			return sl
 		}
@@ -446,7 +448,7 @@ func selectListNode(list googlesql.ASTNode) *googlesql.ASTSelectList {
 }
 
 func dotStarMatches(lq *lastQuery, ds googlesql.ASTNode, qualifier string) bool {
-	for _, dc := range children(ds) {
+	for _, dc := range sqlast.Children(ds) {
 		if pe, ok := dc.(*googlesql.ASTPathExpression); ok {
 			if p := lq.pathNames(pe); len(p) == 1 && strings.EqualFold(p[0], qualifier) {
 				return true
@@ -463,7 +465,7 @@ func (lq *lastQuery) fromHasJoin() bool {
 	}
 
 	if fq, ok := lq.expr.(*googlesql.ASTFromQuery); ok {
-		for _, c := range children(fq) {
+		for _, c := range sqlast.Children(fq) {
 			if from, ok := c.(*googlesql.ASTFromClause); ok && fromClauseJoins(from) {
 				return true
 			}
@@ -479,7 +481,7 @@ func (lq *lastQuery) isRange(name string) bool {
 	var from googlesql.ASTNode
 
 	if lq.expr != nil {
-		for _, c := range children(lq.expr) {
+		for _, c := range sqlast.Children(lq.expr) {
 			if f, ok := c.(*googlesql.ASTFromClause); ok {
 				from = f
 			}
@@ -498,7 +500,7 @@ func (lq *lastQuery) isRange(name string) bool {
 func (lq *lastQuery) rangeNames(n googlesql.ASTNode) []string {
 	var out []string
 
-	for _, c := range children(n) {
+	for _, c := range sqlast.Children(n) {
 		switch t := c.(type) {
 		case *googlesql.ASTFromClause, *googlesql.ASTJoin, *googlesql.ASTParenthesizedJoin:
 			out = append(out, lq.rangeNames(t)...)
@@ -515,10 +517,10 @@ func (lq *lastQuery) rangeNames(n googlesql.ASTNode) []string {
 func (lq *lastQuery) rangeName(t googlesql.ASTNode) string {
 	name := ""
 
-	for _, c := range children(t) {
+	for _, c := range sqlast.Children(t) {
 		switch e := c.(type) {
 		case *googlesql.ASTAlias:
-			for _, id := range children(e) {
+			for _, id := range sqlast.Children(e) {
 				return lq.ident(id)
 			}
 		case *googlesql.ASTPathExpression:

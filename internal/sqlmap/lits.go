@@ -9,7 +9,7 @@ import (
 
 	"github.com/goccy/go-googlesql"
 
-	"github.com/paulourio/bqui/internal/sqlorder"
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 // normNumber normalizes a numeric literal so that the SQL text and the
@@ -123,7 +123,7 @@ func (w *walker) negative(x *googlesql.ASTUnaryExpression) (string, bool) {
 		return "", false
 	}
 
-	kids := sqlorder.Children(x)
+	kids := sqlast.Children(x)
 	if len(kids) != 1 {
 		return "", false
 	}

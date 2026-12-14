@@ -161,3 +161,26 @@ SELECT id FROM stage;`)
 		}
 	})
 }
+
+// TestBlockDeclareAndLoopVariableScope: a DECLARE inside BEGIN … END shadows an outer variable only
+// until END, and a FOR loop's variable ends at END FOR.
+func TestBlockDeclareAndLoopVariableScope(t *testing.T) {
+	// The outer x is traced again after END.
+	g1 := buildSQL(t, "DECLARE x INT64 DEFAULT (SELECT MAX(id) FROM outer_tbl);\n"+
+		"BEGIN\n  DECLARE x INT64 DEFAULT 0;\nEND;\n"+
+		"SELECT id FROM dst WHERE id = x;")
+	d1 := dump(&g1)
+	if !strings.Contains(d1, "x -> 4 · SELECT") {
+		t.Errorf("BEGIN...END inner DECLARE x wiped outer traced variable x after END:\n%s", d1)
+	}
+
+	// r is no variable after END FOR.
+	g2 := buildSQL(t, "FOR r IN (SELECT id FROM src_tbl) DO\n"+
+		"  INSERT INTO log_tbl VALUES (r.id);\n"+
+		"END FOR;\n"+
+		"SELECT r FROM unrelated_tbl;")
+	d2 := dump(&g2)
+	if strings.Contains(d2, "r -> 3 · SELECT") {
+		t.Fatalf("FOR loop variable r leaked past END FOR into unrelated SELECT:\n%s", d2)
+	}
+}

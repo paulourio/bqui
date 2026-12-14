@@ -7,7 +7,7 @@ import (
 
 	"github.com/goccy/go-googlesql"
 
-	"github.com/paulourio/bqui/internal/sqlorder"
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 // Create is one CREATE TEMP TABLE statement.
@@ -20,11 +20,11 @@ type Create struct {
 // nested in BEGIN…END, IF, CASE, LOOP, WHILE, REPEAT, FOR…IN and exception
 // handlers included. Queries and expressions are not searched: a temp
 // table is created only by a statement. It fails for SQL that does not
-// parse or is over sqlorder.MaxSQLBytes.
+// parse or is over sqlast.MaxSQLBytes.
 func Find(sql string) ([]Create, error) {
 	var out []Create
 
-	err := sqlorder.ParseScript(sql, func(stmts []googlesql.ASTNode) {
+	err := sqlast.ParseScript(sql, func(stmts []googlesql.ASTNode) {
 		for _, st := range stmts {
 			out = appendCreates(out, st)
 		}
@@ -42,7 +42,7 @@ func appendCreates(out []Create, n googlesql.ASTNode) []Create {
 		}
 
 		if name, ok := lastName(n.Name()); ok {
-			start, _ := sqlorder.Span(n)
+			start, _ := sqlast.Span(n)
 			out = append(out, Create{Name: name, Offset: start})
 		}
 
@@ -56,7 +56,7 @@ func appendCreates(out []Create, n googlesql.ASTNode) []Create {
 		*googlesql.ASTWhenThenClauseList, *googlesql.ASTWhenThenClause, *googlesql.ASTWhileStatement,
 		*googlesql.ASTRepeatStatement, *googlesql.ASTForInStatement, *googlesql.ASTLoopStatement,
 		*googlesql.ASTExceptionHandlerList, *googlesql.ASTExceptionHandler:
-		for _, c := range sqlorder.Children(n) {
+		for _, c := range sqlast.Children(n) {
 			out = appendCreates(out, c)
 		}
 	}
@@ -74,7 +74,7 @@ func Target(sql string) (string, bool) {
 		ok   bool
 	)
 
-	_ = sqlorder.ParseScript(sql, func(stmts []googlesql.ASTNode) {
+	_ = sqlast.ParseScript(sql, func(stmts []googlesql.ASTNode) {
 		if len(stmts) == 0 {
 			return
 		}
@@ -99,19 +99,19 @@ func Target(sql string) (string, bool) {
 }
 
 func pipeCreateTable(qs *googlesql.ASTQueryStatement) *googlesql.ASTCreateTableStatement {
-	for _, c := range sqlorder.Children(qs) {
+	for _, c := range sqlast.Children(qs) {
 		q, ok := c.(*googlesql.ASTQuery)
 		if !ok {
 			continue
 		}
 
-		for _, qc := range sqlorder.Children(q) {
+		for _, qc := range sqlast.Children(q) {
 			p, ok := qc.(*googlesql.ASTPipeCreateTable)
 			if !ok {
 				continue
 			}
 
-			for _, pc := range sqlorder.Children(p) {
+			for _, pc := range sqlast.Children(p) {
 				if ct, ok := pc.(*googlesql.ASTCreateTableStatement); ok {
 					return ct
 				}

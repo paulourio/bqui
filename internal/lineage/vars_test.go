@@ -370,3 +370,29 @@ func itoa(i int) string {
 
 	return string(b)
 }
+
+// TestVariableUseSkipsQuotedText: the scan for variable uses skips quoted identifiers and strings
+// with escaped quotes: a name inside them is no use, and a use after
+// them still counts.
+func TestVariableUseSkipsQuotedText(t *testing.T) {
+	// my_var inside a quoted identifier is no use.
+	gFalsePos := buildSQL(t, "DECLARE my_var INT64 DEFAULT (SELECT MAX(id) FROM src_tbl);\n"+
+		"SELECT `col\\`my_var` FROM dst;")
+	if d := dump(&gFalsePos); strings.Contains(d, "my_var -> 2 · SELECT") {
+		t.Errorf("eachName falsely matched my_var inside backtick-quoted column `col\\`my_var`:\n%s", d)
+	}
+
+	// A use after an escaped backtick or an escaped quote in a
+	// triple-quoted string counts.
+	gFalseNeg1 := buildSQL(t, "DECLARE my_var INT64 DEFAULT (SELECT MAX(id) FROM src_tbl);\n"+
+		"SELECT `col\\`a`, my_var FROM dst;")
+	if d := dump(&gFalseNeg1); !strings.Contains(d, "my_var -> 2 · SELECT") {
+		t.Errorf("eachName missed real variable my_var after escaped backtick `col\\`a`:\n%s", d)
+	}
+
+	gFalseNeg2 := buildSQL(t, "DECLARE my_var INT64 DEFAULT (SELECT MAX(id) FROM src_tbl);\n"+
+		"SELECT '''quote \\''' end''', my_var FROM dst;")
+	if d := dump(&gFalseNeg2); !strings.Contains(d, "my_var -> 2 · SELECT") {
+		t.Fatalf("skipString missed real variable my_var after escaped quote inside triple-quoted literal:\n%s", d)
+	}
+}

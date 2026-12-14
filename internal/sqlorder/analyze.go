@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/goccy/go-googlesql"
+
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 // Key is one key of a query's ORDER BY: a column or struct path by name,
@@ -27,7 +29,7 @@ type Order struct {
 }
 
 // Analyze reads the order sql's result comes back in. It parses sql: call
-// it off the main thread. SQL over MaxSQLBytes, templated SQL or SQL
+// it off the main thread. SQL over sqlast.MaxSQLBytes, templated SQL or SQL
 // that does not parse is not Sure.
 func Analyze(sql string) Order {
 	var keys []Key
@@ -74,7 +76,7 @@ func (lq *lastQuery) orderKeys() []keyNode {
 		case *googlesql.ASTPipeLimitOffset:
 			continue
 		case *googlesql.ASTPipeOrderBy:
-			for _, c := range children(p) {
+			for _, c := range sqlast.Children(p) {
 				if ob, ok := c.(*googlesql.ASTOrderBy); ok {
 					return lq.keysOf(ob)
 				}
@@ -101,24 +103,24 @@ func (lq *lastQuery) orderKeys() []keyNode {
 func (lq *lastQuery) keysOf(ob *googlesql.ASTOrderBy) []keyNode {
 	var keys []keyNode
 
-	for _, c := range children(ob) {
+	for _, c := range sqlast.Children(ob) {
 		oe, ok := c.(*googlesql.ASTOrderingExpression)
 		if !ok {
 			continue
 		}
 
 		k := keyNode{}
-		k.start, k.end = span(oe)
+		k.start, k.end = sqlast.Span(oe)
 		k.Desc, _ = oe.Descending()
 
-		for i, part := range children(oe) {
+		for i, part := range sqlast.Children(oe) {
 			if i > 0 {
 				lq.modifier(&k, part)
 
 				continue
 			}
 
-			k.exprStart, k.exprEnd = span(part)
+			k.exprStart, k.exprEnd = sqlast.Span(part)
 			k.expr = part
 
 			switch e := part.(type) {
@@ -143,7 +145,7 @@ func (lq *lastQuery) keysOf(ob *googlesql.ASTOrderBy) []keyNode {
 func (lq *lastQuery) aggregateOrder(p *googlesql.ASTPipeAggregate) (keys []keyNode, ordering [][2]int) {
 	var sel googlesql.ASTNode
 
-	for _, c := range children(p) {
+	for _, c := range sqlast.Children(p) {
 		if s, ok := c.(*googlesql.ASTSelect); ok {
 			sel = s
 		}
@@ -155,7 +157,7 @@ func (lq *lastQuery) aggregateOrder(p *googlesql.ASTPipeAggregate) (keys []keyNo
 
 	var aggs []keyNode
 
-	for _, c := range children(sel) {
+	for _, c := range sqlast.Children(sel) {
 		switch n := c.(type) {
 		case *googlesql.ASTSelectList:
 			aggs, ordering = lq.orderedItems(n, false, aggs, ordering)
@@ -175,7 +177,7 @@ func (lq *lastQuery) aggregateOrder(p *googlesql.ASTPipeAggregate) (keys []keyNo
 // orderedItems appends the keys of list's items that order the output,
 // and the bytes of their suffixes.
 func (lq *lastQuery) orderedItems(list googlesql.ASTNode, all bool, keys []keyNode, ordering [][2]int) ([]keyNode, [][2]int) {
-	for _, item := range children(list) {
+	for _, item := range sqlast.Children(list) {
 		if k, cut, ok := lq.suffixed(item, all); ok {
 			keys = append(keys, k)
 
@@ -195,7 +197,7 @@ func (lq *lastQuery) orderedItems(list googlesql.ASTNode, all bool, keys []keyNo
 func (lq *lastQuery) suffixed(n googlesql.ASTNode, all bool) (k keyNode, cut [2]int, ok bool) {
 	var expr, alias googlesql.ASTNode
 
-	for _, c := range children(n) {
+	for _, c := range sqlast.Children(n) {
 		switch c := c.(type) {
 		case *googlesql.ASTAlias:
 			alias = c
@@ -215,7 +217,7 @@ func (lq *lastQuery) suffixed(n googlesql.ASTNode, all bool) (k keyNode, cut [2]
 
 	switch {
 	case alias != nil:
-		for _, c := range children(alias) {
+		for _, c := range sqlast.Children(alias) {
 			k.Path = []string{lq.ident(c)}
 		}
 	case expr != nil:
@@ -235,11 +237,11 @@ func (lq *lastQuery) readSuffix(k *keyNode, o *googlesql.ASTGroupingItemOrder) [
 	k.Desc, _ = o.Descending()
 	k.suffix = lq.text(o)
 
-	for _, m := range children(o) {
+	for _, m := range sqlast.Children(o) {
 		lq.modifier(k, m)
 	}
 
-	start, end := span(o)
+	start, end := sqlast.Span(o)
 	for start > 0 && (lq.sql[start-1] == ' ' || lq.sql[start-1] == '\t') {
 		start--
 	}
@@ -284,11 +286,11 @@ func (k keyNode) gridOrder() bool {
 // GROUP AND ORDER BY: the words GROUP, AND, ORDER, BY at the head of the
 // clause, read past comments. The zero range when they are not there.
 func (lq *lastQuery) andOrder(gb *googlesql.ASTGroupBy) [2]int {
-	s, e := span(gb)
+	s, e := sqlast.Span(gb)
 
 	// The head ends where the first grouping item starts.
-	for _, c := range children(gb) {
-		if cs, _ := span(c); cs > s && cs < e {
+	for _, c := range sqlast.Children(gb) {
+		if cs, _ := sqlast.Span(c); cs > s && cs < e {
 			e = cs
 
 			break
@@ -364,7 +366,7 @@ func isLetter(c byte) bool { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 
 func (lq *lastQuery) pathNames(pe *googlesql.ASTPathExpression) []string {
 	var names []string
 
-	for _, c := range children(pe) {
+	for _, c := range sqlast.Children(pe) {
 		names = append(names, lq.ident(c))
 	}
 

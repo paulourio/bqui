@@ -310,14 +310,6 @@ func (g *GraphPane) NodeInks(id int64) (fill, title, flag colorscale.RGB, ok boo
 // call inside appkit.DrawAs on the canvas).
 func (g *GraphPane) MinimapFill(id int64) colorscale.RGB { return g.palette().fill(g.share(id)) }
 
-// PillInks are the fill and text colours of stage id's call pills
-// (smoke checks: call inside appkit.DrawAs on the canvas).
-func (g *GraphPane) PillInks(id int64) (fill, text colorscale.RGB) {
-	in := g.inks.node(g.palette(), id, g.share(id))
-
-	return in.PillFill, in.Pill
-}
-
 // ink is an opaque NSColor for c.
 func ink(c colorscale.RGB) objc.ID { return appkit.RGB(c.R, c.G, c.B, 1) }
 
@@ -461,15 +453,12 @@ func (g *GraphPane) RescaleUI(float64) {
 	// cut to the (now smaller) document; read after the relayout, which
 	// may show or hide a scroller.
 	visible := objc.Send[appkit.Rect](clip, "bounds").Size
-	at := plan.ScaledOrigin(plan.Point(origin), ratio, g.layout.Width, g.layout.Height, visible.Width, visible.Height)
+	at := dag.ScaledOrigin(dag.Point(origin), ratio, g.layout.Width, g.layout.Height, visible.Width, visible.Height)
 	appkit.ScrollDocumentTo(g.Scroll, appkit.Point(at))
 }
 
 // Nodes reports how many stage nodes are laid out (smoke checks).
 func (g *GraphPane) Nodes() int { return g.layout.Stages() }
-
-// TableNodes are the data source nodes laid out (smoke checks).
-func (g *GraphPane) TableNodes() []plan.TableNode { return g.layout.Tables }
 
 // EdgeLabels are the record counts drawn under nodes (smoke checks).
 func (g *GraphPane) EdgeLabels() []GraphLabel { return g.labels }

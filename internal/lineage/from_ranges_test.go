@@ -2,6 +2,7 @@ package lineage
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -54,5 +55,18 @@ func TestFromRangeVisibility(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestGraphTableSourceAndAlias: GRAPH_TABLE's graph is a source, and its alias is a range
+// variable, so gt.arr_col is a field path, not a table.
+func TestGraphTableSourceAndAlias(t *testing.T) {
+	g := buildSQL(t, "SELECT gt.id, item FROM GRAPH_TABLE(my_dataset.fin_graph MATCH (a:Account) COLUMNS (a.id, a.items AS arr_col)) AS gt, gt.arr_col AS item;")
+	d := dump(&g)
+	if strings.Contains(d, "gt.arr_col ->") {
+		t.Errorf("GRAPH_TABLE alias gt was not registered as a range variable, creating phantom table gt.arr_col:\n%s", d)
+	}
+	if !strings.Contains(d, "my_dataset.fin_graph") {
+		t.Fatalf("GRAPH_TABLE source my_dataset.fin_graph was omitted from lineage:\n%s", d)
 	}
 }

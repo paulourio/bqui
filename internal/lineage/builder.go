@@ -6,7 +6,7 @@ import (
 
 	"github.com/paulourio/bqlang/lsp"
 
-	"github.com/paulourio/bqui/internal/sqlorder"
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 // Builder builds lineage graphs. It remembers the facts of the last
@@ -129,7 +129,7 @@ func (r *run) next(ctx context.Context, i int) (*facts, Cut, error) {
 	st := r.stmts[i]
 
 	switch {
-	case len(st.Text) > sqlorder.MaxSQLBytes:
+	case len(st.Text) > sqlast.MaxSQLBytes:
 		// Over the parser's limit: unparsed, and it costs no parse, so it
 		// does not count toward the document bound.
 		return tooLarge, CutNone, nil
@@ -284,5 +284,5 @@ func (r *run) batch(i int) []string {
 // nothing and holds one statement.
 var skipped = &facts{count: 1}
 
-// tooLarge is the facts of a statement over sqlorder.MaxSQLBytes.
+// tooLarge is the facts of a statement over sqlast.MaxSQLBytes.
 var tooLarge = &facts{count: 1, failed: true}

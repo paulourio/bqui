@@ -1,9 +1,12 @@
 package lineageview
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/paulourio/bqlang/lsp"
 
 	"github.com/paulourio/bqui/internal/dag"
 	"github.com/paulourio/bqui/internal/lineage"
@@ -247,5 +250,43 @@ func TestBoxTargetNameWithWithAndSpaces(t *testing.T) {
 
 	if want := "1 · CREATE TABLE acme.my ds.orders"; got != want {
 		t.Fatalf("Title = %q, want %q", got, want)
+	}
+}
+
+// TestTitleTempTableAndSpacedDataset: a temp table does not force the permanent table of the same
+// name to show its dataset, and a dataset name with a space stays
+// whole in a statement box's title.
+func TestTitleTempTableAndSpacedDataset(t *testing.T) {
+	var b lineage.Builder
+
+	// CREATE TEMP TABLE orders does not clash with prod.sales.orders.
+	g1, err := b.Build(context.Background(), []lsp.StatementInfo{
+		{Text: "CREATE TEMP TABLE orders AS SELECT * FROM prod.sales.orders;"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc1, err := NewScene(g1, time.Now(), 1, "proj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sc1.Title(0, NameOnly); got != "orders" {
+		t.Errorf("sole permanent table prod.sales.orders was falsely forced to disambiguate against CREATE TEMP orders: got NameOnly=%q, want \"orders\"", got)
+	}
+
+	// `my ds` stays whole in the title.
+	g2, err := b.Build(context.Background(), []lsp.StatementInfo{
+		{Text: "CREATE TABLE `my ds`.orders AS SELECT * FROM src;"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc2, err := NewScene(g2, time.Now(), 1, "proj")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sc2.Title(1, NameFull); got != "1 · CREATE TABLE proj.my ds.orders" {
+		t.Fatalf("box title corrupted by LastIndexByte(' ') on dataset with space: got %q, want %q",
+			got, "1 · CREATE TABLE proj.my ds.orders")
 	}
 }
