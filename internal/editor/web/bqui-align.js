@@ -41,7 +41,8 @@
     var whys = []; // the last refusals, "mode line: why" (probe)
 
     function enabled() {
-      return state.alignOnType !== false && !state.quiet && !!state.doc && !!ed.getModel();
+      return state.alignOnType !== false && !state.quiet && !!state.doc && !!ed.getModel() &&
+        (!state.vim || state.vim.inserting());
     }
 
     // leading returns both UTF-16 character count (chars, for Monaco ranges
@@ -103,14 +104,17 @@
         return new monaco.Selection(sel.selectionStartLineNumber, col(sel.selectionStartLineNumber, sel.selectionStartColumn),
           sel.positionLineNumber, col(sel.positionLineNumber, sel.positionColumn));
       });
+      var inVimInsert = !!(state.vim && state.vim.active() && state.vim.inserting());
       applying = true;
+      state.alignApplying = true;
       try {
-        ed.pushUndoStop();
+        if (!inVimInsert) ed.pushUndoStop();
         ed.executeEdits('bqui-align', [{
           range: new monaco.Range(lineNumber, 1, lineNumber, from + 1), text: ' '.repeat(to),
         }], function () { return after; });
-        ed.pushUndoStop();
+        if (!inVimInsert) ed.pushUndoStop();
       } finally {
+        state.alignApplying = false;
         applying = false;
       }
     }

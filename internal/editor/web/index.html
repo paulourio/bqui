@@ -106,6 +106,23 @@
     background: var(--vscode-diffEditor-removedLineBackground, rgba(255, 0, 0, .12));
   }
   .bqui-compose-removed-more { padding-left: 4px; opacity: .6; }
+  /* Vim inline command / search strip (bqui-vim.js), hidden unless active. */
+  .bqui-vim-bar {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 24px; z-index: 6;
+    display: flex; align-items: center; gap: 4px; padding: 0 8px; box-sizing: border-box;
+    font: 12px "bqui mono", ui-monospace, Menlo, monospace;
+    color: var(--vscode-editorWidget-foreground, inherit);
+    background: var(--vscode-editorWidget-background, #f3f3f3);
+    border-top: 1px solid var(--vscode-editorWidget-border, rgba(127, 127, 127, .35));
+  }
+  .bqui-vim-bar-prefix { opacity: .85; user-select: none; }
+  .bqui-vim-bar-input {
+    flex: 1; min-width: 0; font: inherit; border: 0; outline: none; padding: 0;
+    color: var(--vscode-input-foreground, inherit); background: transparent;
+  }
+  .bqui-vim-bar-msg { opacity: .75; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .bqui-vim-search { background: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, .28)); }
+  .bqui-vim-search-current { background: var(--vscode-editor-findMatchBackground, rgba(81, 92, 106, .55)); }
   #boot-error { display: none; font: 13px -apple-system, sans-serif; padding: 16px; color: #c00; }
 </style>
 </head>
@@ -121,6 +138,7 @@
 <script src="bqui-ghost.js"></script>
 <script src="bqui-align.js"></script>
 <script src="bqui-match.js"></script>
+<script src="bqui-vim.js"></script>
 <script src="bqui-editor.js"></script>
 </body>
 </html>

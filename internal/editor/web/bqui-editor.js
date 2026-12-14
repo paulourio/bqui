@@ -53,7 +53,7 @@
   // (store.MaxQueryBytes), counted in characters.
   var MAX_DROP_CHARS = 16 << 20;
   // Inputs of Monaco's widgets, which keep their own undo (Edit menu).
-  var EDITOR_WIDGET_INPUTS = '.find-widget, .rename-box, .quick-input-widget';
+  var EDITOR_WIDGET_INPUTS = '.find-widget, .rename-box, .quick-input-widget, .bqui-vim-bar, .bqui-compose';
 
   // loadFonts resolves once the embedded font is usable (or after a timeout,
   // falling back to system monospace) so Monaco measures the right metrics.
@@ -360,6 +360,7 @@
     // holds once the reports sent so far arrive; alignOnType follows
     // [ui.editor] align_on_type (bqui-align.js).
     syncedAt: function () { return { epoch: -1, version: -1 }; }, alignOnType: true, align: null,
+    baseCursorStyle: 'line', vim: null,
     // completionMatch is [ui.completion] match: the modes a suggestion may
     // match the typed word by, in priority order (bqui-match.js).
     completionMatch: window.bquiMatch.modes(null),
@@ -878,6 +879,7 @@
     if (on) {
       if (state.ghost) state.ghost.leaving();
       if (state.compose) state.compose.lock();
+      if (state.vim) state.vim.leaving();
     }
     ed.updateOptions({ readOnly: !!on, readOnlyMessage: on ? { value: mdEscape(message || '') } : undefined });
   }
@@ -905,6 +907,7 @@
         // text is reported, so an unreviewed change is never saved.
         if (p.doc !== undefined && p.doc !== state.doc) state.ghost.leaving();
         if (state.compose && p.doc !== undefined) state.compose.leaving(p.doc);
+        if (state.vim) state.vim.leaving();
         state.flushReports(true);
         if (p.doc !== undefined && p.doc !== state.doc) state.keepOutgoing();
         clearRunMark(true);
@@ -931,6 +934,7 @@
         // Tell Go where the restored cursor is (a cursor-only report).
         if (restored) state.reportChange();
         if (state.compose) state.compose.shown();
+        if (state.vim) state.vim.shown();
         break;
       }
       case 'setLock':
@@ -1001,9 +1005,14 @@
         clearRunMark(true);
         var view = ed.saveViewState();
         state.quiet = true;
-        showModel(ed, p.path, ed.getModel().getValue());
-        if (view) ed.restoreViewState(view);
-        state.quiet = false;
+        state.renaming = true;
+        try {
+          showModel(ed, p.path, ed.getModel().getValue());
+          if (view) ed.restoreViewState(view);
+        } finally {
+          state.renaming = false;
+          state.quiet = false;
+        }
         state.textSent();
         if (state.compose) state.compose.shown();
         break;
@@ -1014,6 +1023,7 @@
       case 'setOptions': {
         var opts = Object.assign({}, p || {});
         if ('fontFamily' in opts) opts.fontFamily = fontFamilyCSS(opts.fontFamily);
+        if ('cursorStyle' in opts) state.baseCursorStyle = opts.cursorStyle || 'line';
         // Not a Monaco option: alignment while typing reads it.
         if ('bquiAlignOnType' in opts) {
           state.alignOnType = opts.bquiAlignOnType !== false;
@@ -1024,7 +1034,17 @@
           state.ghost.configure(opts.bquiCompletion);
           delete opts.bquiCompletion;
         }
-        ed.updateOptions(opts);
+        var vimCfg = 'bquiVim' in opts ? opts.bquiVim : undefined;
+        delete opts.bquiVim;
+        // Keep Vim's Normal/Visual/Replace cursorStyle from being clobbered by setOptions.
+        var vimHoldsCursor = state.vim && (
+          vimCfg !== undefined
+            ? (!!vimCfg.editor && (!state.vim.active() || !state.vim.inserting()))
+            : (state.vim.active() && !state.vim.inserting())
+        );
+        if (vimHoldsCursor && 'cursorStyle' in opts) delete opts.cursorStyle;
+        if (Object.keys(opts).length) ed.updateOptions(opts);
+        if (state.vim && vimCfg !== undefined) state.vim.configure(vimCfg);
         break;
       }
       case 'runMark':
@@ -1339,6 +1359,9 @@
       if (!state.editor) return;
       if (locked()) { state.refuseLocked('fix'); return; }
       state.editor.getAction('bqui.fixAll').run();
+    },
+    vimState: function () {
+      return state.vim ? { active: state.vim.active(), inserting: state.vim.inserting(), mode: state.vim.mode() } : null;
     },
     cancelFocus: cancelFocus,
     action: function (id) {
@@ -2076,6 +2099,7 @@
     var TABLE_PATH_BEFORE = /\b(from|join|into|update|table)\s+`?[\w.:-]*$/i;
     ed.onDidChangeModelContent(function (e) {
       if (e.isFlush || e.isUndoing || e.isRedoing || e.changes.length !== 1) return;
+      if (state.vim && !state.vim.inserting()) return;
       var ch = e.changes[0];
       if (ch.rangeLength !== 0 || !/^[0-9]$/.test(ch.text)) return;
       var qs = ed.getOption(monaco.editor.EditorOption.quickSuggestions);
@@ -2383,6 +2407,7 @@
     // TABLE Monaco would wait for a letter; ask for the table list at once.
     ed.onDidChangeModelContent(function (e) {
       if (state.quiet || e.isFlush || e.changes.length !== 1 || e.changes[0].text !== ' ') return;
+      if (state.vim && !state.vim.inserting()) return;
       var r = e.changes[0].range;
       var line = r.startLineNumber;
       var end = r.startColumn + 1;
@@ -2402,6 +2427,10 @@
     // Alignment while typing (bqui-align.js): its content listener comes
     // after the report's, and it asks Go after both ran.
     if (window.bquiAlign) state.align = window.bquiAlign({ editor: ed, monaco: monaco, app: app, state: state });
+
+    // Opt-in in-process Vim engine (bqui-vim.js), off by default until
+    // setOptions delivers bquiVim.editor = true.
+    if (window.bquiVim) state.vim = window.bquiVim({ editor: ed, monaco: monaco, app: app, state: state });
 
     app('ready', { uri: modelURI(model) });
   }
