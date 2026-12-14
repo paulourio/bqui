@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -459,5 +460,220 @@ func TestWorkspaceRecentRuns(t *testing.T) {
 
 	if runs, _, err = nodb.RecentRuns(ctx, time.Now()); err != nil || len(runs) != 0 {
 		t.Errorf("no database runs = %+v %v", runs, err)
+	}
+}
+
+// TestWorkspaceFinishedAndDraftKeepTheirTab: a parked query's Finished
+// updates only its own tab (no LastJob or aborted session carried into
+// another), and Flush never saves an unedited draft as a tab.
+func TestWorkspaceFinishedAndDraftKeepTheirTab(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	lib, err := store.OpenLibrary(filepath.Join(dir, "libs"), "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(lib.Close)
+
+	w, err := OpenWorkspace(WorkspaceOptions{
+		DB:      db,
+		Library: lib,
+		TabID:   "win-1",
+		Delay:   time.Hour, // deterministic timer control
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wb := w.Workbook()
+	qAPath := w.Tab().File
+	qAID := w.FileID()
+
+	qB, err := w.NewQuery(wb, "SELECT 'query B'")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Start in Query A with SessionMode on; suppose Query A started in session "sess_aborted_1".
+	if _, oerr := w.Open(qAPath); oerr != nil {
+		t.Fatal(oerr)
+	}
+	w.SetSessionMode(true)
+
+	// User switches to Query B, ends the old session, and turns SessionMode back on for a fresh session.
+	if _, oerr := w.Open(qB.Path); oerr != nil {
+		t.Fatal(oerr)
+	}
+	w.SetSessionMode(false) // ends session
+	w.SetSessionMode(true)  // wants a fresh session (SessionID == "")
+
+	// Parked Query A finishes in the background.
+	w.Finished(RunSnapshot{
+		ID:      10,
+		Kind:    RunKindQuery,
+		SQL:     "SELECT 'query A'",
+		State:   RunDone,
+		Started: time.Now(),
+		Job:     &bq.JobRef{Project: "p", Location: "US", JobID: "job_from_A"},
+		Result:  &bq.QueryResult{SessionID: "sess_aborted_1"},
+	}, "p", qAID)
+
+	if gotLast := w.Tab().LastJob; gotLast != "" {
+		t.Errorf("Query B's Tab().LastJob overwritten by parked Query A's background completion: got %q, want \"\"", gotLast)
+	}
+	if _, gotSess := w.SessionMode(); gotSess == "sess_aborted_1" {
+		t.Errorf("Workspace.Finished resurrected old/aborted SessionID %q into fresh session mode", gotSess)
+	}
+
+	// A brand-new Query C opens without another query's LastJob.
+	qC, err := w.NewQuery(wb, "SELECT 'query C'")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotLast := w.Tab().LastJob; gotLast != "" {
+		t.Errorf("freshly created Query C (%s) inherited stale Tab().LastJob = %q", filepath.Base(qC.Path), gotLast)
+	}
+
+	// Part (b), black box: OpenDraft flushes outside w.mu before it installs
+	// the draft, so a concurrent Finished (or EditedDoc) can set pending
+	// during that flush. The next Flush must still not save the unedited
+	// draft as a tab, which a relaunch would turn into a query file.
+	persistedDraft := false
+	nBefore := len(libraryFiles(t, lib))
+	for attempt := range 30 {
+		if _, oerr := w.Open(qC.Path); oerr != nil {
+			t.Fatal(oerr)
+		}
+		w.Moved(attempt+1, 1) // ensures OpenDraft's pre-Flush performs a real SQLite write while unlocked
+
+		stop := make(chan struct{})
+		doneBg := make(chan struct{})
+		go func() {
+			defer close(doneBg)
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					w.SetSessionMode(true)
+					runtime.Gosched()
+				}
+			}
+		}()
+
+		if derr := w.OpenDraft(bq.JobRef{Project: "p", Location: "US", JobID: "draft_99"}, wb, "SELECT 'unkept_draft_sql'", time.Now()); derr != nil {
+			close(stop)
+			<-doneBg
+			t.Fatal(derr)
+		}
+		close(stop)
+		<-doneBg
+
+		// Quit flushes pending workspace state; the draft was never edited, saved or run.
+		if ferr := w.Flush(); ferr != nil {
+			t.Fatal(ferr)
+		}
+
+		tabs, terr := db.Tabs(context.Background())
+		if terr == nil {
+			for _, tb := range tabs {
+				if tb.ID == "win-1" && strings.Contains(tb.SQL, "unkept_draft_sql") {
+					persistedDraft = true
+				}
+			}
+		}
+		if persistedDraft {
+			break
+		}
+	}
+
+	wRelaunch, err := OpenWorkspace(WorkspaceOptions{
+		DB:      db,
+		Library: lib,
+		TabID:   "win-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	nAfter := len(libraryFiles(t, lib))
+	if persistedDraft || strings.Contains(wRelaunch.Tab().SQL, "unkept_draft_sql") || nAfter > nBefore {
+		t.Errorf("OpenDraft/Flush race persisted unmaterialized draft to SQLite tabs; relaunch restored File=%q SQL=%q and query count grew %d -> %d",
+			filepath.Base(wRelaunch.Tab().File), strings.TrimSpace(wRelaunch.Tab().SQL), nBefore, nAfter)
+	}
+}
+
+// TestSiblingSnapshotsDrainOnQuit: snapshots a sibling window queued are
+// written before FinishSnapshots on the primary workspace returns.
+func TestSiblingSnapshotsDrainOnQuit(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	lib, err := store.OpenLibrary(filepath.Join(dir, "libs"), "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(lib.Close)
+
+	primary, err := OpenWorkspace(WorkspaceOptions{DB: db, Library: lib, TabID: "w-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sib, err := primary.Sibling("w-2", primary.Workbook())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if primary.snaps == sib.snaps {
+		t.Fatal("expected distinct snapshotWriters to test quit drain")
+	}
+
+	// Hold sib's snapshot writer briefly while primary.FinishSnapshots runs (as main_darwin.go WillTerminate does).
+	unblock := make(chan struct{})
+	origWrite := sib.snaps.write
+	sib.snaps.write = func(j snapshotJob) error {
+		<-unblock
+		return origWrite(j)
+	}
+
+	sib.Edited("SELECT 'window 2 important snapshot'", 0, 0)
+	if serr := sib.Save(); serr != nil {
+		t.Fatal(serr)
+	}
+	if serr := sib.SnapshotSaved(); serr != nil {
+		t.Fatal(serr)
+	}
+
+	// Quit calls only the primary's FinishSnapshots, then closes the database.
+	done := make(chan struct{})
+	go func() {
+		time.Sleep(30 * time.Millisecond)
+		close(unblock)
+		close(done)
+	}()
+
+	primary.FinishSnapshots(time.Second) // returns immediately without waiting for sib!
+	_ = db.Close()
+	<-done
+
+	// Reopen DB and check whether window 2's snapshot survived quit.
+	db2, err := store.Open(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db2.Close() })
+
+	snaps, err := db2.Snapshots(context.Background(), sib.FileID(), 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snaps) == 0 {
+		t.Errorf("secondary window's queued snapshot was dropped on quit because primary.FinishSnapshots did not drain Sibling snapshotWriter before closeDB()")
 	}
 }

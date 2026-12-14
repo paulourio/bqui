@@ -13,6 +13,7 @@ import (
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/search"
+	"github.com/paulourio/bqui/internal/store"
 )
 
 func TestParseGrammarPrefixesAndExclusions(t *testing.T) {
@@ -360,5 +361,68 @@ func TestHighlightSpans(t *testing.T) {
 	}
 	if Cuts(text, nil) != nil {
 		t.Error("cuts without spans")
+	}
+}
+
+// TestGrepSQLKeepsQueryText: Grep SQL searches the typed text as is: a
+// regex with "u:" still searches queries, and a literal "-1" is
+// highlighted rather than read as a negated term.
+func TestGrepSQLKeepsQueryText(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(filepath.Join(dir, "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	libDir := filepath.Join(dir, "queries")
+	if err = os.MkdirAll(libDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	qPath := filepath.Join(libDir, "audit.sql")
+	sqlBody := "-- u:alice@example.com\nSELECT -1 AS sentinel FROM t\n"
+	if err = os.WriteFile(qPath, []byte(sqlBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := store.OpenFolder(libDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lib.Close()
+	ws, err := app.OpenWorkspace(app.WorkspaceOptions{DB: db, Library: lib, Delay: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ws.Flush() }()
+
+	// 1. User chooses Grep SQL + Regex and searches for `u:[a-z]+@example\.com`
+	u := runSyncSessionSearch(t, Options{Workspace: ws}, Request{
+		Prompt:  `u:[a-z]+@example\.com`,
+		Mode:    SQL,
+		Sources: Queries,
+		Regex:   true,
+	})
+	if len(u.Hits) == 0 {
+		t.Errorf("Grep SQL + Regex for %q returned 0 hits on %q because parseGrammar stripped u: and disabled Queries source!",
+			`u:[a-z]+@example\.com`, sqlBody)
+	}
+
+	// 2. User chooses literal Grep SQL for `SELECT -1` and checks highlighted spans.
+	req := Request{Prompt: "SELECT -1", Mode: SQL, Sources: Queries, Regex: false}
+	uLit := runSyncSessionSearch(t, Options{Workspace: ws}, req)
+	if len(uLit.Hits) != 1 {
+		t.Fatalf("expected 1 literal SQL hit, got %d", len(uLit.Hits))
+	}
+	hl := NewHighlighter(req)
+	cell := uLit.Hits[0].Cells().Match
+	spans := hl.Spans(cell)
+	var bolded []string
+	for _, s := range spans {
+		bolded = append(bolded, cell[s.Start:s.End])
+	}
+	t.Logf("cell=%q bolded=%q", cell, bolded)
+	if !slices.Contains(bolded, "SELECT -1") {
+		t.Errorf("Grep SQL highlighter failed to highlight literal %q in %q; bolded=%q (treated -1 as negated grammar term)",
+			"SELECT -1", cell, bolded)
 	}
 }

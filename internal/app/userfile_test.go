@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/BurntSushi/toml"
 )
 
 func writeUser(t *testing.T, text string) string {
@@ -146,5 +148,61 @@ func TestTOMLValue(t *testing.T) {
 		if got, err := tomlValue(in); err != nil || got != want {
 			t.Errorf("tomlValue(%q) = %q, %v", in, got, err)
 		}
+	}
+}
+
+// TestSetUserKeysKeepsMultilineStrings: SetUserKeys leaves multi-line
+// TOML strings intact and writes keys outside them.
+func TestSetUserKeysKeepsMultilineStrings(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.toml")
+
+	initial := `[ui.compose]
+prompt = """
+[context]
+Always use GoogleSQL.
+"""
+agent = "codex"
+`
+	if err := os.WriteFile(cfgPath, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Saving Settings with agent="codex": the "[context]" inside """..."""
+	// is not the end of [ui.compose]: the key is set and the string kept.
+	err := SetUserKeys(cfgPath, "ui.compose", []UserKey{{Name: "agent", Value: "codex"}})
+	if err != nil {
+		t.Errorf("SetUserKeys failed on valid TOML file with multiline string: %v", err)
+	}
+
+	afterBytes, rerr := os.ReadFile(cfgPath)
+	if rerr != nil {
+		t.Fatal(rerr)
+	}
+	var parsed struct {
+		UI struct {
+			Compose struct {
+				Prompt string `toml:"prompt"`
+				Agent  string `toml:"agent"`
+			} `toml:"compose"`
+		} `toml:"ui"`
+	}
+	if _, derr := toml.Decode(string(afterBytes), &parsed); derr != nil {
+		t.Fatalf("corrupted TOML on disk: %v\n%s", derr, afterBytes)
+	}
+	wantPrompt := "[context]\nAlways use GoogleSQL.\n"
+	if parsed.UI.Compose.Prompt != wantPrompt {
+		t.Errorf("SetUserKeys silently corrupted multiline string in config.toml (err=%v)!\ngot prompt:  %q\nwant prompt: %q\nfile now:\n%s",
+			err, parsed.UI.Compose.Prompt, wantPrompt, afterBytes)
+	}
+
+	// Part B: a key that holds a multi-line basic string is replaced whole.
+	cfgPath2 := filepath.Join(dir, "config2.toml")
+	initial2 := "[ui.usage]\ncurrency_symbol = \"\"\"\n$\"\"\"\n"
+	if err := os.WriteFile(cfgPath2, []byte(initial2), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err2 := SetUserKeys(cfgPath2, "ui.usage", []UserKey{{Name: "currency_symbol", Value: "€"}}); err2 != nil {
+		t.Errorf("SetUserKeys rejected valid TOML file when replacing a multiline basic string key: %v", err2)
 	}
 }

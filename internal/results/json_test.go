@@ -162,3 +162,29 @@ func TestRowJSONBytesValidUTF8(t *testing.T) {
 		}
 	}
 }
+
+// TestAppendRowJSONLimitStopsEarlyOnJSON: a JSON value over maxBytes is
+// refused after reading about maxBytes of it, as a STRING value is, not after
+// scanning the whole value.
+func TestAppendRowJSONLimitStopsEarlyOnJSON(t *testing.T) {
+	const size = 32 << 20
+	hugeJSON := `{"blob":"` + strings.Repeat("a", size) + `"}`
+	hugeStr := strings.Repeat("a", size)
+
+	t0 := time.Now()
+	outJSON, okJSON := AppendRowJSONLimit(nil, []Field{{Name: "j", Type: TypeJSON}}, []any{hugeJSON}, 64)
+	durJSON := time.Since(t0)
+
+	t1 := time.Now()
+	_, okStr := AppendRowJSONLimit(nil, []Field{{Name: "s", Type: TypeString}}, []any{hugeStr}, 64)
+	durStr := time.Since(t1)
+
+	if okJSON || okStr {
+		t.Fatalf("expected ok=false for 32 MiB values under maxBytes=64, got json=%v str=%v", okJSON, okStr)
+	}
+	// An early-aborting O(maxBytes) pass takes microseconds; scanning all 32 MiB takes tens of milliseconds.
+	if durJSON > 5*time.Millisecond {
+		t.Fatalf("AppendRowJSONLimit(TypeJSON, 32 MiB, maxBytes=64) scanned full input in %v (TypeString took %v; out=%q)",
+			durJSON, durStr, outJSON)
+	}
+}

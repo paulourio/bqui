@@ -941,3 +941,42 @@ func TestBuildInt64BandsStayApart(t *testing.T) {
 		t.Fatalf("FLOAT64 groups %v", labels(c))
 	}
 }
+
+// TestAvgMarksApproxWhenInt64SumOverflows: an INT64 average whose sum
+// reaches MinInt64 is shown as approximate ("≈").
+func TestAvgMarksApproxWhenInt64SumOverflows(t *testing.T) {
+	fields := []results.Field{
+		{Name: "cat", Type: results.TypeString},
+		{Name: "val", Type: results.TypeInt64},
+	}
+	m := &results.MemoryStore{}
+	g := results.NewGrid(fields, m)
+	halfMin := int64(-1 << 62) // -4611686018427387904; 2*halfMin == math.MinInt64
+	results.AppendRows(g, m, [][]any{
+		{"a_min_sum", halfMin},
+		{"a_min_sum", halfMin},
+		{"a_min_sum", int64(0)},
+		{"b_control", halfMin},
+		{"b_control", halfMin + 1},
+		{"b_control", int64(0)},
+	})
+	g.Finish(nil)
+
+	res := Resolve(&Picks{Kind: Bar, X: "cat", Y: []string{"val"}, Agg: Avg}, g.Columns())
+	tbl := NewTable(g, res)
+	defer tbl.Release()
+	if err := tbl.Extend(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ch, err := Build(context.Background(), tbl, res, Options{Loaded: 6, Complete: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ch.Release()
+
+	gotMin := ch.FormatAt(0, 0)
+	gotCtrl := ch.FormatAt(0, 1)
+	if !strings.HasPrefix(gotMin, "≈") {
+		t.Fatalf("sum=MinInt64/3 FormatAt = %q (missing ≈ prefix; control sum=(MinInt64+1)/3 = %q)", gotMin, gotCtrl)
+	}
+}

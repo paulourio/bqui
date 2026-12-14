@@ -1,7 +1,9 @@
 package picker
 
 import (
+	"context"
 	"maps"
+	"strings"
 	"testing"
 )
 
@@ -73,5 +75,35 @@ func TestSourceOverridesRoundTrip(t *testing.T) {
 	}
 	if got := SourcesFromOverrides(map[string]bool{"snapshots": true, "jobs": false, "unknown-future-source": true}); got != Catalog|Queries|Snapshots {
 		t.Errorf("with unknown ID: %b, want %b", got, Catalog|Queries|Snapshots)
+	}
+}
+
+// TestExcerptBoundOnInvalidUTF8: a hit's excerpt and preview stay within
+// their bounds on a long line of invalid UTF-8.
+func TestExcerptBoundOnInvalidUTF8(t *testing.T) {
+	// 2 MiB of invalid UTF-8 continuation bytes (0x80) on a single SQL line.
+	hugeInvalid := "SELECT " + strings.Repeat("\x80", 2<<20)
+	m, err := compile(Request{Prompt: "SELECT", Mode: SQL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, ok := m.contentMatch(context.Background(), hugeInvalid, Hit{Key: Key{Source: Queries}})
+	if !ok {
+		t.Fatal("expected contentMatch to match SELECT")
+	}
+	t.Logf("len(Hit.Excerpt) = %d bytes (expected <= ~387 bytes)", len(h.Excerpt))
+	if len(h.Excerpt) > 1024 {
+		t.Errorf("Hit.Excerpt grew to %d bytes (%.1f MiB), violating 384-byte excerpt bound!",
+			len(h.Excerpt), float64(len(h.Excerpt))/(1<<20))
+	}
+
+	// Also verify previewMemory bounds its start/end UTF-8 backoff on huge invalid UTF-8.
+	hugePreview := strings.Repeat("\x80", 2<<20)
+	prev, err := previewMemory(context.Background(), hugePreview, Hit{Line: 1, previewOffset: 0, previewLine: 1})
+	if err != nil {
+		t.Fatalf("previewMemory: %v", err)
+	}
+	if len(prev) > 4*previewBytes {
+		t.Errorf("previewMemory grew to %d bytes on invalid UTF-8", len(prev))
 	}
 }

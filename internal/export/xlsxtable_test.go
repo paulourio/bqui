@@ -1,8 +1,11 @@
 package export
 
 import (
+	"archive/zip"
+	"bytes"
 	"encoding/xml"
 	"errors"
+	"io"
 	"math"
 	"slices"
 	"strconv"
@@ -345,5 +348,47 @@ func TestXLSXTableWidths(t *testing.T) {
 	plain := sheetCols(t, unzipParts(t, writeXLSX(t, fs, rs, Options{}, excelLimits))[sheetPart])
 	if plain[2] != minColumnWidth {
 		t.Errorf("plain width = %v, want %d", plain[2], minColumnWidth)
+	}
+}
+
+// TestXLSXTableHeadersMatchTruncatedSheet: when long header names are cut
+// to the cell limit, the table part lists the same cut, de-duplicated
+// names as the sheet's header row.
+func TestXLSXTableHeadersMatchTruncatedSheet(t *testing.T) {
+	lim := xlsxLimits{rows: MaxSheetRows, bytes: maxSheetBytes, cellChars: 10}
+	tfs := []results.Field{
+		{Name: "long_column_alpha", Type: results.TypeInt64},
+		{Name: "long_column_beta", Type: results.TypeInt64},
+	}
+	var xBuf bytes.Buffer
+	xw, err := newXLSXWith(&xBuf, tfs, Options{Table: true}, lim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = xw.WriteRows([][]any{{int64(1), int64(2)}}); err != nil {
+		t.Fatal(err)
+	}
+	if err = xw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(xBuf.Bytes()), int64(xBuf.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := map[string]string{}
+	for _, f := range zr.File {
+		rc, _ := f.Open()
+		b, _ := io.ReadAll(rc)
+		_ = rc.Close()
+		parts[f.Name] = string(b)
+	}
+	if strings.Count(parts["xl/worksheets/sheet1.xml"], ">long_colu…</t>") > 1 ||
+		strings.Contains(parts["xl/tables/table1.xml"], `name="long_column_alpha"`) {
+		t.Fatalf("XLSX Table header collision and table1.xml desync:\nsheet1.xml row 1 has duplicate 'long_colu…' while table1.xml has untruncated names:\n%s",
+			parts["xl/tables/table1.xml"])
+	}
+	if !strings.Contains(parts["xl/tables/table1.xml"], `name="long_colu…"`) ||
+		!strings.Contains(parts["xl/tables/table1.xml"], `name="long_col…2"`) {
+		t.Fatalf("table1.xml headers did not match truncated deduplicated sheet headers:\n%s", parts["xl/tables/table1.xml"])
 	}
 }

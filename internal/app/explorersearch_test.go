@@ -401,3 +401,168 @@ func TestRevealUnloadedCatalogHitPreservesProjectListing(t *testing.T) {
 		}
 	})
 }
+
+// TestExplorerLoadKeepsSearchHits: a project load that finishes under an
+// active search places the search's hits again and leaves no entries of
+// the cleared nodes in the explorer's maps.
+func TestExplorerLoadKeepsSearchHits(t *testing.T) {
+	gate := &gatedExplorerBackend{
+		Backend:   seedBackend(),
+		dsStarted: make(chan struct{}, 1),
+		dsRelease: make(chan struct{}),
+	}
+	l := newUILoop(t)
+	e := NewExplorer(gate, l.post, l.changed)
+	t.Cleanup(e.Close)
+
+	done := make(chan SearchStatus, 16)
+	fs := &fakeSearch{hits: map[string][]catalog.SearchHit{
+		"ordr": {
+			// "ordr" is not a substring of "orders": only the catalog hit keeps it visible.
+			// d2 is in p1's listing and stays unloaded, so the hit is placed again after the load
+			// (a dataset the listing lacks would not be: TestExplorerSearchHitsStayOutOfLoadedListings).
+			{Kind: catalog.SearchKindTable, Project: "p1", Dataset: "d2", Name: "orders", TableType: catalog.TableTypeTable},
+		},
+	}}
+
+	l.do(func() {
+		e.SetCatalogSearch(fs, func(st SearchStatus) {
+			if st.Phase == catalog.SearchPhaseDone {
+				done <- st
+			}
+		})
+		e.SetProjects([]string{"p1"})
+	})
+
+	p1 := find(t, e, l, "p1", "", "")
+	// Start async loadProject(p1).
+	l.do(func() { e.Expand(p1) })
+	<-gate.dsStarted
+
+	// While loadProject(p1) is in flight, user searches "ordr"; catalog search places p1.sales.orders.
+	l.do(func() { e.SetFilter("ordr") })
+	if st := waitSearch(t, done); st.Matches != 1 {
+		t.Fatalf("matches = %d, want 1", st.Matches)
+	}
+	_ = find(t, e, l, "p1", "d2", "orders")
+
+	// Now loadProject(p1) finishes and applies on UI loop.
+	close(gate.dsRelease)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		var ok bool
+		l.do(func() { ok = e.Loaded(p1) })
+		if ok {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	var foundAfterLoad bool
+	l.do(func() { _, foundAfterLoad = e.Find("p1", "d2", "orders") })
+	if !foundAfterLoad {
+		t.Errorf("active catalog search hit p1.d2.orders vanished when in-flight loadProject(p1) completed while filter %q remained active", "ordr")
+	}
+
+	// Clearing the filter leaves no entry of a removed node in the explorer's maps.
+	var orphanInfo, orphanAdded, orphanHolders int
+	l.do(func() {
+		e.SetFilter("")
+		for id := range e.info {
+			if _, ok := e.tree.Node(id); !ok {
+				orphanInfo++
+			}
+		}
+		orphanAdded = len(e.search.added)
+		orphanHolders = len(e.search.holders)
+	})
+	if orphanInfo > 0 || orphanAdded > 0 || orphanHolders > 0 {
+		t.Errorf("leaked Explorer maps after SetFilter(\"\"): orphan e.info=%d, e.search.added=%d, e.search.holders=%d (all want 0)",
+			orphanInfo, orphanAdded, orphanHolders)
+	}
+}
+
+// TestExplorerShardSearchHits: a search for a shard of a loaded dataset
+// finds it inside its group without a duplicate table node, and a shard
+// group hit in an unloaded dataset expands to its shards.
+func TestExplorerShardSearchHits(t *testing.T) {
+	fs := &fakeSearch{hits: map[string][]catalog.SearchHit{
+		"ga_sessions_20170801": {
+			{
+				Kind:      catalog.SearchKindTable,
+				Project:   "bigquery-public-data",
+				Dataset:   "google_analytics_sample",
+				Name:      "ga_sessions_20170801",
+				TableType: catalog.TableTypeTable,
+			},
+		},
+		"sessgrp": {
+			{
+				Kind:        catalog.SearchKindShardGroup,
+				Project:     "bigquery-public-data",
+				Dataset:     "unloaded_ds",
+				Name:        "events_",
+				NewestShard: "events_20260503",
+				ShardCount:  3,
+			},
+		},
+	}}
+
+	e, l := newTestExplorer(t, &FakeBackend{})
+	done := make(chan SearchStatus, 16)
+	l.do(func() {
+		e.SetCatalogSearch(fs, func(st SearchStatus) {
+			if st.Phase == catalog.SearchPhaseDone {
+				done <- st
+			}
+		})
+		e.SetProjects([]string{"bigquery-public-data"})
+	})
+
+	// Part (b): Unloaded dataset shard-group hit reports Expandable==true but Expand does nothing.
+	l.do(func() { e.SetFilter("sessgrp") })
+	waitSearch(t, done)
+	grpHit := find(t, e, l, "bigquery-public-data", "unloaded_ds", "events_")
+
+	var expandableBefore, expandableAfter bool
+	var childCountAfter int
+	l.do(func() {
+		expandableBefore = e.Expandable(grpHit)
+		e.Expand(grpHit)
+		expandableAfter = e.Expandable(grpHit)
+		childCountAfter = len(e.Children(grpHit))
+	})
+	if expandableBefore && childCountAfter == 0 {
+		t.Errorf("unloaded shard-group search hit has Expandable=%v (after Expand=%v) with %d children: broken empty disclosure triangle",
+			expandableBefore, expandableAfter, childCountAfter)
+	}
+
+	// Part (a): Expand project + google_analytics_sample, then filter by "ga_sessions_20170801".
+	l.do(func() { e.SetFilter("") })
+	pub := find(t, e, l, "bigquery-public-data", "", "")
+	expandAndWait(t, e, l, pub)
+	ga := find(t, e, l, "bigquery-public-data", "google_analytics_sample", "")
+	expandAndWait(t, e, l, ga)
+
+	l.do(func() { e.SetFilter("ga_sessions_20170801") })
+	waitSearch(t, done)
+
+	var matchingNodes []string
+	l.do(func() {
+		for _, dsChild := range e.Children(ga) {
+			n, _ := e.Tree().Node(dsChild)
+			if n.Title == "ga_sessions_20170801" {
+				matchingNodes = append(matchingNodes, "dataset-direct:"+n.Title)
+			}
+			for _, grand := range e.Children(dsChild) {
+				gn, _ := e.Tree().Node(grand)
+				if gn.Title == "ga_sessions_20170801" {
+					matchingNodes = append(matchingNodes, "inside-group("+n.Title+"):"+gn.Title)
+				}
+			}
+		}
+	})
+	if len(matchingNodes) > 1 {
+		t.Errorf("duplicate concrete shard nodes under loaded dataset: %v (want 1 canonical node)", matchingNodes)
+	}
+}
