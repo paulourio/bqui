@@ -493,6 +493,91 @@ func paths(rows []Row) []string {
 	return out
 }
 
+// linkedUserView loads a user file at dir/config.toml that is a link to
+// target, as a dotfiles setup makes it.
+func linkedUserView(t *testing.T, target string) (*View, string) {
+	t.Helper()
+
+	link := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	l, err := bqconfig.NewLoader("", bqconfig.WithHome(t.TempDir()), bqconfig.WithUserConfig(link))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return Load(Env{Loader: l}, Tab{Level: LevelUser, Path: link}), link
+}
+
+func assertStillLink(t *testing.T, link string) {
+	t.Helper()
+
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("%s was replaced by a plain file", link)
+	}
+}
+
+// TestSetWritesThroughALinkedUserFile: Settings writes the file a linked
+// config.toml points to, keeps its mode, and leaves the link in place.
+func TestSetWritesThroughALinkedUserFile(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "bqlang-config.toml")
+	writeFile(t, target, "[ui.editor]\ntab_size = 2\n")
+
+	if err := os.Chmod(target, 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	v, link := linkedUserView(t, target)
+
+	if _, err := Set(v, "ui.editor.tab_size", int64(4)); err != nil {
+		t.Fatal(err)
+	}
+
+	assertStillLink(t, link)
+
+	if text, _ := os.ReadFile(target); !strings.Contains(string(text), "tab_size = 4") {
+		t.Errorf("link target = %q, want the new tab_size", text)
+	}
+
+	if info, err := os.Stat(target); err != nil || info.Mode().Perm() != 0o640 {
+		t.Errorf("link target mode = %v, %v; want 0640 kept", info.Mode(), err)
+	}
+}
+
+// TestSetRefusesADanglingLinkedUserFile: a link whose target is missing is
+// an error that says so; nothing is written and the link stays.
+func TestSetRefusesADanglingLinkedUserFile(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "gone.toml")
+	v, link := linkedUserView(t, target)
+
+	_, err := Set(v, "ui.editor.tab_size", int64(4))
+	if err == nil || !strings.Contains(err.Error(), "target is missing") {
+		t.Fatalf("Set = %v, want an error about the missing target", err)
+	}
+
+	assertStillLink(t, link)
+
+	if _, statErr := os.Stat(target); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("the missing target was created: %v", statErr)
+	}
+
+	entries, err := os.ReadDir(filepath.Dir(link))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(entries) != 1 {
+		t.Errorf("the link's folder holds %d entries, want only the link", len(entries))
+	}
+}
+
 // TestProblemsErrorText: the message names the first error, else the
 // first warning, else says the file has problems; it never panics.
 func TestProblemsErrorText(t *testing.T) {

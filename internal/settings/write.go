@@ -281,8 +281,14 @@ func hasTOMLValues(doc map[string]any) bool {
 // replace writes text to a temporary file beside path and renames it over
 // path. The user file and its folder stay private (0600, 0700); a folder
 // file is shared with the SQL beside it (0644, 0755). An existing file
-// keeps its mode.
+// keeps its mode. When path is a link (into a dotfiles folder, say), the
+// write goes to the file it points to and the link stays.
 func replace(path string, text []byte, private bool) error {
+	path, linkErr := linkTarget(path)
+	if linkErr != nil {
+		return linkErr
+	}
+
 	dir := filepath.Dir(path)
 	dirMode, fileMode := os.FileMode(0o755), os.FileMode(0o644)
 
@@ -317,6 +323,28 @@ func replace(path string, text []byte, private bool) error {
 	}
 
 	return nil
+}
+
+// linkTarget returns the file a link at path points to, or path itself
+// when it is not a link or does not exist. A link whose target is missing
+// is an error: writing would either replace the link or create a file
+// the user may not expect.
+func linkTarget(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return path, nil //nolint:nilerr // a missing or plain file is written in place
+	}
+
+	target, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("settings: %s is a link whose target is missing", path)
+	}
+
+	if err != nil {
+		return "", fmt.Errorf("settings: %w", err)
+	}
+
+	return target, nil
 }
 
 func writeAll(f *os.File, text []byte, mode os.FileMode) error {
