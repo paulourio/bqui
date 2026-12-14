@@ -262,13 +262,24 @@ VM_OPEN_RUN = rm -f -- "$(VM_DIR)/.timedout"; $(2) & open_pid=$$!; \
 # VM_SMOKE_ENV sets environment variables for the smoke run, for example
 # VM_SMOKE_ENV=NSZombieEnabled=YES to catch messages to freed objects.
 VM_SMOKE_ENV ?=
+# VM_OBJC_CHECK=1 (the default) runs vm-smoke and vm-restore with
+# BQUI_OBJC_CHECK_ARGS=1, so a message whose arguments purego would place
+# where an arm64 callee does not read them panics naming the selector
+# (internal/objc/argshape_darwin.go). It is set apart
+# from VM_SMOKE_ENV, which a VM_SMOKE_ENV of one's own would replace;
+# VM_OBJC_CHECK=0 turns it off.
+VM_OBJC_CHECK ?= 1
+ifeq (,$(filter 0 1,$(VM_OBJC_CHECK)))
+$(error VM_OBJC_CHECK must be 0 or 1)
+endif
+VM_OBJC_CHECK_ENV = $(if $(filter 1,$(VM_OBJC_CHECK)),--env BQUI_OBJC_CHECK_ARGS=1)
 
 vm-smoke-locked:
 	$(VM_COPY)
 	rm -rf -- '$(VM_SMOKE_OUT)'
 	$(SSH) 'rm -rf -- "$(VM_DIR)/smoke" && : > $(VM_DIR)/smoke.log && t0=$$(date "+%Y-%m-%d %H:%M:%S") && \
 		$(call VM_OPEN_RUN,$(VM_OPEN_TIMEOUT),open -W -n --stdout $$HOME/$(VM_DIR)/smoke.log --stderr $$HOME/$(VM_DIR)/smoke.log \
-			$(foreach e,$(VM_SMOKE_ENV),--env $(e)) \
+			$(VM_OBJC_CHECK_ENV) $(foreach e,$(VM_SMOKE_ENV),--env $(e)) \
 			$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/smoke); rc=$$open_rc; \
 		$(call VM_TABLE_LOG,$(VM_DIR)/smoke.log); cat $(VM_DIR)/smoke.log; \
 		$(call VM_TABLE_CHECK,$(VM_DIR)/smoke.log); exit $$rc'; rc=$$?; \
@@ -290,7 +301,7 @@ vm-restore-locked:
 		t0=$$(date "+%Y-%m-%d %H:%M:%S"); \
 		for p in save check safe migrate; do echo "== $$p"; \
 			$(call VM_OPEN_RUN,$(VM_OPEN_TIMEOUT),open -W -n --stdout $$HOME/$(VM_DIR)/restore.log --stderr $$HOME/$(VM_DIR)/restore.log \
-				$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/restore --smoke-restore=$$p); \
+				$(VM_OBJC_CHECK_ENV) $(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/restore --smoke-restore=$$p); \
 			if [ $$open_rc -ne 0 ]; then rc=1; fi; \
 			grep -h "\"ok\": false" -B1 $(VM_DIR)/restore/report-restore-$$p.json; \
 			test -f $(VM_DIR)/restore/report-restore-$$p.json || rc=1; \

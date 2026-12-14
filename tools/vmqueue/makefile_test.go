@@ -142,6 +142,37 @@ func TestMakeVMTestCount(t *testing.T) {
 	}
 }
 
+// TestMakeVMObjcCheck: vm-smoke and vm-restore launch the app with
+// BQUI_OBJC_CHECK_ARGS=1 by default, also beside a VM_SMOKE_ENV of one's
+// own; VM_OBJC_CHECK=0 leaves it out and other values are refused.
+func TestMakeVMObjcCheck(t *testing.T) {
+	const check = "--env BQUI_OBJC_CHECK_ARGS=1"
+
+	for _, c := range []struct {
+		args []string
+		want int
+	}{
+		{[]string{"vm-smoke-locked"}, 1},
+		{[]string{"vm-smoke-locked", "VM_SMOKE_ENV=NSZombieEnabled=YES"}, 1},
+		{[]string{"vm-smoke-locked", "VM_OBJC_CHECK=0"}, 0},
+		{[]string{"vm-restore-locked"}, 1},
+		{[]string{"vm-restore-locked", "VM_OBJC_CHECK=0"}, 0},
+	} {
+		out, err := makeFile(t, nil, append([]string{"-n"}, c.args...)...)
+		if err != nil || strings.Count(out, check) != c.want {
+			t.Errorf("make %s: %d × %q, want %d: %v\n%s", strings.Join(c.args, " "), strings.Count(out, check), check, c.want, err, out)
+		}
+
+		if strings.Contains(strings.Join(c.args, " "), "NSZombieEnabled") && !strings.Contains(out, "--env NSZombieEnabled=YES") {
+			t.Errorf("make %s: VM_SMOKE_ENV dropped\n%s", strings.Join(c.args, " "), out)
+		}
+	}
+
+	if out, err := makeFile(t, nil, "-n", "vm-smoke-locked", "VM_OBJC_CHECK=yes"); err == nil || !strings.Contains(out, "VM_OBJC_CHECK must be 0 or 1") {
+		t.Errorf("VM_OBJC_CHECK=yes: want a refusal, got err=%v\n%s", err, out)
+	}
+}
+
 // TestMakeRefusesUnsafeDeletePaths: the folders that recipes delete with
 // rm -rf (XTEST, VMTEST) refuse ., .., absolute values and folders outside
 // dist/; VM_DIR refuses other spellings of a folder (./, a trailing /, a
