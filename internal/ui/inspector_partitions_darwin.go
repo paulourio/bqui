@@ -352,19 +352,20 @@ func (p *InspectorPane) showPartitionsOf(target app.PartitionTarget) {
 }
 
 // partitionStyles are the listing's default formats: its row counts as
-// whole numbers with grouped digits, its sizes in bytes units. They last
-// while the listing shows; the Format menu changes them as on any grid.
+// whole numbers with grouped digits, its sizes in whole byte units
+// (0 decimals). They last while the listing shows; the Format and
+// Precision menus change them as on any grid.
 func partitionStyles() colstyle.Styles {
 	var s colstyle.Styles
 
-	set := func(cols []string, kind colstyle.FormatKind) {
+	set := func(cols []string, f colstyle.Format) {
 		for _, c := range cols {
-			s, _, _ = s.With(c, colstyle.Style{Format: colstyle.Format{Kind: kind}}) // a few short names: within the limits
+			s, _, _ = s.With(c, colstyle.Style{Format: f}) // a few short names: within the limits
 		}
 	}
 
-	set(app.PartitionRowColumns, colstyle.FormatQuantity)
-	set(app.PartitionByteColumns, colstyle.FormatBytes)
+	set(app.PartitionRowColumns, colstyle.Format{Kind: colstyle.FormatQuantity})
+	set(app.PartitionByteColumns, colstyle.Format{Kind: colstyle.FormatBytes, Precision: colstyle.Decimals(0)})
 
 	return s
 }

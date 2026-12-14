@@ -103,19 +103,33 @@ func TestInspectorPartitionsOfTable(t *testing.T) {
 
 		// Row counts and sizes have default formats; other columns none.
 		pane := s.Inspector.PartitionsPane()
-		for col, want := range map[string]colstyle.FormatKind{
-			"total_rows": colstyle.FormatQuantity, "total_logical_bytes": colstyle.FormatBytes,
-			"total_billable_bytes": colstyle.FormatBytes, "storage_tier": colstyle.FormatDefault,
+		for col, want := range map[string]colstyle.Format{
+			"total_rows":           {Kind: colstyle.FormatQuantity},
+			"total_logical_bytes":  {Kind: colstyle.FormatBytes, Precision: colstyle.Decimals(0)},
+			"total_billable_bytes": {Kind: colstyle.FormatBytes, Precision: colstyle.Decimals(0)},
+			"storage_tier":         {Kind: colstyle.FormatDefault},
 		} {
-			if got := pane.styleOf(pane.ColumnIndex(col)).Format.Kind; got != want {
-				t.Errorf("%s format = %q, want %q", col, got, want)
+			if got := pane.styleOf(pane.ColumnIndex(col)).Format; got != want {
+				t.Errorf("%s format = %+v, want %+v", col, got, want)
 			}
 		}
 
-		// The first partition's 120,000 bytes read as a size.
+		// The first partition's 120,000 bytes read as a whole-unit size
+		// (0 decimals), and Precision ▸ Auto restores fractional units.
 		bytes := pane.ColumnIndex("total_logical_bytes")
-		if row, err := snap.Grid.Row(0); err != nil || pane.cellText(bytes, row[bytes]) == row[bytes] {
-			t.Errorf("size cell %v shows %q", row, pane.cellText(bytes, row[bytes]))
+		if row, err := snap.Grid.Row(0); err != nil {
+			t.Errorf("row 0: %v", err)
+		} else {
+			if got := pane.cellText(bytes, row[bytes]); got != "117 KiB" {
+				t.Errorf("size cell %v shows %q, want %q", row[bytes], got, "117 KiB")
+			}
+
+			wantAuto, _ := pane.style.formatter.Text(colstyle.Format{Kind: colstyle.FormatBytes}, results.TypeInt64, row[bytes])
+			if !pane.RunHeaderMenuItem(bytes, precisionTitle, colstyle.PrecisionTitle(colstyle.PrecisionAuto)) {
+				t.Error("Precision ▸ Auto not offered on total_logical_bytes")
+			} else if got := pane.cellText(bytes, row[bytes]); got == "117 KiB" || got != wantAuto {
+				t.Errorf("after Precision Auto, size cell shows %q, want %q", got, wantAuto)
+			}
 		}
 	})
 
@@ -223,6 +237,17 @@ func TestInspectorPartitionsAuthorizedView(t *testing.T) {
 	onMain(t, func() {
 		if _, _, _, source := s.Inspector.PartitionsState(); !strings.HasPrefix(source, "From "+app.FakePartitionsCopy) {
 			t.Errorf("source = %q", source)
+		}
+
+		pane := s.Inspector.PartitionsPane()
+		bytes := pane.ColumnIndex("bytes")
+		want := colstyle.Format{Kind: colstyle.FormatBytes, Precision: colstyle.Decimals(0)}
+		if got := pane.styleOf(bytes).Format; got != want {
+			t.Errorf("bytes format = %+v, want %+v", got, want)
+		}
+
+		if row, err := snap.Grid.Row(0); err != nil || pane.cellText(bytes, row[bytes]) != "117 KiB" {
+			t.Errorf("copy size cell %v shows %q, want %q", row, pane.cellText(bytes, row[bytes]), "117 KiB")
 		}
 	})
 }
