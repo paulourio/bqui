@@ -852,13 +852,24 @@ func (p *WorkbooksPane) scheduleSelectCurrent() {
 	})
 }
 
+// queriesReselectHook, nil outside tests, hears each selectCurrent right
+// before it reaches the unified sidebar: whether the Queries outline and
+// the sidebar outline are alive then (main thread).
+var queriesReselectHook func(queriesAlive, sidebarAlive bool)
+
 // selectCurrent selects the open document's row, with the tree's native
 // selection: the open query. Nothing is selected when that row is hidden
 // (folded, filtered out) or when an unlinked buffer is open. It does not switch
 // documents (the row is already open).
 func (p *WorkbooksPane) selectCurrent() {
 	// The unified sidebar follows the open query on every path out.
-	defer p.s.unifiedSelectOpen()
+	defer func() {
+		if queriesReselectHook != nil && p.s.unified != nil {
+			queriesReselectHook(p.Outline.Alive(), p.s.unified.Outline.Alive())
+		}
+
+		p.s.unifiedSelectOpen()
+	}()
 
 	switched := p.ensureActiveAncestorsExpanded()
 
