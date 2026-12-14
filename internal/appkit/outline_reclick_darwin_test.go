@@ -52,6 +52,9 @@ func reclickOutline(log *outlineReclickLog, reclick bool) (*Outline, objc.ID) {
 	win := NewWindow("outline-reclick", MakeRect(0, 0, 300, 300))
 	AddFilling(objc.Msg(win, "contentView"), o.Scroll, 0)
 	o.Reload(0)
+	// Give the window a real windowNumber so macOS 26's postEvent:atStart:
+	// keeps synthesized mouse-up locations in window coordinates.
+	objc.Msg(win, "orderBack:", objc.Nil)
 	objc.Msg(objc.Msg(win, "contentView"), "layoutSubtreeIfNeeded")
 
 	return o, win
