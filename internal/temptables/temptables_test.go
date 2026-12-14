@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/paulourio/bqui/internal/sqlorder"
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 func names(cs []Create) []string {
@@ -86,17 +86,17 @@ func TestFindOffsets(t *testing.T) {
 }
 
 func TestFindErrors(t *testing.T) {
-	if _, err := Find("CREATE TEMP TABLE AS SELECT"); !errors.Is(err, sqlorder.ErrScriptParse) {
+	if _, err := Find("CREATE TEMP TABLE AS SELECT"); !errors.Is(err, sqlast.ErrScriptParse) {
 		t.Errorf("syntax error: err = %v", err)
 	}
 
 	// Control just under the bound parses; one byte over is refused.
 	pad := func(n int) string { return "SELECT 1" + strings.Repeat(" ", n-len("SELECT 1")) }
-	if _, err := Find(pad(sqlorder.MaxSQLBytes)); err != nil {
+	if _, err := Find(pad(sqlast.MaxSQLBytes)); err != nil {
 		t.Errorf("at the bound: %v", err)
 	}
 
-	if _, err := Find(pad(sqlorder.MaxSQLBytes + 1)); !errors.Is(err, sqlorder.ErrScriptTooLarge) {
+	if _, err := Find(pad(sqlast.MaxSQLBytes + 1)); !errors.Is(err, sqlast.ErrScriptTooLarge) {
 		t.Errorf("over the bound: err = %v", err)
 	}
 }

@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 func p(parts ...string) []string { return parts }
@@ -198,7 +200,7 @@ func TestPlanRefusals(t *testing.T) {
 		"FROM t |> AGGREGATE COUNT(*) DESC GROUP BY total":   "expression without a name",
 		"FROM t |> AGGREGATE COUNT(*) GROUP BY k |> LIMIT 3": "no name",
 		"SELECT FROM": "does not parse",
-		strings.Repeat(" ", MaxSQLBytes) + "SELECT 1": "over 1 MiB",
+		strings.Repeat(" ", sqlast.MaxSQLBytes) + "SELECT 1": "over 1 MiB",
 	}
 
 	for sql, want := range cases {

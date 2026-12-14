@@ -3,7 +3,7 @@ package sqlmap
 import (
 	"github.com/goccy/go-googlesql"
 
-	"github.com/paulourio/bqui/internal/sqlorder"
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 // dml indexes a statement other than a query: its target and the queries
@@ -22,7 +22,7 @@ func (w *walker) dml(n node) {
 
 	target := int32(-1)
 
-	for _, c := range sqlorder.Children(n) {
+	for _, c := range sqlast.Children(n) {
 		switch x := c.(type) {
 		case *googlesql.ASTPathExpression:
 			if w.d.Target.Path == nil {

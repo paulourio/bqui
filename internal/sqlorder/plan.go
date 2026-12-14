@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/goccy/go-googlesql"
+
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 // Edit replaces sql[Start:End] (bytes) with Text.
@@ -137,7 +139,7 @@ func (lq *lastQuery) plan(path []string, ordinal, byOrd int, desc bool) ([]Edit,
 	if n := len(lq.pipes); n > 0 {
 		switch p := lq.pipes[n-1].(type) {
 		case *googlesql.ASTPipeOrderBy:
-			for _, c := range children(p) {
+			for _, c := range sqlast.Children(p) {
 				if ob, ok := c.(*googlesql.ASTOrderBy); ok {
 					return lq.rewrite(lq.keysOf(ob), name, path, ordinal, byOrd, desc, kw)
 				}
@@ -170,7 +172,7 @@ func (lq *lastQuery) selectWithoutFrom() bool {
 		return false
 	}
 
-	for _, c := range children(sel) {
+	for _, c := range sqlast.Children(sel) {
 		if _, ok := c.(*googlesql.ASTFromClause); ok {
 			return false
 		}

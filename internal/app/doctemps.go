@@ -36,7 +36,7 @@ type DocTemps struct {
 	// pipe query without a sink): the run's result.
 	Result *TempRef
 	// Unparsed counts statements that may create temp tables but do not
-	// parse (or are over sqlorder.MaxSQLBytes): theirs are not listed.
+	// parse (or are over sqlast.MaxSQLBytes): theirs are not listed.
 	Unparsed int
 }
 

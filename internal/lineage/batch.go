@@ -3,7 +3,7 @@ package lineage
 import (
 	"strings"
 
-	"github.com/paulourio/bqui/internal/sqlorder"
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 // Small statements parse together. Each parse has a fixed cost, and
@@ -55,13 +55,13 @@ func parseBatch(texts []string) []batched {
 
 	var out []batched
 
-	err := sqlorder.ParseScript(sql, func(stmts []node) {
+	err := sqlast.ParseScript(sql, func(stmts []node) {
 		if len(stmts) != len(texts) {
 			return
 		}
 
 		for k, st := range stmts {
-			if s, e := sqlorder.Span(st); s < bases[k] || e > bases[k]+len(texts[k]) {
+			if s, e := sqlast.Span(st); s < bases[k] || e > bases[k]+len(texts[k]) {
 				return
 			}
 		}

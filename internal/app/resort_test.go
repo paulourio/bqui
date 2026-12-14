@@ -10,6 +10,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/results"
+	"github.com/paulourio/bqui/internal/sqlast"
 	"github.com/paulourio/bqui/internal/sqlorder"
 )
 
@@ -272,7 +273,7 @@ func TestGeneratedSQLKeepsHostileNamesInside(t *testing.T) {
 
 	for name, sql := range cases {
 		n := -1
-		if err := sqlorder.ParseScript(sql, func(stmts []googlesql.ASTNode) { n = len(stmts) }); err != nil || n != 1 {
+		if err := sqlast.ParseScript(sql, func(stmts []googlesql.ASTNode) { n = len(stmts) }); err != nil || n != 1 {
 			t.Errorf("%s: %d statements, err %v, in\n%s", name, n, err, sql)
 		}
 	}

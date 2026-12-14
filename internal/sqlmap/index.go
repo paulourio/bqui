@@ -5,7 +5,7 @@ import (
 
 	"github.com/goccy/go-googlesql"
 
-	"github.com/paulourio/bqui/internal/sqlorder"
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 // Index's failures.
@@ -282,7 +282,7 @@ type Target struct {
 
 // Index parses sql, which must hold exactly one statement, and indexes
 // the parts a plan stage can point at. The parse runs under bqlang's
-// shared WASM lock (sqlorder.ParseScript): call it off the main thread.
+// shared WASM lock (sqlast.ParseScript): call it off the main thread.
 // A Doc whose Cut is set is partial and maps no stage.
 func Index(sql string) (*Doc, error) {
 	if len(sql) > MaxSQLBytes {
@@ -293,7 +293,7 @@ func Index(sql string) (*Doc, error) {
 
 	var count int
 
-	err := sqlorder.ParseScript(sql, func(stmts []googlesql.ASTNode) {
+	err := sqlast.ParseScript(sql, func(stmts []googlesql.ASTNode) {
 		count = len(stmts)
 		if count == 1 {
 			w := newWalker(d)
@@ -303,7 +303,7 @@ func Index(sql string) (*Doc, error) {
 	})
 
 	switch {
-	case errors.Is(err, sqlorder.ErrScriptTooLarge):
+	case errors.Is(err, sqlast.ErrScriptTooLarge):
 		return nil, ErrTooLarge
 	case err != nil:
 		return nil, ErrParse

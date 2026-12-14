@@ -6,7 +6,7 @@ import (
 
 	"github.com/goccy/go-googlesql"
 
-	"github.com/paulourio/bqui/internal/sqlorder"
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 type node = googlesql.ASTNode
@@ -66,7 +66,7 @@ func (w *walker) cut(c Cut) {
 }
 
 func (w *walker) span(n node) Span {
-	s, e := sqlorder.Span(n)
+	s, e := sqlast.Span(n)
 
 	return Span{int32(s), int32(e)} //nolint:gosec // offsets are under MaxSQLBytes
 }
@@ -82,7 +82,7 @@ func (w *walker) text(n node) string {
 func (w *walker) names(pe *googlesql.ASTPathExpression) []string {
 	var out []string
 
-	for _, c := range sqlorder.Children(pe) {
+	for _, c := range sqlast.Children(pe) {
 		id, ok := c.(*googlesql.ASTIdentifier)
 		if !ok {
 			continue
@@ -102,7 +102,7 @@ func (w *walker) names(pe *googlesql.ASTPathExpression) []string {
 // oneIdent is a path's name when the path is one identifier, as
 // GoogleSQL reads it (`t.word_count` gives t.word_count).
 func (w *walker) oneIdent(pe *googlesql.ASTPathExpression) (string, bool) {
-	kids := sqlorder.Children(pe)
+	kids := sqlast.Children(pe)
 	if len(kids) != 1 {
 		return "", false
 	}
@@ -128,7 +128,7 @@ func (w *walker) statement(n node) {
 	defer w.leave()
 
 	if _, ok := n.(*googlesql.ASTQueryStatement); ok {
-		for _, c := range sqlorder.Children(n) {
+		for _, c := range sqlast.Children(n) {
 			if q, ok := c.(*googlesql.ASTQuery); ok {
 				w.query(q, -1, -1, true)
 			}

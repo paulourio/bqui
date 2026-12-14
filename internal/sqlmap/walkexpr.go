@@ -6,7 +6,7 @@ import (
 
 	"github.com/goccy/go-googlesql"
 
-	"github.com/paulourio/bqui/internal/sqlorder"
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 // expr indexes an expression's references, calls and subqueries.
@@ -23,7 +23,7 @@ func (w *walker) expr(n node, b int32, cl Clause) {
 		w.call(x, b, cl, nil)
 	case *googlesql.ASTExtractExpression:
 		// Its first child is a date part, possibly WEEK(weekday).
-		for i, arg := range sqlorder.Children(x) {
+		for i, arg := range sqlast.Children(x) {
 			if i > 0 {
 				w.expr(arg, b, cl)
 			}
@@ -52,7 +52,7 @@ func (w *walker) expr(n node, b int32, cl Clause) {
 // lambda walks a lambda's body (x -> body, (x, y) -> body); its
 // arguments' names are no column references there.
 func (w *walker) lambda(l *googlesql.ASTLambda, b int32, cl Clause) {
-	kids := sqlorder.Children(l)
+	kids := sqlast.Children(l)
 	if len(kids) < 2 {
 		return
 	}
@@ -61,7 +61,7 @@ func (w *walker) lambda(l *googlesql.ASTLambda, b int32, cl Clause) {
 
 	args := []node{kids[0]}
 	if _, list := kids[0].(*googlesql.ASTStructConstructorWithParens); list {
-		args = sqlorder.Children(kids[0])
+		args = sqlast.Children(kids[0])
 	}
 
 	for _, a := range args {
@@ -79,7 +79,7 @@ func (w *walker) lambda(l *googlesql.ASTLambda, b int32, cl Clause) {
 // exprKids walks n's children; a positive limit walks only the first
 // ones, or the last one for ASTNamedArgument (its value).
 func (w *walker) exprKids(n node, b int32, cl Clause, limit int) {
-	kids := sqlorder.Children(n)
+	kids := sqlast.Children(n)
 
 	if _, named := n.(*googlesql.ASTNamedArgument); named && len(kids) > 0 {
 		kids = kids[len(kids)-1:]
@@ -182,7 +182,7 @@ func datePartArg(name string) int {
 // call records a function call and returns its index in Doc.Calls. win
 // is set for the function of an analytic call.
 func (w *walker) call(fc *googlesql.ASTFunctionCall, b int32, cl Clause, win *Window) int {
-	kids := sqlorder.Children(fc)
+	kids := sqlast.Children(fc)
 	if len(kids) == 0 {
 		return -1
 	}
@@ -269,7 +269,7 @@ func (w *walker) callArg(c *Call, k node, b int32, cl Clause) {
 	case *googlesql.ASTOrderBy:
 		c.OrderDir = []bool{}
 
-		for _, oe := range sqlorder.Children(x) {
+		for _, oe := range sqlast.Children(x) {
 			if o, ok := oe.(*googlesql.ASTOrderingExpression); ok {
 				desc, _ := o.Descending()
 				c.OrderDir = append(c.OrderDir, desc)
@@ -277,7 +277,7 @@ func (w *walker) callArg(c *Call, k node, b int32, cl Clause) {
 			}
 		}
 	case *googlesql.ASTLimitOffset:
-		for _, l := range sqlorder.Children(x) {
+		for _, l := range sqlast.Children(x) {
 			if _, ok := l.(*googlesql.ASTLimit); ok {
 				c.LimitLit, _ = w.literal(firstKid(l))
 			}
@@ -304,7 +304,7 @@ func (w *walker) analytic(ac *googlesql.ASTAnalyticFunctionCall, b int32, cl Cla
 		ws node
 	)
 
-	for _, c := range sqlorder.Children(ac) {
+	for _, c := range sqlast.Children(ac) {
 		switch x := c.(type) {
 		case *googlesql.ASTFunctionCall:
 			fc = x
@@ -334,10 +334,10 @@ func (w *walker) analytic(ac *googlesql.ASTAnalyticFunctionCall, b int32, cl Cla
 
 // window indexes an OVER clause's PARTITION BY and ORDER BY.
 func (w *walker) window(ws node, b int32, win *Window) {
-	for _, c := range sqlorder.Children(ws) {
+	for _, c := range sqlast.Children(ws) {
 		switch c.(type) {
 		case *googlesql.ASTPartitionBy:
-			for _, e := range sqlorder.Children(c) {
+			for _, e := range sqlast.Children(c) {
 				w.push()
 				w.expr(e, b, InWindow)
 				win.PartArgs = append(win.PartArgs, w.pop())
@@ -345,7 +345,7 @@ func (w *walker) window(ws node, b int32, win *Window) {
 
 			win.PartN = len(win.PartArgs)
 		case *googlesql.ASTOrderBy:
-			for _, oe := range sqlorder.Children(c) {
+			for _, oe := range sqlast.Children(c) {
 				o, ok := oe.(*googlesql.ASTOrderingExpression)
 				if !ok {
 					continue
@@ -370,7 +370,7 @@ func (w *walker) preds(cond node, b int32, cl Clause) {
 	defer w.leave()
 
 	if _, ok := cond.(*googlesql.ASTAndExpr); ok {
-		for _, c := range sqlorder.Children(cond) {
+		for _, c := range sqlast.Children(cond) {
 			w.pred(c, b, cl)
 		}
 
@@ -411,15 +411,15 @@ func (w *walker) classify(c node) (Op, []string, bool) {
 			return OpOther, nil, false
 		}
 
-		return OpBetween, w.lits(sqlorder.Children(x)[1:]), false
+		return OpBetween, w.lits(sqlast.Children(x)[1:]), false
 	case *googlesql.ASTInExpression:
 		if not, _ := x.IsNot(); not {
 			return OpOther, nil, false
 		}
 
-		for _, k := range sqlorder.Children(x) {
+		for _, k := range sqlast.Children(x) {
 			if _, ok := k.(*googlesql.ASTInList); ok {
-				return OpIn, w.lits(sqlorder.Children(k)), false
+				return OpIn, w.lits(sqlast.Children(k)), false
 			}
 		}
 	case *googlesql.ASTFunctionCall:
@@ -446,7 +446,7 @@ func (w *walker) lits(nodes []node) []string {
 
 // binary classifies a comparison; a literal on the left flips it.
 func (w *walker) binary(x *googlesql.ASTBinaryExpression) (Op, []string, bool) {
-	kids := sqlorder.Children(x)
+	kids := sqlast.Children(x)
 	if len(kids) != 2 {
 		return OpOther, nil, false
 	}

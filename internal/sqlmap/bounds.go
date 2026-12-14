@@ -3,7 +3,7 @@ package sqlmap
 import (
 	"strconv"
 
-	"github.com/paulourio/bqui/internal/sqlorder"
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 // Bounds on what one index or map holds. Statement text and query plans
@@ -12,7 +12,7 @@ import (
 const (
 	// MaxSQLBytes bounds the statement text Index parses: BigQuery's own
 	// limit on a query.
-	MaxSQLBytes = sqlorder.MaxSQLBytes
+	MaxSQLBytes = sqlast.MaxSQLBytes
 	// MaxIndexNodes bounds the syntax nodes Index visits, about 400 KiB
 	// of dense SQL. Past it the index is cut and maps no stage: a part
 	// cannot be proven unique on part of the tree.

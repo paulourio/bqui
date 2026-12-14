@@ -5,12 +5,12 @@ import (
 
 	"github.com/goccy/go-googlesql"
 
-	"github.com/paulourio/bqui/internal/sqlorder"
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 // from indexes a FROM clause's items as sources of b.
 func (w *walker) from(fc node, b int32) {
-	for _, c := range sqlorder.Children(fc) {
+	for _, c := range sqlast.Children(fc) {
 		w.tableExpr(c, b)
 	}
 }
@@ -32,13 +32,13 @@ func (w *walker) tableExpr(n node, b int32) {
 	case *googlesql.ASTTVF:
 		w.addSource(Source{Kind: SrcTVF, Block: b, Span: w.span(x), Def: -1, Elem: -1})
 
-		for _, c := range sqlorder.Children(x) {
+		for _, c := range sqlast.Children(x) {
 			if _, name := c.(*googlesql.ASTPathExpression); !name {
 				w.expr(c, b, InFrom)
 			}
 		}
 	case *googlesql.ASTParenthesizedJoin:
-		for _, c := range sqlorder.Children(x) {
+		for _, c := range sqlast.Children(x) {
 			w.tableExpr(c, b)
 		}
 	default:
@@ -65,7 +65,7 @@ func (w *walker) tablePath(x *googlesql.ASTTablePathExpression, b int32) {
 		unnest        *googlesql.ASTUnnestExpression
 	)
 
-	for _, c := range sqlorder.Children(x) {
+	for _, c := range sqlast.Children(x) {
 		switch y := c.(type) {
 		case *googlesql.ASTPathExpression:
 			path = y
@@ -159,7 +159,7 @@ func (w *walker) pathSource(pe *googlesql.ASTPathExpression, alias string, b int
 func (w *walker) tableSubquery(x *googlesql.ASTTableSubquery, b int32) {
 	s := Source{Kind: SrcSubquery, Block: b, Span: w.span(x), Def: -1, Elem: -1}
 
-	for _, c := range sqlorder.Children(x) {
+	for _, c := range sqlast.Children(x) {
 		switch y := c.(type) {
 		case *googlesql.ASTQuery:
 			s.Def = w.query(y, b, w.outer, false)
@@ -181,7 +181,7 @@ func (w *walker) join(x *googlesql.ASTJoin, b int32) {
 		side      int
 	)
 
-	for _, c := range sqlorder.Children(x) {
+	for _, c := range sqlast.Children(x) {
 		switch c.(type) {
 		case *googlesql.ASTLocation:
 			j.Span.Start = w.span(c).Start
@@ -210,13 +210,13 @@ func (w *walker) join(x *googlesql.ASTJoin, b int32) {
 	j.Type = joinFamily(t)
 
 	if on != nil {
-		for _, c := range sqlorder.Children(on) {
+		for _, c := range sqlast.Children(on) {
 			w.onCond(c, b, &j)
 		}
 	}
 
 	if using != nil {
-		for _, c := range sqlorder.Children(using) {
+		for _, c := range sqlast.Children(using) {
 			if id, ok := c.(*googlesql.ASTIdentifier); ok {
 				name, _ := id.GetAsString()
 				name = strings.ToLower(name)
@@ -249,7 +249,7 @@ func joinFamily(t string) JoinFamily {
 func (w *walker) onCond(cond node, b int32, j *Join) {
 	conj := []node{cond}
 	if _, ok := cond.(*googlesql.ASTAndExpr); ok {
-		conj = sqlorder.Children(cond)
+		conj = sqlast.Children(cond)
 	}
 
 	for _, c := range conj {
@@ -277,7 +277,7 @@ func (w *walker) eqPair(c node, b int32) ([2]string, [2]int32, bool) {
 		return [2]string{}, [2]int32{-1, -1}, false
 	}
 
-	kids := sqlorder.Children(be)
+	kids := sqlast.Children(be)
 	if len(kids) != 2 {
 		return [2]string{}, [2]int32{-1, -1}, false
 	}

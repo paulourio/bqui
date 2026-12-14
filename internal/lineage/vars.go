@@ -6,7 +6,7 @@ import (
 
 	"github.com/goccy/go-googlesql"
 
-	"github.com/paulourio/bqui/internal/sqlorder"
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 // Script variables (docs/lineage.md, Variables). A DECLARE, SET or FOR
@@ -124,7 +124,7 @@ func (w *walker) usesOf(n node) []span {
 		return nil
 	}
 
-	s, e := sqlorder.Span(n)
+	s, e := sqlast.Span(n)
 	s, e = max(0, min(s, len(w.sql))), max(0, min(e, len(w.sql)))
 
 	if e <= s {

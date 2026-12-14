@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/goccy/go-googlesql"
+
+	"github.com/paulourio/bqui/internal/sqlast"
 )
 
 // TestPlanResultAnalyzes: a server-side sort either writes SQL that
@@ -213,7 +215,7 @@ func FuzzPlanAnalyzes(f *testing.F) {
 		}
 
 		var stmts int
-		if err := ParseScript(after, func(s []googlesql.ASTNode) { stmts = len(s) }); err != nil || stmts != 1 {
+		if err := sqlast.ParseScript(after, func(s []googlesql.ASTNode) { stmts = len(s) }); err != nil || stmts != 1 {
 			t.Fatalf("edit changed the statement count (%d, %v): %s", stmts, err, after)
 		}
 	})

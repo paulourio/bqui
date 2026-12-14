@@ -11,7 +11,7 @@ type facts struct {
 	count  int32 // statements in pre-order, this one included (numbering)
 	walked int   // syntax nodes visited, literals included
 	parses int   // parses run to build these facts (the text and its literals)
-	failed bool  // does not parse, or is over sqlorder.MaxSQLBytes
+	failed bool  // does not parse, or is over sqlast.MaxSQLBytes
 	cut    Cut   // CutWalk or CutDepth when this statement alone crossed a walk bound
 }
 
