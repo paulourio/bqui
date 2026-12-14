@@ -119,6 +119,31 @@ func TestParseReply(t *testing.T) {
 	}
 }
 
+// A reply with CRLF or lone CR line ends gives the body an LF reply gives,
+// plain or fenced; the LF reply is the control.
+func TestParseReplyLineEnds(t *testing.T) {
+	for _, tt := range []struct{ name, lf string }{
+		{"plain", "<replace_statement>\nSELECT 1\nFROM t\n</replace_statement>"},
+		{"fenced", "<replace_selection>\n```sql\nSELECT 1\nFROM t\n```\n</replace_selection>"},
+	} {
+		want, err := ParseReply(tt.lf, allScopes)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if strings.Contains(want.Body, "\r") || !strings.Contains(want.Body, "SELECT 1\nFROM t") {
+			t.Fatalf("%s LF: body %q", tt.name, want.Body)
+		}
+
+		for _, end := range []string{"\r\n", "\r"} {
+			got, err := ParseReply(strings.ReplaceAll(tt.lf, "\n", end), allScopes)
+			if err != nil || got.Body != want.Body || got.Scope != want.Scope {
+				t.Errorf("%s with %q line ends: body %q scope %v, %v; want %q scope %v", tt.name, end, got.Body, got.Scope, err, want.Body, want.Scope)
+			}
+		}
+	}
+}
+
 func TestSummaryBound(t *testing.T) {
 	long := strings.Repeat("é", MaxSummaryRunes+50)
 
