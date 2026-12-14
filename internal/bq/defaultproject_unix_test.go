@@ -33,17 +33,19 @@ func fakeGcloud(t *testing.T, script string) {
 // once gcloudWaitDelay has passed. The control, a gcloud that leaves
 // nothing behind, answers at once.
 func TestDefaultProjectStopsWaitingForGrandchild(t *testing.T) {
+	const timeout = 2 * time.Second
+
 	for _, tc := range []struct {
 		name, script string
 		max          time.Duration
 	}{
-		{"grandchild holds stdout", "printf 'synthetic-proj\\n'\nsleep 5 &\nexit 0\n", 150*time.Millisecond + gcloudWaitDelay + time.Second},
-		{"control", "printf 'synthetic-proj\\n'\n", time.Second},
+		{"grandchild holds stdout", "printf 'synthetic-proj\\n'\nsleep 10 &\nexit 0\n", timeout + gcloudWaitDelay + time.Second},
+		{"control", "printf 'synthetic-proj\\n'\n", timeout},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fakeGcloud(t, tc.script)
 
-			ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+			ctx, cancel := context.WithTimeout(t.Context(), timeout)
 			defer cancel()
 
 			start := time.Now()

@@ -598,7 +598,13 @@ func TestALinkIntoAReadOnlyFolderIsUnwritable(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(folder, 0o755) })
 
 	v, link := linkedUserView(t, target)
-	want := link + " is a link into a folder bqui can't write: " + folder
+
+	realFolder, err := filepath.EvalSymlinks(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := link + " is a link into a folder bqui can't write: " + realFolder
 
 	if !v.Unwritable || v.ReadOnly != want {
 		t.Errorf("view: Unwritable=%v ReadOnly=%q, want true and %q", v.Unwritable, v.ReadOnly, want)

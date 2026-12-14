@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -80,7 +81,7 @@ func TestToolSocketLineBound(t *testing.T) {
 
 	req := fmt.Sprintf(`{"token":%q,"name":"search_tables","arguments":{"words":"t"}}`, tok)
 
-	send := func(n int) string {
+	send := func(n int) (string, error) {
 		conn, err := net.Dial("unix", ts.sockPath)
 		if err != nil {
 			t.Fatal(err)
@@ -90,20 +91,23 @@ func TestToolSocketLineBound(t *testing.T) {
 		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
 
 		if _, err = conn.Write(append(paddedLine(t, req, n), '\n')); err != nil {
-			return "write: " + err.Error()
+			return "", err
 		}
 
 		line, _ := bufio.NewReader(conn).ReadString('\n')
 
-		return line
+		return line, nil
 	}
 
-	if got := send(maxIPCLineBytes - 1); !strings.Contains(got, "p.ds.t") {
-		t.Fatalf("request at the bound: reply %q, want the search result", got)
+	if got, writeErr := send(maxIPCLineBytes - 1); writeErr != nil || !strings.Contains(got, "p.ds.t") {
+		t.Fatalf("request at the bound: reply %q, writeErr %v, want the search result", got, writeErr)
 	}
 
-	if got := send(maxIPCLineBytes); got != "" {
-		t.Fatalf("request over the bound: reply %q, want none", got)
+	// On macOS, a smaller Unix socket send buffer lets the server's close
+	// interrupt the client's Write with EPIPE/ECONNRESET instead of EOF on Read.
+	if got, writeErr := send(maxIPCLineBytes); got != "" ||
+		(writeErr != nil && !errors.Is(writeErr, syscall.EPIPE) && !errors.Is(writeErr, syscall.ECONNRESET)) {
+		t.Fatalf("request over the bound: reply %q, writeErr %v, want no reply", got, writeErr)
 	}
 
 	// The helper side, against a socket that answers with a line of n bytes.

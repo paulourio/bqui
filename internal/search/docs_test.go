@@ -1,7 +1,9 @@
 package search
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -82,6 +84,10 @@ func prefixTableMismatches(rows []docRow, table []Prefix) []string {
 
 func TestDocsPrefixTableMatchesGrammar(t *testing.T) {
 	doc, err := os.ReadFile("../../docs/search-grammar.md")
+	if errors.Is(err, fs.ErrNotExist) {
+		t.Skip("docs/search-grammar.md not found: the host run checks it") // a test binary copied to the VM
+	}
+
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,6 +128,10 @@ func missingPrefixes(doc, marker string, table []Prefix) []string {
 // equal to the prefix table, so a new prefix cannot leave it stale.
 func TestTelescopeDocListsEveryPrefix(t *testing.T) {
 	doc, err := os.ReadFile("../../docs/telescope.md")
+	if errors.Is(err, fs.ErrNotExist) {
+		t.Skip("docs/telescope.md not found: the host run checks it") // a test binary copied to the VM
+	}
+
 	if err != nil {
 		t.Fatal(err)
 	}
