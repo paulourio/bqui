@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"image/png"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/paulourio/bqui/internal/objc"
@@ -107,11 +108,16 @@ func TestPasteImage(t *testing.T) {
 	if b.p.Bytes() != size {
 		t.Errorf("Bytes = %d after Copy, want the %d recorded when built", b.p.Bytes(), size)
 	}
+
+	if b.p.data.Load() != nil {
+		t.Error("Copy kept its encodings: the PasteImage still holds them")
+	}
 }
 
 // Bytes reads the size recorded when the image was built, never the
-// encodings: after Drop released them on another goroutine it still
-// answers that size and messages no released object.
+// encodings: after Drop released them on another goroutine, which frees
+// both NSData objects, it still answers that size and messages no
+// released object.
 func TestPasteImageBytesAfterDrop(t *testing.T) {
 	var img objc.ID
 
@@ -135,14 +141,26 @@ func TestPasteImageBytesAfterDrop(t *testing.T) {
 		t.Fatal("Bytes = 0 for a built image")
 	}
 
+	var pngGone, tiffGone atomic.Bool
+
+	d := p.data.Load()
+	objc.WithPool(func() {
+		objc.Tie(d.png, func() { pngGone.Store(true) })
+		objc.Tie(d.tiff, func() { tiffGone.Store(true) })
+	})
+
 	done := make(chan struct{})
 
 	go func() {
 		defer close(done)
 
-		p.Drop()
+		objc.WithPool(p.Drop)
 	}()
 	<-done
+
+	if !pngGone.Load() || !tiffGone.Load() {
+		t.Errorf("after Drop: PNG freed %v, TIFF freed %v; want both freed", pngGone.Load(), tiffGone.Load())
+	}
 
 	if got := p.Bytes(); got != size {
 		t.Errorf("Bytes after Drop = %d, want the %d recorded when built", got, size)
