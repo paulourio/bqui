@@ -70,10 +70,18 @@ type Asset struct {
 
 // Open returns the asset at urlPath (e.g. "/index.html",
 // "/monaco/vs/loader.js"), transparently decompressing embedded .gz files.
+// The compressed files themselves are not served: a path ending in .gz is
+// ErrNotFound, and counted as a miss.
 func Open(urlPath string) (Asset, error) {
 	p := path.Clean("/" + urlPath)
 	if p == "/" {
 		p = "/index.html"
+	}
+
+	if strings.HasSuffix(p, ".gz") {
+		recordMiss(p)
+
+		return Asset{}, fmt.Errorf("%w: %s", ErrNotFound, p)
 	}
 
 	name := "web" + p
