@@ -389,9 +389,18 @@ func cutPanes(t *testing.T) (a, b *chartPane, gb *results.Grid, pb chartdata.Pic
 		t.Fatal("second pane not cut by memory")
 	}
 
-	time.Sleep(200 * time.Millisecond) // b waits in its catch-up
+	b.waitCatchUp(t)
 
 	return a, b, gb, pb
+}
+
+// waitCatchUp waits until the worker's catch-up waits for memory. Called
+// after the result of the worker's last job was taken, a wait it sees
+// is the one that follows that job.
+func (p *chartPane) waitCatchUp(t *testing.T) {
+	t.Helper()
+
+	waitUntil(t, "the catch-up to wait for memory", p.w.catchUpWaiting.Load)
 }
 
 // TestChartWorkerCatchesUpAfterAJob: the cut window gets a job during
@@ -413,7 +422,7 @@ func TestChartWorkerCatchesUpAfterAJob(t *testing.T) {
 				t.Fatalf("gen %d, cut %v", r.Gen, r.Chart.Rows.MemoryCut)
 			}
 
-			time.Sleep(200 * time.Millisecond)
+			b.waitCatchUp(t)
 			a.close()
 
 			r, ok := b.waitWhole(t, 20*time.Second)
@@ -440,7 +449,7 @@ func TestChartWorkerCatchesUpAfterARelayout(t *testing.T) {
 		t.Fatalf("relayout: %+v", re)
 	}
 
-	time.Sleep(200 * time.Millisecond)
+	b.waitCatchUp(t)
 	a.close()
 
 	r, ok := b.waitWhole(t, 20*time.Second)
@@ -455,7 +464,7 @@ func TestChartWorkerCancelStopsCatchUp(t *testing.T) {
 	a, b, gb, pb := cutPanes(t)
 
 	b.w.Cancel()
-	time.Sleep(100 * time.Millisecond)
+	waitUntil(t, "the worker to give up its catch-up", b.w.idle.Load)
 	a.close()
 
 	if r, ok := b.waitWhole(t, time.Second); ok {
@@ -545,13 +554,18 @@ func TestChartWorkerCatchesUpAfterAWakeDuringABuild(t *testing.T) {
 	b.mu.Unlock()
 
 	b.w.Submit(job(2, gb, &pb))
-	time.Sleep(20 * time.Millisecond) // job 2 builds (a million rows)
+	waitUntil(t, "the worker to start job 2", func() bool { // a million rows to build
+		b.w.mu.Lock()
+		defer b.w.mu.Unlock()
+
+		return b.w.pending == nil
+	})
 	b.w.Submit(ChartJob{Gen: 3, Relayout: shown, Columns: 700})
 
 	for got := 0; got < 2; {
 		r := b.next(t)
 		if r.Gen == 2 && r.Cancelled() {
-			t.Skip("job 2 had not started when the relayout came (timing)")
+			t.Fatal("job 2 was cancelled by the relayout")
 		}
 
 		if r.Gen == 2 || r.Gen == 3 {
@@ -559,7 +573,7 @@ func TestChartWorkerCatchesUpAfterAWakeDuringABuild(t *testing.T) {
 		}
 	}
 
-	time.Sleep(200 * time.Millisecond)
+	b.waitCatchUp(t)
 	a.close()
 
 	if r, ok := b.waitWhole(t, 20*time.Second); !ok || r.Gen != 2 {
@@ -638,8 +652,9 @@ func TestChartWorkerChartsTheRowsOfAClosedRun(t *testing.T) {
 func TestChartWorkerStaleWakeKeepsWaiting(t *testing.T) {
 	a, b, _, _ := cutPanes(t)
 
+	waits := b.w.catchUpWaits.Load()
 	b.w.wake()
-	time.Sleep(200 * time.Millisecond)
+	waitUntil(t, "the catch-up to wait again after the stale wake-up", func() bool { return b.w.catchUpWaits.Load() > waits })
 	a.close()
 
 	if r, ok := b.waitWhole(t, 20*time.Second); !ok {
@@ -692,7 +707,7 @@ func TestChartWorkerSummarizesHeatmaps(t *testing.T) {
 			t.Fatal("heatmap not cut by memory")
 		}
 
-		time.Sleep(200 * time.Millisecond)
+		b.waitCatchUp(t)
 		a.close()
 
 		r, ok := b.waitWhole(t, 20*time.Second)

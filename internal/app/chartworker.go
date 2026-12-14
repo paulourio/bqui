@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 
 	"github.com/paulourio/bqui/internal/chart"
 	"github.com/paulourio/bqui/internal/chartdata"
@@ -102,6 +103,13 @@ type ChartWorker struct {
 	// afterAnswer, when set (tests), runs between CanChartMore's answer
 	// and the wait on its channel.
 	afterAnswer func()
+
+	// What tests wait on instead of sleeping: the catch-up is waiting for
+	// memory (catchUpWaiting; catchUpWaits counts those waits), or the
+	// worker is waiting for a job (idle).
+	catchUpWaiting atomic.Bool
+	catchUpWaits   atomic.Int64
+	idle           atomic.Bool
 }
 
 // lastChart is the newest chart the worker built, with the job and picks
@@ -269,7 +277,9 @@ func (w *ChartWorker) next() (ChartJob, context.Context, bool) {
 		}
 
 		w.mu.Unlock()
+		w.idle.Store(true)
 		<-w.kick
+		w.idle.Store(false)
 	}
 }
 
@@ -418,10 +428,15 @@ func (w *ChartWorker) catchUp() {
 		}
 
 		if cu == nil {
+			w.catchUpWaits.Add(1)
+			w.catchUpWaiting.Store(true)
+
 			select {
 			case <-freed:
 			case <-w.kick:
 			}
+
+			w.catchUpWaiting.Store(false)
 
 			continue
 		}

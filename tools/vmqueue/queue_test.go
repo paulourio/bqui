@@ -112,17 +112,26 @@ func (h *harness) status() string {
 	return string(out)
 }
 
-// TestQueueFIFO: three jobs on one free slot run in the order they queued.
+// TestQueueFIFO: four jobs queued behind one busy slot run in the order
+// they queued once it frees. The test holds the slot's lock while it
+// queues them, one at a time, each after the queue shows the one before.
 func TestQueueFIFO(t *testing.T) {
 	h := newHarness(t)
 	h.file("vm1.health", healthy)
+	h.file("vm9.down", "") // a second slot that never answers: skipped
 	order := filepath.Join(h.fake, "order")
+
+	sp := Spool{Dir: h.lock + ".queue", Lock: h.lock, Default: "mini"}
+
+	held, ok, err := sp.TryLock("vm1")
+	if err != nil || !ok {
+		t.Fatalf("TryLock(vm1): ok=%v err=%v", ok, err)
+	}
 
 	var wg sync.WaitGroup
 
 	for i, name := range []string{"a", "b", "c", "d"} {
-		c := h.cmd(nil, "vm1", "vm9", "--", "sh", "-c", "echo $0 >> "+order+"; sleep 0.3", name)
-		h.file("vm9.down", "") // a second slot that never answers: skipped
+		c := h.cmd(nil, "vm1", "vm9", "--", "sh", "-c", "echo $0 >> "+order, name)
 
 		wg.Go(func() {
 			if out, err := c.CombinedOutput(); err != nil {
@@ -130,10 +139,20 @@ func TestQueueFIFO(t *testing.T) {
 			}
 		})
 
-		time.Sleep(time.Duration(100+i) * time.Millisecond)
+		for deadline := time.Now().Add(10 * time.Second); len(sp.Queue()) != i+1; {
+			if time.Now().After(deadline) {
+				_ = held.Close()
+
+				t.Fatalf("job %s not queued: %d tickets, want %d", name, len(sp.Queue()), i+1)
+			}
+
+			time.Sleep(5 * time.Millisecond)
+		}
 	}
 
-	wg.Wait()
+	_ = held.Close()
+
+	wg.Wait() // CombinedOutput returns once each job's output pipe closed
 
 	if got := h.read("order"); got != "a\nb\nc\nd\n" {
 		t.Errorf("order %q", got)

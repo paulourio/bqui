@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -46,6 +47,9 @@ type Supervisor struct {
 	failures []time.Time
 	lastErr  error
 	idle     *time.Timer
+
+	// idleChecks counts checkIdle runs, which tests wait on.
+	idleChecks atomic.Int64
 }
 
 // NewSupervisor returns a Supervisor; it starts nothing until Open.
@@ -294,6 +298,7 @@ func (s *Supervisor) armIdle() {
 // checkIdle stops an agent unused for IdleTimeout, or re-arms for the
 // time left.
 func (s *Supervisor) checkIdle() {
+	s.idleChecks.Add(1)
 	s.mu.Lock()
 	a := s.agent
 	if a == nil || !a.Alive() {

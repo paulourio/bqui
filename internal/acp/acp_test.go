@@ -908,10 +908,10 @@ func TestSupervisorIdleStop(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// An open session keeps the process (control).
-	time.Sleep(600 * time.Millisecond)
+	// An open session keeps the process through an idle check (control).
+	waitIdleChecks(t, s, 1)
 
-	if !sess.Agent().Alive() {
+	if !sess.Agent().Alive() || s.Pid() == 0 {
 		t.Fatal("stopped while a session was open")
 	}
 
@@ -950,11 +950,13 @@ func TestSupervisorStopWhenIdle(t *testing.T) {
 				t.Fatal("no pid while running")
 			}
 
+			// Close hands a last session's close to the idle check
+			// before it returns; b stays open, so no check runs and the
+			// process stays.
 			a.Close(t.Context())
-			time.Sleep(300 * time.Millisecond)
 
-			if !b.Agent().Alive() {
-				t.Fatal("stopped with a session still open")
+			if n := s.idleChecks.Load(); n != 0 || !b.Agent().Alive() || s.Pid() == 0 {
+				t.Fatalf("stopped with a session still open (%d idle checks)", n)
 			}
 
 			b.Close(t.Context())
@@ -974,12 +976,26 @@ func TestSupervisorStopWhenIdle(t *testing.T) {
 				return
 			}
 
-			time.Sleep(500 * time.Millisecond)
+			// The last close ran the idle check, which kept the process.
+			waitIdleChecks(t, s, 1)
 
-			if !b.Agent().Alive() {
+			if !b.Agent().Alive() || s.Pid() == 0 {
 				t.Error("a one-hour keep-warm stopped at once")
 			}
 		})
+	}
+}
+
+// waitIdleChecks waits until s ran its idle check at least n times.
+func waitIdleChecks(t *testing.T, s *Supervisor, n int64) {
+	t.Helper()
+
+	for deadline := time.Now().Add(10 * time.Second); s.idleChecks.Load() < n; {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d idle checks after 10 s, want %d", s.idleChecks.Load(), n)
+		}
+
+		time.Sleep(time.Millisecond)
 	}
 }
 
