@@ -58,8 +58,9 @@ func TestLineageWindow(t *testing.T) {
 
 // A lineage window belongs to its editor window: with it in front,
 // commands act on that editor window even when another editor window was
-// main last, each editor window's lineage window keeps its own frame, and
-// View's zoom commands step the lineage canvas.
+// main last (Run, Save and Format stay allowed and go to it), each editor
+// window's lineage window keeps its own frame, and View's zoom commands,
+// run from the menu, step the lineage canvas.
 func TestLineageWindowActsForItsEditorWindow(t *testing.T) {
 	w1, _, _ := newLibraryShell(t, "SELECT 1")
 	defer onMain(t, w1.Close)
@@ -103,8 +104,24 @@ func TestLineageWindowActsForItsEditorWindow(t *testing.T) {
 			t.Error("a lineage window does not map to its own editor window")
 		}
 
-		if objc.Msg(w1.NSApp, "mainWindow") == l1 && w1.Main() != w1 {
-			t.Error("with window 1's lineage window main, Main is not window 1")
+		// Window 1's lineage window in front: key and main.
+		frontOverride = l1
+		defer func() { frontOverride = objc.Nil }()
+
+		if w1.Main() != w1 {
+			t.Error("with window 1's lineage window in front, Main is not window 1")
+		}
+
+		for _, id := range []string{"bqui.run", "bqui.save", "bqui.format"} {
+			if !w1.commandAllowed(id) || w1.secondaryTarget(id) != nil {
+				t.Errorf("%s with the lineage window in front: allowed %v, routed to %v; want it allowed and left to window 1",
+					id, w1.commandAllowed(id), w1.secondaryTarget(id))
+			}
+		}
+
+		lw := w1.lineage.win
+		if w1.secondaryTarget("bqui.zoomIn") != lw || w2.secondaryTarget("bqui.zoomIn") != nil {
+			t.Error("Zoom In does not route to window 1's lineage window alone")
 		}
 
 		n1 := objc.GoString(objc.Msg(l1, "frameAutosaveName"))
@@ -114,27 +131,40 @@ func TestLineageWindowActsForItsEditorWindow(t *testing.T) {
 			t.Errorf("lineage frame autosave names %q and %q; want one per editor window", n1, n2)
 		}
 
-		lw := w1.lineage.win
 		mag := func() float64 { return objc.Send[float64](lw.pane.Scroll, "magnification") }
+		menu := func(id string) {
+			if it, ok := w1.commands[id]; ok && it.Run != nil {
+				it.Run()
+			} else {
+				t.Errorf("window 1 has no %s command", id)
+			}
+		}
+		enabled := func(id string) bool { it := w1.commands[id]; return it.Enabled != nil && it.Enabled() }
 
-		lw.runCommand("bqui.actualSize")
+		menu("bqui.actualSize")
 
-		if lw.commandEnabled("bqui.actualSize") || !lw.commandEnabled("bqui.zoomIn") {
-			t.Errorf("at actual size: Actual Size enabled %v, Zoom In enabled %v", lw.commandEnabled("bqui.actualSize"), lw.commandEnabled("bqui.zoomIn"))
+		if enabled("bqui.actualSize") || !enabled("bqui.zoomIn") {
+			t.Errorf("at actual size: Actual Size enabled %v, Zoom In enabled %v", enabled("bqui.actualSize"), enabled("bqui.zoomIn"))
 		}
 
-		lw.runCommand("bqui.zoomIn")
+		menu("bqui.zoomIn")
 
-		if m := mag(); m < lineageZoomStep-0.01 || m > lineageZoomStep+0.01 || !lw.commandEnabled("bqui.actualSize") {
-			t.Errorf("after Zoom In: magnification %v, want %v", m, lineageZoomStep)
+		if m := mag(); m < lineageZoomStep-0.01 || m > lineageZoomStep+0.01 || !enabled("bqui.actualSize") {
+			t.Errorf("after View > Zoom In: magnification %v, want %v", m, lineageZoomStep)
 		}
 
 		for range 20 {
-			lw.runCommand("bqui.zoomOut")
+			menu("bqui.zoomOut")
 		}
 
-		if m := mag(); m < lineageMinZoom-0.01 || m > lineageMinZoom+0.01 || lw.commandEnabled("bqui.zoomOut") {
-			t.Errorf("after many Zoom Outs: magnification %v, Zoom Out enabled %v; want %v and disabled", m, lw.commandEnabled("bqui.zoomOut"), lineageMinZoom)
+		if m := mag(); m < lineageMinZoom-0.01 || m > lineageMinZoom+0.01 || enabled("bqui.zoomOut") {
+			t.Errorf("after many Zoom Outs: magnification %v, Zoom Out enabled %v; want %v and disabled", m, enabled("bqui.zoomOut"), lineageMinZoom)
+		}
+
+		menu("bqui.actualSize")
+
+		if m := mag(); m < 0.99 || m > 1.01 {
+			t.Errorf("after View > Actual Size: magnification %v, want 1", m)
 		}
 	})
 }

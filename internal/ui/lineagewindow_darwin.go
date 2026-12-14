@@ -74,7 +74,7 @@ func (s *Shell) forgetLineageFrame() {
 
 // keyLineageWindow is s's lineage window when it is the key window.
 func (s *Shell) keyLineageWindow() *lineageWindow {
-	if !s.ownsLineageWindow(objc.Msg(s.NSApp, "keyWindow")) {
+	if !s.ownsLineageWindow(s.frontWindow("keyWindow")) {
 		return nil
 	}
 

@@ -94,7 +94,7 @@ func (a *App) resultsWindowFor(r *app.Run) *ResultsWindow {
 
 // keyResultsWindow is the results window that is the key window, if any.
 func (a *App) keyResultsWindow() *ResultsWindow {
-	key := objc.Msg(a.NSApp, "keyWindow")
+	key := a.frontWindow("keyWindow")
 	if key == objc.Nil {
 		return nil
 	}
