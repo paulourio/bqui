@@ -80,10 +80,23 @@ type jobState struct {
 	loadedSQL       map[bq.JobRef]string
 }
 
-// remoteFetch is one jobs.list fetch for a time window resolved at at. Its
+// remoteKey identifies a distinct jobs.list query for Telescope: its time
+// window, canonical stateFilter, allUsers scope, and whether no job can match.
+type remoteKey struct {
+	window     search.Window
+	states     string // comma-joined BigQuery stateFilter values
+	allUsers   bool
+	impossible bool
+}
+
+func (k remoteKey) isDefault(baseAllUsers bool) bool {
+	return k.window.IsZero() && k.states == "" && !k.impossible && k.allUsers == baseAllUsers
+}
+
+// remoteFetch is one jobs.list fetch for a remoteKey resolved at at. Its
 // result fields are written once by fetchJobs before done closes.
 type remoteFetch struct {
-	window search.Window
+	key    remoteKey
 	at     time.Time
 	done   chan struct{}
 	cancel context.CancelFunc
@@ -347,8 +360,8 @@ func (s *Session) search(w work) {
 	var fetch *remoteFetch
 	if m.Sources&Jobs != 0 {
 		// Loaded rows, local runs, files and the jobs.list bounds share the
-		// instant the window was first seen.
-		fetch = s.remoteFor(window)
+		// instant the filter key was first seen.
+		fetch = s.remoteFor(s.jobRemoteKey(&m.g))
 		m.g.now = fetch.at
 	} else {
 		m.g.now = s.opts.Now()

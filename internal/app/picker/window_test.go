@@ -14,6 +14,7 @@ import (
 
 	"github.com/paulourio/bqlang/catalog"
 	"google.golang.org/api/bigquery/v2"
+	"google.golang.org/api/googleapi"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/bq"
@@ -448,5 +449,102 @@ func TestTelescopeGrammarNote(t *testing.T) {
 	// The control: with every source checked, w: applies to queries.
 	if u := runSessionSearch(t, s, updates, Request{Prompt: "w:fin alpha", Mode: All, Sources: AllSources}); strings.Contains(u.Note, "apply") {
 		t.Errorf("all sources: note %q", u.Note)
+	}
+}
+
+type userAndStateJobs struct {
+	app.JobsBackend
+	forbidAllUsers bool
+
+	mu   sync.Mutex
+	seen []bq.JobFilter
+}
+
+func (u *userAndStateJobs) ListJobs(_ context.Context, f bq.JobFilter) (*bq.JobPage, error) {
+	u.mu.Lock()
+	u.seen = append(u.seen, f)
+	u.mu.Unlock()
+
+	if f.AllUsers && u.forbidAllUsers {
+		return nil, &googleapi.Error{Code: 403, Message: "Access Denied: bigquery.jobs.listAll"}
+	}
+
+	page := &bq.JobPage{}
+	if f.AllUsers {
+		page.Jobs = append(page.Jobs, &bigquery.JobListJobs{
+			JobReference: &bigquery.JobReference{ProjectId: f.Project, JobId: "coworker_job"},
+			UserEmail:    "alice@example.com",
+			State:        "RUNNING",
+			Statistics:   &bigquery.JobStatistics{CreationTime: windowNow.Add(-time.Hour).UnixMilli()},
+		})
+	}
+	page.Jobs = append(page.Jobs, &bigquery.JobListJobs{
+		JobReference: &bigquery.JobReference{ProjectId: f.Project, JobId: "my_job"},
+		UserEmail:    "me@example.com",
+		State:        "DONE",
+		Statistics:   &bigquery.JobStatistics{CreationTime: windowNow.Add(-time.Hour).UnixMilli()},
+	})
+	return page, nil
+}
+
+func (u *userAndStateJobs) filters() []bq.JobFilter {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return slices.Clone(u.seen)
+}
+
+// TestTelescopeUserAndStatePushdown checks that u: elevates AllUsers to true
+// (falling back to false on 403), state: forwards StateFilter and
+// HistoryJobFields, and an impossible state skips jobs.list.
+func TestTelescopeUserAndStatePushdown(t *testing.T) {
+	api := &userAndStateJobs{}
+	updates := make(chan Update, 64)
+	s := New(Options{
+		Jobs:   api,
+		Filter: bq.JobFilter{Project: "synthetic", AllUsers: false},
+		Now:    func() time.Time { return windowNow },
+	}, func(u Update) { updates <- u })
+	t.Cleanup(func() { s.Close(); <-s.Done() })
+
+	// Default open fetches AllUsers: false; typing u:alice elevates AllUsers: true.
+	runSessionSearch(t, s, updates, Request{Prompt: "", Mode: All, Sources: Jobs})
+	u := runSessionSearch(t, s, updates, Request{Prompt: "u:alice state:running", Mode: All, Sources: Jobs})
+	if got := hitNames(u, Jobs); !slices.Equal(got, []string{"coworker_job"}) {
+		t.Fatalf("u:alice state:running hits = %v, want [coworker_job] (note %q)", got, u.Note)
+	}
+
+	seen := api.filters()
+	if len(seen) < 2 {
+		t.Fatalf("expected 2 ListJobs calls, got %d", len(seen))
+	}
+	last := seen[len(seen)-1]
+	if !last.AllUsers || !slices.Equal(last.States, []string{"running"}) || last.Fields != bq.HistoryJobFields {
+		t.Errorf("last filter = %+v, want AllUsers=true States=[running] Fields=HistoryJobFields", last)
+	}
+
+	// Impossible state skips ListJobs.
+	before := len(api.filters())
+	u = runSessionSearch(t, s, updates, Request{Prompt: "state:running state:error", Mode: All, Sources: Jobs})
+	if len(hitNames(u, Jobs)) != 0 || len(api.filters()) != before {
+		t.Errorf("impossible state: hits=%v, calls=%d", hitNames(u, Jobs), len(api.filters())-before)
+	}
+
+	// 403 on elevated AllUsers falls back to AllUsers: false cleanly.
+	forbidAPI := &userAndStateJobs{forbidAllUsers: true}
+	updates2 := make(chan Update, 64)
+	s2 := New(Options{
+		Jobs:   forbidAPI,
+		Filter: bq.JobFilter{Project: "synthetic", AllUsers: false},
+		Now:    func() time.Time { return windowNow },
+	}, func(u Update) { updates2 <- u })
+	t.Cleanup(func() { s2.Close(); <-s2.Done() })
+
+	u2 := runSessionSearch(t, s2, updates2, Request{Prompt: "u:me", Mode: All, Sources: Jobs})
+	if got := hitNames(u2, Jobs); !slices.Equal(got, []string{"my_job"}) {
+		t.Fatalf("403 fallback hits = %v, want [my_job] (note %q)", got, u2.Note)
+	}
+	f2 := forbidAPI.filters()
+	if len(f2) != 2 || !f2[0].AllUsers || f2[1].AllUsers {
+		t.Errorf("403 fallback filters = %+v, want [AllUsers:true, AllUsers:false]", f2)
 	}
 }

@@ -11,7 +11,6 @@ import (
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/bq"
-	"github.com/paulourio/bqui/internal/search"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -41,32 +40,48 @@ const (
 	remoteDelay   = catalogLiveDelay
 )
 
-// remoteFor returns the jobs.list fetch for window and makes it current:
-// the current fetch when its window matches; the zero window's fetch, or
-// the previous one, when they match; else a new fetch. The fetch it
-// replaces is cancelled at once when it has not called jobs.list yet, and
-// otherwise keeps running until a newer fetch calls jobs.list (fetchJobs).
-func (s *Session) remoteFor(window search.Window) *remoteFetch {
+// jobRemoteKey builds the jobs.list key for Telescope's parsed grammar: its
+// creation-time window, server-side stateFilter, and allUsers scope (elevated
+// to true when the prompt explicitly filters by u:/user: so searching other
+// users' jobs works without first visiting History's Project jobs scope).
+func (s *Session) jobRemoteKey(g *grammar) remoteKey {
+	states, impossible := g.jobs.StateFilter()
+
+	return remoteKey{
+		window:     g.window(),
+		states:     strings.Join(states, ","),
+		allUsers:   s.opts.Filter.AllUsers || g.jobs.HasUserFilter(),
+		impossible: impossible,
+	}
+}
+
+// remoteFor returns the jobs.list fetch for key and makes it current:
+// the current fetch when its key matches; the default fetch, or the previous
+// one, when they match; else a new fetch. The fetch it replaces is cancelled
+// at once when it has not called jobs.list yet, and otherwise keeps running
+// until a newer fetch calls jobs.list (fetchJobs).
+func (s *Session) remoteFor(key remoteKey) *remoteFetch {
 	j := &s.jobs
 	j.mu.Lock()
 	defer j.mu.Unlock()
-	if j.cur != nil && j.cur.window == window {
+	if j.cur != nil && j.cur.key == key {
 		return j.cur
 	}
+	isZero := key.isDefault(s.opts.Filter.AllUsers)
 	var f *remoteFetch
 	switch {
-	case window.IsZero() && j.zero != nil:
+	case isZero && j.zero != nil:
 		f = j.zero
-	case j.prev != nil && j.prev.window == window && !j.prev.cancelled:
+	case j.prev != nil && j.prev.key == key && !j.prev.cancelled:
 		f = j.prev
 	default:
 		ctx, cancel := context.WithCancel(s.ctx)
 		f = &remoteFetch{
-			window: window, at: s.opts.Now(), done: make(chan struct{}), cancel: cancel,
-			delayed: j.made || !window.IsZero(),
+			key: key, at: s.opts.Now(), done: make(chan struct{}), cancel: cancel,
+			delayed: j.made || !isZero,
 		}
 		j.made = true
-		if window.IsZero() {
+		if isZero {
 			j.zero = f
 		}
 		s.tasks.Go(func() { s.fetchJobs(ctx, f) })
@@ -74,11 +89,11 @@ func (s *Session) remoteFor(window search.Window) *remoteFetch {
 	if old := j.cur; old != nil && old != f {
 		switch {
 		case old == j.zero:
-			// The zero window's fetch is kept on its own; prev still holds
-			// the last window's fetch, which the next start cancels.
+			// The default fetch is kept on its own; prev still holds the last
+			// filtered fetch, which the next start cancels.
 		case old.started:
 			// old supersedes prev: cancel prev now, so at most one
-			// window's jobs.list runs besides the current fetch.
+			// filtered jobs.list runs besides the current fetch.
 			if p := j.prev; p != nil && p != old && p != f && p != j.zero && !p.cancelled {
 				p.cancel()
 				p.cancelled = true
@@ -105,12 +120,11 @@ func (j *jobState) drop(f *remoteFetch) {
 }
 
 // start marks f as calling jobs.list, unless it was replaced while it
-// waited, and cancels the earlier window's fetch it replaces. The zero
-// window's fetch is kept: it is one page, reused whenever the window is
-// cleared.
+// waited, and cancels the earlier filtered fetch it replaces. The default
+// fetch is kept: it is one page, reused whenever filters are cleared.
 //
 // It returns the fetch it cancelled, if any, so f can wait for it to end
-// before calling jobs.list: one window's call at a time.
+// before calling jobs.list: one filtered call at a time.
 func (s *Session) start(f *remoteFetch) (replaced *remoteFetch, ok bool) {
 	j := &s.jobs
 	j.mu.Lock()
@@ -141,59 +155,83 @@ func (s *Session) fetches() []*remoteFetch {
 	return out
 }
 
-// fetchJobs lists the History jobs created in f's window, resolved at f.at,
-// within the bounds above. A window no time fits lists nothing.
+// fetchJobs lists the History jobs matching f.key, resolved at f.at, within the
+// bounds above. An empty window or impossible state lists nothing.
 func (s *Session) fetchJobs(ctx context.Context, f *remoteFetch) {
 	defer close(f.done)
-	if s.opts.Jobs == nil || s.opts.Filter.Project == "" || f.window.Empty() {
+	if s.opts.Jobs == nil || s.opts.Filter.Project == "" || f.key.window.Empty() || f.key.impossible {
 		return
 	}
-	pages := 1
-	if !f.window.IsZero() {
-		pages = windowPages
+	if !s.waitForFetchTurn(ctx, f) {
+		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, remoteTimeout)
+	defer cancel()
+	s.listJobPages(ctx, f)
+	f.sql = jobTexts(f.rows)
+}
+
+func (s *Session) waitForFetchTurn(ctx context.Context, f *remoteFetch) bool {
 	if f.delayed {
 		timer := time.NewTimer(remoteDelay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return
+			return false
 		case <-timer.C:
 		}
 	}
 	replaced, ok := s.start(f)
 	if !ok {
-		return
+		return false
 	}
 	if replaced != nil {
 		// A cancelled call returns at once; remoteTimeout bounds it anyway.
 		select {
 		case <-ctx.Done():
-			return
+			return false
 		case <-replaced.done:
 		}
 	}
-	ctx, cancel := context.WithTimeout(ctx, remoteTimeout)
-	defer cancel()
+	return true
+}
+
+func (s *Session) listJobPages(ctx context.Context, f *remoteFetch) {
+	pages, limit := 1, app.HistoryPage
+	if !f.key.isDefault(s.opts.Filter.AllUsers) {
+		pages, limit = windowPages, app.HistorySearchPage
+	}
 	filter := s.opts.Filter
-	filter.Limit = app.HistoryPage
-	filter.MinCreation, filter.MaxCreation = f.window.Bounds(f.at)
-	for range pages {
+	filter.AllUsers = f.key.allUsers
+	if f.key.states != "" {
+		filter.States = strings.Split(f.key.states, ",")
+	}
+	filter.Limit = limit
+	filter.Fields = bq.HistoryJobFields
+	filter.MinCreation, filter.MaxCreation = f.key.window.Bounds(f.at)
+	elevatedAllUsers := f.key.allUsers && !s.opts.Filter.AllUsers
+	for i := range pages {
 		page, err := s.opts.Jobs.ListJobs(ctx, filter)
+		// If u: elevated allUsers and the account lacks bigquery.jobs.listAll,
+		// fall back once to the caller's own jobs instead of failing.
+		if i == 0 && elevatedAllUsers && bq.IsForbidden(err) {
+			filter.AllUsers = false
+			elevatedAllUsers = false
+			page, err = s.opts.Jobs.ListJobs(ctx, filter)
+		}
 		f.err = err
 		if page == nil {
 			break
 		}
-		for _, job := range page.Jobs[:min(len(page.Jobs), app.HistoryPage)] {
+		for _, job := range page.Jobs[:min(len(page.Jobs), limit)] {
 			f.rows = append(f.rows, app.JobRowFromList(job))
 		}
-		f.partial = page.NextPageToken != "" || len(page.Jobs) > app.HistoryPage
+		f.partial = page.NextPageToken != "" || len(page.Jobs) > limit
 		if err != nil || page.NextPageToken == "" || ctx.Err() != nil {
 			break
 		}
 		filter.PageToken = page.NextPageToken
 	}
-	f.sql = jobTexts(f.rows)
 }
 
 func searchJob(m *matcher, row app.JobRow, runID int64, out *sendHits) {

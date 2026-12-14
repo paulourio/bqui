@@ -214,13 +214,18 @@ func (s *Shell) openPicker() {
 	// handle keeps the store open that long (closed releases it).
 	cs, release := s.stores.AcquireCurrent()
 	w.releaseStore = release
+	jobProject := cmp.Or(s.BillingProject(), s.History.Model.Project())
+	var loadedJobs []app.JobRow
+	if s.History.Model.Project() == jobProject {
+		loadedJobs = s.History.Model.Rows()
+	}
 	opts := picker.Options{
 		Workspace: s.workspace(),
 		Catalog:   cs,
 		Explorer:  s.Explorer.Model.SearchSnapshot(),
 		Jobs:      s.opts.Jobs,
-		Filter:    bq.JobFilter{Project: cmp.Or(s.History.Model.Project(), s.BillingProject()), AllUsers: s.History.Model.AllUsers()},
-		Loaded:    s.History.Model.Rows(),
+		Filter:    bq.JobFilter{Project: jobProject, AllUsers: s.History.Model.AllUsers()},
+		Loaded:    loadedJobs,
 		// An open reads newer catalog times; a re-focus (above) does not.
 		RefreshTimes: s.telescopeTimesRefresh(w, cs),
 	}
