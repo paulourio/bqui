@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/paulourio/bqui/internal/netbound"
 )
 
 // Limits from docs/ghost-text.md.
@@ -193,7 +195,9 @@ func (c *Client) Complete(ctx context.Context, tok Token, req Request) ([]Sugges
 		return nil, fmt.Errorf("kiroapi: %w", err)
 	}
 
-	hreq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(tok.Region), bytes.NewReader(body))
+	// Owned: a request cancelled at the next keystroke also ends its dial,
+	// rather than leaving a proxy CONNECT open for the transport's minute.
+	hreq, err := http.NewRequestWithContext(netbound.Owned(ctx), http.MethodPost, c.endpoint(tok.Region), bytes.NewReader(body))
 	if err != nil {
 		return nil, fmt.Errorf("kiroapi: %w", err)
 	}
