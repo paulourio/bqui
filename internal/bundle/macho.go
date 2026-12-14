@@ -2,6 +2,7 @@ package bundle
 
 import (
 	"encoding/binary"
+	"fmt"
 	"io"
 	"os"
 )
@@ -21,23 +22,27 @@ const (
 // isMachO reports whether path starts with a Mach-O or universal binary magic
 // header, guarding auto-sync against copying scripts or truncated files over
 // the bundle executable.
-func isMachO(path string) bool {
+func isMachO(path string) bool { return checkMachO(path) == nil }
+
+// checkMachO reads the first 4 bytes of path and returns an error unless they
+// are a Mach-O or universal binary magic number.
+func checkMachO(path string) error {
 	f, err := os.Open(path)
 	if err != nil {
-		return false
+		return err
 	}
 	defer func() { _ = f.Close() }()
 
 	var hdr [4]byte
 	if _, err := io.ReadFull(f, hdr[:]); err != nil {
-		return false
+		return fmt.Errorf("bundle: %s is not a Mach-O executable: %w", path, err)
 	}
 
 	switch binary.BigEndian.Uint32(hdr[:]) {
 	case machoMagic32, machoCigam32, machoMagic64, machoCigam64,
 		machoFatMagic, machoFatCigam, machoFatMagic64, machoFatCigam64:
-		return true
+		return nil
 	default:
-		return false
+		return fmt.Errorf("bundle: %s is not a Mach-O executable", path)
 	}
 }

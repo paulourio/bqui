@@ -5,6 +5,7 @@ import (
 	"errors"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -461,5 +462,63 @@ func TestSharedStoresWaitClosing(t *testing.T) {
 
 	if err := ss.WaitClosing(ctx2); err != nil {
 		t.Fatalf("WaitClosing after the close went on = %v, want nil", err)
+	}
+}
+
+// Two Prime calls for different stores, run at once, leave the index status
+// watcher on the store Current returns.
+func TestSharedStoresPrimeKeepsWatchedCurrent(t *testing.T) {
+	ss := NewSharedStores(nil)
+	optsA := bqconfig.DefaultLSPOptions()
+	optsA.DefaultProject = "proj-fast-a"
+	optsB := bqconfig.DefaultLSPOptions()
+	optsB.DefaultProject = "proj-fast-b"
+
+	// Both stores held open, as two editor windows with different default projects hold them.
+	stA, relA, err := ss.acquire(optsA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relA()
+
+	stB, relB, err := ss.acquire(optsB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer relB()
+
+	_ = stA
+	_ = stB
+
+	ss.SetIndexConfig(catalog.IndexConfig{Enabled: false})
+
+	for trial := range 2000 {
+		var wg sync.WaitGroup
+
+		wg.Add(2)
+
+		go func() {
+			defer wg.Done()
+
+			_ = ss.Prime(optsA)
+		}()
+
+		go func() {
+			defer wg.Done()
+
+			_ = ss.Prime(optsB)
+		}()
+
+		wg.Wait()
+
+		cur := ss.Current()
+
+		ss.mu.Lock()
+		watched := ss.watched
+		ss.mu.Unlock()
+
+		if watched != cur {
+			t.Fatalf("trial %d: Current() is %p but the index status watcher is on %p", trial, cur, watched)
+		}
 	}
 }

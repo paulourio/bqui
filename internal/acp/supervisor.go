@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -29,10 +30,9 @@ type SupervisorConfig struct {
 	// IdleTimeout stops the process after this long with no open session
 	// and no turn; StopWhenIdle stops it at once.
 	IdleTimeout time.Duration
-	// MaxFailures failed starts within FailureWindow make Open fail with
-	// KindUnavailable until Reset.
-	MaxFailures   int
-	FailureWindow time.Duration
+	// MaxFailures failed starts within DefaultFailureWindow make Open fail
+	// with KindUnavailable until Reset.
+	MaxFailures int
 }
 
 // Supervisor keeps at most one warm agent process for one profile.
@@ -47,6 +47,9 @@ type Supervisor struct {
 	failures []time.Time
 	lastErr  error
 	idle     *time.Timer
+
+	// idleChecks counts checkIdle runs, which tests wait on.
+	idleChecks atomic.Int64
 }
 
 // NewSupervisor returns a Supervisor; it starts nothing until Open.
@@ -61,10 +64,6 @@ func NewSupervisor(cfg SupervisorConfig) *Supervisor {
 
 	if cfg.MaxFailures <= 0 {
 		cfg.MaxFailures = DefaultMaxFailures
-	}
-
-	if cfg.FailureWindow <= 0 {
-		cfg.FailureWindow = DefaultFailureWindow
 	}
 
 	return &Supervisor{cfg: cfg}
@@ -231,7 +230,7 @@ func (s *Supervisor) unavailable() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	cut := time.Now().Add(-s.cfg.FailureWindow)
+	cut := time.Now().Add(-DefaultFailureWindow)
 	recent := s.failures[:0]
 
 	for _, t := range s.failures {
@@ -299,6 +298,7 @@ func (s *Supervisor) armIdle() {
 // checkIdle stops an agent unused for IdleTimeout, or re-arms for the
 // time left.
 func (s *Supervisor) checkIdle() {
+	s.idleChecks.Add(1)
 	s.mu.Lock()
 	a := s.agent
 	if a == nil || !a.Alive() {

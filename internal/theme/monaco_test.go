@@ -3,6 +3,7 @@ package theme
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -63,6 +64,26 @@ selection = "#123456"
 	} {
 		if got := monacoColor(c.in); got != c.want {
 			t.Errorf("monacoColor(%q) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// A color with spaces around it passes Validate and reaches Monaco as six
+// hex digits, without '#' or spaces.
+func TestMonacoTrimsPaddedColors(t *testing.T) {
+	th := Default()
+	th.Light.Editor.Foreground = " #112233 "
+	th.Light.Tokens["keyword"] = Style{Color: " #ff00aa "}
+
+	if err := th.Validate(); err != nil {
+		t.Fatalf("Validate refused a padded color: %v", err)
+	}
+
+	for _, r := range Monaco(th.Light, false).Rules {
+		if r.Token == "" || r.Token == "keyword" {
+			if strings.Contains(r.Foreground, "#") || strings.Contains(r.Foreground, " ") || len(r.Foreground) != 6 {
+				t.Errorf("Monaco rule %q has foreground %q, want six hex digits", r.Token, r.Foreground)
+			}
 		}
 	}
 }

@@ -119,6 +119,31 @@ func TestParseReply(t *testing.T) {
 	}
 }
 
+// A reply with CRLF or lone CR line ends gives the body an LF reply gives,
+// plain or fenced; the LF reply is the control.
+func TestParseReplyLineEnds(t *testing.T) {
+	for _, tt := range []struct{ name, lf string }{
+		{"plain", "<replace_statement>\nSELECT 1\nFROM t\n</replace_statement>"},
+		{"fenced", "<replace_selection>\n```sql\nSELECT 1\nFROM t\n```\n</replace_selection>"},
+	} {
+		want, err := ParseReply(tt.lf, allScopes)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if strings.Contains(want.Body, "\r") || !strings.Contains(want.Body, "SELECT 1\nFROM t") {
+			t.Fatalf("%s LF: body %q", tt.name, want.Body)
+		}
+
+		for _, end := range []string{"\r\n", "\r"} {
+			got, err := ParseReply(strings.ReplaceAll(tt.lf, "\n", end), allScopes)
+			if err != nil || got.Body != want.Body || got.Scope != want.Scope {
+				t.Errorf("%s with %q line ends: body %q scope %v, %v; want %q scope %v", tt.name, end, got.Body, got.Scope, err, want.Body, want.Scope)
+			}
+		}
+	}
+}
+
 func TestSummaryBound(t *testing.T) {
 	long := strings.Repeat("é", MaxSummaryRunes+50)
 
@@ -194,5 +219,42 @@ func TestStreamLong(t *testing.T) {
 
 	if st.Scope() != ScopeAnswer || st.BodyBytes() != 0 {
 		t.Errorf("scope %v, body %d", st.Scope(), st.BodyBytes())
+	}
+}
+
+// A tag name inside the edit's SQL (a string literal holding
+// </replace_statement>) stays part of the body, and a tag name mentioned
+// in the prose before the edit neither ends the reply as unterminated nor
+// joins the body.
+func TestParseReplyTagNamesInSQLAndProse(t *testing.T) {
+	allowed := Scopes(0).with(ScopeInsert).with(ScopeStatement).with(ScopeDocument).with(ScopeAnswer).with(ScopeQuestions)
+
+	// Subcase A: SQL string literal contains the closing delimiter '</replace_statement>'.
+	sqlWithLiteralTag := "SELECT REGEXP_EXTRACT(raw_xml, r'<replace_statement>(.*?)</replace_statement>') AS extracted\nFROM `proj.ds.prompt_logs`\nWHERE log_date = '2026-01-01'"
+	rawReplyA := "<replace_statement>\n" + sqlWithLiteralTag + "\n</replace_statement>"
+
+	gotA, errA := ParseReply(rawReplyA, allowed)
+	if errA != nil {
+		t.Fatalf("Subcase A unexpected error: %v", errA)
+	}
+
+	if gotA.Body != sqlWithLiteralTag {
+		t.Errorf("body cut at the tag name in a SQL literal:\n  got:  %q\n  want: %q", gotA.Body, sqlWithLiteralTag)
+	}
+
+	// Subcase B: Prose outside tags mentions an unclosed tag name before a valid edit block.
+	rawReplyB := "Instead of <insert_at_cursor>, I will rewrite the full statement:\n<replace_statement>\nSELECT 1 AS ok\n</replace_statement>"
+
+	gotB, errB := ParseReply(rawReplyB, allowed)
+	if errors.Is(errB, ErrUnterminated) {
+		t.Errorf("a tag name in the prose made the reply unterminated: err=%q, reply=%+v", errB, gotB)
+	}
+
+	// Subcase C: Prose outside tags mentions the same opening tag name before the real edit block.
+	rawReplyC := "I'll answer with <replace_statement> to include the WHERE clause:\n<replace_statement>\nSELECT 1 AS ok\n</replace_statement>"
+
+	gotC, errC := ParseReply(rawReplyC, allowed)
+	if errC == nil && gotC.Body != "SELECT 1 AS ok" {
+		t.Errorf("a tag name in the prose joined the body:\n  got:  %q\n  want: %q", gotC.Body, "SELECT 1 AS ok")
 	}
 }

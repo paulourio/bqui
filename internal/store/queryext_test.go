@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -275,5 +276,258 @@ func TestEnsureStartedUsesFirstExt(t *testing.T) {
 
 	if _, err := os.Stat(q.Path); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A custom title is compared with the stem the library's extensions give,
+// not with filepath.Ext's: on a.bq.sql under [".bq.sql"] the stem is "a",
+// so the title "a.bq" is a real title that tree.json reads and moves keep.
+// The control is a .sql library, where a title equal to the stem shows as
+// the plain name and a different one as the title.
+func TestTreeMetaTitleUsesQueryExtStem(t *testing.T) {
+	dir := t.TempDir()
+
+	l, err := OpenFolder(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err = l.SetQueryExts([]string{".bq.sql"}); err != nil {
+		t.Fatal(err)
+	}
+
+	q, err := l.CreateNamedQuery("", "a", "SELECT 1\n")
+	if err != nil || filepath.Base(q.Path) != "a.bq.sql" || q.Name != "a" {
+		t.Fatalf("CreateNamedQuery = %s (%s), %v; want a.bq.sql named a", q.Path, q.Name, err)
+	}
+
+	if err = WriteTreeMeta(dir, TreeMeta{Titles: map[string]string{"a.bq.sql": "a.bq"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	m, _, err := ReadTreeMeta(dir)
+	if err != nil || m.TitleOf("a.bq.sql") != "a.bq" {
+		t.Fatalf("ReadTreeMeta titles = %v, %v; want a.bq.sql titled a.bq", m.Titles, err)
+	}
+
+	l.Invalidate()
+
+	qs, _, err := l.Queries("")
+	if err != nil || len(qs) != 1 || qs[0].DisplayTitle() != "a.bq" {
+		t.Fatalf("Queries = %+v, %v; want one query titled a.bq", qs, err)
+	}
+
+	// A move keeps the title for the caller to settle against the new stem.
+	moved := TreeMeta{Titles: map[string]string{"x/a.bq.sql": "a.bq"}}
+	if !moved.MoveEntry("x/a.bq.sql", "y/a.bq.sql", false) || moved.TitleOf("y/a.bq.sql") != "a.bq" {
+		t.Errorf("MoveEntry titles = %v, want y/a.bq.sql titled a.bq", moved.Titles)
+	}
+
+	// Control: a .sql library.
+	dir2 := t.TempDir()
+
+	l2, err := OpenFolder(dir2)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"a", "b"} {
+		if _, err = l2.CreateNamedQuery("", name, "SELECT 1\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err = WriteTreeMeta(dir2, TreeMeta{Titles: map[string]string{"a.sql": "a", "b.sql": "Bee"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	l2.Invalidate()
+
+	qs, _, err = l2.Queries("")
+	if err != nil || len(qs) != 2 {
+		t.Fatalf(".sql Queries = %+v, %v", qs, err)
+	}
+
+	for _, q := range qs {
+		want := map[string]string{"a": "a", "b": "Bee"}[q.Name]
+		if q.DisplayTitle() != want {
+			t.Errorf(".sql query %s titled %q, want %q", q.Name, q.DisplayTitle(), want)
+		}
+	}
+
+	// Renaming b back to its stem's name drops the stored title.
+	b := qs[slices.IndexFunc(qs, func(q Query) bool { return q.Name == "b" })]
+	if _, err = l2.MoveQuery(b, "", "b"); err != nil {
+		t.Fatal(err)
+	}
+
+	if m, _, err = ReadTreeMeta(dir2); err != nil || m.TitleOf("b.sql") != "" {
+		t.Errorf("after renaming b to b, titles = %v, %v; want none for b.sql", m.Titles, err)
+	}
+}
+
+// A new or renamed non-.sql query does not take a name whose pre-extension
+// sidecar is an orphan (report.bql would read report.bqui.json or the
+// anchor's queries/report.json as its own): it gets the next free name, or
+// ErrExists where the name must be exact. The controls are the same name
+// once the orphan is gone, and a .sql library, which already treated those
+// files as its own sidecars.
+func TestNewQuerySkipsOrphanPreExtSidecar(t *testing.T) {
+	const stale = `{"v":1,"styles":{"v":1,"columns":[]}}`
+
+	for _, orphan := range []string{"legacy", "anchor"} {
+		t.Run(orphan, func(t *testing.T) {
+			dir := t.TempDir()
+
+			l, err := OpenFolder(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if _, err = l.SetQueryExts([]string{".bql"}); err != nil {
+				t.Fatal(err)
+			}
+
+			sql := filepath.Join(dir, "report.sql")
+
+			orphanPath := SidecarPath(sql)
+			if orphan == "legacy" {
+				orphanPath = LegacySidecarPath(sql)
+			}
+
+			writeFileT(t, orphanPath, stale)
+
+			q, err := l.CreateNamedQuery("", "report", "SELECT 1\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if filepath.Base(q.Path) != "report-2.bql" {
+				t.Errorf("CreateNamedQuery = %s, want report-2.bql", filepath.Base(q.Path))
+			}
+
+			if _, exists, rerr := ReadSidecar(q.Path); exists || rerr != nil {
+				t.Errorf("the new query reads a sidecar (%v, %v), want none", exists, rerr)
+			}
+
+			if _, err = l.CreateExactQuery("", "report", "SELECT 1\n"); !errors.Is(err, ErrExists) {
+				t.Errorf("CreateExactQuery(report) = %v, want ErrExists", err)
+			}
+
+			if _, err = l.MoveQuery(q, "", "report"); !errors.Is(err, ErrExists) {
+				t.Errorf("MoveQuery(report-2, report) = %v, want ErrExists", err)
+			}
+
+			// Control: the name is free once the orphan is gone.
+			if err = os.Remove(orphanPath); err != nil {
+				t.Fatal(err)
+			}
+
+			if moved, err := l.MoveQuery(q, "", "report"); err != nil || filepath.Base(moved.Path) != "report.bql" {
+				t.Errorf("without the orphan, MoveQuery = %s, %v; want report.bql", moved.Path, err)
+			}
+		})
+	}
+
+	t.Run("sql", func(t *testing.T) {
+		dir := t.TempDir()
+
+		l, err := OpenFolder(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		writeFileT(t, filepath.Join(dir, "report.bqui.json"), stale)
+
+		q, err := l.CreateNamedQuery("", "report", "SELECT 1\n")
+		if err != nil || filepath.Base(q.Path) != "report-2.sql" {
+			t.Errorf("CreateNamedQuery = %s, %v; want report-2.sql", q.Path, err)
+		}
+
+		q, err = l.CreateNamedQuery("", "other", "SELECT 1\n")
+		if err != nil || filepath.Base(q.Path) != "other.sql" {
+			t.Errorf("CreateNamedQuery = %s, %v; want other.sql", q.Path, err)
+		}
+	})
+}
+
+// giveID writes a header ID into the query file at path and returns it.
+func giveID(t *testing.T, path string) string {
+	t.Helper()
+
+	meta, body, err := ReadQuery(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	meta.ID = NewID()
+	if err = WriteQuery(meta, body); err != nil {
+		t.Fatal(err)
+	}
+
+	return meta.ID
+}
+
+// A query file without a title in its header gets the name the tree shows
+// as its default title, cut by the library's query extensions (a.bq.sql is
+// "a" under [".bq.sql"]), and saving that title does not write it into the
+// header. The control is a .sql library, where both rules agree.
+func TestQueryHeaderDefaultTitleUsesQueryExts(t *testing.T) {
+	for _, c := range []struct {
+		name, ext, title string
+		exts             []string
+	}{
+		{"bq.sql", ".bq.sql", "a", []string{".bq.sql"}},
+		{"sql", ".sql", "a", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+
+			l, err := OpenFolder(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if c.exts != nil {
+				if _, err = l.SetQueryExts(c.exts); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			q, err := l.CreateNamedQuery("", "a", "SELECT 1\n")
+			if err != nil || filepath.Base(q.Path) != "a"+c.ext {
+				t.Fatalf("CreateNamedQuery = %s, %v; want a%s", q.Path, err, c.ext)
+			}
+
+			meta, body, err := l.ReadQuery(q.Path)
+			if err != nil || meta.Title != c.title || meta.Title != q.DisplayTitle() {
+				t.Fatalf("ReadQuery title %q (tree %q), %v; want %q", meta.Title, q.DisplayTitle(), err, c.title)
+			}
+
+			// The tab saves the title it shows, the tree's name.
+			meta.Project = "p"
+			if err = l.WriteQuery(meta, body); err != nil {
+				t.Fatal(err)
+			}
+
+			raw, err := os.ReadFile(q.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if strings.Contains(string(raw), "title") || !strings.Contains(string(raw), `project = "p"`) {
+				t.Errorf("saved file:\n%s\nwant a header with the project and no title", raw)
+			}
+
+			// A real title is kept.
+			meta.Title = "Revenue"
+			if err = l.WriteQuery(meta, body); err != nil {
+				t.Fatal(err)
+			}
+
+			if got, _, err := l.ReadQuery(q.Path); err != nil || got.Title != "Revenue" {
+				t.Errorf("custom title read back as %q, %v", got.Title, err)
+			}
+		})
 	}
 }

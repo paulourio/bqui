@@ -844,3 +844,28 @@ func saveOldTab(ctx context.Context, d *DB, id, title, sql string) error {
 
 	return err
 }
+
+// Open creates the database at a path with '#' in a folder name: the
+// SQLite URI would otherwise cut the path there and lose its pragmas.
+func TestOpenPathWithHash(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "folder#1")
+	dbPath := filepath.Join(dir, "bqui.db")
+
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open(%q): %v", dbPath, err)
+	}
+	defer func() { _ = db.Close() }()
+
+	if _, serr := os.Stat(dbPath); serr != nil {
+		parentEntries, _ := os.ReadDir(parent)
+
+		var pnames []string
+		for _, e := range parentEntries {
+			pnames = append(pnames, e.Name())
+		}
+
+		t.Errorf("Open(%q) did not create bqui.db (%v); the parent folder holds %v", dbPath, serr, pnames)
+	}
+}

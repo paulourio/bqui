@@ -1,8 +1,10 @@
 //go:build darwin
 
-// Package smoke runs bqui's offscreen UI smoke test: it renders the main
-// window in light and dark appearance to PNGs, snapshots the accessibility
-// tree, checks structural invariants, and writes report.json.
+// Package smoke runs bqui's scripted UI smoke test on a test Mac (the Mini
+// or a macOS guest on it, tools/vmguest.sh): it drives the app's flows on
+// fixture data, captures the main window in light and dark appearance,
+// snapshots the accessibility tree, checks structural invariants, and
+// writes report.json.
 package smoke
 
 import (
@@ -37,11 +39,11 @@ const (
 
 	maxDispatchDelay = 2 * time.Second
 
-	editorReadyTimeout = 45 * time.Second // no GPU in the QEMU VM: Monaco boots slowly
+	editorReadyTimeout = 45 * time.Second // a macOS guest shares the Mini's cores with other runs: Monaco can boot slowly
 	selfTestTimeout    = 20 * time.Second
 	runTimeout         = 10 * time.Second
 	loadTimeout        = 15 * time.Second
-	maxReload          = 500 * time.Millisecond // QEMU without GPU; real hardware is far faster
+	maxReload          = 500 * time.Millisecond // headroom for a loaded guest; a free Mac reloads far faster
 	pollInterval       = 100 * time.Millisecond
 )
 

@@ -1,3 +1,5 @@
+# Linting for GOOS=darwin needs CGO_ENABLED=0 (the build is pure Go): make lint
+# sets it, a direct `GOOS=darwin golangci-lint run` must too.
 version: "2"
 
 run:

@@ -44,7 +44,8 @@ type Theme struct {
 	Path string `toml:"-"`
 }
 
-// Fonts sets font sizes (the editor font family is embedded). A size left
+// Fonts sets font sizes (the editor's font family is [ui.editor]
+// font_family, Fira Code by default; docs/settings.md). A size left
 // at 0 follows the interface font size ([ui.appearance] font_size): see
 // Fonts.Editor and Fonts.Grid.
 type Fonts struct {

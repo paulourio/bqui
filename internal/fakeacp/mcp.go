@@ -47,14 +47,13 @@ type ToolUpdateScript struct {
 
 // MCPCallScript runs one real MCP tools/call against a server passed in session/new.
 type MCPCallScript struct {
-	Server     string         `json:"server,omitempty"` // defaults to "bqui"
-	Tool       string         `json:"tool"`             // e.g. "describe_table", "search_tables"
-	Arguments  map[string]any `json:"arguments,omitempty"`
-	Style      string         `json:"style,omitempty"` // "agy" (default), "kiro" or "codex"
-	DelayMS    int            `json:"delayMs,omitempty"`
-	SkipPerm   bool           `json:"skipPerm,omitempty"`
-	NoList     bool           `json:"noList,omitempty"`
-	ExpectDeny bool           `json:"expectDeny,omitempty"`
+	Server    string         `json:"server,omitempty"` // defaults to "bqui"
+	Tool      string         `json:"tool"`             // e.g. "describe_table", "search_tables"
+	Arguments map[string]any `json:"arguments,omitempty"`
+	Style     string         `json:"style,omitempty"` // "agy" (default), "kiro" or "codex"
+	DelayMS   int            `json:"delayMs,omitempty"`
+	SkipPerm  bool           `json:"skipPerm,omitempty"`
+	NoList    bool           `json:"noList,omitempty"`
 }
 
 type mcpCallResult struct {

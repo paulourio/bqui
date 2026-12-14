@@ -33,12 +33,9 @@ const closeTimeout = 5 * time.Second
 // safe for concurrent use; every method that talks to a CLI may block and
 // never runs on the main thread.
 type Service struct {
-	dir     string
-	log     *slog.Logger
-	finder  *Finder
-	mcpExec string
-	mcpArgs []string
-	mcpEnv  []acp.EnvVar
+	dir    string
+	log    *slog.Logger
+	finder *Finder
 
 	mu       sync.Mutex
 	settings Settings
@@ -113,12 +110,6 @@ type ServiceOptions struct {
 	Logger *slog.Logger
 	// Finder looks up binaries; nil uses a default one.
 	Finder *Finder
-	// MCPExecutable overrides the binary passed to agents for --compose-mcp;
-	// empty uses os.Executable(). MCPArgs and MCPEnv are prepended to the
-	// helper's args/env (used by tests to dispatch RunMCP from a test binary).
-	MCPExecutable string
-	MCPArgs       []string
-	MCPEnv        []acp.EnvVar
 }
 
 // NewService returns a Service with the default settings.
@@ -133,7 +124,6 @@ func NewService(o ServiceOptions) *Service {
 
 	return &Service{
 		dir: o.Dir, log: o.Logger, finder: o.Finder,
-		mcpExec: o.MCPExecutable, mcpArgs: slices.Clone(o.MCPArgs), mcpEnv: slices.Clone(o.MCPEnv),
 		settings: DefaultSettings(), running: map[string]*running{},
 	}
 }
@@ -374,11 +364,8 @@ func (b *Box) BindTurn(ctx context.Context, uri string, host Host) func() {
 	return func() { b.tools.clearTurn(b.toolToken, t) }
 }
 
+// mcpExecutable is the binary agents start for --compose-mcp: bqui itself.
 func (s *Service) mcpExecutable() string {
-	if s.mcpExec != "" {
-		return s.mcpExec
-	}
-
 	p, err := os.Executable()
 	if err != nil {
 		return ""
@@ -410,7 +397,7 @@ func (s *Service) ensureToolsLocked() *acp.MCPServer {
 		s.tools = ts
 	}
 
-	srv := s.tools.mcpServer(execPath, s.mcpArgs, s.mcpEnv)
+	srv := s.tools.mcpServer(execPath)
 
 	return &srv
 }

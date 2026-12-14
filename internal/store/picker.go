@@ -221,7 +221,7 @@ func ReadPickerQuery(path string, remaining int64, headerOnly bool) (SavedQuery,
 		if err != nil {
 			return SavedQuery{}, "", used, err
 		}
-		meta, _, err := parseQueryBytes(path, data, false)
+		meta, _, err := parseQueryBytes(path, data, false, nil)
 		return meta, "", used, err
 	}
 	data, err := fsbound.ReadFile(path, min(remaining, int64(MaxQueryBytes)))
@@ -229,7 +229,7 @@ func ReadPickerQuery(path string, remaining int64, headerOnly bool) (SavedQuery,
 	if err != nil {
 		return SavedQuery{}, "", used, err
 	}
-	meta, body, err := parseQueryBytes(path, data, true)
+	meta, body, err := parseQueryBytes(path, data, true, nil)
 	return meta, body, used, err
 }
 

@@ -465,3 +465,33 @@ func TestValidateFontBoundsAndMonacoShortAlpha(t *testing.T) {
 		}
 	}
 }
+
+// Load refuses font sizes that are not finite numbers (TOML inf and nan).
+func TestLoadRefusesNonFiniteFontSizes(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "broken.toml")
+
+	if err := os.WriteFile(p, []byte("name = \"InfTheme\"\n[fonts]\neditor_size = inf\ngrid_size = nan\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if th, err := Load(p); err == nil {
+		ed, gr := th.Fonts.Editor(13), th.Fonts.Grid(13)
+		t.Errorf("Load accepted inf and nan font sizes: Fonts.Editor(13)=%v (inf %v), Fonts.Grid(13)=%v", ed, math.IsInf(ed, 0), gr)
+	}
+}
+
+// ImportVSCode reads a theme file that starts with a UTF-8 byte order mark
+// and keeps a 4-digit #RGBA color.
+func TestImportVSCodeBOMAndShortAlphaHex(t *testing.T) {
+	raw := []byte("\xef\xbb\xbf{\n  // VS Code theme with BOM and #RGBA\n  \"name\": \"BOM Theme\",\n  \"type\": \"dark\",\n  \"colors\": {\n    \"editor.selectionBackground\": \"#2688\"\n  }\n}\n")
+
+	th, err := ImportVSCode(raw)
+	if err != nil {
+		t.Fatalf("ImportVSCode with a BOM: %v", err)
+	}
+
+	if th.Dark.Editor.Selection != "#2688" {
+		t.Errorf("selection color %q, want #2688", th.Dark.Editor.Selection)
+	}
+}

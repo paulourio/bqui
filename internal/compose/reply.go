@@ -120,8 +120,13 @@ const (
 // a model that restates its edit corrects it. When questions are
 // allowed, a reply that asks without the tag (an <answer> or bare text
 // ending with a question mark) becomes a round of questions. The scope
-// must be in allowed.
+// must be in allowed. CRLF and lone CR line ends are read as LF, so the
+// edit merges with the LF lines of the editor's text.
 func ParseReply(text string, allowed Scopes) (Reply, error) {
+	if strings.IndexByte(text, '\r') >= 0 {
+		text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
+	}
+
 	blocks, unterminated := tagBlocks(text)
 
 	var edit, answer, asked, refused *tagBlock

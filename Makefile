@@ -262,13 +262,24 @@ VM_OPEN_RUN = rm -f -- "$(VM_DIR)/.timedout"; $(2) & open_pid=$$!; \
 # VM_SMOKE_ENV sets environment variables for the smoke run, for example
 # VM_SMOKE_ENV=NSZombieEnabled=YES to catch messages to freed objects.
 VM_SMOKE_ENV ?=
+# VM_OBJC_CHECK=1 (the default) runs vm-smoke and vm-restore with
+# BQUI_OBJC_CHECK_ARGS=1, so a message whose arguments purego would place
+# where an arm64 callee does not read them panics naming the selector
+# (internal/objc/argshape_darwin.go). It is set apart
+# from VM_SMOKE_ENV, which a VM_SMOKE_ENV of one's own would replace;
+# VM_OBJC_CHECK=0 turns it off.
+VM_OBJC_CHECK ?= 1
+ifeq (,$(if $(filter 1,$(words $(value VM_OBJC_CHECK))),$(filter 0 1,$(value VM_OBJC_CHECK))))
+$(error VM_OBJC_CHECK must be 0 or 1)
+endif
+VM_OBJC_CHECK_ENV = $(if $(filter 1,$(VM_OBJC_CHECK)),--env BQUI_OBJC_CHECK_ARGS=1)
 
 vm-smoke-locked:
 	$(VM_COPY)
 	rm -rf -- '$(VM_SMOKE_OUT)'
 	$(SSH) 'rm -rf -- "$(VM_DIR)/smoke" && : > $(VM_DIR)/smoke.log && t0=$$(date "+%Y-%m-%d %H:%M:%S") && \
 		$(call VM_OPEN_RUN,$(VM_OPEN_TIMEOUT),open -W -n --stdout $$HOME/$(VM_DIR)/smoke.log --stderr $$HOME/$(VM_DIR)/smoke.log \
-			$(foreach e,$(VM_SMOKE_ENV),--env $(e)) \
+			$(VM_OBJC_CHECK_ENV) $(foreach e,$(VM_SMOKE_ENV),--env $(e)) \
 			$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/smoke); rc=$$open_rc; \
 		$(call VM_TABLE_LOG,$(VM_DIR)/smoke.log); cat $(VM_DIR)/smoke.log; \
 		$(call VM_TABLE_CHECK,$(VM_DIR)/smoke.log); exit $$rc'; rc=$$?; \
@@ -290,7 +301,7 @@ vm-restore-locked:
 		t0=$$(date "+%Y-%m-%d %H:%M:%S"); \
 		for p in save check safe migrate; do echo "== $$p"; \
 			$(call VM_OPEN_RUN,$(VM_OPEN_TIMEOUT),open -W -n --stdout $$HOME/$(VM_DIR)/restore.log --stderr $$HOME/$(VM_DIR)/restore.log \
-				$(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/restore --smoke-restore=$$p); \
+				$(VM_OBJC_CHECK_ENV) $(VM_DIR)/bqui.app --args --smoke-test=$$HOME/$(VM_DIR)/restore --smoke-restore=$$p); \
 			if [ $$open_rc -ne 0 ]; then rc=1; fi; \
 			grep -h "\"ok\": false" -B1 $(VM_DIR)/restore/report-restore-$$p.json; \
 			test -f $(VM_DIR)/restore/report-restore-$$p.json || rc=1; \
@@ -367,7 +378,10 @@ vm-profile-locked:
 # Empty runs every test. A binary with no matching test passes, but the
 # run lists such binaries at the end so a mistyped pattern shows. A
 # value with a single quote is refused: it could not be quoted for the
-# remote shell.
+# remote shell. VMTEST_COUNT (default 1) is passed as -test.count, to
+# repeat the selected tests when checking a flaky one:
+# make vm-test-one VMTEST_RUN='^(TestA)$' VMTEST_COUNT=20. Anything but a
+# positive integer is refused.
 VMTEST := $(DIST)/vmtest
 $(call check_rel,$(VMTEST),VMTEST)
 $(call check_under,$(VMTEST),VMTEST)
@@ -381,6 +395,11 @@ VMTEST_RUN ?=
 VMTEST_RUN_RE := $(value VMTEST_RUN)
 ifneq (,$(findstring ',$(VMTEST_RUN_RE)))
 $(error VMTEST_RUN must not contain a single quote)
+endif
+VMTEST_COUNT ?= 1
+VMTEST_COUNT_REST := $(subst 0,,$(subst 1,,$(subst 2,,$(subst 3,,$(subst 4,,$(subst 5,,$(subst 6,,$(subst 7,,$(subst 8,,$(subst 9,,$(value VMTEST_COUNT)))))))))))
+ifneq (1-,$(words $(value VMTEST_COUNT))-$(VMTEST_COUNT_REST)$(filter 0%,$(value VMTEST_COUNT)))
+$(error VMTEST_COUNT must be a positive integer)
 endif
 # -test.run in remote single quotes, inside the local single-quoted
 # command (hence '\'').
@@ -440,7 +459,7 @@ vm-test-bin:
 		'$(VMTEST)/$(VMTEST_BIN).d/' $(VM_HOST):$(VM_DIR)/vmtest/$(VMTEST_BIN).d/)
 	$(SSH) 'cd $(VM_DIR)/vmtest && rc=0; zero=""; b=$(VMTEST_BIN); wd=.; if [ -d "$$b.d" ]; then wd=$$b.d; fi; \
 		to=$(VMTEST_TIMEOUT); case $$b in *_internal_ui.test) to=$(VMTEST_UI_TIMEOUT);; esac; \
-		run() { { (cd "$$wd" && "$$OLDPWD/$$b" -test.count=1 -test.timeout $$to $(VMTEST_RUN_FLAG)); echo $$? > .status.$$b; } 2>&1 | tee .out.$$b; \
+		run() { { (cd "$$wd" && "$$OLDPWD/$$b" -test.count=$(VMTEST_COUNT) -test.timeout $$to $(VMTEST_RUN_FLAG)); echo $$? > .status.$$b; } 2>&1 | tee .out.$$b; \
 			[ "$$(cat .status.$$b)" = 0 ] || rc=1; if grep -q "no tests to run" .out.$$b; then zero="$$zero $$1"; fi; }; \
 		echo "== $$b"; run "$$b"; \
 		case $$b in *_internal_appkit.test) echo "== $$b (BQUI_OBJC_SAFE=1)"; BQUI_OBJC_SAFE=1 run "$$b (BQUI_OBJC_SAFE=1)";; esac; \

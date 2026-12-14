@@ -179,7 +179,7 @@ func startStrayAgent(t *testing.T, mode string, n int) *Agent {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
-	a, err := Start(ctx, cmd, Options{ClientName: "stray-test", ClientVersion: "0"})
+	a, err := Start(ctx, cmd, Options{ClientName: "stray-test"})
 	if err != nil {
 		t.Fatalf("Start(%s): %v", mode, err)
 	}

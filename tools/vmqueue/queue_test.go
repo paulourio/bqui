@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -112,17 +113,26 @@ func (h *harness) status() string {
 	return string(out)
 }
 
-// TestQueueFIFO: three jobs on one free slot run in the order they queued.
+// TestQueueFIFO: four jobs queued behind one busy slot run in the order
+// they queued once it frees. The test holds the slot's lock while it
+// queues them, one at a time, each after the queue shows the one before.
 func TestQueueFIFO(t *testing.T) {
 	h := newHarness(t)
 	h.file("vm1.health", healthy)
+	h.file("vm9.down", "") // a second slot that never answers: skipped
 	order := filepath.Join(h.fake, "order")
+
+	sp := Spool{Dir: h.lock + ".queue", Lock: h.lock, Default: "mini"}
+
+	held, ok, err := sp.TryLock("vm1")
+	if err != nil || !ok {
+		t.Fatalf("TryLock(vm1): ok=%v err=%v", ok, err)
+	}
 
 	var wg sync.WaitGroup
 
 	for i, name := range []string{"a", "b", "c", "d"} {
-		c := h.cmd(nil, "vm1", "vm9", "--", "sh", "-c", "echo $0 >> "+order+"; sleep 0.3", name)
-		h.file("vm9.down", "") // a second slot that never answers: skipped
+		c := h.cmd(nil, "vm1", "vm9", "--", "sh", "-c", "echo $0 >> "+order, name)
 
 		wg.Go(func() {
 			if out, err := c.CombinedOutput(); err != nil {
@@ -130,10 +140,20 @@ func TestQueueFIFO(t *testing.T) {
 			}
 		})
 
-		time.Sleep(time.Duration(100+i) * time.Millisecond)
+		for deadline := time.Now().Add(10 * time.Second); len(sp.Queue()) != i+1; {
+			if time.Now().After(deadline) {
+				_ = held.Close()
+
+				t.Fatalf("job %s not queued: %d tickets, want %d", name, len(sp.Queue()), i+1)
+			}
+
+			time.Sleep(5 * time.Millisecond)
+		}
 	}
 
-	wg.Wait()
+	_ = held.Close()
+
+	wg.Wait() // CombinedOutput returns once each job's output pipe closed
 
 	if got := h.read("order"); got != "a\nb\nc\nd\n" {
 		t.Errorf("order %q", got)
@@ -851,5 +871,91 @@ func TestMakeOpenWatchdogEndsOnlyItsApp(t *testing.T) {
 				t.Errorf("VM_DIR bqui-dev-x ended another folder's app (~/bqui-dev %v, ~/old/bqui-dev-x %v):\n%s", ended(user), ended(nested), out)
 			}
 		})
+	}
+}
+
+// syncBuf is a strings.Builder for output written by another process's
+// pipes while the test reads it.
+type syncBuf struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.b.Write(p)
+}
+
+func (s *syncBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.b.String()
+}
+
+// A --all job waiting for a busy slot's lock ends on SIGTERM and takes its
+// ticket off the queue, so it does not hold up jobs for free slots.
+func TestQueueAllEndsOnSignalWhileWaiting(t *testing.T) {
+	h := newHarness(t)
+	h.file("vm1.health", healthy)
+	h.file("vm2.health", healthy)
+
+	// vm1 is busy (the test holds its lock); vm2 is free.
+	sp := Spool{Dir: h.lock + ".queue", Lock: h.lock, Default: "mini"}
+
+	held, ok, err := sp.TryLock("vm1")
+	if err != nil || !ok {
+		t.Fatalf("TryLock(vm1): ok=%v err=%v", ok, err)
+	}
+	defer func() { _ = held.Close() }()
+
+	allCmd := h.cmd([]string{"--all"}, "vm1", "vm2", "--", "echo", "all-done")
+
+	var out syncBuf
+
+	allCmd.Stdout = &out
+	allCmd.Stderr = &out
+
+	if err := allCmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	for deadline := time.Now().Add(10 * time.Second); len(sp.Queue()) != 1 || !strings.Contains(out.String(), "waiting for test Mac vm1"); {
+		if time.Now().After(deadline) {
+			_ = allCmd.Process.Kill()
+			_ = allCmd.Wait()
+
+			t.Fatalf("the --all job did not wait for vm1: %d tickets, output:\n%s", len(sp.Queue()), out.String())
+		}
+
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if err := allCmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+
+	exited := make(chan error, 1)
+
+	go func() { exited <- allCmd.Wait() }()
+
+	select {
+	case <-exited:
+	case <-time.After(10 * time.Second):
+		queued := sp.Queue()
+		_ = allCmd.Process.Signal(os.Kill)
+		<-exited
+
+		for _, tk := range queued {
+			sp.Dequeue(tk.ID)
+		}
+
+		t.Fatalf("the --all job ignored SIGTERM while waiting for vm1, with %d ticket(s) queued", len(queued))
+	}
+
+	if q := sp.Queue(); len(q) != 0 {
+		t.Errorf("%d ticket(s) left after the --all job ended", len(q))
 	}
 }

@@ -312,3 +312,100 @@ func killChild(t *testing.T, record string) {
 
 	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
 }
+
+// Two windows share one Service: a quick turn in the second window, which
+// ends while the first window's turn still waits to call a tool, leaves
+// the first turn either discarded or answering with its own tool result
+// (docs/compose.md), never with a cleared tool turn.
+func TestToolTurnsOfTwoWindows(t *testing.T) {
+	// One shared Service, two Controllers (Window 1 and Window 2), as in internal/ui/compose_darwin.go:343,372.
+	svc, _ := fakeService(t, "fake", fakeacp.Script{
+		Turns: []fakeacp.Turn{
+			{
+				// Window 1's turn calls search_tables after 250 ms, after Window 2's quick turn ended.
+				MCPCalls: []fakeacp.MCPCallScript{{
+					Tool:      "search_tables",
+					Arguments: map[string]any{"words": "orders"},
+					DelayMS:   250,
+				}},
+				Chunks: []string{"<answer>win1:{{mcp_result}}</answer>"},
+			},
+			{
+				// Window 2's turn ends after 10 ms.
+				DelayMS: 10,
+				Chunks:  []string{"<answer>win2:ok</answer>"},
+			},
+		},
+	}, "")
+
+	host1 := newHost()
+	host1.searchHits = []TableSearchHit{{Ref: "win1_proj.sales.orders", Type: "TABLE"}}
+	ctl1 := NewController(svc, host1, nil)
+	defer ctl1.Close()
+
+	host2 := newHost()
+	host2.searchHits = []TableSearchHit{{Ref: "win2_proj.hr.salaries", Type: "TABLE"}}
+	ctl2 := NewController(svc, host2, nil)
+	defer ctl2.Close()
+
+	ctl1.Handle(mustJSON(t, request{Op: "open", ID: 1, Doc: "d1", URI: "file:///w1.sql"}))
+	host1.next(t, "state", "ready")
+	ctl2.Handle(mustJSON(t, request{Op: "open", ID: 1, Doc: "d2", URI: "file:///w2.sql"}))
+	host2.next(t, "state", "ready")
+
+	// Window 1 sends first.
+	ctl1.Handle(mustJSON(t, request{
+		Op: "send", ID: 1, Doc: "d1", URI: "file:///w1.sql",
+		Text: "SELECT 1", Cursor: 8, Instruction: "find orders",
+	}))
+	time.Sleep(40 * time.Millisecond)
+
+	// Window 2 sends while Window 1's turn is running.
+	ctl2.Handle(mustJSON(t, request{
+		Op: "send", ID: 1, Doc: "d2", URI: "file:///w2.sql",
+		Text: "SELECT 2", Cursor: 8, Instruction: "quick question",
+	}))
+
+	// Drain Window 2 to completion.
+	timeout := time.After(5 * time.Second)
+	for {
+		select {
+		case m := <-host2.msgs:
+			if m.Op == "answer" {
+				goto win2Done
+			}
+		case <-timeout:
+			t.Fatal("win2 timed out")
+		}
+	}
+
+win2Done:
+
+	// Window 1 is discarded (docs/compose.md) or answers with its own tool result.
+	var win1Discarded bool
+	var win1Ans string
+
+	for {
+		select {
+		case m := <-host1.msgs:
+			if m.Op == "discarded" {
+				win1Discarded = true
+
+				goto win1Done
+			}
+
+			if m.Op == "answer" {
+				win1Ans = m.Text
+
+				goto win1Done
+			}
+		case <-timeout:
+			t.Fatal("win1 timed out")
+		}
+	}
+
+win1Done:
+	if !win1Discarded && !strings.Contains(win1Ans, "win1_proj.sales.orders") {
+		t.Fatalf("Window 1 was neither discarded nor answered with its own tool result: %q", win1Ans)
+	}
+}

@@ -107,6 +107,75 @@ func TestMakeVMTestRunKeepsDollar(t *testing.T) {
 	})
 }
 
+// TestMakeVMTestCount: VMTEST_COUNT reaches -test.count, 1 by default,
+// and anything but a positive integer is refused before a job is queued.
+func TestMakeVMTestCount(t *testing.T) {
+	for _, c := range []struct {
+		count, want string
+	}{
+		{"", "-test.count=1 "},
+		{"1", "-test.count=1 "},
+		{"20", "-test.count=20 "},
+	} {
+		args := []string{"-n", "vm-test-bin", "VMTEST_BIN=x.test"}
+		if c.count != "" {
+			args = append(args, "VMTEST_COUNT="+c.count)
+		}
+
+		out, err := makeFile(t, nil, args...)
+		if err != nil || !strings.Contains(out, c.want) {
+			t.Errorf("VMTEST_COUNT=%q: want %q in the remote command: %v\n%s", c.count, c.want, err, out)
+		}
+	}
+
+	for _, bad := range []string{"0", "01", "-1", "1.5", "abc", "1 2", "$x", "1'"} {
+		out, err := makeFile(t, nil, "-n", "vm-test-bin", "VMTEST_BIN=x.test", "VMTEST_COUNT="+bad)
+		if err == nil || !strings.Contains(out, "VMTEST_COUNT must be a positive integer") {
+			t.Errorf("VMTEST_COUNT=%q: want a refusal, got err=%v\n%s", bad, err, out)
+		}
+	}
+
+	// An empty value set on purpose is refused too, from the environment.
+	out, err := makeFile(t, []string{"VMTEST_COUNT="}, "-n", "vm-test-bin", "VMTEST_BIN=x.test")
+	if err == nil || !strings.Contains(out, "VMTEST_COUNT must be a positive integer") {
+		t.Errorf("empty VMTEST_COUNT: want a refusal, got err=%v\n%s", err, out)
+	}
+}
+
+// TestMakeVMObjcCheck: vm-smoke and vm-restore launch the app with
+// BQUI_OBJC_CHECK_ARGS=1 by default, also beside a VM_SMOKE_ENV of one's
+// own; VM_OBJC_CHECK=0 leaves it out and other values are refused.
+func TestMakeVMObjcCheck(t *testing.T) {
+	const check = "--env BQUI_OBJC_CHECK_ARGS=1"
+
+	for _, c := range []struct {
+		args []string
+		want int
+	}{
+		{[]string{"vm-smoke-locked"}, 1},
+		{[]string{"vm-smoke-locked", "VM_SMOKE_ENV=NSZombieEnabled=YES"}, 1},
+		{[]string{"vm-smoke-locked", "VM_OBJC_CHECK=0"}, 0},
+		{[]string{"vm-restore-locked"}, 1},
+		{[]string{"vm-restore-locked", "VM_OBJC_CHECK=0"}, 0},
+	} {
+		out, err := makeFile(t, nil, append([]string{"-n"}, c.args...)...)
+		if err != nil || strings.Count(out, check) != c.want {
+			t.Errorf("make %s: %d × %q, want %d: %v\n%s", strings.Join(c.args, " "), strings.Count(out, check), check, c.want, err, out)
+		}
+
+		if strings.Contains(strings.Join(c.args, " "), "NSZombieEnabled") && !strings.Contains(out, "--env NSZombieEnabled=YES") {
+			t.Errorf("make %s: VM_SMOKE_ENV dropped\n%s", strings.Join(c.args, " "), out)
+		}
+	}
+
+	for _, bad := range []string{"yes", "1 0", "0 1", "1 1", "", "01", "$x"} {
+		out, err := makeFile(t, nil, "-n", "vm-smoke-locked", "VM_OBJC_CHECK="+bad)
+		if err == nil || !strings.Contains(out, "VM_OBJC_CHECK must be 0 or 1") {
+			t.Errorf("VM_OBJC_CHECK=%q: want a refusal, got err=%v\n%s", bad, err, out)
+		}
+	}
+}
+
 // TestMakeRefusesUnsafeDeletePaths: the folders that recipes delete with
 // rm -rf (XTEST, VMTEST) refuse ., .., absolute values and folders outside
 // dist/; VM_DIR refuses other spellings of a folder (./, a trailing /, a

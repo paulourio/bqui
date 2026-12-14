@@ -168,15 +168,12 @@ func randomToken() (string, error) {
 
 // mcpServer is the MCP server entry for the agent's sessions, without a
 // token: withToken adds one per session.
-func (s *toolServer) mcpServer(execPath string, extraArgs []string, extraEnv []acp.EnvVar) acp.MCPServer {
-	args := append(slices.Clone(extraArgs), MCPFlag)
-	env := append(slices.Clone(extraEnv), acp.EnvVar{Name: EnvMCPSock, Value: s.sockPath})
-
+func (s *toolServer) mcpServer(execPath string) acp.MCPServer {
 	return acp.MCPServer{
 		Name:    MCPServerName,
 		Command: execPath,
-		Args:    args,
-		Env:     env,
+		Args:    []string{MCPFlag},
+		Env:     []acp.EnvVar{{Name: EnvMCPSock, Value: s.sockPath}},
 	}
 }
 
@@ -369,6 +366,10 @@ func (s *toolServer) serveConn(conn net.Conn) {
 	sc.Buffer(make([]byte, 0, 4<<10), maxIPCLineBytes)
 
 	if !sc.Scan() {
+		if errors.Is(sc.Err(), bufio.ErrTooLong) {
+			s.log.Warn("compose: tool request over the limit; closed without a reply", "limit_kib", maxIPCLineBytes>>10)
+		}
+
 		return
 	}
 

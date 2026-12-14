@@ -200,3 +200,25 @@ func TestPickerQueryReadBudget(t *testing.T) {
 		t.Fatal(u)
 	}
 }
+
+// A listed query's metadata title is the name the library tree shows when
+// its header has none: a.bq.sql under [".bq.sql"] is "a", not the "a.bq"
+// that ReadPickerQuery's filepath.Ext default gives. A header title and a
+// custom title still win; a.sql is the control, where both rules agree.
+func TestMetadataTitleFollowsTheTree(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		q           store.Query
+		headerTitle string
+		want        string
+	}{
+		{"multi-dot default", store.Query{Name: "a", Path: "/lib/a.bq.sql"}, "a.bq", "a"},
+		{"sql default", store.Query{Name: "a", Path: "/lib/a.sql"}, "a", "a"},
+		{"header title", store.Query{Name: "a", Path: "/lib/a.bq.sql"}, "Revenue", "Revenue"},
+		{"custom title", store.Query{Name: "a", Title: "Custom", Path: "/lib/a.bq.sql"}, "a.bq", "Custom"},
+	} {
+		if got := metadataTitle(makeFileName(c.q), store.SavedQuery{Title: c.headerTitle}); got != c.want {
+			t.Errorf("%s: title %q, want %q", c.name, got, c.want)
+		}
+	}
+}

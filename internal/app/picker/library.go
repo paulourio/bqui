@@ -328,12 +328,8 @@ func searchQueryFile(ctx context.Context, m *matcher, out *sendHits, q fileName,
 func emitQueryMatches(ctx context.Context, m *matcher, out *sendHits, q fileName, fileID string, meta store.SavedQuery, sql string, isOpen bool) {
 	row := fileRow{q: q, labels: meta.Labels, modified: q.Modified}
 	if m.metadata() && m.g.keepQuery(&row, "") {
-		metaTitle := meta.Title
-		if q.Title != "" {
-			metaTitle = q.Title
-		}
 		metaCopy := meta
-		metaCopy.Title = metaTitle
+		metaCopy.Title = metadataTitle(q, meta)
 		body := queryMetadata(q.Workbook, metaCopy)
 		if span, ok := m.locateLines(ctx, body); ok {
 			h := queryHit(q)
@@ -349,6 +345,22 @@ func emitQueryMatches(ctx context.Context, m *matcher, out *sendHits, q fileName
 			h.Field = SQLField
 			out.add(fillMatchedLine(sql, h, span))
 		}
+	}
+}
+
+// metadataTitle is the title a listed query's metadata shows: its custom
+// title, else its header's title, else the name the library gives it.
+// ReadPickerQuery defaults a missing header title by filepath.Ext, which
+// for a multi-dot extension (a.bq.sql under [".bq.sql"]) is not the
+// library's name ("a.bq", not "a").
+func metadataTitle(q fileName, meta store.SavedQuery) string {
+	switch {
+	case q.Title != "":
+		return q.Title
+	case meta.Title == store.DefaultQueryTitle(q.Path):
+		return q.Name
+	default:
+		return meta.Title
 	}
 }
 

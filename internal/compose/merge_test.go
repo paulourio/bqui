@@ -466,3 +466,39 @@ func keepsLines(cur []string, changes []Change) (int, bool) {
 
 	return 0, true
 }
+
+// An LF answer for a CRLF document merges with a user edit on another
+// line without a conflict.
+func TestMergeCRLFDocumentWithLFAnswer(t *testing.T) {
+	baseCRLF := "SELECT a\r\nFROM t\r\nWHERE x = 1;\r\n\r\nSELECT b\r\nFROM u\r\nWHERE y = 2;\r\n"
+
+	p, err := Build(Request{
+		Doc:         baseCRLF,
+		Cursor:      len(baseCRLF),
+		Instruction: "change y = 2 to y = 3",
+	})
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	replyLF := "<replace_document>\nSELECT a\nFROM t\nWHERE x = 1;\n\nSELECT b\nFROM u\nWHERE y = 3;\n</replace_document>"
+
+	rep, err := ParseReply(replyLF, p.Scopes)
+	if err != nil {
+		t.Fatalf("ParseReply: %v", err)
+	}
+
+	ed, ok := p.Place(rep)
+	if !ok {
+		t.Fatal("Place returned false")
+	}
+
+	checked := Check(p, ed, rep.Scope, nil, true)
+
+	currentCRLF := "SELECT a, c\r\nFROM t\r\nWHERE x = 1;\r\n\r\nSELECT b\r\nFROM u\r\nWHERE y = 2;\r\n"
+
+	merged := Merge(p.Snapshot(), p.Apply(checked.Edit), currentCRLF)
+	if merged.Conflict != 0 {
+		t.Fatalf("a user edit on line 0 conflicted with the answer's edit on line 6 (CRLF base, LF answer): %v: %q", merged.Conflict, merged.Conflict.Message())
+	}
+}

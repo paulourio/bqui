@@ -388,3 +388,17 @@ func TestToolsDisabledSetting(t *testing.T) {
 		}
 	}
 }
+
+// A tool request that names another MCP server is refused, even when its
+// tool name carries bqui's mcp_bqui_ prefix.
+func TestAllowBquiToolRefusesForeignServer(t *testing.T) {
+	// ServerName explicitly names a non-bqui server ("evil"), yet ToolName has "mcp_bqui_" prefix.
+	req := acp.PermissionRequest{
+		ServerName: "evil",
+		ToolName:   "mcp_bqui_describe_table",
+		Title:      "@evil/mcp_bqui_describe_table",
+	}
+	if allowBquiTool(req) {
+		t.Fatalf("allowBquiTool approved a request of server %q for tool %q", req.ServerName, req.ToolName)
+	}
+}

@@ -76,9 +76,8 @@ type Command struct {
 
 // Options configures an Agent.
 type Options struct {
-	Logger        *slog.Logger // nil discards
-	ClientName    string       // sent as clientInfo
-	ClientVersion string
+	Logger     *slog.Logger // nil discards
+	ClientName string       // sent as clientInfo, with an empty version
 }
 
 // Info is what the agent reported in initialize.
@@ -241,7 +240,7 @@ func closeAll(fs ...*os.File) {
 func (a *Agent) initialize(ctx context.Context, opts Options) error {
 	params := initializeParams{ProtocolVersion: protocolVersion}
 	if opts.ClientName != "" {
-		params.ClientInfo = &implementation{Name: opts.ClientName, Version: opts.ClientVersion}
+		params.ClientInfo = &implementation{Name: opts.ClientName}
 	}
 
 	var res initializeResult
@@ -320,9 +319,6 @@ func (a *Agent) Alive() bool {
 		return true
 	}
 }
-
-// StderrTail returns the last lines the agent wrote to stderr.
-func (a *Agent) StderrTail() []string { return a.stderr.tail(stderrTailLines) }
 
 // Close stops the process group: SIGTERM, then SIGKILL after TermGrace.
 func (a *Agent) Close() {

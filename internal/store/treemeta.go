@@ -217,7 +217,7 @@ func (m *TreeMeta) MoveEntry(fromRel, toRel string, isDir bool) (changed bool) {
 	changed = m.moveParentOrder(fromParent, fromBase, toParent, toBase)
 
 	if !isDir {
-		changed = m.moveQueryTitle(fromRel, toRel, toBase) || changed
+		changed = m.moveQueryTitle(fromRel, toRel) || changed
 	} else {
 		changed = m.moveDirSubtree(fromRel, toRel) || changed
 	}
@@ -267,15 +267,17 @@ func (m *TreeMeta) moveParentOrder(fromParent, fromBase, toParent, toBase string
 	return true
 }
 
-func (m *TreeMeta) moveQueryTitle(fromRel, toRel, toBase string) bool {
+// moveQueryTitle moves fromRel's title to toRel as it is. Whether it still
+// differs from the new stem depends on the library's query extensions, so
+// the caller settles that with SetTitle (Library.syncMovedQueryMeta).
+func (m *TreeMeta) moveQueryTitle(fromRel, toRel string) bool {
 	title, ok := m.Titles[fromRel]
 	if !ok {
 		return false
 	}
 
 	delete(m.Titles, fromRel)
-	toStem := queryStem(toBase)
-	if title != "" && title != toStem {
+	if title != "" {
 		m.Titles[toRel] = title
 	}
 
@@ -459,9 +461,12 @@ func ReadTreeMeta(anchor string) (m TreeMeta, exists bool, err error) {
 			continue
 		}
 
-		_, base := splitSlashDir(k)
-		stem := queryStem(base)
-		m.SetTitle(k, title, stem)
+		// A title equal to the file's stem is kept here: the stem depends on
+		// the library's query extensions (a.bq.sql is "a" under .bq.sql),
+		// which a shared anchor does not know. Library.titleFromMeta ignores
+		// such a title and the next SetTitle drops it. A title over
+		// MaxQueryTitleBytes is cut, as one typed in the app is.
+		m.SetTitle(k, truncateUTF8Bytes(title, MaxQueryTitleBytes), "")
 	}
 
 	return m, true, nil

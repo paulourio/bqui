@@ -218,7 +218,7 @@ func OpenWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 	}
 
 	if w.tab.File != "" {
-		_, body, err := store.ReadQuery(w.tab.File)
+		_, body, err := w.readQuery(w.tab.File)
 
 		switch {
 		case err == nil:
@@ -494,6 +494,25 @@ func (w *Workspace) adoptManaged(l *store.Library, q store.Query) error {
 // Library returns the workbook library (nil without one).
 func (w *Workspace) Library() *store.Library { return w.opts.Library }
 
+// readQuery and writeQuery read and write a query file; the library names
+// the default title of a query it holds by its query extensions, as the
+// tree does, and any other file keeps store's filepath.Ext rule.
+func (w *Workspace) readQuery(path string) (store.SavedQuery, string, error) {
+	if lib := w.Library(); lib != nil {
+		return lib.ReadQuery(path)
+	}
+
+	return store.ReadQuery(path)
+}
+
+func (w *Workspace) writeQuery(q store.SavedQuery, sql string) error {
+	if lib := w.Library(); lib != nil {
+		return lib.WriteQuery(q, sql)
+	}
+
+	return store.WriteQuery(q, sql)
+}
+
 // DB returns the local history and identity database (nil without one).
 func (w *Workspace) DB() *store.DB { return w.opts.DB }
 
@@ -671,7 +690,7 @@ func (w *Workspace) QueryText(path string) (string, error) {
 		return sql, nil
 	}
 
-	_, body, err := store.ReadQuery(path)
+	_, body, err := w.readQuery(path)
 
 	return body, err
 }
@@ -803,7 +822,7 @@ func (w *Workspace) lateEdit(path, text string) (lost string) {
 		return ""
 	}
 
-	meta, body, err := store.ReadQuery(path)
+	meta, body, err := w.readQuery(path)
 	if err != nil || strings.TrimRight(body, "\n") == strings.TrimRight(text, "\n") {
 		return ""
 	}
@@ -813,7 +832,7 @@ func (w *Workspace) lateEdit(path, text string) (lost string) {
 	}
 
 	meta.Path = path
-	if err := store.WriteQuery(meta, text); err != nil {
+	if err := w.writeQuery(meta, text); err != nil {
 		w.opts.Logger.Warn("saving the last edits failed", "path", path, "err", err)
 	}
 
@@ -1160,7 +1179,7 @@ func (w *Workspace) New() {
 // without a /* bqui id = ... */ header are never modified on disk; their stable
 // identity is recorded locally in SQLite (or kept in memory for this session).
 func (w *Workspace) Open(path string) (string, error) {
-	q, body, err := store.ReadQuery(path)
+	q, body, err := w.readQuery(path)
 	if err != nil {
 		return "", err
 	}
@@ -1232,7 +1251,7 @@ func (w *Workspace) AutosaveNow() error {
 
 // saveTab writes t's text to t's file, keeping the file's metadata.
 func (w *Workspace) saveTab(t store.Tab) error {
-	meta, _, err := store.ReadQuery(t.File)
+	meta, _, err := w.readQuery(t.File)
 	if err != nil {
 		meta = store.SavedQuery{Title: t.Title}
 	}
@@ -1257,7 +1276,10 @@ func (w *Workspace) saveTab(t store.Tab) error {
 // one from the file name.
 func (w *Workspace) SaveAs(path, title, project string) error {
 	if title == "" {
-		title = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+		title = store.DefaultQueryTitle(path)
+		if lib := w.Library(); lib != nil {
+			title = lib.DefaultQueryTitle(path)
+		}
 	}
 
 	t := w.Tab()
@@ -1276,7 +1298,7 @@ func (w *Workspace) SaveAs(path, title, project string) error {
 // another query: linking that query's text to this file would make the
 // next save overwrite this file with it.
 func (w *Workspace) write(q store.SavedQuery, sql, from string) error {
-	if err := store.WriteQuery(q, sql); err != nil {
+	if err := w.writeQuery(q, sql); err != nil {
 		return err
 	}
 

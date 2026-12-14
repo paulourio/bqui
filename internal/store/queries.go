@@ -86,7 +86,7 @@ func ListQueriesBounded(dir string) (out []SavedQuery, truncated bool, err error
 			return nil //nolint:nilerr // unreadable files are skipped, not fatal for the list
 		}
 
-		q, _, perr := parseQueryBytes(path, head, false)
+		q, _, perr := parseQueryBytes(path, head, false, nil)
 		if perr != nil {
 			return nil //nolint:nilerr // a bad header skips the file, as before
 		}
@@ -108,15 +108,48 @@ func ListQueriesBounded(dir string) (out []SavedQuery, truncated bool, err error
 	return out, truncated, nil
 }
 
-// ReadQuery reads a saved query: metadata and the SQL body.
-// A file over MaxQueryBytes fails with fsbound.ErrTooLarge.
+// ReadQuery reads a saved query: metadata and the SQL body. Without a
+// title in its header the title is the file name less its extension
+// (filepath.Ext); Library.ReadQuery uses the library's query extensions
+// instead. A file over MaxQueryBytes fails with fsbound.ErrTooLarge.
 func ReadQuery(path string) (SavedQuery, string, error) {
+	return readQuery(path, nil)
+}
+
+// ReadQuery is store.ReadQuery with the default title of a query l holds
+// cut by l's query extensions, as the tree names the file (a.bq.sql is "a"
+// under [".bq.sql"]). A file outside l keeps store.ReadQuery's rule.
+func (l *Library) ReadQuery(path string) (SavedQuery, string, error) {
+	return readQuery(path, l.titleExts(path))
+}
+
+// DefaultQueryTitle is the title a query file at path has without one in
+// its header: its name less filepath.Ext.
+func DefaultQueryTitle(path string) string { return defaultQueryTitle(path, nil) }
+
+// DefaultQueryTitle is store.DefaultQueryTitle with l's rule for a query l
+// holds: its name less the longest of l's query extensions.
+func (l *Library) DefaultQueryTitle(path string) string {
+	return defaultQueryTitle(path, l.titleExts(path))
+}
+
+// titleExts is l's query extensions when path is a query l holds (Find,
+// which needs no file yet), nil for any other path.
+func (l *Library) titleExts(path string) []string {
+	if _, ok := l.Find(path); ok {
+		return l.queryExts()
+	}
+
+	return nil
+}
+
+func readQuery(path string, exts []string) (SavedQuery, string, error) {
 	b, err := fsbound.ReadFile(path, MaxQueryBytes)
 	if err != nil {
 		return SavedQuery{}, "", fmt.Errorf("store: read query: %w", err)
 	}
 
-	q, body, err := parseQuery(path, b)
+	q, body, err := parseQueryBytes(path, b, true, exts)
 	if err != nil {
 		return SavedQuery{}, "", err
 	}
@@ -136,7 +169,7 @@ func QueryID(path string) (string, error) {
 		return "", fmt.Errorf("store: query id: %w", err)
 	}
 
-	q, _, err := parseQueryBytes(path, head, false)
+	q, _, err := parseQueryBytes(path, head, false, nil)
 	if err != nil {
 		return "", err
 	}
@@ -146,10 +179,22 @@ func QueryID(path string) (string, error) {
 
 // parseQuery splits a query file's header from its SQL body.
 func parseQuery(path string, b []byte) (SavedQuery, string, error) {
-	return parseQueryBytes(path, b, true)
+	return parseQueryBytes(path, b, true, nil)
 }
 
-func parseQueryBytes(path string, b []byte, needBody bool) (SavedQuery, string, error) {
+// defaultQueryTitle is the title of a query file without one in its
+// header: its name less the longest of exts it ends in, or less
+// filepath.Ext when none matches (or exts is nil).
+func defaultQueryTitle(path string, exts []string) string {
+	base := filepath.Base(path)
+	if stem, _, ok := cutQueryExt(base, exts); ok {
+		return stem
+	}
+
+	return queryStem(base)
+}
+
+func parseQueryBytes(path string, b []byte, needBody bool, exts []string) (SavedQuery, string, error) {
 	var q SavedQuery
 	bodyBytes := b
 
@@ -165,8 +210,7 @@ func parseQueryBytes(path string, b []byte, needBody bool) (SavedQuery, string, 
 
 	q.Path = path
 	if q.Title == "" {
-		base := filepath.Base(path)
-		q.Title = strings.TrimSuffix(base, filepath.Ext(base))
+		q.Title = defaultQueryTitle(path, exts)
 	}
 
 	var body string
@@ -215,11 +259,23 @@ func decodeQueryHeader(path string, meta []byte) (SavedQuery, error) {
 }
 
 // WriteQuery writes a saved query atomically with a stable header (keys in
-// a fixed order) so files diff cleanly in git. A file that would exceed
+// a fixed order) so files diff cleanly in git. A title equal to the file
+// name less filepath.Ext is left out; Library.WriteQuery uses the
+// library's query extensions instead. A file that would exceed
 // MaxQueryBytes fails with an error wrapping fsbound.ErrTooLarge and writes
 // nothing.
 func WriteQuery(q SavedQuery, sqlText string) error {
-	b, err := encodeQuery(q, sqlText)
+	return writeQuery(q, sqlText, nil)
+}
+
+// WriteQuery is store.WriteQuery leaving out the title l.DefaultQueryTitle
+// gives (a query outside l keeps store.WriteQuery's rule).
+func (l *Library) WriteQuery(q SavedQuery, sqlText string) error {
+	return writeQuery(q, sqlText, l.titleExts(q.Path))
+}
+
+func writeQuery(q SavedQuery, sqlText string, exts []string) error {
+	b, err := encodeQuery(q, sqlText, exts)
 	if err != nil {
 		return err
 	}
@@ -231,15 +287,16 @@ func WriteQuery(q SavedQuery, sqlText string) error {
 	return writeQueryFile(q.Path, b)
 }
 
-// encodeQuery is the file WriteQuery writes for q and sqlText.
-func encodeQuery(q SavedQuery, sqlText string) ([]byte, error) {
+// encodeQuery is the file WriteQuery writes for q and sqlText; exts are
+// the query extensions that name the default title (nil: filepath.Ext).
+func encodeQuery(q SavedQuery, sqlText string, exts []string) ([]byte, error) {
 	var buf bytes.Buffer
 
 	header := SavedQuery{Title: q.Title, Project: q.Project, DefaultDataset: q.DefaultDataset, Labels: q.Labels, ID: q.ID}
 
 	// The file name is the default title; don't freeze it into the header
 	// (it would go stale after a rename).
-	if header.Title == strings.TrimSuffix(filepath.Base(q.Path), filepath.Ext(q.Path)) {
+	if header.Title == defaultQueryTitle(q.Path, exts) {
 		header.Title = ""
 	}
 

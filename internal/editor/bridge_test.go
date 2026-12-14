@@ -978,3 +978,46 @@ func TestBridgeCloseDoesNotWaitForStalledDispatch(t *testing.T) {
 }
 
 func slogDiscard() *slog.Logger { return slog.New(slog.DiscardHandler) }
+
+// Close returns promptly after the language server exited (here on an LSP
+// exit notification) with a message still queued for it.
+func TestBridgeCloseAfterServerExit(t *testing.T) {
+	b, err := New(Options{
+		Eval:     func(string) {},
+		Schedule: func(fn func()) bool { fn(); return true },
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	// The page sends an LSP exit notification, as bqls exiting for any reason would end it.
+	b.Receive(`{"t":"lsp","m":{"jsonrpc":"2.0","method":"exit"}}`)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		st, _ := b.Health()
+		if st == ServerCrashed {
+			break
+		}
+
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// One more message is queued before Close.
+	b.Receive(`{"t":"lsp","m":{"jsonrpc":"2.0","method":"$/cancelRequest","params":{"id":1}}}`)
+	time.Sleep(20 * time.Millisecond)
+
+	closed := make(chan error, 1)
+
+	go func() {
+		closed <- b.Close()
+	}()
+
+	select {
+	case <-closed:
+	case <-time.After(1500 * time.Millisecond):
+		_ = b.toServer.Close()
+		<-closed
+		t.Fatal("Close still waiting after 1.5 s: the write loop is blocked on the exited server")
+	}
+}
