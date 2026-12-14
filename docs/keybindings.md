@@ -80,6 +80,7 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.zoomIn` | View > Zoom In | ⌘+, ⌘=, ⇧⌘+ |
 | `bqui.zoomOut` | View > Zoom Out | ⌘- |
 | `bqui.actualSize` | View > Actual Size | ⌘0 |
+| `bqui.vimHints` | View > Vim Hints | ⌃;; none with Vim navigation off |
 | `bqui.refreshAllMetadata` | View > Refresh All Table Metadata | none |
 | `bqui.searchEverywhere` | View > Telescope… | ⌘T |
 | `bqui.reindexCatalog` | View > Re-index the Catalog | none |
@@ -103,6 +104,8 @@ In Telescope, ⌘1 searches all sources, ⌘2 searches tables, datasets and mode
 In the main window, ⌘1 to ⌘9 open the first nine queries of the folder that holds the open query, in the order the Folders section lists them, and put the focus in the editor. Dragging sibling queries in the Folders section updates that same slot order. Those keys work whichever sidebar section is open, and a filter does not change them. A slot with no query disables its menu item and its key beeps. While the sidebar has focus on a query or folder, Return or F2 renames the selected query or folder, and ⌘⌫ moves it to the Trash.
 
 The bottom pane and inspector commands number their tabs by position, as Xcode does: ⌃⌘1 to ⌃⌘9 for the bottom pane and ⌃⇧1 to ⌃⇧4 for the inspector, since ⌃⇧⌘3 and ⌃⇧⌘4 take screenshots. The Lineage tab sits fourth, so `[ui.lineage] enabled = false` removes it and its key, and the five tabs after it take ⌃⌘4 to ⌃⌘8 again. A binding in keybindings.json names a command, not a position, so it keeps its command either way. In the sidebar, ⇧⌘0 shows Explorer and ⇧⌘1 shows Folders. No default uses ⌥: on layouts such as Dvorak, ⌥ with a character key types an accent, so the key never arrives. A command for a collapsed pane shows the pane first, and the focus stays where it was. A tab that is disabled, such as Execution Details without a job or Preview for a view, disables its command, and its key beeps.
+
+With `[ui.vim] navigation = true`, View > Vim Hints (`bqui.vimHints`) takes ⌃; in the main, Results, Inspector and Lineage windows. With `navigation = false` (the default), the command stays hidden and claims no shortcut.
 
 ⌘N creates a query in the selected folder (or at the folder root when none is selected). ⇧⌘N opens a new window with a new query in the current query’s folder. ⌃⌘O opens another folder in a window, or focuses its window when that folder is already open.
 
@@ -168,4 +171,4 @@ An entry that removes a default gives its key back to Monaco, for example `{"key
 - An invalid entry is skipped with a warning naming its position, key and command. bqui logs at most 20 warnings, then the count of the rest, and shows the first one in the status bar. A missing file produces no warning.
 - Chords (`cmd+k cmd+c`) and `args` are not supported; such entries are skipped with a warning.
 
-Only the main window routes keys through the keymap. In other windows (Settings, alerts, panels) a command answers only to the shortcut its menu item shows, so secondary shortcuts such as ⌘= and bindings with `when` do not apply there.
+The main window routes all `bqui.*` commands through the keymap; Results, Inspector and Lineage windows route their own supported commands through it as well (such as zoom, inspector tabs and Vim Hints). In other windows (Settings, alerts, panels) a command answers only to the shortcut its menu item shows, so secondary shortcuts such as ⌘= and bindings with `when` do not apply there.

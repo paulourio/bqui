@@ -207,8 +207,13 @@ func EditorOptions(ui map[string]any) (map[string]any, []string) {
 
 	completion, cw := settings.ReadUI(ui, "completion")
 	out["bquiCompletion"] = completion
+	warnings = append(warnings, cw...)
 
-	return out, append(warnings, cw...)
+	vimCfg, vw := VimSettings(ui)
+	out["bquiVim"] = vimCfg
+	warnings = append(warnings, vw...)
+
+	return out, warnings
 }
 
 func setNested(m map[string]any, path string, v any) {

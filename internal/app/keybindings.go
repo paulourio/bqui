@@ -81,6 +81,7 @@ var Commands = []Command{
 	{"bqui.zoomIn", "Zoom In"},
 	{"bqui.zoomOut", "Zoom Out"},
 	{"bqui.actualSize", "Actual Size"},
+	{"bqui.vimHints", "Vim Hints"},
 	{"bqui.refreshAllMetadata", "Refresh All Table Metadata"},
 	{"bqui.searchEverywhere", "Telescope…"},
 	{"bqui.reindexCatalog", "Re-index the Catalog"},
@@ -100,10 +101,12 @@ var Commands = []Command{
 	{"bqui.helpSettings", "Settings Reference"},
 }
 
-// Tabs says which bottom tabs that a setting switches exist. The ⌃⌘
-// digits number the bottom tabs by position, so they depend on it.
+// Tabs says which optional UI features that a setting switches exist. The
+// ⌃⌘ digits number the bottom tabs by position, and Vim Hints claims ⌃;
+// only while Vim navigation is enabled.
 type Tabs struct {
 	Lineage bool // [ui.lineage] enabled
+	VimNav  bool // [ui.vim] navigation
 }
 
 // BottomTabCommands are the bottom tabs' commands in position order:
@@ -127,19 +130,30 @@ type defaultKey struct {
 }
 
 // defaultsFor are bqui's default bindings for the tabs t: defaultKeys
-// with the bottom tabs' ⌃⌘ digits after the sidebar's. A command's
-// first default is the one its menu item shows.
+// with the bottom tabs' ⌃⌘ digits after the sidebar's, plus ctrl+; for
+// bqui.vimHints when Vim navigation is on. A command's first default is
+// the one its menu item shows.
 func defaultsFor(t Tabs) []defaultKey {
 	at := slices.IndexFunc(defaultKeys, func(d defaultKey) bool { return d.cmd == "bqui.showHistory" }) + 1
 	tabs := BottomTabCommands(t)
-	out := make([]defaultKey, 0, len(defaultKeys)+len(tabs))
+	extra := len(tabs)
+	if t.VimNav {
+		extra++
+	}
+
+	out := make([]defaultKey, 0, len(defaultKeys)+extra)
 	out = append(out, defaultKeys[:at]...)
 
 	for i, cmd := range tabs {
 		out = append(out, defaultKey{key: "ctrl+cmd+" + strconv.Itoa(i+1), cmd: cmd})
 	}
 
-	return append(out, defaultKeys[at:]...)
+	out = append(out, defaultKeys[at:]...)
+	if t.VimNav {
+		out = append(out, defaultKey{key: "ctrl+;", cmd: "bqui.vimHints"})
+	}
+
+	return out
 }
 
 // defaultKeys are the default bindings other than the bottom tabs' ⌃⌘
@@ -686,6 +700,7 @@ func KeybindingsTemplate() string {
 //
 // Commands and their default keys, with [ui.lineage] on. With it off,
 // Lineage has no ⌃⌘ digit and the bottom tabs after it move down one.
+// bqui.vimHints takes ctrl+; only when [ui.vim] navigation is true.
 `)
 
 	for _, c := range Commands {

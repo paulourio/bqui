@@ -21,6 +21,7 @@ import (
 	"github.com/paulourio/bqui/internal/results"
 	"github.com/paulourio/bqui/internal/store"
 	"github.com/paulourio/bqui/internal/theme"
+	"github.com/paulourio/bqui/internal/vimnav"
 )
 
 // KindIntList is a [ui] kind bqconfig does not have: a list of whole numbers,
@@ -204,6 +205,19 @@ var coreUISettings = []Setting{
 		"Line up new lines and clause keywords the way Format does, as you type: Enter, a line's first word, ) and ;. "+
 			"Backspace and Tab in a line's indentation move between its alignment columns. The project's format settings apply.",
 		bqconfig.KindBool, true, nil, asBool),
+	uiKey("ui.vim.editor", "Editor Vim Mode",
+		"Modal Vim editing in the SQL editor: Normal, Insert and Visual modes, multi-cursor motions, operators, search and Ex commands.",
+		bqconfig.KindBool, false, nil, asBool),
+	uiKey("ui.vim.navigation", "Interface Navigation",
+		"Vimium-style keyboard navigation across the sidebar, tabs, tables and inspector: hjkl motions, pane switching (⌃W), tab cycling (gt/gT) and link hints (f outside text fields, ⌃; anywhere).",
+		bqconfig.KindBool, false, nil, asBool),
+	{
+		Path: "ui.vim.hint_chars", Title: "Hint Characters",
+		Description: "Alphabet for Vimium hint badges: 4 to 26 unique lowercase ASCII letters (a-z). Digits are left out so numeric counts stay unambiguous.",
+		Kind:        bqconfig.KindString, Default: vimnav.DefaultHintChars, Combine: bqconfig.CombineNearest,
+		UserOnly: true, convert: asHintChars,
+		docValues: fmt.Sprintf("%d to %d unique ASCII letters a-z, such as `%q`", vimnav.MinHintChars, vimnav.MaxHintChars, vimnav.DefaultHintChars),
+	},
 	uiKey("ui.completion.bqpls", "Local Ghost Text", "Show suggestions from the local SQL language server while typing, unless AI Ghost Text is off.",
 		bqconfig.KindEnum, "automatic", []string{"automatic", "off"}, oneOf("automatic", "off")),
 	uiKey("ui.completion.ai", "AI Ghost Text", "Ask the AI source with ⌃\\ (on_request), also after a typing pause when local ghost text has nothing (automatic), "+
@@ -724,4 +738,49 @@ func asSize(v any) (any, error) {
 	}
 
 	return n, nil
+}
+
+// asHintChars validates [ui.vim] hint_chars: 4 to 26 unique lowercase ASCII
+// letters (a-z) after lowercasing. Digits, spaces, control characters,
+// non-ASCII characters and duplicates are rejected.
+func asHintChars(v any) (any, error) {
+	raw, ok := v.(string)
+	if !ok {
+		return nil, fmt.Errorf("use %d to %d unique ASCII letters such as %q, not %v",
+			vimnav.MinHintChars, vimnav.MaxHintChars, vimnav.DefaultHintChars, v)
+	}
+
+	if len(raw) > vimnav.MaxHintChars {
+		return nil, fmt.Errorf("length %d: use %d to %d unique ASCII letters",
+			len(raw), vimnav.MinHintChars, vimnav.MaxHintChars)
+	}
+
+	for i := range len(raw) {
+		if raw[i] >= 0x80 {
+			return nil, fmt.Errorf("%q: use only ASCII letters a-z", raw)
+		}
+	}
+
+	s := strings.ToLower(raw)
+	if len(s) < vimnav.MinHintChars {
+		return nil, fmt.Errorf("%q: use %d to %d unique ASCII letters",
+			raw, vimnav.MinHintChars, vimnav.MaxHintChars)
+	}
+
+	var seen [vimnav.MaxHintChars]bool
+	for i := range len(s) {
+		c := s[i]
+		if c < 'a' || c > 'z' {
+			return nil, fmt.Errorf("%q: use only ASCII letters a-z", raw)
+		}
+
+		idx := c - 'a'
+		if seen[idx] {
+			return nil, fmt.Errorf("%q: letter %q is listed twice", raw, c)
+		}
+
+		seen[idx] = true
+	}
+
+	return s, nil
 }

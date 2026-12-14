@@ -472,7 +472,8 @@ func TestKeybindingsDoc(t *testing.T) {
 		}
 	}
 
-	for _, d := range append(defaultsFor(Tabs{Lineage: true}), defaultsFor(Tabs{})...) {
+	allDefaults := append(defaultsFor(Tabs{Lineage: true, VimNav: true}), defaultsFor(Tabs{})...)
+	for _, d := range allDefaults {
 		sym := mustShortcut(t, d.key).Symbols()
 
 		row := ""
@@ -654,5 +655,77 @@ func TestKeymapConditionalEditorRuleKeepsBquiCommand(t *testing.T) {
 	if ok && editor {
 		t.Errorf("Keymap.Lookup(cmd+r, CtxEditor) returned (cmd=%q, editor=true) for conditional Monaco rule (when=\"suggestWidgetVisible\"), preventing bqui.run from ever running in the editor when suggestWidgetVisible is false",
 			cmd)
+	}
+}
+
+func TestVimNavKeymap(t *testing.T) {
+	// Negative control: VimNav off leaves ctrl+; unbound and bqui.vimHints without a shortcut.
+	off := DefaultKeymap(Tabs{Lineage: true})
+	if cmd, _, ok := lookup(t, off, "ctrl+;", 0); ok {
+		t.Errorf("VimNav off: ctrl+; bound to %q, want unbound", cmd)
+	}
+
+	if sc, ok := off.MenuShortcut("bqui.vimHints"); ok {
+		t.Errorf("VimNav off: MenuShortcut(bqui.vimHints) = %v, want none", sc)
+	}
+
+	// Removing ctrl+; when VimNav is off warns because there is no default to remove.
+	entries, w, err := ParseKeybindings([]byte(`[{"key": "ctrl+;", "command": "-bqui.vimHints"}]`))
+	if err != nil || len(w) != 0 {
+		t.Fatalf("ParseKeybindings: %v, %q", err, w)
+	}
+
+	if _, rw := ResolveKeymap(entries, Tabs{Lineage: true}); len(rw) != 1 {
+		t.Errorf("VimNav off: removing ctrl+; warnings = %q, want 1", rw)
+	}
+
+	// VimNav on: ctrl+; binds bqui.vimHints across all focus contexts, avoids Option and reserved keys.
+	on := DefaultKeymap(Tabs{Lineage: true, VimNav: true})
+	seen := map[Shortcut]string{}
+	reserved := map[Shortcut]string{}
+	for k, what := range reservedKeys {
+		reserved[mustShortcut(t, k)] = what
+	}
+
+	allowed := map[Shortcut]bool{}
+	for k := range allowedReserved {
+		allowed[mustShortcut(t, k)] = true
+	}
+
+	for _, d := range defaultsFor(Tabs{Lineage: true, VimNav: true}) {
+		sc := mustShortcut(t, d.key)
+		if sc.Mods&ModAlt != 0 {
+			t.Errorf("VimNav on: default %s (%s) uses ⌥", d.key, d.cmd)
+		}
+
+		if what, ok := reserved[sc]; ok && !allowed[sc] {
+			t.Errorf("VimNav on: default %s (%s) takes %s's key", d.key, d.cmd, what)
+		}
+
+		if prev, dup := seen[sc]; dup {
+			t.Errorf("VimNav on: %s bound to both %s and %s", d.key, prev, d.cmd)
+		}
+
+		seen[sc] = d.cmd
+	}
+
+	if sc, ok := on.MenuShortcut("bqui.vimHints"); !ok || sc.String() != "ctrl+;" || sc.Symbols() != "⌃;" {
+		t.Errorf("VimNav on: MenuShortcut(bqui.vimHints) = %v (%s), %v; want ctrl+; (⌃;)", sc, sc.Symbols(), ok)
+	}
+
+	for _, ctx := range []Context{0, CtxEditor | CtxTextInput, CtxTextInput, CtxList | CtxExplorer, CtxResults} {
+		if cmd, editor, ok := lookup(t, on, "ctrl+;", ctx); !ok || editor || cmd != "bqui.vimHints" {
+			t.Errorf("VimNav on: ctrl+; in %b = %q, %v, %v; want bqui.vimHints", ctx, cmd, editor, ok)
+		}
+	}
+
+	// User can remove ctrl+; cleanly when VimNav is on.
+	resolved, rw := ResolveKeymap(entries, Tabs{Lineage: true, VimNav: true})
+	if len(rw) != 0 {
+		t.Errorf("VimNav on: removing ctrl+; warnings = %q, want none", rw)
+	}
+
+	if cmd, _, ok := lookup(t, resolved, "ctrl+;", 0); ok {
+		t.Errorf("after removal: ctrl+; = %q, want unbound", cmd)
 	}
 }
