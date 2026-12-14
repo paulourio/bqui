@@ -4,16 +4,20 @@ package ui
 
 import (
 	"context"
-	"slices"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"slices"
+
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
-	"github.com/paulourio/bqui/internal/colstyle"
+	"github.com/paulourio/bqui/internal/export"
 	"github.com/paulourio/bqui/internal/objc"
+
+	"github.com/paulourio/bqui/internal/colstyle"
 	"github.com/paulourio/bqui/internal/results"
 )
 
@@ -311,4 +315,91 @@ func TestResultsCopyAll(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A Copy All or Export sample banner that lands late leaves a pane that
+// switched or cleared alone, and the editor stops asking for a resync
+// once closed.
+func TestLateCopyAndExportCallbacksLeaveSwitchedPaneAlone(t *testing.T) {
+	r := ordersRun(t, t.TempDir())
+	defer r.Close()
+
+	// 1. ResultsPane.copyAll detached before completion.
+	var rp *ResultsPane
+	var rpShareErr error
+	onMain(t, func() {
+		rp = newResultsPane(objc.Main)
+		keepView(rp.View)
+		rp.Notify = func(string) {}
+		rel, err := r.Share(objc.Main, func(*app.Run) {})
+		if err != nil {
+			rpShareErr = err
+
+			return
+		}
+		rp.ShowShared(r, rel)
+		rp.copyAll(app.CopyTSV)
+		rp.Reset()
+	})
+	if rpShareErr != nil {
+		t.Fatal(rpShareErr)
+	}
+	waitMain(t, "results copyAll finishes", func() bool { return !copyBusy() })
+	onMain(t, func() {
+		if got := rp.SampleNote(); got != "" {
+			t.Errorf("expected empty SampleNote after late Results copyAll on reset pane, got %q", got)
+		}
+	})
+
+	// 2. JSONPane.copyAll cleared before completion.
+	var jp *JSONPane
+	onMain(t, func() {
+		jp = newJSONPane(nil, nil, nil, rp)
+		jp.notifyHook = func(string) {}
+		keepView(jp.View)
+		jp.Update(r.Snapshot())
+		jp.copyAll()
+		jp.Update(app.RunSnapshot{})
+	})
+	waitMain(t, "json copyAll finishes", func() bool { return !copyBusy() })
+	onMain(t, func() {
+		if got := jp.SampleNote(); got != "" {
+			t.Errorf("expected empty SampleNote after late JSON copyAll on cleared pane, got %q", got)
+		}
+	})
+
+	// 3. ExportTo switched/reset before completion.
+	s, _, _ := newLibraryShell(t, "SELECT 1")
+	defer onMain(t, s.Close)
+
+	cov := app.SnapshotCoverage(r.Snapshot())
+	outPath := filepath.Join(t.TempDir(), "out.csv")
+	var shareErr error
+	onMain(t, func() {
+		rel, err := r.Share(s.main, func(*app.Run) {})
+		if err != nil {
+			shareErr = err
+
+			return
+		}
+
+		s.Results.ShowShared(r, rel)
+		s.ExportTo(app.ExportSource{Run: r}, outPath, export.CSV, export.Options{}, &cov)
+		s.Results.Reset()
+	})
+	if shareErr != nil {
+		t.Fatal(shareErr)
+	}
+	waitMain(t, "export finishes", func() bool { return s.exportCancel == nil })
+	onMain(t, func() {
+		if got := s.Results.SampleNote(); got != "" {
+			t.Errorf("expected empty SampleNote after late Export on reset pane, got %q", got)
+		}
+	})
+
+	// 4. EditorPane.askResync respects p.closed.
+	onMain(t, func() {
+		_ = s.Editor.Close()
+		s.Editor.askResync("closed-doc")
+	})
 }

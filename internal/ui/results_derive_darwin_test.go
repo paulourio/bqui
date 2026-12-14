@@ -4,7 +4,6 @@ package ui
 
 import (
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -12,12 +11,15 @@ import (
 
 	bigquery "google.golang.org/api/bigquery/v2"
 
+	"slices"
+
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/bq"
-	"github.com/paulourio/bqui/internal/colstyle"
 	"github.com/paulourio/bqui/internal/objc"
-	"github.com/paulourio/bqui/internal/sqlorder"
 	"github.com/paulourio/bqui/internal/store"
+
+	"github.com/paulourio/bqui/internal/colstyle"
+	"github.com/paulourio/bqui/internal/sqlorder"
 )
 
 const (
@@ -690,5 +692,59 @@ func TestDeriveCancellationDeclineAndExpiry(t *testing.T) {
 		if !p.sort.probe.known || !p.sort.probe.res.Gone {
 			t.Errorf("probe = %+v, want Gone=true", p.sort.probe)
 		}
+	})
+}
+
+// rebindResultsRun rebinds only the run it replaces: a derived column on a
+// History or Open Job run leaves an earlier saved query's file ID alone,
+// and one on a saved query keeps its file ID for the results and the
+// chart.
+func TestRebindResultsRunKeepsOtherQueriesFileID(t *testing.T) {
+	s, _, _ := newLibraryShell(t, "SELECT 1")
+	defer onMain(t, s.Close)
+
+	onMain(t, func() {
+		origFileID := s.Workspace.FileID()
+		if origFileID == "" {
+			t.Error("expected non-empty FileID")
+
+			return
+		}
+		s.RunSQL("SELECT 1")
+		firstRun := s.Results.Current()
+		if firstRun == nil || s.resultsFileOf(firstRun.Snapshot().ID) != origFileID {
+			t.Error("expected first run bound to origFileID")
+
+			return
+		}
+
+		// Open an unrelated History job (showRunCore clears s.resultsFile).
+		histRun := s.Runner.OpenJob(bq.JobRef{Project: "p", Location: "US", JobID: "j1"})
+		s.showRun(histRun)
+		if got := s.resultsFileOf(histRun.Snapshot().ID); got != "" {
+			t.Errorf("histRun should have no fileID initially, got %q", got)
+		}
+
+		// Promoting a derived column on histRun must not steal origFileID.
+		derivedRun := s.Runner.OpenJob(bq.JobRef{Project: "p", Location: "US", JobID: "j2"})
+		s.promoteDerivedRun(histRun.Snapshot().ID, derivedRun)
+		if got := s.resultsFileOf(derivedRun.Snapshot().ID); got != "" {
+			t.Errorf("derived history run stole fileID %q, got %q", origFileID, got)
+		}
+		derivedRun.Release()
+
+		// Promoting a derived column on firstRun must preserve origFileID on
+		// both resultsFileOf and Chart.SourceFileID().
+		s.showRun(firstRun)
+		s.noteResultsFile(firstRun, origFileID)
+		derivedFromFirst := s.Runner.OpenJob(bq.JobRef{Project: "p", Location: "US", JobID: "j3"})
+		s.promoteDerivedRun(firstRun.Snapshot().ID, derivedFromFirst)
+		if got := s.resultsFileOf(derivedFromFirst.Snapshot().ID); got != origFileID {
+			t.Errorf("expected promoted derived run to keep fileID %q, got %q", origFileID, got)
+		}
+		if got := s.Chart.SourceFileID(); got != origFileID {
+			t.Errorf("expected Chart.SourceFileID() == %q after promoteDerivedRun, got %q", origFileID, got)
+		}
+		derivedFromFirst.Release()
 	})
 }

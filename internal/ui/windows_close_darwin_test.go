@@ -3,20 +3,22 @@
 package ui
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"crypto/sha256"
+	"encoding/hex"
+
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
-	"github.com/paulourio/bqui/internal/compose"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
+
+	"github.com/paulourio/bqui/internal/compose"
 )
 
 // Closing a window whose query cannot be saved keeps the window, with the
@@ -1201,4 +1203,109 @@ func TestNoLibrarySwitchCollectsLateTyping(t *testing.T) {
 	if got := fileText(t, a); !strings.Contains(got, "SELECT 'typed late'") || asked != 1 {
 		t.Errorf("saved %q after %d questions: want the late typing", got, asked)
 	}
+}
+
+// Closing the last two editor windows at once still routes the survivor
+// through lastWindowClose: dirty Settings TOML asks, and Cancel keeps the
+// last window open.
+func TestClosingLastTwoWindowsTogetherKeepsLastWindowClose(t *testing.T) {
+	w1, _, _ := newLibraryShell(t, "SELECT 1")
+
+	var w2 *Shell
+	onMain(t, func() { w2 = w1.NewWindow() })
+	if w2 == nil {
+		t.Fatal("failed to open second window")
+	}
+	defer onMain(t, func() {
+		if w1.prefs != nil {
+			w1.prefs.dirty = false
+			if w1.prefs.window != objc.Nil {
+				objc.Msg(w1.prefs.window, "close")
+			}
+		}
+		if !w1.Closed() {
+			w1.Close()
+		}
+		if !w2.Closed() {
+			w2.Close()
+		}
+	})
+
+	var (
+		asked   int
+		prepErr error
+	)
+	onMain(t, func() {
+		w1.ShowPreferences()
+		p := w1.prefs
+		if err := p.ensureWeb(); err != nil {
+			prepErr = err
+
+			return
+		}
+		p.confirm = func(string, string, ...string) int {
+			asked++
+			return alertSecond + 1 // Cancel
+		}
+		p.dirty = true
+
+		// User presses ⌘W on both windows while afterEditorReports is in flight.
+		_ = w1.shouldClose()
+		_ = w2.shouldClose()
+	})
+	if prepErr != nil {
+		t.Fatal(prepErr)
+	}
+
+	waitMain(t, "one window closed and survivor prompted", func() bool {
+		return (w1.Closed() != w2.Closed()) && asked == 1
+	})
+
+	onMain(t, func() {
+		if asked != 1 {
+			t.Errorf("expected dirty Settings prompt once, got %d", asked)
+		}
+		if len(w1.Windows()) != 1 {
+			t.Errorf("expected 1 surviving editor window, got %d", len(w1.Windows()))
+		}
+		if w1.Closed() == w2.Closed() {
+			t.Errorf("expected exactly one window closed and survivor open, got w1.Closed=%v w2.Closed=%v",
+				w1.Closed(), w2.Closed())
+		}
+		if !objc.Send[bool](w1.prefs.window, "isVisible") {
+			t.Error("expected Settings window to remain visible after Cancel")
+		}
+	})
+}
+
+// Closing a window unbinds the unified sidebar's search keys, and the
+// inspector's Close resets its preview and releases its scale shades.
+func TestShellCloseUnbindsSidebarSearchAndInspectorShades(t *testing.T) {
+	s, _, _ := newLibraryShell(t, "SELECT 1")
+
+	unbound := false
+	onMain(t, func() {
+		orig := s.unified.unbind
+		s.unified.unbind = func() {
+			unbound = true
+			if orig != nil {
+				orig()
+			}
+		}
+
+		s.Inspector.preview.scales.shades[0] = objc.Retain(appkit.RGB(1, 0, 0, 1))
+		s.Inspector.parts.pane.scales.shades[0] = objc.Retain(appkit.RGB(0, 1, 0, 1))
+
+		s.Close()
+
+		if !unbound {
+			t.Error("expected Shell.Close() to call s.unified.Close()")
+		}
+		if s.Inspector.preview.scales.shades[0] != objc.Nil {
+			t.Error("expected InspectorPane.Close() to release preview shades")
+		}
+		if s.Inspector.parts.pane.scales.shades[0] != objc.Nil {
+			t.Error("expected InspectorPane.Close() to release partitions shades")
+		}
+	})
 }

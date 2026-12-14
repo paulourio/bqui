@@ -9,12 +9,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/paulourio/bqlang/bqconfig"
-
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
+
+	"github.com/paulourio/bqlang/bqconfig"
 )
 
 // openQueryMenuKey returns the key equivalent and modifier mask of Query ▸
@@ -260,4 +260,134 @@ func TestQuerySlotKeys(t *testing.T) {
 	enabled(3)
 	onMain(t, s.Workbooks.rebuild)
 	enabled(4)
+}
+
+// A window with a parked query running is not reused for another folder,
+// and switching its library in place drops the parked runs of the old
+// library.
+func TestSwitchLibraryInPlaceDropsParkedRuns(t *testing.T) {
+	fake := &app.FakeBackend{Latency: 5 * time.Second}
+	tmp := t.TempDir()
+	lib1, err := store.OpenLibrary(filepath.Join(tmp, "lib1"), store.DefaultLibrary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wb1, err := lib1.CreateWorkbook("wb", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	q1, err := lib1.CreateQuery(wb1.Name, "SELECT 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib2, err := store.OpenLibrary(filepath.Join(tmp, "lib2"), store.DefaultLibrary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(filepath.Join(tmp, "bqui.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ws, err := app.OpenWorkspace(app.WorkspaceOptions{DB: db, Library: lib1, Delay: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		s       *Shell
+		openErr error
+	)
+	onMain(t, func() {
+		s, openErr = NewShell(Options{
+			Deterministic: true, Backend: fake, Queries: fake, Jobs: fake, Workspace: ws,
+			SpillDir: t.TempDir(), Settings: &store.Settings{BillingProject: "bqui-test"},
+		})
+		if openErr != nil {
+			return
+		}
+		defer s.Close()
+		s.OpenLibraryQuery(q1.Path)
+		s.RunSQL("SELECT 1")
+		// Park q1's active run onto an empty clean scratch tab.
+		s.Workspace.New()
+		s.showDocument()
+		if s.canReuseForFolder() {
+			t.Error("expected canReuseForFolder() == false with parked running query")
+		}
+		if err := s.switchLibraryInPlace(lib2); err != nil {
+			t.Errorf("switchLibraryInPlace: %v", err)
+
+			return
+		}
+		if len(s.ParkedRuns()) != 0 {
+			t.Errorf("expected 0 parked runs after switchLibraryInPlace, got %d", len(s.ParkedRuns()))
+		}
+		if s.workspace().Library() != lib2 {
+			t.Error("expected s.workspace() to reflect lib2 after switchLibraryInPlace")
+		}
+	})
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+}
+
+// A window is busy while a running query is parked on another document.
+func TestBusyCountsParkedRunningQuery(t *testing.T) {
+	fake := &app.FakeBackend{Latency: 5 * time.Second}
+	tmp := t.TempDir()
+	lib, err := store.OpenLibrary(filepath.Join(tmp, "libraries"), store.DefaultLibrary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wb, err := lib.CreateWorkbook("wb", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	q1, err := lib.CreateQuery(wb.Name, "SELECT 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q2, err := lib.CreateQuery(wb.Name, "SELECT 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(filepath.Join(tmp, "bqui.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ws, err := app.OpenWorkspace(app.WorkspaceOptions{DB: db, Library: lib, Delay: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		s       *Shell
+		openErr error
+	)
+	onMain(t, func() {
+		s, openErr = NewShell(Options{
+			Deterministic: true, Backend: fake, Queries: fake, Jobs: fake, Workspace: ws,
+			SpillDir: t.TempDir(), Settings: &store.Settings{BillingProject: "bqui-test"},
+		})
+		if openErr != nil {
+			return
+		}
+		defer s.Close()
+		s.OpenLibraryQuery(q1.Path)
+		s.RunSQL("SELECT 1")
+		if !s.busy() {
+			t.Error("expected busy() == true before switching queries")
+		}
+		// Switch to q2, parking q1's active run.
+		s.OpenLibraryQuery(q2.Path)
+		if s.runningQueries() != 1 || !s.busy() {
+			t.Errorf("expected runningQueries()=1 and busy()=true with parked running query, got running=%d busy=%v",
+				s.runningQueries(), s.busy())
+		}
+	})
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
 }

@@ -4,7 +4,6 @@ package ui
 
 import (
 	"context"
-	"maps"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,12 +11,15 @@ import (
 
 	bigquery "google.golang.org/api/bigquery/v2"
 
+	"maps"
+
 	"github.com/paulourio/bqui/internal/app"
-	"github.com/paulourio/bqui/internal/app/picker"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
+
+	"github.com/paulourio/bqui/internal/app/picker"
 )
 
 // The preview lane is held until the next main-thread turn. A finished read
@@ -387,5 +389,24 @@ func TestPickerPersistsSourceSelections(t *testing.T) {
 	})
 	await(s2, func(w *pickerWindow) bool {
 		return len(w.rows) == 0 && strings.HasPrefix(objc.GoString(objc.Msg(w.note, "stringValue")), "No matches")
+	})
+}
+
+// Opening and closing the picker again and again retains no more theme
+// colours.
+func TestPickerReopenKeepsThemeColorsBounded(t *testing.T) {
+	s, _, _ := newLibraryShell(t, "SELECT 1")
+	defer onMain(t, s.Close)
+
+	onMain(t, func() {
+		before := len(s.themeColors)
+		for range 3 {
+			s.openPicker()
+			s.closePicker()
+		}
+		after := len(s.themeColors)
+		if after != before {
+			t.Errorf("expected s.themeColors unchanged across openPicker/closePicker cycles, got %d -> %d", before, after)
+		}
 	})
 }

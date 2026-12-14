@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -106,4 +107,43 @@ func TestQueryStatusWindowClosed(t *testing.T) {
 	if st := statusOf(t, s, q.Path); st != app.QueryCancelled {
 		t.Errorf("after Close: %v, want cancelled", st)
 	}
+}
+
+// A cost report for query A that arrives after the window switched to
+// query B does not show A's SQL errors on B.
+func TestLateCostReportStaysWithItsQuery(t *testing.T) {
+	s, _, qs := newLibraryShell(t, "SELECT bad", "SELECT 1")
+	defer onMain(t, s.Close)
+
+	onMain(t, func() {
+		uriA := "file://" + filepath.ToSlash(qs[0].Path)
+		s.onCost(app.DocCost{
+			URI:        uriA,
+			ErrorCount: 1,
+			Errors:     []app.CostError{{Line: 1, Column: 8, Message: "Unrecognized name: bad"}},
+		})
+		if objc.Send[bool](s.sqlErrorBar, "isHidden") {
+			t.Error("expected Query A cost errors to show sqlErrorBar on Query A")
+		}
+
+		// Switch to clean Query B: Query A's banner must disappear.
+		s.OpenLibraryQuery(qs[1].Path)
+		if !objc.Send[bool](s.sqlErrorBar, "isHidden") {
+			t.Error("expected sqlErrorBar hidden after switching to Query B")
+		}
+
+		// Late dry-run cost arrives for Query A after Query B is already open.
+		s.onCost(app.DocCost{
+			URI:        uriA,
+			ErrorCount: 1,
+			Errors:     []app.CostError{{Line: 1, Column: 8, Message: "Unrecognized name: bad"}},
+		})
+
+		if !objc.Send[bool](s.sqlErrorBar, "isHidden") {
+			t.Error("expected stale Query A cost to be ignored on Query B")
+		}
+		if total := s.Diags.data.Total; total != 0 {
+			t.Errorf("expected Diags to filter stale URI (Total=0), got %d", total)
+		}
+	})
 }
