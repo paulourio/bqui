@@ -297,6 +297,23 @@ func TestPlanKeepsOrderByComments(t *testing.T) {
 			"line comment ends before text after the list", "FROM t\n|> ORDER BY a, -- x\n  b /* end */", p("b"),
 			"FROM t\n|> ORDER BY b DESC,\n  a -- x\n /* end */",
 		},
+		{
+			"leading commas keep their layout", head + "a\n  , b\n  , c", p("c"),
+			head + "c DESC\n  , a\n  , b",
+		},
+		{
+			"line comment ends before a semicolon after a quoted /*", "FROM t |> ORDER BY IF(a = 1, '/*', 'x'), -- note\n b;", p("b"),
+			"FROM t |> ORDER BY b DESC,\n IF(a = 1, '/*', 'x') -- note\n;",
+		},
+		{
+			"line comment ends before a block comment after a quoted /*", "FROM t |> ORDER BY IF(a = 1, '/*', 'x'), -- note\n b /* end */", p("b"),
+			"FROM t |> ORDER BY b DESC,\n IF(a = 1, '/*', 'x') -- note\n /* end */",
+		},
+		// Control: the same without the quoted /*.
+		{
+			"line comment ends before a semicolon", "FROM t |> ORDER BY IF(a = 1, 'y', 'x'), -- note\n b;", p("b"),
+			"FROM t |> ORDER BY b DESC,\n IF(a = 1, 'y', 'x') -- note\n;",
+		},
 		{"form feed", "SELECT a, b FROM t ORDER BY a,\fb", p("b"), "SELECT a, b FROM t ORDER BY b DESC,\fa"},
 		{"vertical tab", "SELECT a, b FROM t ORDER BY a,\vb", p("b"), "SELECT a, b FROM t ORDER BY b DESC,\va"},
 		{"multi-line keys keep their lines", head + "a,\n  b,\n  c", p("c"), head + "c DESC,\n  a,\n  b"},

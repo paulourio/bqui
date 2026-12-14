@@ -11,9 +11,11 @@ import (
 // COLLATE) and keeping the others byte for byte.
 //
 // Comments move with the key they follow: the text between a key and
-// its comma, and a line comment on the same line after that comma
-// (listItem). The rest of each separator (the gap: line breaks,
-// indentation, other comments) stays in its place in the list.
+// its comma when it holds a comment, and a line comment on the same line
+// after that comma (listItem). The rest of each separator (a slot: blanks
+// before the comma, and the gap after it with line breaks, indentation
+// and other comments) stays in its place in the list, so a leading-comma
+// layout stays one too.
 func (lq *lastQuery) rewrite(keys []keyNode, name string, path []string, ordinal, byOrd int, desc bool, kw keywords) ([]Edit, error) {
 	if len(keys) == 0 {
 		return nil, errUnplaced
@@ -21,7 +23,7 @@ func (lq *lastQuery) rewrite(keys []keyNode, name string, path []string, ordinal
 
 	clicked := listItem{text: name + kw.dir(desc)}
 	items := make([]listItem, 0, len(keys)+1)
-	gaps := make([]string, 0, len(keys))
+	slots := make([]slot, 0, len(keys))
 	matched := false
 
 	for i, k := range keys {
@@ -29,16 +31,20 @@ func (lq *lastQuery) rewrite(keys []keyNode, name string, path []string, ordinal
 
 		if i+1 < len(keys) {
 			var (
-				gap string
-				ok  bool
+				sl slot
+				ok bool
 			)
 
-			it.pre, it.post, gap, ok = splitSep(lq.sql[k.end:keys[i+1].start])
+			it.pre, it.post, sl.gap, ok = splitSep(lq.sql[k.end:keys[i+1].start])
 			if !ok {
 				return nil, errUnplaced
 			}
 
-			gaps = append(gaps, gap)
+			if blankOnly(it.pre) {
+				sl.lead, it.pre = it.pre, ""
+			}
+
+			slots = append(slots, sl)
 		}
 
 		if !lq.sameKey(k, path, ordinal, byOrd) {
@@ -57,19 +63,25 @@ func (lq *lastQuery) rewrite(keys []keyNode, name string, path []string, ordinal
 	}
 
 	if !matched {
-		gaps = append([]string{" "}, gaps...)
+		slots = append([]slot{{gap: " "}}, slots...)
 	}
 
 	items = append([]listItem{clicked}, items...)
-	gaps, extra := fitGaps(gaps, len(items)-1)
+	slots, extra := fitSlots(slots, len(items)-1)
 
 	after := lq.sql[keys[len(keys)-1].end:]
 
-	return []Edit{{Start: keys[0].start, End: keys[len(keys)-1].end, Text: renderList(items, gaps, extra, after)}}, nil
+	return []Edit{{Start: keys[0].start, End: keys[len(keys)-1].end, Text: renderList(items, slots, extra, after)}}, nil
 }
 
+// slot is the place between two keys that stays put: lead, the blanks
+// before the comma (when the key's own text there is only blanks), and
+// gap, the text after the comma and its key's line comment.
+type slot struct{ lead, gap string }
+
 // listItem is one ORDER BY key with the comments that belong to it: pre,
-// the text between the key and its comma, and post, a line comment
+// the text between the key and its comma when it holds a comment, and
+// post, a line comment
 // after the comma on the same line (blanks before it included, its line
 // break not).
 type listItem struct{ text, pre, post string }
@@ -86,59 +98,75 @@ func joinLineComments(a, b string) string {
 	}
 }
 
-// fitGaps cuts gaps to n: a gap past n that holds only blanks goes; one
-// that holds a comment joins the gap before it, or extra when none is
-// left, so no comment is lost.
-func fitGaps(gaps []string, n int) (kept []string, extra string) {
-	for len(gaps) > n {
-		last := gaps[len(gaps)-1]
-		gaps = gaps[:len(gaps)-1]
+// fitSlots cuts slots to n: a slot past n that holds only blanks goes;
+// the gap of one that holds a comment joins the gap before it, or extra
+// when none is left, so no comment is lost.
+func fitSlots(slots []slot, n int) (kept []slot, extra string) {
+	for len(slots) > n {
+		last := slots[len(slots)-1].gap
+		slots = slots[:len(slots)-1]
 
 		switch {
 		case blankOnly(last):
-		case len(gaps) > 0:
-			gaps[len(gaps)-1] += last
+		case len(slots) > 0:
+			slots[len(slots)-1].gap += last
 		default:
 			extra = last + extra
 		}
 	}
 
-	return gaps, extra
+	return slots, extra
 }
 
-// renderList writes the keys with a comma and gaps[i] after key i, and
-// extra after the last. A line comment always ends at a line break
-// before the next text; after the list, only when text follows on its
-// line (after).
-func renderList(items []listItem, gaps []string, extra, after string) string {
+// renderList writes the keys with slots[i] and a comma after key i, and
+// extra after the last. A line comment (a post) always ends at a line
+// break before the next text; after the list, only when text follows on
+// its line (after). pre and the gaps end any line comment they hold
+// themselves: a key or a comma followed it in the query.
+func renderList(items []listItem, slots []slot, extra, after string) string {
 	var b strings.Builder
 
 	for i, it := range items {
 		b.WriteString(it.text)
-		b.WriteString(it.pre)
 
 		if i+1 < len(items) {
+			if it.pre != "" {
+				b.WriteString(it.pre)
+			} else {
+				b.WriteString(slots[i].lead)
+			}
+
 			b.WriteByte(',')
 			b.WriteString(it.post)
 
-			if it.post != "" && !startsLine(gaps[i]) {
+			if it.post != "" && !startsLine(slots[i].gap) {
 				b.WriteByte('\n')
 			}
 
-			b.WriteString(gaps[i])
+			b.WriteString(slots[i].gap)
 
 			continue
 		}
 
-		tail := it.post + extra
-		if it.post != "" && extra != "" && !startsLine(extra) {
-			tail = it.post + "\n" + extra
-		}
+		b.WriteString(it.pre)
 
-		b.WriteString(strings.TrimRightFunc(tail, hBlank))
+		switch {
+		case it.post == "":
+			b.WriteString(extra)
+		case extra == "":
+			b.WriteString(it.post)
 
-		if endsInLineComment(b.String()) && after != "" && !startsLine(after) {
-			b.WriteByte('\n')
+			if after != "" && !startsLine(after) {
+				b.WriteByte('\n')
+			}
+		default:
+			b.WriteString(it.post)
+
+			if !startsLine(extra) {
+				b.WriteByte('\n')
+			}
+
+			b.WriteString(extra)
 		}
 	}
 
@@ -235,26 +263,3 @@ func hBlank(r rune) bool { return r != '\n' && r != '\r' && blank(r) }
 func blankOnly(s string) bool { return strings.TrimFunc(s, blank) == "" }
 
 func startsLine(s string) bool { return strings.HasPrefix(s, "\n") || strings.HasPrefix(s, "\r") }
-
-// endsInLineComment reports whether s ends inside a -- or # comment.
-func endsInLineComment(s string) bool {
-	line := s[strings.LastIndexAny(s, "\r\n")+1:]
-
-	for i := 0; i < len(line); {
-		switch {
-		case strings.HasPrefix(line[i:], "--") || line[i] == '#':
-			return true
-		case strings.HasPrefix(line[i:], "/*"):
-			end := strings.Index(line[i+2:], "*/")
-			if end < 0 {
-				return false
-			}
-
-			i += end + 4
-		default:
-			i++
-		}
-	}
-
-	return false
-}
