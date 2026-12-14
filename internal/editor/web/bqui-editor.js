@@ -2150,6 +2150,35 @@
     nativeClipboard();
     markGutter(ed);
 
+    // Monaco's MultiCursorSelectionController hardcodes matchCase = true when
+    // starting Cmd+D / Shift+Cmd+L from a collapsed cursor. Respect the Find
+    // widget's matchCase setting (case-insensitive by default) so SQL keywords
+    // and identifiers match regardless of case unless Match Case is turned on.
+    (function () {
+      if (typeof ed.getContribution !== 'function') return;
+      var ctrl = ed.getContribution('editor.contrib.multiCursorController');
+      if (!ctrl || typeof ctrl._beginSessionIfNeeded !== 'function') return;
+      var origBegin = ctrl._beginSessionIfNeeded.bind(ctrl);
+      ctrl._beginSessionIfNeeded = function (findController) {
+        var hadSession = !!ctrl._session;
+        var findState = findController && typeof findController.getState === 'function' ? findController.getState() : null;
+        var wantMatchCase = !!(findState && findState.matchCase);
+        origBegin(findController);
+        if (!hadSession && ctrl._session && ctrl._session.isDisconnectedFromFindController) {
+          ctrl._session.matchCase = wantMatchCase;
+          if (findState && !wantMatchCase) {
+            var prevUses = ctrl._session.usesFindOptions;
+            ctrl._session.usesFindOptions = false;
+            try {
+              findState.change({ matchCaseOverride: 0 }, false);
+            } finally {
+              ctrl._session.usesFindOptions = prevUses;
+            }
+          }
+        }
+      };
+    })();
+
     // Escape closes the completion list for good: a live catalog search
     // that finishes later does not open it again (catalogSearchDone).
     ed.onKeyDown(function (e) {

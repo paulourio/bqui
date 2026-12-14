@@ -1526,3 +1526,63 @@ func TestVimSidebarTreeOperations(t *testing.T) {
 	})
 }
 
+func TestEditorMultiCursorCaseInsensitive(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.toml")
+	writeVimTestConfig(t, cfgPath, false, false)
+	t.Setenv(bqconfig.UserConfigEnv, cfgPath)
+
+	s, _, _ := newLibraryShell(t, "")
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	if !s.Editor.WaitReady(20 * time.Second) {
+		t.Fatal("editor not ready")
+	}
+
+	onMain(t, func() {
+		objc.Msg(s.NSApp, "activateIgnoringOtherApps:", true)
+		objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)
+	})
+	waitKeyWindow(t, s.Window)
+	onMain(t, func() { s.Editor.Focus() })
+
+	if !waitFor(5*time.Second, func() bool { return editorTextFocus(t, s) }) {
+		t.Fatal("Monaco has no focus")
+	}
+
+	eval := ghostPage(t, s)
+
+	// Cmd+D from collapsed cursor matches case-insensitively (whole word, skipping foobar).
+	if got := eval(`
+		m.setValue('SELECT foo, FOO, Foo, foobar FROM t');
+		ed.setPosition({ lineNumber: 1, column: 8 });
+		ed.trigger('keyboard', 'editor.action.addSelectionToNextFindMatch', null);
+		ed.trigger('keyboard', 'editor.action.addSelectionToNextFindMatch', null);
+		ed.trigger('keyboard', 'editor.action.addSelectionToNextFindMatch', null);
+		return ed.getSelections().map(s => m.getValueInRange(s)).join('|');
+	`); got != "foo|FOO|Foo" {
+		t.Fatalf("Cmd+D selections = %q, want foo|FOO|Foo", got)
+	}
+
+	// Shift+Cmd+L (selectHighlights) from collapsed cursor also matches case-insensitively.
+	if got := eval(`
+		ed.setPosition({ lineNumber: 1, column: 8 });
+		ed.trigger('keyboard', 'editor.action.selectHighlights', null);
+		return ed.getSelections().map(s => m.getValueInRange(s)).join('|');
+	`); got != "foo|FOO|Foo" {
+		t.Fatalf("Shift+Cmd+L selections = %q, want foo|FOO|Foo", got)
+	}
+
+	// Explicit Find Match Case toggle still enforces case-sensitive Cmd+D.
+	if got := eval(`
+		const fc = ed.getContribution('editor.contrib.findController');
+		fc.getState().change({ matchCase: true }, false);
+		ed.setPosition({ lineNumber: 1, column: 8 });
+		ed.trigger('keyboard', 'editor.action.addSelectionToNextFindMatch', null);
+		ed.trigger('keyboard', 'editor.action.addSelectionToNextFindMatch', null);
+		const out = ed.getSelections().map(s => m.getValueInRange(s)).join('|');
+		fc.getState().change({ matchCase: false }, false);
+		return out;
+	`); got != "foo" {
+		t.Fatalf("Cmd+D with matchCase=true selections = %q, want foo", got)
+	}
+}
