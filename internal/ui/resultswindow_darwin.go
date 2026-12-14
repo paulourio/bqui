@@ -897,8 +897,8 @@ func (w *ResultsWindow) Chart() *ChartPane { return w.panes.Chart }
 // Graph is the window's Execution graph pane (smoke checks).
 func (w *ResultsWindow) Graph() *GraphPane { return w.panes.Graph }
 
-// GraphTabRestored reports whether the Exec Graph split view has applied
-// its initial size (smoke checks).
+// GraphTabRestored reports whether the Exec Graph tab has had a width and
+// placed its panes (smoke checks).
 func (w *ResultsWindow) GraphTabRestored() bool { return w.panes.GraphTab.Restored() }
 
 // StatementWidth is the Exec Graph statement pane's width (smoke checks).

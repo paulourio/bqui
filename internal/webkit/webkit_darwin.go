@@ -83,6 +83,8 @@ type Navigation struct {
 
 // WebView is a configured WKWebView.
 type WebView struct {
+	// View is the WKWebView, owned (+1) by the WebView from New until
+	// Close releases it (the appkit package doc states the rule).
 	View objc.ID
 	opts Options
 	// nav is the navigation delegate, which the view holds weakly.

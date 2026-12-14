@@ -110,7 +110,7 @@ func NewBanner() *Banner {
 		Equal(Anchor(b.links, "widthAnchor"), Anchor(text, "widthAnchor"), 0),
 	)
 
-	b.View = objc.Msg(box, "autorelease") // see NewView
+	b.View = objc.Msg(box, "autorelease") // see the package doc on ownership
 	SetHidden(box, true)
 
 	return b

@@ -27,7 +27,7 @@ const popUpFontSize = 11.0
 // refilling it makes no new targets.
 func MenuPopUp(pullsDown bool) objc.ID {
 	p := objc.Msg(objc.Msg(objc.Msg(objc.Cls("NSPopUpButton"), "alloc"),
-		"initWithFrame:pullsDown:", MakeRect(0, 0, 0, 0), pullsDown), "autorelease") // see NewView
+		"initWithFrame:pullsDown:", MakeRect(0, 0, 0, 0), pullsDown), "autorelease") // see the package doc on ownership
 	objc.Msg(p, "setControlSize:", uint64(1)) // NSControlSizeSmall
 	objc.Msg(p, "setFont:", objc.Msg(objc.Cls("NSFont"), "systemFontOfSize:", UISize(popUpFontSize)))
 	objc.Msg(p, "setAutoenablesItems:", false)

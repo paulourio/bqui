@@ -55,7 +55,7 @@ func revealInHScroll(responder objc.ID) {
 // the view holding it. Its height is the row's: pin the scroll view's
 // edges but not its height.
 func HScroll(row objc.ID) objc.ID {
-	sv := objc.Msg(objc.Msg(objc.Msg(overlayScrollClass(), "alloc"), "init"), "autorelease") // see NewView
+	sv := objc.Msg(objc.Msg(objc.Msg(overlayScrollClass(), "alloc"), "init"), "autorelease") // see the package doc on ownership
 	UseAutoLayout(sv)
 	objc.Msg(sv, "setBorderType:", uint64(0))
 	objc.Msg(sv, "setDrawsBackground:", false)

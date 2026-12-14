@@ -2,8 +2,8 @@
 
 // Package objc is bqui's thin layer over purego's Objective-C runtime
 // bindings: framework loading, a selector cache, typed message sends, class
-// registration, action targets, and main-thread dispatch through a single
-// libdispatch trampoline.
+// registration, action targets, and main-thread dispatch through a
+// CoreFoundation run-loop source on the main run loop (dispatch_darwin.go).
 package objc
 
 import (
