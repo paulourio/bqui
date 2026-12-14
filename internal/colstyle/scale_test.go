@@ -3,6 +3,7 @@ package colstyle
 import (
 	"context"
 	"errors"
+	"math"
 	"strconv"
 	"testing"
 	"time"
@@ -85,6 +86,44 @@ func TestScanStatsTruncates(t *testing.T) {
 	scales, cov, err = ScanStats(context.Background(), g, g.Columns()[3:4], 0)
 	if err != nil || cov.Truncated || scales[0].Stats.Count != colorscale.MaxValues {
 		t.Fatalf("at the cap: %+v, %d values, %v", cov, scales[0].Stats.Count, err)
+	}
+}
+
+// TestScanStatsSkipsNonFinite: NaN and ±Inf are not colour-scale values,
+// so they do not fill the cap ahead of finite ones; NUMERIC text beyond
+// float64 is skipped the same way.
+func TestScanStatsSkipsNonFinite(t *testing.T) {
+	m := &results.MemoryStore{}
+	g := results.NewGrid([]results.Field{{Name: "f", Type: results.TypeFloat64}, {Name: "n", Type: results.TypeBigNumeric}}, m)
+
+	var rows [][]any
+
+	for range 10 {
+		rows = append(rows, []any{math.NaN(), "1e400"})
+	}
+
+	rows = append(rows, []any{math.Inf(1), "-1e400"}, []any{math.Inf(-1), "NaN"})
+
+	for k := range 5 {
+		rows = append(rows, []any{float64(k), strconv.Itoa(k)})
+	}
+
+	results.AppendRows(g, m, rows)
+
+	scales, cov, err := ScanStats(context.Background(), g, g.Columns(), 10)
+	if err != nil || cov.Truncated {
+		t.Fatalf("coverage %+v, %v", cov, err)
+	}
+
+	for i, sc := range scales {
+		if !sc.OK || sc.Stats.Count != 5 || sc.Stats.Min != 0 || sc.Stats.Max != 4 {
+			t.Errorf("column %d: OK=%v %+v, want 5 values in [0, 4]", i, sc.OK, sc.Stats)
+		}
+	}
+
+	// Control: five finite values over a cap of four still truncate.
+	if scales, cov, err := ScanStats(context.Background(), g, g.Columns(), 4); err != nil || !cov.Truncated || scales[0].Stats.Count != 4 {
+		t.Fatalf("over the cap: %+v, %+v, %v", cov, scales[0].Stats, err)
 	}
 }
 
