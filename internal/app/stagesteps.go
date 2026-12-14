@@ -145,6 +145,66 @@ func (sr *StepRender) Lines(stage int64, i int, names bool) ([][]StepSeg, map[in
 	return out, sr.r.VarOrder()
 }
 
+// FormatStep formats step i of stage in the Names or $n form, with its kind on
+// the first line followed by its substeps.
+func (sr *StepRender) FormatStep(stage int64, i int, names bool) string {
+	if sr == nil || sr.p == nil {
+		return ""
+	}
+
+	st, ok := sr.p.Stage(stage)
+	if !ok || i < 0 || i >= len(st.Steps) {
+		return ""
+	}
+
+	if !names {
+		return FormatPlanStep(st.Steps[i])
+	}
+
+	lines, _ := sr.Lines(stage, i, true)
+	if lines == nil {
+		return FormatPlanStep(st.Steps[i])
+	}
+
+	subs := make([]string, len(lines))
+	for j, line := range lines {
+		var sb strings.Builder
+		for _, seg := range line {
+			sb.WriteString(seg.Text)
+		}
+
+		subs[j] = sb.String()
+	}
+
+	return formatStepLines(st.Steps[i].Kind, subs)
+}
+
+// FormatStageSteps formats every step of stage in the Names or $n form,
+// separated by blank lines.
+func (sr *StepRender) FormatStageSteps(stage int64, names bool) string {
+	if sr == nil || sr.p == nil {
+		return ""
+	}
+
+	st, ok := sr.p.Stage(stage)
+	if !ok || len(st.Steps) == 0 {
+		return ""
+	}
+
+	if !names {
+		return FormatStageSteps(st)
+	}
+
+	parts := make([]string, 0, len(st.Steps))
+	for i := range st.Steps {
+		if s := sr.FormatStep(stage, i, true); s != "" {
+			parts = append(parts, s)
+		}
+	}
+
+	return strings.Join(parts, "\n\n")
+}
+
 // stageTips returns the tooltips of every variable shown in stage.
 func (sr *StepRender) stageTips(stage int64, sv *plan.StageVars) map[int]VarTip {
 	if t, ok := sr.tips[stage]; ok {
