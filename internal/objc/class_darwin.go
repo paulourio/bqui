@@ -356,31 +356,43 @@ func LazyClass(name, super string, protocols []string, methods func() []Method) 
 
 // Registry maps Objective-C instances of a Go-backed class to their Go state.
 type Registry[T any] struct {
-	mu       sync.RWMutex
-	m        map[ID]T
+	mu sync.RWMutex
+	m  map[ID]T
+	// tied holds the live objects Bind tied a dealloc sentinel to, bound
+	// or not: one sentinel per object lifetime, whatever Delete and Bind
+	// did since. The sentinel removes the object.
+	tied     map[ID]struct{}
 	released int
 }
 
 // Bind associates v with id until id is destroyed: the entry is deleted
 // then (Tie), so the Go state lives exactly as long as the object. Binding
-// an ID that is bound already replaces its state and ties nothing more.
+// an ID again, also after Delete, replaces its state and ties nothing
+// more: the object's first Bind tied the one sentinel it needs.
 func (r *Registry[T]) Bind(id ID, v T) {
 	r.mu.Lock()
 	if r.m == nil {
 		r.m = make(map[ID]T)
 	}
 
-	_, bound := r.m[id]
+	if r.tied == nil {
+		r.tied = make(map[ID]struct{})
+	}
+
 	r.m[id] = v
+	_, tied := r.tied[id]
+	r.tied[id] = struct{}{}
 	r.mu.Unlock()
 
-	if bound {
+	if tied {
 		return
 	}
 
 	Tie(id, func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
+
+		delete(r.tied, id)
 
 		if _, ok := r.m[id]; ok {
 			delete(r.m, id)

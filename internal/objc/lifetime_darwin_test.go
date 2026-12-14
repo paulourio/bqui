@@ -112,6 +112,46 @@ func TestRegistryBindTwiceTiesOnce(t *testing.T) {
 	})
 }
 
+// Delete and then Bind on a live object (WatchFocus unwatches and watches
+// again) keeps the one sentinel the first Bind tied: the release runs one
+// finalizer, deletes the entry once and leaves nothing tied. A second
+// object bound afterwards gets its own sentinel (control).
+func TestRegistryDeleteThenBindTiesOnce(t *testing.T) {
+	WithPool(func() {
+		var r Registry[int]
+
+		base := FinalizerCount()
+		obj := New("NSObject")
+
+		r.Bind(obj, 1)
+		r.Delete(obj)
+		r.Bind(obj, 2)
+
+		if got := FinalizerCount(); got != base+1 {
+			t.Errorf("pending finalizers after Bind, Delete, Bind = %d, want %d", got, base+1)
+		}
+
+		Release(obj)
+
+		if got, n := r.Released(), r.Len(); got != 1 || n != 0 {
+			t.Errorf("after release: Released = %d, entries %d; want 1 and 0", got, n)
+		}
+
+		if got := FinalizerCount(); got != base {
+			t.Errorf("pending finalizers after release = %d, want %d", got, base)
+		}
+
+		other := New("NSObject")
+		r.Bind(other, 3)
+
+		if got := FinalizerCount(); got != base+1 {
+			t.Errorf("control: pending finalizers for a new object = %d, want %d", got, base+1)
+		}
+
+		Release(other)
+	})
+}
+
 func TestTargetForLivesWithOwner(t *testing.T) {
 	base := TargetCount()
 
