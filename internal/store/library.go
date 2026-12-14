@@ -1114,7 +1114,7 @@ func (l *Library) DuplicateQuery(q Query) (Query, error) {
 		return Query{}, err
 	}
 
-	if err := WriteQuery(meta, body); err != nil {
+	if err := l.WriteQuery(meta, body); err != nil {
 		_ = os.Remove(SidecarPath(meta.Path))
 
 		return Query{}, err
