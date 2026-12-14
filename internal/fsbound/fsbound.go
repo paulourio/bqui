@@ -3,7 +3,7 @@
 // dump cannot stall the app or exhaust its memory.
 //
 // Every recursive walk and every read of a user-supplied file goes through
-// this package (see CLAUDE.md, "Bounded resources").
+// this package (see AGENTS.md, "Bounded resources").
 package fsbound
 
 import (
