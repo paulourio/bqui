@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"unicode/utf8"
 
 	"github.com/paulourio/bqui/internal/colstyle"
 )
@@ -245,8 +246,9 @@ func CleanTitle(title string) (string, error) {
 // picksVersion is the version of the stored form.
 const picksVersion = 1
 
-// Validate checks the limits (MaxY, MaxNameBytes), that no Y column is
-// picked twice and that every enum is in range.
+// Validate checks the limits (MaxY, MaxNameBytes), that every column name
+// is valid UTF-8 (BigQuery's always are; JSON would not keep another),
+// that no Y column is picked twice and that every enum is in range.
 func (p Picks) Validate() error {
 	if len(p.Y) > MaxY {
 		return fmt.Errorf("%w: %d picked", ErrTooManyY, len(p.Y))
@@ -255,6 +257,10 @@ func (p Picks) Validate() error {
 	for _, n := range append([]string{p.X, p.Breakdown}, p.Y...) {
 		if len(n) > MaxNameBytes {
 			return fmt.Errorf("%w: %d bytes", ErrNameTooLong, len(n))
+		}
+
+		if !utf8.ValidString(n) {
+			return fmt.Errorf("%w: column name %q is not valid UTF-8", ErrBadPicks, n)
 		}
 	}
 

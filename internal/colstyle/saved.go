@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Limits on a query's saved column styles.
@@ -26,7 +27,7 @@ const (
 )
 
 // ErrTooLarge reports a record over MaxBytes, or a column name over
-// MaxNameBytes.
+// MaxNameBytes or not valid UTF-8 (which JSON would not keep).
 var ErrTooLarge = errors.New("column styles too large")
 
 // Entry is one styled column.
@@ -74,11 +75,12 @@ func (s Styles) index(column string) int {
 // With returns s with column set to st, as the newest entry; the zero
 // Style removes it. Past MaxColumns, or when the saved record would pass
 // MaxBytes, the oldest entries are dropped and named in dropped; the
-// newest is always kept. A column name over MaxNameBytes, or a title over
-// MaxTitleBytes, is refused with ErrTooLarge and s returned unchanged.
+// newest is always kept. A column name over MaxNameBytes or not valid
+// UTF-8, or a title over MaxTitleBytes, is refused with ErrTooLarge and s
+// returned unchanged.
 func (s Styles) With(column string, st Style) (out Styles, dropped []string, err error) {
-	if len(column) > MaxNameBytes {
-		return s, nil, fmt.Errorf("%w: column name of %d bytes exceeds %d", ErrTooLarge, len(column), MaxNameBytes)
+	if err := checkName(column); err != nil {
+		return s, nil, err
 	}
 
 	if len(st.Title) > MaxTitleBytes {
@@ -161,6 +163,10 @@ func Encode(s Styles) ([]byte, error) {
 	rec := savedRecord{V: Version, Columns: make([]savedColumn, 0, len(s.entries))}
 
 	for _, e := range s.entries {
+		if err := checkName(e.Column); err != nil {
+			return nil, err
+		}
+
 		c := savedColumn{Name: e.Column, Title: e.Style.Title, Align: e.Style.Align}
 		if e.Style.Format != (Format{}) {
 			sf := savedFormatOf(e.Style.Format)
@@ -185,6 +191,20 @@ func Encode(s Styles) ([]byte, error) {
 	}
 
 	return b, nil
+}
+
+// checkName refuses a column name that cannot be saved and read back:
+// over MaxNameBytes, or not valid UTF-8, which JSON replaces.
+func checkName(column string) error {
+	if len(column) > MaxNameBytes {
+		return fmt.Errorf("%w: column name of %d bytes exceeds %d", ErrTooLarge, len(column), MaxNameBytes)
+	}
+
+	if !utf8.ValidString(column) {
+		return fmt.Errorf("%w: column name %q is not valid UTF-8", ErrTooLarge, column)
+	}
+
+	return nil
 }
 
 // Decode reads a saved record. Input over MaxBytes or that is not a

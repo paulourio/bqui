@@ -88,6 +88,37 @@ func TestWith(t *testing.T) {
 	}
 }
 
+// TestNameUTF8: a column name that is not valid UTF-8 would come back
+// from JSON as another name, so With and Encode refuse it; a valid name
+// of MaxNameBytes multi-byte runes round-trips (control).
+func TestNameUTF8(t *testing.T) {
+	t.Parallel()
+
+	bad := strings.Repeat("\xff", MaxNameBytes)
+	base := mustWith(t, Styles{}, "a", Style{Align: AlignLeft})
+
+	if out, _, err := base.With(bad, Style{Align: AlignLeft}); !errors.Is(err, ErrTooLarge) || out.Len() != 1 {
+		t.Errorf("With(invalid UTF-8) = %v, %d entries; want ErrTooLarge and s unchanged", err, out.Len())
+	}
+
+	if _, err := Encode(Styles{entries: []Entry{{Column: bad, Style: Style{Align: AlignLeft}}}}); !errors.Is(err, ErrTooLarge) {
+		t.Errorf("Encode(invalid UTF-8) = %v, want ErrTooLarge", err)
+	}
+
+	good := strings.Repeat("é", MaxNameBytes/2)
+	s := mustWith(t, base, good, Style{Align: AlignRight})
+
+	b, err := Encode(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, notes, err := Decode(b)
+	if err != nil || len(notes) != 0 || got.Get(good).Align != AlignRight || got.Len() != 2 {
+		t.Fatalf("round trip of a %d-byte name: %+v, %v, %v", len(good), got.Entries(), notes, err)
+	}
+}
+
 func TestWithMaxColumns(t *testing.T) {
 	t.Parallel()
 
