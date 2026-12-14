@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -154,7 +155,10 @@ func fillJobRow(r *JobRow, cfg *bigquery.JobConfiguration, st *bigquery.JobStati
 		return
 	}
 
-	r.Created = time.UnixMilli(st.CreationTime)
+	if st.CreationTime > 0 { // 0 is unknown, not 1970
+		r.Created = time.UnixMilli(st.CreationTime)
+	}
+
 	r.SlotMs = st.TotalSlotMs
 
 	if st.EndTime > 0 {
@@ -442,17 +446,26 @@ func (h *History) Filter(q JobQuery) []JobRow {
 // CutNote describes a time window that holds more jobs than MaxHistoryRows:
 // short for the header ("cut at 2026-11-20 14:03"), tip for its tooltip.
 // Both are "" unless a window is on and the cap stopped loading. The bound
-// is the creation time of the oldest loaded job: older jobs in the window
-// were not loaded.
+// is the creation time of the oldest loaded job that has one: older jobs
+// in the window were not loaded. Without any creation time the note names
+// no bound.
 func (h *History) CutNote() (short, tip string) {
 	if !h.cut || h.window.IsZero() || len(h.rows) == 0 {
 		return "", ""
 	}
 
-	bound := h.rows[len(h.rows)-1].Created.Local().Format("2006-01-02 15:04")
+	tip = "The time window holds more than " + CountInt(MaxHistoryRows) +
+		" jobs. Only the newest " + CountInt(MaxHistoryRows) + " are loaded"
 
-	return "cut at " + bound, "The time window holds more than " + CountInt(MaxHistoryRows) +
-		" jobs. Only the newest " + CountInt(MaxHistoryRows) + " are loaded: jobs created before " + bound + " are left out."
+	for _, r := range slices.Backward(h.rows) {
+		if c := r.Created; !c.IsZero() {
+			bound := c.Local().Format("2006-01-02 15:04")
+
+			return "cut at " + bound, tip + ": jobs created before " + bound + " are left out."
+		}
+	}
+
+	return "cut", tip + "."
 }
 
 // CanLoadMore reports whether LoadMore would fetch: a next page exists,

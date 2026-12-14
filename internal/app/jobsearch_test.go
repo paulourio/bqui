@@ -500,6 +500,54 @@ func TestHistoryUnchangedWithEndTimes(t *testing.T) {
 	}
 }
 
+// TestJobRowUnknownCreationTime: a job without a creation time has a zero
+// Created, not 1970-01-01, so time windows treat it as unknown (a
+// -between: window reads its end time instead) and the cut note takes its
+// bound from the oldest job that has a creation time.
+func TestJobRowUnknownCreationTime(t *testing.T) {
+	job := func(created, ended int64) *bigquery.Job {
+		return &bigquery.Job{
+			JobReference: &bigquery.JobReference{ProjectId: "p", Location: "US", JobId: "j"},
+			Status:       &bigquery.JobStatus{State: "DONE"},
+			Statistics:   &bigquery.JobStatistics{CreationTime: created, EndTime: ended},
+		}
+	}
+
+	ended := searchNow.Add(-time.Hour).UnixMilli()
+
+	row := JobRowFromJob(job(0, ended))
+	if !row.Created.IsZero() {
+		t.Fatalf("CreationTime 0 gave Created %s, want zero", row.Created.UTC().Format(time.RFC3339))
+	}
+
+	if known := JobRowFromJob(job(ended, ended)); !known.Created.Equal(time.UnixMilli(ended)) {
+		t.Fatalf("control: Created %v, want %v", known.Created, time.UnixMilli(ended))
+	}
+
+	// Its primary time is its end: a -between: window over the end hides
+	// it, one over neither time keeps it (control).
+	if got := ParseJobQuery("-between:2d-0d").Filter([]JobRow{row}, searchNow); len(got) != 0 {
+		t.Errorf("-between: over its end time kept a job with no creation time")
+	}
+
+	if got := ParseJobQuery("-between:30d-7d").Filter([]JobRow{row}, searchNow); len(got) != 1 {
+		t.Errorf("control: -between: over neither time hid the job")
+	}
+
+	older := JobRowFromJob(job(searchNow.Add(-48*time.Hour).UnixMilli(), ended))
+	h := &History{cut: true, window: ParseJobQuery("past:30d").Window(), rows: []JobRow{older, row}}
+
+	bound := older.Created.Local().Format("2006-01-02 15:04")
+	if short, tip := h.CutNote(); short != "cut at "+bound || !strings.Contains(tip, bound) {
+		t.Errorf("cut note = %q / %q, want the bound %s", short, tip, bound)
+	}
+
+	h.rows = []JobRow{row}
+	if short, tip := h.CutNote(); short != "cut" || strings.Contains(tip, "1970") || strings.Contains(tip, "0001") {
+		t.Errorf("cut note without creation times = %q / %q", short, tip)
+	}
+}
+
 // TestHistoryWindowCutNote crosses MaxHistoryRows with a time window: the
 // note names the cut bound; under the cap, and without a window, there is
 // no note.
