@@ -578,6 +578,47 @@ func TestSetRefusesADanglingLinkedUserFile(t *testing.T) {
 	}
 }
 
+// TestALinkIntoAReadOnlyFolderIsUnwritable: a config.toml linked into a
+// folder bqui cannot write (a /nix/store link, say) loads as unwritable with
+// a reason that names the link and the folder, before any save; a save
+// that still reaches replace gives the same reason.
+func TestALinkIntoAReadOnlyFolderIsUnwritable(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes into a read-only folder")
+	}
+
+	folder := filepath.Join(t.TempDir(), "store")
+	target := filepath.Join(folder, "bqlang-config.toml")
+	writeFile(t, target, "[ui.editor]\ntab_size = 2\n")
+
+	if err := os.Chmod(folder, 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.Chmod(folder, 0o755) })
+
+	v, link := linkedUserView(t, target)
+	want := link + " is a link into a folder bqui can't write: " + folder
+
+	if !v.Unwritable || v.ReadOnly != want {
+		t.Errorf("view: Unwritable=%v ReadOnly=%q, want true and %q", v.Unwritable, v.ReadOnly, want)
+	}
+
+	if _, err := Set(v, "ui.editor.tab_size", int64(4)); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Set = %v, want %q", err, want)
+	}
+
+	if err := replace(link, []byte("x = 1\n"), true); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("replace = %v, want %q", err, want)
+	}
+
+	assertStillLink(t, link)
+
+	if text, _ := os.ReadFile(target); string(text) != "[ui.editor]\ntab_size = 2\n" {
+		t.Errorf("target changed: %q", text)
+	}
+}
+
 // TestProblemsErrorText: the message names the first error, else the
 // first warning, else says the file has problems; it never panics.
 func TestProblemsErrorText(t *testing.T) {

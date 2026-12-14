@@ -12,6 +12,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/paulourio/bqlang/bqconfig"
+	"golang.org/x/sys/unix"
 
 	"github.com/paulourio/bqui/internal/tomledit"
 )
@@ -286,7 +287,7 @@ func hasTOMLValues(doc map[string]any) bool {
 func replace(path string, text []byte, private bool) error {
 	path, linkErr := linkTarget(path)
 	if linkErr != nil {
-		return linkErr
+		return fmt.Errorf("settings: %w", linkErr)
 	}
 
 	dir := filepath.Dir(path)
@@ -326,9 +327,13 @@ func replace(path string, text []byte, private bool) error {
 }
 
 // linkTarget returns the file a link at path points to, or path itself
-// when it is not a link or does not exist. A link whose target is missing
-// is an error: writing would either replace the link or create a file
-// the user may not expect.
+// when it is not a link or does not exist. A link that cannot be written
+// through is an error whose text, a sentence naming the link, Load shows
+// as the view's ReadOnly reason:
+//   - its target is missing: writing would either replace the link or
+//     create a file the user may not expect;
+//   - its target's folder is not writable (a link into /nix/store, say):
+//     the temporary file cannot be made there.
 func linkTarget(path string) (string, error) {
 	info, err := os.Lstat(path)
 	if err != nil || info.Mode()&os.ModeSymlink == 0 {
@@ -337,11 +342,15 @@ func linkTarget(path string) (string, error) {
 
 	target, err := filepath.EvalSymlinks(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("settings: %s is a link whose target is missing", path)
+		return "", fmt.Errorf("%s is a link whose target is missing", path)
 	}
 
 	if err != nil {
-		return "", fmt.Errorf("settings: %w", err)
+		return "", err
+	}
+
+	if dir := filepath.Dir(target); unix.Access(dir, unix.W_OK|unix.X_OK) != nil {
+		return "", fmt.Errorf("%s is a link into a folder bqui can't write: %s", path, dir)
 	}
 
 	return target, nil

@@ -157,6 +157,21 @@ type View struct {
 	Unresolved string
 }
 
+// unwritableReason says why bqui must not write tab's file, before the
+// first save: another user owns a folder file, or it is a link bqui cannot
+// write through. "" when neither applies.
+func unwritableReason(tab Tab) string {
+	if tab.Dir != "" && !ownedByMe(tab) {
+		return "Another user owns " + tab.Path + ", so bqlang ignores it and bqui does not change it."
+	}
+
+	if _, err := linkTarget(tab.Path); err != nil {
+		return err.Error()
+	}
+
+	return ""
+}
+
 // Load reads a tab's file and builds its rows. A missing file gives a view
 // whose rows read their inherited values; the first write creates the
 // file. A file that is too large or does not parse gives a read-only view
@@ -177,9 +192,9 @@ func Load(env Env, tab Tab) *View {
 
 		v.Text, v.Stamp = text, stamp
 
-		if tab.Dir != "" && !ownedByMe(tab) {
+		if reason := unwritableReason(tab); reason != "" {
 			if v.ReadOnly == "" {
-				v.ReadOnly = "Another user owns " + tab.Path + ", so bqlang ignores it and bqui does not change it."
+				v.ReadOnly = reason
 			}
 
 			v.Unwritable = true
