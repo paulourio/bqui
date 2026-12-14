@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
@@ -346,9 +347,14 @@ func boolRecord(t *testing.T, rows int) ([]Field, arrow.RecordBatch) {
 	return fields, rec
 }
 
-// Building rows allocates per block, not per row: boxing a bool never
-// allocates, so a BOOL table shows any per-row allocation directly.
-func TestRowsFromRecordAllocsPerRowConstant(t *testing.T) {
+// Building rows allocates per slab, not per row: boxing a bool never
+// allocates, so a BOOL table shows any per-row allocation directly. A
+// slab holds at most slabCells cells, so a long record takes one more
+// allocation per slab and is never one large object.
+func TestRowsFromRecordAllocsPerSlab(t *testing.T) {
+	const cols = 10 // boolRecord's
+
+	perSlab := slabCells / cols
 	allocs := func(rows int) float64 {
 		fields, rec := boolRecord(t, rows)
 
@@ -359,10 +365,39 @@ func TestRowsFromRecordAllocsPerRowConstant(t *testing.T) {
 		})
 	}
 
-	if small, large := allocs(64), allocs(1024); large != small {
-		t.Errorf("RowsFromRecord allocs: %.0f for 64 rows, %.0f for 1024", small, large)
+	if small, full := allocs(maxBlockRows), allocs(perSlab); full != small {
+		t.Errorf("RowsFromRecord allocs: %.0f for %d rows, %.0f for one full slab", small, maxBlockRows, full)
 	}
 
+	const rows = 4096
+
+	slabs := (rows + perSlab - 1) / perSlab
+	if one, many := allocs(perSlab), allocs(rows); many != one+float64(slabs-1) {
+		t.Errorf("RowsFromRecord allocs: %.0f for %d rows, want %.0f (%d slabs of %d rows)",
+			many, rows, one+float64(slabs-1), slabs, perSlab)
+	}
+
+	fields, rec := boolRecord(t, rows)
+
+	out, err := RowsFromRecord(fields, rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Rows within a slab are adjacent in memory.
+	for r := 1; r < rows; r++ {
+		if r%perSlab == 0 {
+			continue
+		}
+
+		next := unsafe.Add(unsafe.Pointer(&out[r-1][cols-1]), unsafe.Sizeof(out[r][0]))
+		if unsafe.Pointer(&out[r][0]) != next {
+			t.Fatalf("row %d does not follow row %d in its slab", r, r-1)
+		}
+	}
+}
+
+func TestBuildRowsBlock(t *testing.T) {
 	fields, rec := boolRecord(t, maxBlockRows)
 
 	get, err := recordGetters(fields, rec)

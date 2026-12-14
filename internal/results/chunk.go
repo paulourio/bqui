@@ -204,16 +204,32 @@ func (c *chunk) release() {
 	}
 }
 
+// slabCells is the most cells one slab of buildRows holds: 32 KiB, Go's
+// largest small size class, so a slab is never a large object. One slab
+// for a whole 10k-row record (megabytes of pointers) made the concurrent
+// GC cycle that runs while the record decodes last about twice as long on
+// one P, and BenchmarkRetainedDecodedChunk ran over a quarter more
+// instructions.
+const slabCells = 32 << 10 / 16
+
 // buildRows converts rows [lo, hi) of a record through its getters. The
-// rows share one slab; each is capped at its columns, so cap(row) stays
-// what rowsBytes charges, and a row of no columns is non-nil and empty.
+// rows share slabs of at most slabCells cells (a wider row gets its own);
+// each row is capped at its columns, so cap(row) stays what rowsBytes
+// charges, and a row of no columns is non-nil and empty.
 func buildRows(get []getter, lo, hi int) [][]any {
 	cols := len(get)
 	rows := make([][]any, hi-lo)
-	slab := make([]any, len(rows)*cols)
+	perSlab := max(1, slabCells/max(cols, 1))
+
+	var slab []any
 
 	for r := range rows {
-		row := slab[r*cols : (r+1)*cols : (r+1)*cols]
+		if slab == nil || len(slab) < cols {
+			slab = make([]any, min(len(rows)-r, perSlab)*cols)
+		}
+
+		row := slab[:cols:cols]
+		slab = slab[cols:]
 		for c, g := range get {
 			row[c] = g(lo + r)
 		}
