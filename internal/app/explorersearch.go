@@ -381,7 +381,7 @@ func (e *Explorer) placeHit(h catalog.SearchHit) []uint64 {
 	}
 
 	switch {
-	case obj == 0 && e.listsAll(ds):
+	case obj == 0 && e.listingLacks(ds, h.CreationTime):
 		return nil // the dataset's real listing lacks it
 	case obj == 0:
 		obj = e.addSearchNode(ds, title, detail, info)
@@ -394,6 +394,8 @@ func (e *Explorer) placeHit(h catalog.SearchHit) []uint64 {
 
 // placeDataset finds or adds h's dataset under proj and returns it (0:
 // proj's real listing lacks it). A dataset hit's times and labels go on it.
+// A hit of any kind created after proj's listing loaded places the
+// dataset: the dataset is at most as old as what it holds.
 func (e *Explorer) placeDataset(proj uint64, h catalog.SearchHit) uint64 {
 	ds := e.child(proj, func(o ObjectInfo) bool { return o.Kind == KindDataset && o.Dataset == h.Dataset })
 
@@ -404,7 +406,7 @@ func (e *Explorer) placeDataset(proj uint64, h catalog.SearchHit) uint64 {
 		}
 
 		return ds
-	case e.listsAll(proj):
+	case e.listingLacks(proj, h.CreationTime):
 		return 0
 	}
 
@@ -422,6 +424,26 @@ func (e *Explorer) placeDataset(proj uint64, h catalog.SearchHit) uint64 {
 // failed or never loaded takes hits; its load replaces them.
 func (e *Explorer) listsAll(id uint64) bool {
 	return e.state[id] == loaded && !e.cut[id]
+}
+
+// listingSkew is the slack between this computer's clock, which stamps a
+// listing's load, and BigQuery's, which stamps an object's creation.
+const listingSkew = 2 * time.Minute
+
+// listingLacks reports whether id's full listing (listsAll) leaves out an
+// object created at created, so a hit for it is not placed: one created
+// before the listing loaded (less listingSkew) is gone, or the catalog
+// is stale. A hit created after it is newer than the listing and is
+// placed until a reload replaces it. A hit without a creation time is
+// left out.
+func (e *Explorer) listingLacks(id uint64, created time.Time) bool {
+	if !e.listsAll(id) {
+		return false
+	}
+
+	at, ok := e.loadedAt[id]
+
+	return !ok || created.IsZero() || !created.After(at.Add(-listingSkew))
 }
 
 // mergeHitTimes adds a hit's times to the node it landed on (mergeTimes).
@@ -534,6 +556,7 @@ func (e *Explorer) removeSearchNode(id uint64) {
 		delete(e.info, id)
 		delete(e.state, id)
 		delete(e.cut, id)
+		delete(e.loadedAt, id)
 
 		return
 	}
@@ -556,6 +579,7 @@ func (e *Explorer) removeSearchNode(id uint64) {
 		delete(e.info, k)
 		delete(e.state, k)
 		delete(e.cut, k)
+		delete(e.loadedAt, k)
 		delete(e.search.added, k)
 		delete(e.search.hits, k)
 		delete(e.search.holders, k)

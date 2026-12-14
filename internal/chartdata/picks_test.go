@@ -151,6 +151,23 @@ func TestPicksNameLimit(t *testing.T) {
 	}
 }
 
+// TestPicksNameUTF8: a column name that is not valid UTF-8 would not
+// survive JSON, so Encode refuses it; a valid name of MaxNameBytes
+// multi-byte runes round-trips (control).
+func TestPicksNameUTF8(t *testing.T) {
+	bad := strings.Repeat("\xff", MaxNameBytes)
+	for _, p := range []Picks{{X: bad}, {Breakdown: bad}, {Y: []string{"a", bad}}, {X: "ok\xffok"}} {
+		if _, err := p.Encode(); !errors.Is(err, ErrBadPicks) {
+			t.Errorf("Encode(invalid UTF-8 name) = %v, want ErrBadPicks", err)
+		}
+	}
+
+	good := strings.Repeat("é", MaxNameBytes/2)
+	for _, p := range []Picks{{X: good}, {Breakdown: good}, {Y: []string{good}}} {
+		roundTrip(t, p)
+	}
+}
+
 // picksOfSize are picks whose stored form is exactly n bytes.
 func picksOfSize(t *testing.T, n int) Picks {
 	t.Helper()

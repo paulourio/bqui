@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -472,5 +473,127 @@ func TestSidecarsNil(t *testing.T) {
 
 	if ran != 3 {
 		t.Errorf("nil keeper ran %d file operations, want 3", ran)
+	}
+}
+
+// TestSidecarsRemoveForgetsIdentity: after Remove, a new query at the same
+// path gets a new identity (no runs, snapshots or past results of the
+// old one, across restarts too), and Set on the removed ID writes no
+// sidecar.
+func TestSidecarsRemoveForgetsIdentity(t *testing.T) {
+	dir := t.TempDir()
+	db, err := store.Open(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	lib, err := store.OpenLibrary(filepath.Join(dir, "libs"), "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(lib.Close)
+
+	sc := NewSidecars(db, quietLog())
+	w, err := OpenWorkspace(WorkspaceOptions{
+		DB:       db,
+		Library:  lib,
+		Sidecars: sc,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	firstPath := w.Tab().File
+	trashedID := w.FileID()
+	if firstPath == "" || trashedID == "" {
+		t.Fatalf("initial query missing: path=%q id=%q", firstPath, trashedID)
+	}
+
+	// Run a query on Untitled-1.sql so it has a fresh run by alice@example.com.
+	now := time.Now()
+	w.Finished(RunSnapshot{
+		ID:      1,
+		Kind:    RunKindQuery,
+		SQL:     "SELECT 'secret_from_trashed_query'",
+		State:   RunDone,
+		Started: now.Add(-time.Minute),
+		Elapsed: time.Second,
+		Job:     &bq.JobRef{Project: "proj", Location: "US", JobID: "job_trashed_1"},
+	}, "proj", trashedID)
+	// Record user_email directly via RecordRun to avoid waiting on the async goroutine.
+	if rerr := db.RecordRun(context.Background(), store.Run{
+		Started:  now.Add(-30 * time.Second),
+		Project:  "proj",
+		JobID:    "job_trashed_2",
+		Location: "US",
+		SQL:      "SELECT 'secret_from_trashed_query'",
+		State:    "done",
+		Elapsed:  time.Second,
+		FileID:   trashedID,
+		FilePath: firstPath,
+		User:     "alice@example.com",
+	}); rerr != nil {
+		t.Fatal(rerr)
+	}
+
+	// Trash Untitled-1.sql via Sidecars.Remove (exact UI trash flow).
+	if rerr := sc.Remove(firstPath, func() error { return os.Remove(firstPath) }); rerr != nil {
+		t.Fatal(rerr)
+	}
+	lib.Invalidate()
+
+	// Defect Part A: Post-remove Sidecars.Set(trashedID) must not write an orphan .bqui.json.
+	if serr := sc.Set(trashedID, SectionChart, []byte(`{"kind":"bar","x":"x"}`)); serr != nil && !errors.Is(serr, ErrNoQueryFile) {
+		t.Fatal(serr)
+	}
+	waitSidecars(t, sc)
+	orphanSidecar := store.SidecarPath(firstPath)
+	if _, statErr := os.Stat(orphanSidecar); statErr == nil {
+		t.Errorf("Sidecars.Set after Sidecars.Remove recreated orphan sidecar on disk at %s", orphanSidecar)
+		_ = os.Remove(orphanSidecar)
+	}
+
+	// Defect Part B: Create a brand-new Untitled-1.sql (⌘N) in the same workbook.
+	wb := filepath.Base(filepath.Dir(firstPath))
+	created, err := w.NewQuery(wb, "SELECT 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.Path != firstPath {
+		t.Fatalf("expected reused path %s, got %s", firstPath, created.Path)
+	}
+	newIDInSession := w.FileID()
+	if newIDInSession == trashedID {
+		t.Errorf("in-session NewQuery at %s inherited trashed query fileID %q", created.Path, trashedID)
+	}
+
+	runs, _, err := w.FileRuns(context.Background(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last, ok := LatestQueryRun(runs); ok {
+		user, _ := w.RunUser(context.Background())
+		if OpensPastRun(last, user, now) {
+			t.Errorf("brand-new Untitled-1.sql inherited trashed query's runs (%d runs, job=%s) and OpensPastRun=true",
+				len(runs), last.JobID)
+		}
+	}
+
+	// Also verify cold restart (fresh Sidecars instance reading SQLite file_identities).
+	w2, err := OpenWorkspace(WorkspaceOptions{
+		DB:       db,
+		Library:  lib,
+		TabID:    "cold-window",
+		Sidecars: NewSidecars(db, quietLog()),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w2.Open(created.Path); err != nil {
+		t.Fatal(err)
+	}
+	if w2.FileID() == trashedID {
+		t.Errorf("after restart, SQLite file_identities still bound %s to trashed fileID %q", created.Path, trashedID)
 	}
 }

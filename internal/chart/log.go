@@ -195,7 +195,7 @@ func decadeTicks(lo, hi float64, s int) ([]float64, bool) {
 // domain (subnormals), it keeps the middle of the 1-2-5 ticks mant, or
 // lo when there are none.
 func linearInLog(lo, hi float64, n int, f numfmt.Spec, mant []float64) layout {
-	_, _, st, vs := linearLayout(lo, hi, n, false)
+	_, _, st, vs := linearLayout(lo, hi, n, false, stepAtMost(math.MaxFloat64))
 	if len(vs) == 0 {
 		one := []float64{lo}
 		if len(mant) > 0 {

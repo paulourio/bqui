@@ -1,6 +1,7 @@
 package chartdata
 
 import (
+	"context"
 	"math"
 	"reflect"
 	"slices"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/paulourio/bqui/internal/chart"
 	"github.com/paulourio/bqui/internal/numfmt"
+	"github.com/paulourio/bqui/internal/results"
 )
 
 func lineChart(series ...[]chart.Point) *Chart {
@@ -39,6 +41,16 @@ func TestNearestX(t *testing.T) {
 
 	if _, ok := (&Chart{X: XInfo{Class: Band}}).NearestX(1); ok {
 		t.Error("NearestX on a band chart")
+	}
+
+	// Distances that overflow float64 still pick the nearer point.
+	far := lineChart([]chart.Point{{X: -1.7e308, Y: 1}}, []chart.Point{{X: -1.5e308, Y: 2}})
+	if got, ok := far.NearestX(0.5e308); !ok || got != -1.5e308 {
+		t.Errorf("NearestX(0.5e308) over {-1.7e308, -1.5e308} = %v, %v; want -1.5e308", got, ok)
+	}
+
+	if got, ok := far.NearestX(-1.65e308); !ok || got != -1.7e308 {
+		t.Errorf("NearestX(-1.65e308) = %v, %v; want -1.7e308", got, ok)
 	}
 
 	if _, ok := lineChart(nil).NearestX(1); ok {
@@ -324,5 +336,97 @@ func TestFormatXOfBuiltChart(t *testing.T) {
 	g := memGrid(fields("n:FLOAT64", "v:FLOAT64"), [][]any{{1234.5, 1.0}})
 	if got := build(t, g, Picks{X: "n", Y: []string{"v"}}).FormatX(1234.5); got != "1,234.5" {
 		t.Fatalf("FormatX(number) = %q", got)
+	}
+}
+
+// TestBandsAtFarPixelsStayInRange: Bands.At on an infinite or huge pixel
+// returns no group or one in range, never a negative index.
+func TestBandsAtFarPixelsStayInRange(t *testing.T) {
+	fields := []results.Field{
+		{Name: "cat", Type: results.TypeString},
+		{Name: "val", Type: results.TypeInt64},
+	}
+	m := &results.MemoryStore{}
+	g := results.NewGrid(fields, m)
+	results.AppendRows(g, m, [][]any{{"A", int64(10)}, {"B", int64(20)}})
+	g.Finish(nil)
+
+	res := Resolve(&Picks{Kind: Bar, X: "cat", Y: []string{"val"}}, g.Columns())
+	tbl := NewTable(g, res)
+	defer tbl.Release()
+	if err := tbl.Extend(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ch, err := Build(context.Background(), tbl, res, Options{Loaded: 2, Complete: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ch.Release()
+
+	bands := ch.Bands(200)
+	for _, px := range []float64{math.Inf(1), 1e22} {
+		grp, ok := bands.At(px)
+		if ok && (grp < 0 || grp >= len(ch.Groups)) {
+			t.Errorf("bands.At(%v) = (group=%d, ok=%v), out of range [0, %d)", px, grp, ok, len(ch.Groups))
+		}
+	}
+}
+
+// TestLinesBreakAtInfiniteY: a continuous line breaks into two segments
+// at a point whose Y is infinite.
+func TestLinesBreakAtInfiniteY(t *testing.T) {
+	fields := []results.Field{
+		{Name: "x", Type: results.TypeFloat64},
+		{Name: "y", Type: results.TypeFloat64},
+	}
+	m := &results.MemoryStore{}
+	g := results.NewGrid(fields, m)
+	results.AppendRows(g, m, [][]any{
+		{1.0, 10.0},
+		{2.0, math.Inf(1)},
+		{3.0, 10.0},
+	})
+	g.Finish(nil)
+
+	res := Resolve(&Picks{Kind: Line, X: "x", Y: []string{"y"}, Agg: Sum}, g.Columns())
+	tbl := NewTable(g, res)
+	defer tbl.Release()
+	if err := tbl.Extend(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ch, err := Build(context.Background(), tbl, res, Options{Loaded: 3, Complete: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ch.Release()
+
+	lines, _, err := ch.Lines(context.Background(), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines[0].Segments) != 2 {
+		t.Fatalf("Continuous line across +Inf gap produced %d segment(s) %v, want 2 disconnected segments",
+			len(lines[0].Segments), lines[0].Segments)
+	}
+}
+
+// TestLinesBreakAtInfiniteYAcrossChunks: the break holds when the
+// infinite Y ends one downsampling chunk.
+func TestLinesBreakAtInfiniteYAcrossChunks(t *testing.T) {
+	ps := make([]chart.Point, 0, 2*linesChunk)
+	for i := range linesChunk - 1 {
+		ps = append(ps, chart.Point{X: float64(i), Y: 1})
+	}
+	ps = append(ps, chart.Point{X: float64(linesChunk - 1), Y: math.Inf(1)}) // trailing +Inf on chunk 0
+	for i := linesChunk; i < 2*linesChunk; i++ {
+		ps = append(ps, chart.Point{X: float64(i), Y: 2})
+	}
+
+	lines, _, err := lineChart(ps).Lines(t.Context(), 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines[0].Segments) != 2 {
+		t.Fatalf("across chunk boundary +Inf gap produced %d segment(s), want 2", len(lines[0].Segments))
 	}
 }

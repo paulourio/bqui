@@ -52,15 +52,19 @@ func ScanStats(ctx context.Context, g *results.Grid, cols []results.Column, maxV
 	n, err := g.ScanRows(ctx, 0, rows, func(row []any) bool {
 		for i, c := range cols {
 			results.LeafValues(fields, row, c, func(v any) bool {
-				f, ok := scaleValue(c.Type, v)
-				if !ok {
-					return true
-				}
+				f, text, ok := scaleValue(c.Type, v)
 
-				if len(vals[i]) >= maxValues {
+				switch {
+				case !ok:
+					return true
+				case len(vals[i]) >= maxValues:
 					cov.Truncated = true
 
 					return false
+				case text != "":
+					if f, ok = parseScaleValue(text); !ok {
+						return true
+					}
 				}
 
 				vals[i] = append(vals[i], f)
@@ -85,24 +89,30 @@ func ScanStats(ctx context.Context, g *results.Grid, cols []results.Column, maxV
 	return out, cov, nil
 }
 
-// scaleValue converts a numeric cell value for a colour scale.
-func scaleValue(typ string, v any) (float64, bool) {
+// scaleValue classifies a cell value for a colour scale: a finite INT64
+// or FLOAT64 value as f, or NUMERIC and BIGNUMERIC text to parse with
+// parseScaleValue once the column has room for it. NaN, ±Inf, empty text
+// and other values are not ok, so they neither count toward the cap nor
+// get parsed.
+func scaleValue(typ string, v any) (f float64, text string, ok bool) {
 	switch x := v.(type) {
 	case int64:
-		return float64(x), typ == results.TypeInt64
+		return float64(x), "", typ == results.TypeInt64
 	case float64:
-		return x, typ == results.TypeFloat64
+		return x, "", typ == results.TypeFloat64 && x-x == 0 // x-x is NaN for NaN and ±Inf
 	case string:
-		if typ != results.TypeNumeric && typ != results.TypeBigNumeric {
-			return 0, false
-		}
-
-		f, err := strconv.ParseFloat(x, 64)
-
-		return f, err == nil
+		return 0, x, x != "" && (typ == results.TypeNumeric || typ == results.TypeBigNumeric)
 	default:
-		return 0, false
+		return 0, "", false
 	}
+}
+
+// parseScaleValue parses NUMERIC or BIGNUMERIC text to a finite float64;
+// a BIGNUMERIC beyond float64's range is not ok.
+func parseScaleValue(s string) (float64, bool) {
+	f, err := strconv.ParseFloat(s, 64)
+
+	return f, err == nil && f-f == 0
 }
 
 // Scan cadence while rows arrive.

@@ -646,3 +646,119 @@ func TestExplorerTruncationIndicators(t *testing.T) {
 		t.Fatalf("missing objects truncation placeholder in %v", titles(e, l, d1))
 	}
 }
+
+type gatedExplorerBackend struct {
+	Backend
+	dsStarted  chan struct{}
+	dsRelease  chan struct{}
+	tblStarted chan struct{}
+	tblRelease chan struct{}
+}
+
+func (g *gatedExplorerBackend) ListDatasets(ctx context.Context, project string, all bool) ([]bq.Dataset, error) {
+	if g.dsStarted != nil {
+		select {
+		case g.dsStarted <- struct{}{}:
+		default:
+		}
+	}
+	if g.dsRelease != nil {
+		<-g.dsRelease
+	}
+	return g.Backend.ListDatasets(ctx, project, all)
+}
+
+func (g *gatedExplorerBackend) ListTables(ctx context.Context, ds bq.DatasetRef) ([]bq.TableEntry, error) {
+	if g.tblStarted != nil {
+		select {
+		case g.tblStarted <- struct{}{}:
+		default:
+		}
+	}
+	if g.tblRelease != nil {
+		<-g.tblRelease
+	}
+	return g.Backend.ListTables(ctx, ds)
+}
+
+// TestExplorerStaleLoadLeavesRootAlone: a load that finishes after
+// SetProjects or Refresh replaced its node is dropped: it neither
+// changes the root's info or state nor adds shard tables beside the
+// projects.
+func TestExplorerStaleLoadLeavesRootAlone(t *testing.T) {
+	gate := &gatedExplorerBackend{
+		Backend:    &FakeBackend{},
+		tblStarted: make(chan struct{}, 1),
+		tblRelease: make(chan struct{}),
+	}
+	// applied signals each posted callback once it has run on the UI loop.
+	// The send never blocks the loop: the test drains the channel before
+	// the callback it waits for.
+	l := newUILoop(t)
+	applied := make(chan struct{}, 16)
+	signal := func() {
+		select {
+		case applied <- struct{}{}:
+		default:
+		}
+	}
+	e := NewExplorer(gate, func(fn func()) { l.post(func() { fn(); signal() }) }, l.changed)
+	t.Cleanup(e.Close)
+
+	l.do(func() { e.SetProjects([]string{"bigquery-public-data", FakeProject}) })
+	pub := find(t, e, l, "bigquery-public-data", "", "")
+	expandAndWait(t, e, l, pub)
+
+	ga := find(t, e, l, "bigquery-public-data", "google_analytics_sample", "")
+	l.do(func() { e.Expand(ga) })
+	<-gate.tblStarted
+
+	// While loadDataset(ga) is in flight, SetProjects refreshes the project list
+	// (as happens on every launch when ListProjects finishes, or on UnpinProject).
+	l.do(func() { e.SetProjects([]string{FakeProject}) })
+
+	// Forget the callbacks that ran so far; the next one is ga's apply.
+	for len(applied) > 0 {
+		<-applied
+	}
+
+	close(gate.tblRelease)
+
+	select {
+	case <-applied:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stale load never posted its apply")
+	}
+
+	var (
+		rootChildren []string
+		rootInfo     ObjectInfo
+		hasRootInfo  bool
+		rootLoaded   bool
+		staleLoaded  bool
+	)
+	l.do(func() {
+		for _, cid := range e.Children(RootID) {
+			n, _ := e.Tree().Node(cid)
+			rootChildren = append(rootChildren, n.Kind.String()+":"+n.Title)
+		}
+		rootInfo, hasRootInfo = e.info[RootID]
+		rootLoaded = e.state[RootID] == loaded
+		staleLoaded = e.state[ga] == loaded
+	})
+
+	if len(rootChildren) != 1 || rootChildren[0] != "project:"+FakeProject {
+		sample := rootChildren
+		if len(sample) > 5 {
+			sample = sample[:5]
+		}
+		t.Errorf("RootID children corrupted by stale loadDataset: count=%d (first 5=%v), want [project:%s]",
+			len(rootChildren), sample, FakeProject)
+	}
+	if hasRootInfo {
+		t.Errorf("e.info[RootID (0)] polluted with %+v, want none", rootInfo)
+	}
+	if rootLoaded || staleLoaded {
+		t.Errorf("leaked loadState: e.state[RootID]==loaded:%v, e.state[stale ga=%d]==loaded:%v", rootLoaded, ga, staleLoaded)
+	}
+}

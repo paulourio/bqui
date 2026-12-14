@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -290,5 +293,104 @@ func TestWindowFetchesDoNotPileUp(t *testing.T) {
 
 	if live, peak := be.inFlight.Load(), be.maxInFlight.Load(); live > 1 || peak > 1 {
 		t.Errorf("window jobs.list calls in flight = %d (peak %d), want at most 1", live, peak)
+	}
+}
+
+type captureCatalogSearch struct {
+	mu   sync.Mutex
+	reqs []catalog.SearchRequest
+	hits []catalog.SearchHit
+}
+
+func (c *captureCatalogSearch) Search(_ context.Context, req catalog.SearchRequest, _ func(catalog.SearchUpdate)) catalog.SearchUpdate {
+	c.mu.Lock()
+	c.reqs = append(c.reqs, req)
+	var matched []catalog.SearchHit
+	for _, h := range c.hits {
+		if len(req.Kinds) > 0 && !slices.Contains(req.Kinds, h.Kind) {
+			continue
+		}
+		matched = append(matched, h)
+	}
+	c.mu.Unlock()
+	return catalog.SearchUpdate{Phase: catalog.SearchPhaseDone, Hits: matched}
+}
+
+func (c *captureCatalogSearch) Prefetch(catalog.IndexScope) {}
+
+func runSyncSessionSearch(t *testing.T, opts Options, req Request) Update {
+	t.Helper()
+	updates := make(chan Update, 64)
+	sess := New(opts, func(u Update) { updates <- u })
+	defer func() {
+		sess.Close()
+		<-sess.Done()
+	}()
+	sess.liveDelay = 0
+	gen := sess.Search(req)
+	for u := range updates {
+		if u.Generation == gen && u.Done {
+			return u
+		}
+	}
+	t.Fatal("updates closed before Done")
+	return Update{}
+}
+
+// TestTBQualifierSearchesModelsAndRoutines: tb: asks the catalog for
+// models and routines as well as tables.
+func TestTBQualifierSearchesModelsAndRoutines(t *testing.T) {
+	cs := &captureCatalogSearch{
+		hits: []catalog.SearchHit{
+			{Kind: catalog.SearchKindModel, Project: "analytics-prod", Dataset: "ml", Name: "churn_model"},
+			{Kind: catalog.SearchKindRoutine, Project: "analytics-prod", Dataset: "udfs", Name: "parse_orders"},
+		},
+	}
+
+	u := runSyncSessionSearch(t, Options{
+		Explorer: app.ExplorerSnapshot{CatalogSearch: cs},
+	}, Request{
+		Prompt:  "tb:churn_model",
+		Mode:    Names,
+		Sources: Catalog,
+	})
+
+	cs.mu.Lock()
+	reqs := slices.Clone(cs.reqs)
+	cs.mu.Unlock()
+
+	if len(reqs) == 0 {
+		t.Fatalf("expected catalog search requests")
+	}
+	t.Logf("tb:churn_model sent Kinds=%v, returned %d hits", reqs[0].Kinds, len(u.Hits))
+	if !slices.Contains(reqs[0].Kinds, catalog.SearchKindModel) || !slices.Contains(reqs[0].Kinds, catalog.SearchKindRoutine) {
+		t.Errorf("tb: qualifier sent Kinds=%v, omitting SearchKindModel/SearchKindRoutine; got %d hits for model churn_model",
+			reqs[0].Kinds, len(u.Hits))
+	}
+}
+
+// TestBareNegationExcludesDatasetAndProject: a bare negated word drops
+// hits whose dataset or project holds it.
+func TestBareNegationExcludesDatasetAndProject(t *testing.T) {
+	cs := &captureCatalogSearch{
+		hits: []catalog.SearchHit{
+			{Kind: catalog.SearchKindTable, Project: "corp-prod", Dataset: "staging_sales", Name: "orders", TableType: catalog.TableTypeTable},
+			{Kind: catalog.SearchKindTable, Project: "corp-staging", Dataset: "core_sales", Name: "orders", TableType: catalog.TableTypeTable},
+			{Kind: catalog.SearchKindTable, Project: "corp-prod", Dataset: "core_sales", Name: "orders", TableType: catalog.TableTypeTable},
+		},
+	}
+
+	u := runSyncSessionSearch(t, Options{
+		Explorer: app.ExplorerSnapshot{CatalogSearch: cs},
+	}, Request{
+		Prompt:  "orders -staging",
+		Mode:    Names,
+		Sources: Catalog,
+	})
+
+	for _, h := range u.Hits {
+		if strings.Contains(h.Object.Dataset, "staging") || strings.Contains(h.Object.Project, "staging") {
+			t.Errorf("query %q failed to exclude %s.%s.%s!", "orders -staging", h.Object.Project, h.Object.Dataset, h.Object.Name)
+		}
 	}
 }

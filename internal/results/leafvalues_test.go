@@ -123,3 +123,42 @@ func TestLeafValuesCap(t *testing.T) {
 		t.Error("short row cut")
 	}
 }
+
+// TestLeafValuesStopAtMaxLinesPerRow: LeafValues yields the cells the grid
+// shows for a row cut at MaxLinesPerRow, and reports itself incomplete.
+func TestLeafValuesStopAtMaxLinesPerRow(t *testing.T) {
+	fields := []Field{
+		{Name: "items", Type: TypeStruct, Repeated: true, Fields: []Field{
+			{Name: "pad", Type: TypeInt64, Repeated: true},
+			{Name: "sku", Type: TypeString},
+		}},
+	}
+	pad := make([]any, MaxLinesPerRow-1)
+	for i := range pad {
+		pad[i] = int64(i)
+	}
+	row := []any{[]any{
+		[]any{pad, "sku0"},
+		[]any{[]any{int64(1)}, "sku1"},
+		[]any{[]any{int64(2)}, "sku2"}, // starts at line 10,000 == MaxLinesPerRow, never shown in grid
+	}}
+
+	m := &MemoryStore{}
+	g := NewGrid(fields, m)
+	AppendRows(g, m, [][]any{row})
+	g.Finish(nil)
+
+	want := gridValues(t, g, 1)[0]
+	var got []any
+	complete := LeafValues(fields, row, g.Columns()[1], func(v any) bool {
+		got = append(got, v)
+		return true
+	})
+
+	if complete {
+		t.Fatalf("LeafValues(items.sku) reported complete=true across MaxLinesPerRow truncation")
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("LeafValues(items.sku) = %v, want grid's displayed cells %v", got, want)
+	}
+}

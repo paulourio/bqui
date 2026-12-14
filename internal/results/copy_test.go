@@ -3,10 +3,35 @@ package results
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"iter"
 	"strings"
 	"testing"
 )
+
+// TestTSVHeaderQuotesNames checks that a column name with a tab, a line
+// break or a leading quote is quoted like a value, so the header stays
+// one row with one field per column; a plain name stays bare.
+func TestTSVHeaderQuotesNames(t *testing.T) {
+	cols := []Column{
+		{Name: "plain"},
+		{Name: "a\tb"},
+		{Name: "line\nbreak"},
+		{Name: `"quoted`},
+		{Name: "cr\rname"},
+	}
+
+	got := string(tsvHeader(cols, []int{0, 1, 2, 3, 4, 9}))
+	want := "plain\t\"a\tb\"\t\"line\nbreak\"\t\"\"\"quoted\"\t\"cr\rname\"\t\n"
+
+	if got != want {
+		t.Fatalf("tsvHeader = %q, want %q", got, want)
+	}
+
+	if got := string(tsvHeader(cols[:1], []int{0})); got != "plain\n" {
+		t.Fatalf("plain header = %q, want %q", got, "plain\n")
+	}
+}
 
 // seq yields the lines 0..n-1.
 func seq(n int64) iter.Seq[int64] {
@@ -380,5 +405,48 @@ func TestCopyLinesTSVLeadingQuote(t *testing.T) {
 		if out := mustCopy(t, g, CopyTSV, seq(1), CopyLimits{}); out.Text != "v\n"+tc.field+"\n" {
 			t.Errorf("%s copies as %q, want %q", tc.value, out.Text, "v\n"+tc.field+"\n")
 		}
+	}
+}
+
+// TestCopyLinesCancelledBeforeStart: a context cancelled before CopyLines
+// starts makes it return context.Canceled.
+func TestCopyLinesCancelledBeforeStart(t *testing.T) {
+	g, _ := buildGrid(t, 10)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	out, err := CopyLines(ctx, g, CopyTSV, seq(10), CopyLimits{})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("CopyLines with already-cancelled ctx returned err=%v, Lines=%d; want context.Canceled", err, out.Lines)
+	}
+}
+
+// TestCopyLinesTSVChecksLinesLimitBeforeLineLoad: a TSV copy stops at the
+// Lines limit before loading the next line.
+func TestCopyLinesTSVChecksLinesLimitBeforeLineLoad(t *testing.T) {
+	g, _ := buildGrid(t, 10)
+
+	// Select lines [0, 1, 999999]; with Lines=2, line 999999 is never loaded.
+	readLines := 0
+	lines := func(yield func(int64) bool) {
+		for _, l := range []int64{0, 1, 2} {
+			readLines++
+			if !yield(l) {
+				return
+			}
+		}
+	}
+
+	out, err := CopyLines(context.Background(), g, CopyTSV, lines, CopyLimits{Lines: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if out.Lines != 2 || out.Cut != CutLines {
+		t.Fatalf("got Lines=%d Cut=%v, want Lines=2 Cut=CutLines", out.Lines, out.Cut)
+	}
+
+	if readLines != 3 {
+		t.Fatalf("readLines=%d, want 3 (stopped on 3rd line before loading)", readLines)
 	}
 }

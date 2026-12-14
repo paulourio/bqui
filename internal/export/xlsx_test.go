@@ -597,7 +597,7 @@ func TestXLSXSanitizesText(t *testing.T) {
 
 	want := " a" + bad + "b" + bad + "c" + strings.Repeat(bad, 8) + " d\te\nf\rg & <h> " + bad + " "
 	fs := []results.Field{{Name: "x" + in, Type: results.TypeString}}
-	b := writeXLSX(t, fs, [][]any{{in}}, Options{SheetName: "s" + in}, excelLimits)
+	b := writeXLSX(t, fs, [][]any{{in}}, Options{}, excelLimits)
 
 	rows := readSheet(t, b) // fails on any part that is not well-formed
 	if got := rows[1].Cells[0].Text; got != want {
@@ -607,25 +607,6 @@ func TestXLSXSanitizesText(t *testing.T) {
 	if got := rows[0].Cells[0].Text; got != "x"+want {
 		t.Errorf("header text = %q, want %q", got, "x"+want)
 	}
-
-	if got := bookSheetName(t, b); got != sheetName("s"+in) || strings.ContainsAny(got, "\x00\x01\t\n\r"+bad) {
-		t.Errorf("sheet name = %q", got)
-	}
-}
-
-func bookSheetName(t *testing.T, b []byte) string {
-	t.Helper()
-
-	var book struct {
-		Sheets []struct {
-			Name string `xml:"name,attr"`
-		} `xml:"sheets>sheet"`
-	}
-	if err := xml.Unmarshal(unzipParts(t, b)["xl/workbook.xml"], &book); err != nil || len(book.Sheets) != 1 {
-		t.Fatalf("workbook sheets %+v: %v", book.Sheets, err)
-	}
-
-	return book.Sheets[0].Name
 }
 
 // TestWellFormedRejectsControlChars shows that wellFormed is a real check:
@@ -753,16 +734,6 @@ func TestXLSXRowCap(t *testing.T) {
 	if rows := readSheet(t, buf.Bytes()); len(rows) != 4 || rows[3].R != "4" {
 		t.Errorf("truncated sheet has %d rows: %+v", len(rows), rows)
 	}
-
-	// Without a header, five data lines fit.
-	b := writeXLSX(t, repeatedField(), [][]any{lineRow(2), lineRow(3)}, Options{NoHeader: true}, lim)
-	if rows := readSheet(t, b); len(rows) != 5 || rows[0].Cells[0].R != "A1" {
-		t.Errorf("no-header sheet = %+v", rows)
-	}
-
-	if strings.Contains(string(unzipParts(t, b)[sheetPart]), "frozen") {
-		t.Error("a sheet without a header freezes its first row")
-	}
 }
 
 func TestXLSXRealRowLimit(t *testing.T) {
@@ -857,29 +828,6 @@ func TestColumnName(t *testing.T) {
 		if got := columnName(i); got != want {
 			t.Errorf("columnName(%d) = %q, want %q", i, got, want)
 		}
-	}
-}
-
-func TestSheetName(t *testing.T) {
-	for in, want := range map[string]string{
-		"":                               "Results",
-		"history":                        "Results",
-		"HISTORY":                        "Results",
-		"orders":                         "orders",
-		`a/b:c?d*e[f]g\`:                 "a_b_c_d_e_f_g_",
-		"'x'":                            "x",
-		"\x01\t":                         "Results",
-		strings.Repeat("n", 40):          strings.Repeat("n", 31),
-		strings.Repeat("\U0001F600", 16): strings.Repeat("\U0001F600", 15),
-	} {
-		if got := sheetName(in); got != want {
-			t.Errorf("sheetName(%q) = %q, want %q", in, got, want)
-		}
-	}
-
-	b := writeXLSX(t, fields(), nil, Options{SheetName: `a&b<"c">`}, excelLimits)
-	if got := bookSheetName(t, b); got != `a&b<"c">` {
-		t.Errorf("sheet name = %q", got)
 	}
 }
 

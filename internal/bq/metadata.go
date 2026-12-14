@@ -188,26 +188,14 @@ func (c *Client) GetTable(ctx context.Context, ref TableRef) (*bigquery.Table, e
 }
 
 // ListRoutines returns the routines (UDFs, TVFs, procedures) of a dataset,
-// up to MaxListedObjects.
+// up to MaxListedObjects, without null entries.
 func (c *Client) ListRoutines(ctx context.Context, ds DatasetRef) ([]*bigquery.Routine, error) {
 	var out []*bigquery.Routine
 
 	limit := maxListedObjects
 
 	err := c.svc.Routines.List(ds.Project, ds.Dataset).MaxResults(pageSize).Pages(ctx, func(page *bigquery.ListRoutinesResponse) error {
-		rem := limit - len(out)
-		if rem <= 0 {
-			return errStopPaging
-		}
-
-		if len(page.Routines) > rem {
-			out = append(out, page.Routines[:rem]...)
-
-			return errStopPaging
-		}
-
-		out = append(out, page.Routines...)
-
+		out = appendKept(out, page.Routines, limit)
 		if len(out) >= limit {
 			return errStopPaging
 		}
@@ -222,26 +210,14 @@ func (c *Client) ListRoutines(ctx context.Context, ds DatasetRef) ([]*bigquery.R
 }
 
 // ListModels returns the BigQuery ML models of a dataset, up to
-// MaxListedObjects.
+// MaxListedObjects, without null entries.
 func (c *Client) ListModels(ctx context.Context, ds DatasetRef) ([]*bigquery.Model, error) {
 	var out []*bigquery.Model
 
 	limit := maxListedObjects
 
 	err := c.svc.Models.List(ds.Project, ds.Dataset).MaxResults(pageSize).Pages(ctx, func(page *bigquery.ListModelsResponse) error {
-		rem := limit - len(out)
-		if rem <= 0 {
-			return errStopPaging
-		}
-
-		if len(page.Models) > rem {
-			out = append(out, page.Models[:rem]...)
-
-			return errStopPaging
-		}
-
-		out = append(out, page.Models...)
-
+		out = appendKept(out, page.Models, limit)
 		if len(out) >= limit {
 			return errStopPaging
 		}
@@ -253,6 +229,23 @@ func (c *Client) ListModels(ctx context.Context, ds DatasetRef) ([]*bigquery.Mod
 	}
 
 	return out, nil
+}
+
+// appendKept appends the non-nil entries of page to out until out holds
+// limit entries; a malformed reply's null entries neither show nor count
+// toward the cap.
+func appendKept[T any](out, page []*T, limit int) []*T {
+	for _, x := range page {
+		if len(out) >= limit {
+			break
+		}
+
+		if x != nil {
+			out = append(out, x)
+		}
+	}
+
+	return out
 }
 
 // ObjectRef identifies a dataset-scoped object (table, view, routine, model).

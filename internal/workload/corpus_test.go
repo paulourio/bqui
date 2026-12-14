@@ -59,6 +59,24 @@ func TestCorpus(t *testing.T) {
 	}
 }
 
+// A corpus of fewer than one statement is an error naming the count; one
+// statement still gives one copy.
+func TestCorpusCount(t *testing.T) {
+	dir := corpusDir(t, "SELECT 1;\n")
+
+	for _, n := range []int{-1, 0} {
+		_, err := Corpus(dir, n, t.TempDir())
+		if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%d statements", n)) {
+			t.Errorf("Corpus(n=%d) err = %v, want an error naming %d", n, err, n)
+		}
+	}
+
+	text, err := Corpus(dir, 1, t.TempDir())
+	if err != nil || strings.Count(text, "SELECT 1;") != 1 {
+		t.Errorf("Corpus(n=1) = %q, %v, want one copy", text, err)
+	}
+}
+
 func TestCorpusBounds(t *testing.T) {
 	t.Run("file at and over the size limit", func(t *testing.T) {
 		dir := corpusDir(t, "SELECT 1;\n")

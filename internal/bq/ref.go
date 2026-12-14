@@ -3,6 +3,7 @@ package bq
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/paulourio/bqui/internal/sqlorder"
@@ -81,8 +82,31 @@ func ParseTableRef(s, defaultProject string) (TableRef, error) {
 	}
 }
 
+// validProject reports whether p can name a project: "proj" or the
+// domain-scoped "example.com:proj", with at most one ":", no empty part
+// around it, a domain of two or more non-empty labels and no "." in the
+// project ID.
+func validProject(p string) bool {
+	domain, id, scoped := strings.Cut(p, ":")
+	if !scoped {
+		domain, id = "", p
+	}
+
+	if id == "" || strings.ContainsAny(id, ".:") {
+		return false
+	}
+
+	if !scoped {
+		return true
+	}
+
+	labels := strings.Split(domain, ".")
+
+	return len(labels) >= 2 && !slices.Contains(labels, "")
+}
+
 func validRef(r TableRef, raw string) (TableRef, error) {
-	if r.Project == "" || r.Dataset == "" || r.Table == "" ||
+	if !validProject(r.Project) || r.Dataset == "" || r.Table == "" ||
 		strings.ContainsAny(r.Project, " \t\r\n") ||
 		strings.ContainsAny(r.Dataset, " \t\r\n") ||
 		strings.ContainsAny(r.Table, " \t\r\n") {
@@ -126,7 +150,7 @@ func ParseDatasetRef(s, defaultProject string) (DatasetRef, error) {
 		r = DatasetRef{Project: defaultProject, Dataset: s}
 	}
 
-	if r.Project == "" || r.Dataset == "" || strings.Contains(r.Dataset, ".") ||
+	if !validProject(r.Project) || r.Dataset == "" || strings.Contains(r.Dataset, ".") ||
 		strings.ContainsAny(r.Project, " \t\r\n") ||
 		strings.ContainsAny(r.Dataset, " \t\r\n") {
 		return DatasetRef{}, fmt.Errorf("%w: dataset %q", ErrBadRef, s)

@@ -21,11 +21,15 @@ const (
 // Corpus rebuilds the document of bqlang's BenchmarkEditorCorpusDocument
 // from its e2e/testdata/bqlint_corpus folder dir: every file of
 // anti_patterns, compliant and examples, repeated until it holds at least
-// n statements. It writes the corpus schemas to schemaDir with a size each
+// n statements (n at least 1). It writes the corpus schemas to schemaDir with a size each
 // (table i gets i+1 GiB), so bqpls prices most statements when schemaDir
 // is one of its schema dirs. Probes use it to measure full republishes at
 // the scale bqlang reports (docs/ROADMAP.md, bqlang delta protocol).
 func Corpus(dir string, n int, schemaDir string) (string, error) {
+	if n < 1 {
+		return "", fmt.Errorf("workload: corpus of %d statements, want at least 1", n)
+	}
+
 	schemas, err := corpusFiles(filepath.Join(dir, "schemas", "*.json"))
 	if err != nil {
 		return "", err

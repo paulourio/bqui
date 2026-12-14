@@ -78,9 +78,9 @@ func queryErrorOf(err error) (qe *QueryError, ok bool) {
 
 // queryErrorFromProtos is the QueryError of a job's error list: the first
 // reason given, and up to maxJoinedErrors distinct messages joined by
-// "; ". nil when the list is empty.
+// "; ". nil when the list holds no non-nil entry.
 func queryErrorFromProtos(errs []*bigquery.ErrorProto) error {
-	if len(errs) == 0 {
+	if !slices.ContainsFunc(errs, func(e *bigquery.ErrorProto) bool { return e != nil }) {
 		return nil
 	}
 

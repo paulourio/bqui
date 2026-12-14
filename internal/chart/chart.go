@@ -71,7 +71,8 @@ func DomainOf(vs []float64) (d Domain, ok bool) {
 }
 
 // Scale maps a domain onto the pixel range From → To; To < From flips a
-// vertical axis. A zero-span domain maps every value to the middle.
+// vertical axis. A zero-span domain maps every value to the middle, and a
+// zero-extent range (From == To) maps every value to From.
 type Scale struct {
 	Domain   Domain
 	From, To float64
@@ -84,6 +85,10 @@ type Scale struct {
 func (s Scale) Pos(v float64) float64 {
 	if s.Log {
 		return s.logPos(v)
+	}
+
+	if s.To == s.From {
+		return s.From
 	}
 
 	if span := s.Domain.Max - s.Domain.Min; !math.IsInf(span, 0) {
@@ -119,7 +124,9 @@ func (s Scale) Value(px float64) float64 {
 		return s.Domain.Min + t*span
 	}
 
-	return s.Domain.Min + t*(s.Domain.Max/2-s.Domain.Min/2)*2
+	// The span overflows: interpolate the halves, so a value inside the
+	// domain stays finite.
+	return 2 * ((s.Domain.Min/2)*(1-t) + (s.Domain.Max/2)*t)
 }
 
 // logPos is Pos on a log10 scale; NaN for v ≤ 0, NaN or a domain that

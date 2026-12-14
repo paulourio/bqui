@@ -215,7 +215,8 @@ func formatTSVLine(line []byte, cols []Column, pick []int, cells []Cell) []byte 
 }
 
 // tsvHeader is the names of the columns pick, tab-separated, with a
-// newline; an index out of range names nothing.
+// newline; an index out of range names nothing. Names are quoted like
+// values, so a name with a tab or line break keeps the header one row.
 func tsvHeader(cols []Column, pick []int) []byte {
 	var head []byte
 
@@ -225,7 +226,7 @@ func tsvHeader(cols []Column, pick []int) []byte {
 		}
 
 		if i >= 0 && i < len(cols) {
-			head = append(head, cols[i].Name...)
+			head = appendTSVField(head, cols[i].Name)
 		}
 	}
 

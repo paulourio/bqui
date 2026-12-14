@@ -52,9 +52,6 @@ func (r JobRow) RowLabels() map[string]string { return r.Labels }
 // ends.
 func (r JobRow) RowTimes() (created, modified time.Time) { return r.Created, r.Ended }
 
-// MaxJobAge bounds a time window's offsets (search.MaxAge).
-const MaxJobAge = search.MaxAge
-
 // JobWindow is a time window relative to now (search.Window). For jobs.list
 // it bounds the creation time.
 type JobWindow = search.Window

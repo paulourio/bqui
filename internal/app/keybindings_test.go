@@ -601,3 +601,58 @@ func TestBundledDocsAndCommandsParity(t *testing.T) {
 		t.Errorf("bundled docs/keybindings.md missing View > Sidebar > Folders for bqui.showWorkbooks")
 	}
 }
+
+// TestDocsAgreeWithCommands: the bundled docs and the command table
+// name and bind commands the same way.
+func TestDocsAgreeWithCommands(t *testing.T) {
+	kmOn := DefaultKeymap(Tabs{Lineage: true})
+	cmd5, _, ok5 := lookup(t, kmOn, "ctrl+cmd+5", 0)
+	cmd6, _, ok6 := lookup(t, kmOn, "ctrl+cmd+6", 0)
+	if !ok5 || !ok6 {
+		t.Fatalf("missing ctrl+cmd+5/6 bindings: ok5=%v ok6=%v", ok5, ok6)
+	}
+
+	settingsDoc, err := bqui.Docs.ReadFile("docs/settings.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kbDoc, err := bqui.Docs.ReadFile("docs/keybindings.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(string(settingsDoc), "Execution Details moves to ⌃⌘5") && cmd5 != "bqui.showExecutionDetails" {
+		t.Errorf("bundled docs/settings.md claims \"Execution Details moves to ⌃⌘5\" with Lineage on, but DefaultKeymap binds ⌃⌘5=%q and ⌃⌘6=%q",
+			cmd5, cmd6)
+	}
+
+	var cmdWorkbooksTitle string
+	for _, c := range Commands {
+		if c.ID == "bqui.showWorkbooks" {
+			cmdWorkbooksTitle = c.Title
+		}
+	}
+	if cmdWorkbooksTitle != "Folders" && strings.Contains(string(kbDoc), "| `bqui.showWorkbooks` | View > Sidebar > Folders") {
+		t.Errorf("app.Commands titles bqui.showWorkbooks %q (emitted in KeybindingsTemplate), whereas menus and docs/keybindings.md title it \"Folders\"",
+			cmdWorkbooksTitle)
+	}
+}
+
+// TestKeymapConditionalEditorRuleKeepsBquiCommand: a Monaco rule with a
+// "when" condition does not shadow a bqui command on the same key in the
+// editor.
+func TestKeymapConditionalEditorRuleKeepsBquiCommand(t *testing.T) {
+	km, warnings := resolve(t, `[
+		{"key": "cmd+r", "command": "bqui.run"},
+		{"key": "cmd+r", "command": "acceptSelectedSuggestion", "when": "suggestWidgetVisible"}
+	]`)
+	if len(warnings) > 0 {
+		t.Fatalf("unexpected keybinding warnings: %v", warnings)
+	}
+
+	cmd, editor, ok := lookup(t, km, "cmd+r", CtxEditor|CtxTextInput)
+	if ok && editor {
+		t.Errorf("Keymap.Lookup(cmd+r, CtxEditor) returned (cmd=%q, editor=true) for conditional Monaco rule (when=\"suggestWidgetVisible\"), preventing bqui.run from ever running in the editor when suggestWidgetVisible is false",
+			cmd)
+	}
+}
