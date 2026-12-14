@@ -87,9 +87,12 @@ func (s *Shell) ownsLineageWindow(win objc.ID) bool {
 }
 
 // runCommand runs View ▸ Zoom In, Zoom Out and Actual Size on the canvas
-// while the lineage window is key; its editor window runs the rest.
+// while the lineage window is key; its editor window runs the rest. The
+// canvas magnifies around the centre of what shows, and the canvas size
+// and the minimap follow, as Zoom to Fit does.
 func (w *lineageWindow) runCommand(id string) {
-	mag := objc.Send[float64](w.pane.Scroll, "magnification")
+	p := w.pane
+	mag := objc.Send[float64](p.Scroll, "magnification")
 
 	switch id {
 	case "bqui.zoomIn":
@@ -102,7 +105,12 @@ func (w *lineageWindow) runCommand(id string) {
 		return
 	}
 
-	objc.Msg(w.pane.Scroll, "setMagnification:", min(max(mag, lineageMinZoom), lineageMaxZoom))
+	r := objc.Send[appkit.Rect](p.Scroll, "documentVisibleRect")
+	centre := appkit.Point{X: r.Origin.X + r.Size.Width/2, Y: r.Origin.Y + r.Size.Height/2}
+
+	objc.Msg(p.Scroll, "setMagnification:centeredAtPoint:", min(max(mag, lineageMinZoom), lineageMaxZoom), centre)
+	p.fit()
+	p.minimap.update()
 }
 
 // commandEnabled reports whether a zoom command would change the canvas.

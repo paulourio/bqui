@@ -3,8 +3,10 @@
 package ui
 
 import (
+	"math"
 	"testing"
 
+	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
 )
 
@@ -147,10 +149,21 @@ func TestLineageWindowActsForItsEditorWindow(t *testing.T) {
 			t.Errorf("at actual size: Actual Size enabled %v, Zoom In enabled %v", enabled("bqui.actualSize"), enabled("bqui.zoomIn"))
 		}
 
+		centre := func() appkit.Point {
+			r := objc.Send[appkit.Rect](lw.pane.Scroll, "documentVisibleRect")
+
+			return appkit.Point{X: r.Origin.X + r.Size.Width/2, Y: r.Origin.Y + r.Size.Height/2}
+		}
+		before := centre()
+
 		menu("bqui.zoomIn")
 
 		if m := mag(); m < lineageZoomStep-0.01 || m > lineageZoomStep+0.01 || !enabled("bqui.actualSize") {
 			t.Errorf("after View > Zoom In: magnification %v, want %v", m, lineageZoomStep)
+		}
+
+		if after := centre(); math.Abs(after.X-before.X) > 1 || math.Abs(after.Y-before.Y) > 1 {
+			t.Errorf("Zoom In moved the visible centre from %v to %v; want it kept", before, after)
 		}
 
 		for range 20 {
