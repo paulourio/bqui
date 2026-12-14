@@ -23,12 +23,9 @@ import (
 	"google.golang.org/api/option"
 )
 
-// OAuth scopes bqui requests. cloud-platform covers BigQuery jobs and the
-// Storage Read API.
-const (
-	ScopeCloudPlatform = "https://www.googleapis.com/auth/cloud-platform"
-	ScopeBigQuery      = "https://www.googleapis.com/auth/bigquery"
-)
+// ScopeCloudPlatform is the OAuth scope bqui requests: it covers BigQuery
+// jobs and the Storage Read API.
+const ScopeCloudPlatform = "https://www.googleapis.com/auth/cloud-platform"
 
 const (
 	tokenTimeout  = 30 * time.Second

@@ -55,8 +55,6 @@ type ReadOptions struct {
 	SnapshotTime time.Time
 	// MaxStreams caps parallelism (0 = 4). BigQuery may return fewer.
 	MaxStreams int
-	// Uncompressed disables LZ4 buffer compression.
-	Uncompressed bool
 	// Allocator for decoded Arrow buffers (nil = Go allocator).
 	Allocator memory.Allocator
 }
@@ -103,11 +101,6 @@ func (c *Client) Open(ctx context.Context, table Table, opts ReadOptions) (*Sess
 		streams = defaultMaxStreams
 	}
 
-	compression := storagepb.ArrowSerializationOptions_LZ4_FRAME
-	if opts.Uncompressed {
-		compression = storagepb.ArrowSerializationOptions_COMPRESSION_UNSPECIFIED
-	}
-
 	rs := &storagepb.ReadSession{
 		Table:      table.path(),
 		DataFormat: storagepb.DataFormat_ARROW,
@@ -115,7 +108,7 @@ func (c *Client) Open(ctx context.Context, table Table, opts ReadOptions) (*Sess
 			SelectedFields: opts.Fields,
 			RowRestriction: opts.RowRestriction,
 			OutputFormatSerializationOptions: &storagepb.ReadSession_TableReadOptions_ArrowSerializationOptions{
-				ArrowSerializationOptions: &storagepb.ArrowSerializationOptions{BufferCompression: compression},
+				ArrowSerializationOptions: &storagepb.ArrowSerializationOptions{BufferCompression: storagepb.ArrowSerializationOptions_LZ4_FRAME},
 			},
 		},
 	}
