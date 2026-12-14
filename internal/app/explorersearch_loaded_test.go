@@ -125,3 +125,86 @@ func TestExplorerSearchHitsStayOutOfLoadedListings(t *testing.T) {
 		t.Error("p9.shop's tables stay in LoadedTables after the search removed it")
 	}
 }
+
+// TestExplorerSearchHitsNewerThanListing: a hit a loaded listing lacks is
+// placed when it was created after that listing loaded (less two minutes
+// of clock skew), such as a table a query just made; one created before
+// it is a deleted object or a stale catalog entry and stays out, as does
+// a hit without a creation time.
+func TestExplorerSearchHitsNewerThanListing(t *testing.T) {
+	t0 := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
+	hit := func(kind catalog.SearchObjectKind, dataset, name string, created time.Time) []catalog.SearchHit {
+		h := catalog.SearchHit{Kind: kind, Project: "p1", Dataset: dataset, Name: name, CreationTime: created}
+		if kind == catalog.SearchKindTable {
+			h.TableType = catalog.TableTypeTable
+		}
+
+		return []catalog.SearchHit{h}
+	}
+
+	fs := &fakeSearch{hits: map[string][]catalog.SearchHit{
+		"fresh":   hit(catalog.SearchKindTable, "d2", "fresh", t0.Add(time.Minute)),
+		"skewed":  hit(catalog.SearchKindTable, "d2", "skewed", t0.Add(-time.Minute)),
+		"phantom": hit(catalog.SearchKindTable, "d2", "phantom", t0.Add(-time.Hour)),
+		"edge":    hit(catalog.SearchKindTable, "d2", "edge", t0.Add(-listingSkew)),
+		"untimed": hit(catalog.SearchKindTable, "d2", "untimed", time.Time{}),
+		"newds":   hit(catalog.SearchKindDataset, "newds", "", t0.Add(time.Minute)),
+		"oldds":   hit(catalog.SearchKindDataset, "oldds", "", t0.Add(-time.Hour)),
+		"newin":   hit(catalog.SearchKindTable, "newer", "t", t0.Add(time.Minute)),
+	}}
+
+	e, l := newTestExplorer(t, seedBackend())
+	done := make(chan SearchStatus, 16)
+
+	l.do(func() {
+		e.now = func() time.Time { return t0 }
+		e.SetCatalogSearch(fs, func(st SearchStatus) {
+			if st.Phase == catalog.SearchPhaseDone {
+				done <- st
+			}
+		})
+		e.SetProjects([]string{"p1"})
+	})
+
+	expandAndWait(t, e, l, find(t, e, l, "p1", "", ""))
+
+	d2 := find(t, e, l, "p1", "d2", "")
+	l.do(func() { e.Refresh(d2) })
+	waitLoaded(t, e, l, d2)
+
+	cases := []struct {
+		search, dataset, name string
+		want                  bool
+	}{
+		{"fresh", "d2", "fresh", true},
+		{"skewed", "d2", "skewed", true},
+		{"phantom", "d2", "phantom", false},
+		{"edge", "d2", "edge", false},
+		{"untimed", "d2", "untimed", false},
+		{"newds", "newds", "", true},
+		{"oldds", "oldds", "", false},
+		{"newin", "newer", "t", true},
+	}
+
+	for _, c := range cases {
+		l.do(func() { e.SetFilter(c.search) })
+		waitSearch(t, done)
+
+		if got := present(e, l, "p1", c.dataset, c.name); got != c.want {
+			t.Errorf("%s: placed %v, want %v", c.search, got, c.want)
+		}
+	}
+
+	// Reloading d2 replaces the placed hit with the real listing, which
+	// is now newer than the hit.
+	l.do(func() { e.SetFilter("fresh") })
+	waitSearch(t, done)
+
+	l.do(func() { e.now = func() time.Time { return t0.Add(time.Hour) } })
+	l.do(func() { e.Refresh(d2) })
+	waitLoaded(t, e, l, d2)
+
+	if present(e, l, "p1", "d2", "fresh") {
+		t.Error("fresh stays in d2 after a reload whose listing lacks it")
+	}
+}

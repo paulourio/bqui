@@ -23,6 +23,15 @@ const loadTimeout = 60 * time.Second
 // lower it to verify truncation indicators without building 50,000 nodes.
 var maxListedObjects = bq.MaxListedObjects
 
+// markLoaded records that id's listing was applied now.
+func (e *Explorer) markLoaded(id uint64) {
+	if e.loadedAt == nil {
+		e.loadedAt = make(map[uint64]time.Time)
+	}
+
+	e.loadedAt[id] = e.clock()
+}
+
 // markCut records that id's listing stopped at maxListedObjects.
 func (e *Explorer) markCut(id uint64) {
 	if e.cut == nil {
@@ -174,9 +183,13 @@ type Explorer struct {
 	state map[uint64]loadState
 	// cut holds the loaded containers whose listing stopped at
 	// maxListedObjects: they may lack objects that exist (listsAll).
-	cut    map[uint64]bool
-	filter string
-	query  search.Query // the parsed filter, resolved at queryAt; no terms when none is set
+	cut map[uint64]bool
+	// loadedAt is when each loaded container's listing was applied: a
+	// catalog hit created after it may be missing from the listing
+	// (listingLacks).
+	loadedAt map[uint64]time.Time
+	filter   string
+	query    search.Query // the parsed filter, resolved at queryAt; no terms when none is set
 	// queryAt is the instant the filter's windows resolve at, set once per
 	// SetFilter, so the tree, the sidebar and the catalog hits all test
 	// one window.
@@ -329,6 +342,7 @@ func (e *Explorer) SetProjects(projects []string) {
 	e.info = make(map[uint64]ObjectInfo)
 	e.state = make(map[uint64]loadState)
 	e.cut = nil
+	e.loadedAt = nil
 
 	e.loadedMu.Lock()
 	clear(e.loadedByDS)
@@ -439,6 +453,7 @@ func (e *Explorer) Expand(id uint64) {
 
 	e.state[id] = loading
 	delete(e.cut, id)
+	delete(e.loadedAt, id)
 	e.clearChildren(id)
 	delete(e.search.holders, id)
 	e.tree.Add(id, KindPlaceholder, "Loading…", "")
@@ -514,6 +529,7 @@ func (e *Explorer) clearChildren(id uint64) {
 		delete(e.info, k)
 		delete(e.state, k)
 		delete(e.cut, k)
+		delete(e.loadedAt, k)
 		delete(e.search.added, k)
 		delete(e.search.hits, k)
 		delete(e.search.holders, k)
@@ -714,6 +730,7 @@ func (e *Explorer) loadProject(ctx context.Context, id uint64, o ObjectInfo, see
 		}
 
 		e.state[id] = loaded
+		e.markLoaded(id)
 		e.reapplySearchHits()
 		e.refilter()
 		e.changed(id)
@@ -803,6 +820,7 @@ func (e *Explorer) applyDatasetListing(id uint64, o ObjectInfo, l datasetListing
 	}
 
 	e.state[id] = loaded
+	e.markLoaded(id)
 	e.reapplySearchHits()
 	e.refilter()
 	e.changed(id)
@@ -831,6 +849,7 @@ func (e *Explorer) addShardChildren(groupID uint64, o ObjectInfo, shards []strin
 	}
 
 	e.state[groupID] = loaded
+	e.markLoaded(groupID)
 }
 
 type entry struct {
