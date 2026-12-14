@@ -800,6 +800,8 @@
     var lastEmittedKey = '';
     var hopState = null; // null when idle (zero perf cost)
     var hopLayer = null; // overlay <div> attached only while hopState is in 'label' phase
+    var lastHoverPos = null; // position where K opened hover (for K-K focus)
+    var hoverTimer = null;
 
     // Pending command parser state grouped into one record.
     var pend = { count1: '', op: '', count2: '', prefix: '', reg: '', len: 0 };
@@ -1420,6 +1422,7 @@
     function applyMotion(spec, count) {
       var model = ed.getModel();
       if (!model) return;
+      hideHover();
       var sels = currentSelections();
       var nextSels = [];
 
@@ -1518,6 +1521,7 @@
 
     function beginInsertSession(recordSpec) {
       if (isReadOnly()) return;
+      hideHover();
       desiredCols = [];
       var model = ed.getModel();
       var headOff = minSelectionOffset(model, currentSelections());
@@ -2707,6 +2711,81 @@
       else if (typeof ed.trigger === 'function') ed.trigger('vim', id, {});
     }
 
+    function getHoverController() {
+      return typeof ed.getContribution === 'function' ? ed.getContribution('editor.contrib.contentHover') : null;
+    }
+
+    function isHoverVisible() {
+      var hc = getHoverController();
+      return !!(hc && hc.isHoverVisible) || getContextKey('hoverVisible');
+    }
+
+    function hideHover() {
+      if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
+      lastHoverPos = null;
+      var hc = getHoverController();
+      if (hc && typeof hc.hideContentHover === 'function') {
+        hc.hideContentHover();
+      } else if (getContextKey('hoverVisible')) {
+        ed.trigger('vim', 'editor.action.hideHover', {});
+      }
+    }
+
+    function showOrFocusHover() {
+      if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
+      var pos = ed.getPosition();
+      var samePos = !!(pos && lastHoverPos &&
+        pos.lineNumber === lastHoverPos.lineNumber &&
+        pos.column === lastHoverPos.column);
+      var wasVisible = isHoverVisible();
+      if (wasVisible && !samePos) hideHover();
+      lastHoverPos = pos ? makePos(pos.lineNumber, pos.column) : null;
+      var shouldFocus = samePos;
+      // Defer past the current keydown so ContentHoverController._onKeyDown
+      // cannot cancel the hover that K just opened (including after hover=false).
+      hoverTimer = setTimeout(function () {
+        hoverTimer = null;
+        if (!enabled || curMode !== 'NORMAL') return;
+        var hc = getHoverController();
+        if (shouldFocus && hc && hc.isHoverVisible && typeof hc.focus === 'function') {
+          hc.focus();
+          return;
+        }
+        if (shouldFocus && typeof ed.trigger === 'function') {
+          ed.trigger('vim', 'editor.action.showHover', { focus: 'autoFocusImmediately' });
+          return;
+        }
+        runEditorAction('editor.action.showHover');
+      }, 0);
+    }
+
+    function onHoverContainerKeyDown(e) {
+      if (!enabled) return;
+      var active = typeof document !== 'undefined' ? document.activeElement : null;
+      if (!active || typeof active.closest !== 'function' || !active.closest('.monaco-hover')) return;
+      var k = e.key || '';
+      var ctrl = !!e.ctrlKey;
+      if (k === 'Escape' || k === 'q' || (ctrl && (k === '[' || k === 'c' || k === 'C'))) {
+        e.preventDefault();
+        e.stopPropagation();
+        hideHover();
+        ed.focus();
+        return;
+      }
+      if (!ctrl && !e.metaKey && !e.altKey) {
+        var hc = getHoverController();
+        if (k === 'j' && hc && typeof hc.scrollDown === 'function') {
+          e.preventDefault();
+          e.stopPropagation();
+          hc.scrollDown();
+        } else if (k === 'k' && hc && typeof hc.scrollUp === 'function') {
+          e.preventDefault();
+          e.stopPropagation();
+          hc.scrollUp();
+        }
+      }
+    }
+
     function generateHopLabels(alphabet, n) {
       if (n <= 0) return [];
       var keys = [];
@@ -3099,6 +3178,11 @@
       }
       if (getContextKey('codeActionMenuVisible')) {
         ed.trigger('vim', 'hideCodeActionWidget', {});
+        return true;
+      }
+      if (isHoverVisible()) {
+        hideHover();
+        ed.focus();
         return true;
       }
       if (getContextKey('inlineSuggestionVisible')) {
@@ -3822,7 +3906,7 @@
           runJoinLines(count, false);
           break;
         case 'K':
-          runEditorAction('editor.action.showHover');
+          showOrFocusHover();
           break;
         case 'p':
           runPaste(false, count, reg, false);
@@ -3866,6 +3950,7 @@
     function onDidChangeCursorSelection(e) {
       if (!enabled || internalSelection || applying || state.quiet || state.alignApplying) return;
       if (e && e.source === 'vim') return;
+      lastHoverPos = null;
       desiredCols = [];
       var sels = currentSelections();
       var hasNonEmpty = false;
@@ -3922,6 +4007,7 @@
     function leaving() {
       if (!enabled) return;
       cancelHop(true);
+      hideHover();
       clearSearchHighlights();
       bar.hide();
       insertSession = null;
@@ -3981,6 +4067,17 @@
       if (typeof ed.onDidScrollChange === 'function') {
         disposables.push(ed.onDidScrollChange(onDidScrollChange));
       }
+      var dom = typeof ed.getDomNode === 'function' ? ed.getDomNode() : null;
+      if (dom && typeof dom.addEventListener === 'function') {
+        dom.addEventListener('keydown', onHoverContainerKeyDown, true);
+        disposables.push({
+          dispose: function () {
+            if (typeof dom.removeEventListener === 'function') {
+              dom.removeEventListener('keydown', onHoverContainerKeyDown, true);
+            }
+          },
+        });
+      }
     }
 
     function detachListeners() {
@@ -4004,6 +4101,7 @@
       if (!enabled) {
         detachListeners();
         cancelHop(true);
+        hideHover();
         clearSearchHighlights();
         bar.hide();
         clearPending();

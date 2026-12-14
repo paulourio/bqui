@@ -1078,12 +1078,24 @@ recv('setLock', { doc: 'vim-ro', locked: false });
     sendKey('Escape');
     assert.equal(sandbox.window.bqui.vimState().mode, 'NORMAL');
 
-    // gd triggers Go to Definition and K triggers Show Hover.
+    // gd triggers Go to Definition and K triggers Show Hover (deferred past keydown).
     h.actionRuns.length = 0;
     sendKeys('gd');
     sendKey('K');
+    await new Promise(r => setTimeout(r, 10));
     assert.ok(h.actionRuns.includes('editor.action.revealDefinition'), 'gd triggers revealDefinition');
     assert.ok(h.actionRuns.includes('editor.action.showHover'), 'K triggers showHover');
+
+    // Escape and cursor motions dismiss visible hover.
+    triggeredCommands.length = 0;
+    contextKeys.hoverVisible = true;
+    sendKey('Escape');
+    assert.ok(triggeredCommands.some(c => c.cmd === 'editor.action.hideHover'), 'Esc hides visible hover');
+    contextKeys.hoverVisible = true;
+    triggeredCommands.length = 0;
+    sendKey('j');
+    assert.ok(triggeredCommands.some(c => c.cmd === 'editor.action.hideHover'), 'motion hides visible hover');
+    contextKeys.hoverVisible = false;
 
     // ---- Hop (<leader>h) tests ----
     recv('setText', {

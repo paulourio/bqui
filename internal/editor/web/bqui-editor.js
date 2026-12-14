@@ -2179,6 +2179,82 @@
       };
     })();
 
+    // Work around two Monaco ContentHoverController bugs:
+    // 1. A MarkerHover can leave _contentHoverWidget visible while
+    //    _currentResult is already null, causing hide() -> _setCurrentResult(null)
+    //    to return early and leaving the hover permanently stuck on screen.
+    // 2. ContentHoverWidget.show()/handleContentsChanged() calls
+    //    getScrolledVisiblePosition() -> _flushAccumulatedAndRenderNow() ->
+    //    renderText(), which can synchronously flush a pending horizontal
+    //    scroll and fire _onEditorScrollChanged() -> hideContentHover()
+    //    reentrantly in the middle of showing the hover.
+    (function () {
+      if (typeof ed.getContribution !== 'function') return;
+      var hc = ed.getContribution('editor.contrib.contentHover');
+      if (!hc) return;
+      var renderingHover = 0;
+      if (typeof hc._onEditorScrollChanged === 'function') {
+        var origScroll = hc._onEditorScrollChanged.bind(hc);
+        hc._onEditorScrollChanged = function (e) {
+          if (renderingHover > 0) return;
+          return origScroll(e);
+        };
+      }
+      function patchContentWidget(cw) {
+        if (!cw || cw._bquiHidePatched || typeof cw.hide !== 'function') return cw;
+        cw._bquiHidePatched = true;
+        var origCwHide = cw.hide.bind(cw);
+        cw.hide = function () {
+          origCwHide();
+          if (cw._contentHoverWidget && cw._contentHoverWidget.isVisible) {
+            cw._contentHoverWidget.hide();
+          }
+        };
+        if (typeof cw._showHover === 'function') {
+          var origShowHover = cw._showHover.bind(cw);
+          cw._showHover = function (res) {
+            renderingHover++;
+            try {
+              return origShowHover(res);
+            } finally {
+              renderingHover--;
+            }
+          };
+        }
+        var chw = cw._contentHoverWidget;
+        if (chw && typeof chw.handleContentsChanged === 'function') {
+          var origContents = chw.handleContentsChanged.bind(chw);
+          chw.handleContentsChanged = function () {
+            renderingHover++;
+            try {
+              return origContents();
+            } finally {
+              renderingHover--;
+            }
+          };
+        }
+        return cw;
+      }
+      if (hc._contentWidget) patchContentWidget(hc._contentWidget);
+      if (typeof hc._getOrCreateContentWidget === 'function') {
+        var origGet = hc._getOrCreateContentWidget.bind(hc);
+        hc._getOrCreateContentWidget = function () {
+          return patchContentWidget(origGet());
+        };
+      }
+      if (typeof hc.hideContentHover === 'function') {
+        var origHide = hc.hideContentHover.bind(hc);
+        hc.hideContentHover = function () {
+          if (hc._contentWidget) patchContentWidget(hc._contentWidget);
+          origHide();
+          var cw = hc._contentWidget;
+          if (cw && cw._contentHoverWidget && cw._contentHoverWidget.isVisible) {
+            cw._contentHoverWidget.hide();
+          }
+        };
+      }
+    })();
+
     // Escape closes the completion list for good: a live catalog search
     // that finishes later does not open it again (catalogSearchDone).
     ed.onKeyDown(function (e) {

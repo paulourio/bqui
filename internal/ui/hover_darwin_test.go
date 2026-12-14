@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/paulourio/bqlang/bqconfig"
+
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/objc"
@@ -139,6 +141,129 @@ func TestEditorHover(t *testing.T) {
 	`); got != "on" {
 		t.Fatalf("hover=true: Monaco hover.enabled = %q, want on", got)
 	}
+
+	if errs, boot := s.Editor.Diagnostics(); len(errs) != 0 || boot != "" {
+		t.Fatalf("editor diagnostics: %v, %s", errs, boot)
+	}
+}
+
+func TestVimKHoverAndDismiss(t *testing.T) {
+	const sql = "WITH t AS (SELECT 1 AS order_count)\nSELECT COUNT(order_count) AS c, order_count + 1, order_count FROM t"
+
+	cfgPath := t.TempDir() + "/config.toml"
+	writeVimTestConfig(t, cfgPath, true, true)
+	t.Setenv(bqconfig.UserConfigEnv, cfgPath)
+
+	s, _, _ := newLibraryShell(t, sql)
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	if !s.Editor.WaitReady(20 * time.Second) {
+		t.Fatal("editor not ready")
+	}
+
+	onMain(t, func() {
+		objc.Msg(s.NSApp, "activateIgnoringOtherApps:", true)
+		objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)
+		s.Editor.Focus()
+	})
+
+	if !waitFor(5*time.Second, func() bool { return editorTextFocus(t, s) }) {
+		t.Fatal("Monaco has no focus")
+	}
+
+	eval := ghostPage(t, s)
+
+	waitHoverVisible := func(label, wantSubstr string) {
+		t.Helper()
+
+		got := eval(`
+			const want = ` + "`" + wantSubstr + "`" + `;
+			await waitFor(() => {
+				const h = document.querySelector('.monaco-hover');
+				const hc = ed.getContribution('editor.contrib.contentHover');
+				return !!(hc && hc.isHoverVisible && h && !h.classList.contains('hidden') && h.textContent.includes(want));
+			});
+			return document.querySelector('.monaco-hover').textContent.trim();
+		`)
+		if !strings.Contains(got, wantSubstr) {
+			t.Fatalf("%s: hover text = %q, want substring %q", label, got, wantSubstr)
+		}
+	}
+
+	waitHoverHidden := func(label string) {
+		t.Helper()
+
+		got := eval(`
+			await waitFor(() => {
+				const hc = ed.getContribution('editor.contrib.contentHover');
+				const h = document.querySelector('.monaco-hover');
+				return !(hc && hc.isHoverVisible) && (!h || h.classList.contains('hidden') || h.getBoundingClientRect().height === 0);
+			});
+			return 'hidden';
+		`)
+		if got != "hidden" {
+			t.Fatalf("%s: hover stayed visible: %q", label, got)
+		}
+	}
+
+	// 1. K on a function (COUNT) shows function docs; moving cursor (l) hides it.
+	eval(`ed.setPosition({ lineNumber: 2, column: 9 }); key('K', 'KeyK', 75, { shiftKey: true });`)
+	waitHoverVisible("K on COUNT", "Function COUNT")
+	eval(`key('l', 'KeyL', 76);`)
+	waitHoverHidden("l move after COUNT")
+
+	// 2. K on an expression with a linter warning (AL03 MarkerHover on order_count + 1)
+	// opens hover, and Esc MUST hide it (regression: previously MarkerHover stuck permanently).
+	eval(`ed.setPosition({ lineNumber: 2, column: 36 }); key('K', 'KeyK', 75, { shiftKey: true });`)
+	waitHoverVisible("K on linter warning", "AL03")
+	eval(`key('Escape', 'Escape', 27);`)
+	waitHoverHidden("Esc after MarkerHover")
+
+	// 3. K on a clean column (order_count at col 52) shows INT64; K a second time
+	// at the same position focuses the hover; Esc closes the focused hover and
+	// returns focus to the editor.
+	eval(`ed.setPosition({ lineNumber: 2, column: 52 }); key('K', 'KeyK', 75, { shiftKey: true });`)
+	waitHoverVisible("K on column", "INT64")
+	eval(`key('K', 'KeyK', 75, { shiftKey: true });`)
+
+	if got := eval(`
+		await waitFor(() => !!(document.activeElement && document.activeElement.closest('.monaco-hover')));
+		return 'focused';
+	`); got != "focused" {
+		t.Fatalf("second K did not focus hover: %q", got)
+	}
+
+	eval(`key('Escape', 'Escape', 27);`)
+	waitHoverHidden("Esc on focused hover")
+
+	if got := eval(`return String(ed.hasTextFocus());`); got != "true" {
+		t.Fatalf("Esc on focused hover did not return focus to editor: %q", got)
+	}
+
+	// 4. K on a CTE/table reference (FROM t at col 67) shows CTE info; moving cursor hides it.
+	eval(`ed.setPosition({ lineNumber: 2, column: 67 }); key('K', 'KeyK', 75, { shiftKey: true });`)
+	waitHoverVisible("K on CTE t", "order_count")
+	eval(`key('h', 'KeyH', 72);`)
+	waitHoverHidden("h move after CTE")
+
+	// 5. After toggling [ui.editor] hover = false (which re-hooks Monaco's
+	// ContentHoverController._onKeyDown after bqui-vim.js), K still opens hover
+	// and Esc still hides it.
+	onMain(t, func() {
+		opts, _ := app.EditorOptions(map[string]any{
+			"editor": map[string]any{"hover": false},
+			"vim":    map[string]any{"editor": true, "navigation": true},
+		})
+		s.Editor.SetOptions(opts)
+	})
+	eval(`
+		await waitFor(() => ed.getOption(monaco.editor.EditorOption.hover).enabled === 'off');
+		ed.setPosition({ lineNumber: 2, column: 52 });
+		key('K', 'KeyK', 75, { shiftKey: true });
+	`)
+	waitHoverVisible("K with hover=false", "INT64")
+	eval(`key('Escape', 'Escape', 27);`)
+	waitHoverHidden("Esc with hover=false")
 
 	if errs, boot := s.Editor.Diagnostics(); len(errs) != 0 || boot != "" {
 		t.Fatalf("editor diagnostics: %v, %s", errs, boot)
