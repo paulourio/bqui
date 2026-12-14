@@ -23,6 +23,7 @@ import (
 	"github.com/paulourio/bqui/internal/compose"
 	"github.com/paulourio/bqui/internal/editor"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/store"
 	"github.com/paulourio/bqui/internal/theme"
 	"github.com/paulourio/bqui/internal/webkit"
 )
@@ -1245,6 +1246,16 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 
 		if json.Unmarshal(params, &r) == nil {
 			_ = p.Bridge.SendApp("clipboardText", map[string]any{"id": r.ID, "text": appkit.PasteboardString()})
+		}
+	case "writeClipboard":
+		// WKWebView on a custom URL scheme blocks navigator.clipboard.writeText;
+		// route clipboard writes directly to NSPasteboard.
+		var w struct {
+			Text string `json:"text"`
+		}
+
+		if json.Unmarshal(params, &w) == nil && len(w.Text) <= store.MaxQueryBytes {
+			appkit.CopyToPasteboard(w.Text)
 		}
 	case "optionsProbe", "menuProbe", "completionProbe", "tableCompletionProbe", "lspProbe", "selftest",
 		"runMarkProbe", "undoProbe", "keyProbe", "focusRuleProbe", "syncProbe", "alignProbe", "dropProbe",

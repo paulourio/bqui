@@ -7,9 +7,9 @@ import (
 )
 
 func TestVimSettings(t *testing.T) {
-	// Default: both switches off, home-row hint alphabet, no warnings.
+	// Default: both switches off, home-row hint alphabet, Space leader, no warnings.
 	cfg, warnings := VimSettings(nil)
-	wantDefault := VimConfig{Editor: false, Navigation: false, HintChars: DefaultHintChars}
+	wantDefault := VimConfig{Editor: false, Navigation: false, HintChars: DefaultHintChars, Leader: DefaultVimLeader}
 	if cfg != wantDefault || len(warnings) != 0 {
 		t.Fatalf("VimSettings(nil) = %+v, warnings %q; want %+v", cfg, warnings, wantDefault)
 	}
@@ -20,28 +20,31 @@ func TestVimSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if string(raw) != `{"editor":false,"navigation":false,"hintChars":"asdfghjkl"}` {
+	if string(raw) != `{"editor":false,"navigation":false,"hintChars":"asdfghjkl","leader":" "}` {
 		t.Errorf("json.Marshal(VimConfig) = %s", raw)
 	}
 
-	// Independent toggles and case-folded hint_chars.
+	// Independent toggles, case-folded hint_chars, and custom leader.
 	cfg, warnings = VimSettings(map[string]any{
 		"vim": map[string]any{
 			"editor":     true,
 			"navigation": false,
 			"hint_chars": "AOEUIDHTNS",
+			"leader":     ",",
 		},
 	})
-	if cfg != (VimConfig{Editor: true, Navigation: false, HintChars: "aoeuidhtns"}) || len(warnings) != 0 {
+	if cfg != (VimConfig{Editor: true, Navigation: false, HintChars: "aoeuidhtns", Leader: ","}) || len(warnings) != 0 {
 		t.Errorf("editor-only = %+v, warnings %q", cfg, warnings)
 	}
 
+	// "space" normalizes to " ".
 	cfg, warnings = VimSettings(map[string]any{
 		"vim": map[string]any{
 			"navigation": true,
+			"leader":     "SPACE",
 		},
 	})
-	if cfg != (VimConfig{Editor: false, Navigation: true, HintChars: DefaultHintChars}) || len(warnings) != 0 {
+	if cfg != (VimConfig{Editor: false, Navigation: true, HintChars: DefaultHintChars, Leader: " "}) || len(warnings) != 0 {
 		t.Errorf("navigation-only = %+v, warnings %q", cfg, warnings)
 	}
 
@@ -51,11 +54,12 @@ func TestVimSettings(t *testing.T) {
 			"editor":     "yes",
 			"navigation": int64(1),
 			"hint_chars": "abc",
+			"leader":     "5",
 			"unknown":    true,
 		},
 	})
-	if cfg != wantDefault || len(warnings) != 4 {
-		t.Fatalf("invalid = %+v, warnings %q; want defaults and 4 warnings", cfg, warnings)
+	if cfg != wantDefault || len(warnings) != 5 {
+		t.Fatalf("invalid = %+v, warnings %q; want defaults and 5 warnings", cfg, warnings)
 	}
 
 	for _, w := range warnings {

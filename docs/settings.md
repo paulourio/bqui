@@ -82,8 +82,9 @@ Removing a key returns the editor to its default.
 | Key | Values | Default | Description |
 |---|---|---|---|
 | `editor` | `true` or `false` | `false` | Modal Vim editing in the SQL editor: Normal, Insert and Visual modes, multi-cursor motions, operators, search and Ex commands. |
-| `navigation` | `true` or `false` | `false` | Vimium-style keyboard navigation across the sidebar, tabs, tables and inspector: hjkl motions, pane switching (⌃W), tab cycling (gt/gT) and link hints (f outside text fields, ⌃; anywhere). |
-| `hint_chars` | 4 to 26 unique ASCII letters a-z, such as `"asdfghjkl"` | `"asdfghjkl"` | Alphabet for Vimium hint badges: 4 to 26 unique lowercase ASCII letters (a-z). Digits are left out so numeric counts stay unambiguous. |
+| `navigation` | `true` or `false` | `false` | Vimium-style keyboard navigation across the sidebar, tabs, tables and inspector: hjkl motions, pane switching (⌃H/J/K/L, ⌃W), quick return to editor (e, Esc), tab cycling (gt/gT) and link hints (f outside text fields, <leader>f in the editor, ⌃; anywhere). |
+| `hint_chars` | 4 to 26 unique ASCII letters a-z, such as `"asdfghjkl"` | `"asdfghjkl"` | Alphabet for Vimium and Hop hint badges: 4 to 26 unique lowercase ASCII letters (a-z). Digits are left out so numeric counts stay unambiguous. |
+| `leader` | `" "` (`"space"`) or any single printable non-digit ASCII character | `" "` | Leader key in the SQL editor for system clipboard (<leader>y, <leader>p), Hop motions (<leader>h) and GUI hints (<leader>f). Use " " or "space" for Space. |
 <!-- end generated -->
 
 ```toml
@@ -91,13 +92,20 @@ Removing a key returns the editor to its default.
 editor = true
 navigation = true
 hint_chars = "asdfghjkl"
+leader = " "
 ```
 
-Both switches default to `false`, so leaving `[ui.vim]` unset leaves the standard editor and shortcuts unchanged. Turning `editor` on activates modal editing in the SQL editor (Normal, Insert and Visual modes, operators, `/` search and Ex commands `:w`, `:<line>`, `:s` and `:noh`) while keeping multi-cursor shortcuts (⌘D, ⇧⌘L, ⌥⌘↑/↓).
+Both switches default to `false`, so leaving `[ui.vim]` unset leaves the standard editor and shortcuts unchanged. Turning `editor` on activates modal editing in the SQL editor (Normal, Insert and Visual modes, operators, `/` search, `gd` Go to Definition, `K` Show Hover, and Ex commands `:w`, `:<line>`, `:s` and `:noh`) while keeping multi-cursor shortcuts (⌘D, ⇧⌘L, ⌥⌘↑/↓).
 
-Turning `navigation` on adds Vimium-style controls across the sidebar, tabs, tables and inspector: `hjkl` motions, `gg`/`G` and ⌃D/⌃U jumps, `Enter` or `o` to open or inspect the selected item, `i` in the sidebar to insert a SQL reference, `v` with `y` or `yy` to copy grid cells or rows, `+`, `-` and `0` to zoom or fit a graph canvas, ⌃W with a direction to switch panes, `gt`/`gT` to cycle tabs, and hint badges (`f` outside text fields, `<Space>f` in the editor when both switches are on, or ⌃; via `bqui.vimHints` from anywhere).
+The `leader` key defaults to Space (`" "`, also written `"space"`) and works in Normal, Visual and operator-pending modes:
 
-The `hint_chars` key takes 4 to 26 unique ASCII letters (`a`–`z`), folded to lowercase. Digits, spaces, control characters, non-ASCII letters and duplicate letters are rejected so numeric counts stay unambiguous; an invalid value logs a warning and keeps `"asdfghjkl"`. Saving `config.toml` applies `[ui.vim]` changes at once without a restart.
+- System clipboard: `<leader>y` and `<leader>Y` yank to the macOS clipboard (`"+y` / `"+Y`), and `<leader>p` and `<leader>P` paste after or before from it (`"+p` / `"+P`).
+- Hop viewport jumps (`<leader>h`): `<leader>hh` or `<leader>hw` jump to any visible word, `<leader>hj` and `<leader>hk` jump to visible words below or above the cursor, `<leader>hl` jumps to visible line starts, `<leader>hf`/`<leader>hF` and `<leader>ht`/`<leader>hT` jump to or before a character on the current line, and `<leader>ha` jumps to a character anywhere in view.
+- GUI link hints: `<leader>f` opens Hint Mode from Editor Normal mode when `navigation = true`.
+
+Turning `navigation` on adds Vimium-style controls across the sidebar, tabs, tables and inspector: `hjkl` motions, `gg`/`G` and ⌃D/⌃U jumps, `Enter` or `o` to open or inspect the selected item, `i` in the sidebar to insert a SQL reference, `v` with `y` or `yy` to copy grid cells or rows, `+`, `-` and `0` to zoom or fit a graph canvas, ⌃H/⌃J/⌃K/⌃L and ⌃W (`h`/`j`/`k`/`l`/`w`/`W`/`p`) to switch panes (⌃J yields `bqui.showHover` while `navigation = true`), `e` or clean Escape in a GUI pane to return straight to the SQL editor, `gt`/`gT` to cycle tabs, and hint badges (`f` outside text fields, `<leader>f` in the editor, or ⌃; via `bqui.vimHints` from anywhere).
+
+The `hint_chars` key takes 4 to 26 unique ASCII letters (`a`–`z`), folded to lowercase. Digits, spaces, control characters, non-ASCII letters and duplicate letters are rejected so numeric counts stay unambiguous; an invalid value logs a warning and keeps `"asdfghjkl"`. An invalid `leader` logs a warning and keeps `" "`. Saving `config.toml` applies `[ui.vim]` changes at once without a restart.
 
 ## `[ui.completion]`
 

@@ -17,6 +17,8 @@ const (
 
 	// DefaultHintChars is the default home-row alphabet for Vimium hint badges.
 	DefaultHintChars = "asdfghjkl"
+	// DefaultLeader is the default Vim leader key in the SQL editor.
+	DefaultLeader = " "
 	// MinHintChars is the minimum number of unique ASCII letters in a hint alphabet.
 	MinHintChars = 4
 	// MaxHintChars is the maximum number of unique ASCII letters in a hint alphabet.

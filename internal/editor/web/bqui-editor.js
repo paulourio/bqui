@@ -1834,9 +1834,9 @@
   });
 
   // Monaco's context-menu Paste reads navigator.clipboard, which WebKit
-  // guards with its own "Paste" button (a second menu the user must click).
-  // Ask bqui for the pasteboard text instead; Monaco then pastes as usual.
-  function nativeClipboardReads() {
+  // guards with its own "Paste" button, and WKWebView blocks writeText on our
+  // custom scheme. Route both reads and writes through Go's NSPasteboard.
+  function nativeClipboard() {
     if (!navigator.clipboard) return;
     try {
       Object.defineProperty(navigator.clipboard, 'readText', {
@@ -1852,8 +1852,15 @@
           });
         },
       });
+      Object.defineProperty(navigator.clipboard, 'writeText', {
+        configurable: true,
+        value: function (text) {
+          app('writeClipboard', { text: text == null ? '' : String(text) });
+          return Promise.resolve();
+        },
+      });
     } catch (e) {
-      console.warn('bqui: cannot route clipboard reads', fmt(e));
+      console.warn('bqui: cannot route clipboard', fmt(e));
     }
   }
 
@@ -2140,7 +2147,7 @@
       },
     });
 
-    nativeClipboardReads();
+    nativeClipboard();
     markGutter(ed);
 
     // Escape closes the completion list for good: a live catalog search

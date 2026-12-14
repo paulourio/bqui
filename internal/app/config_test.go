@@ -361,7 +361,7 @@ func TestDirectiveOverridesByteLimit(t *testing.T) {
 
 func TestEditorOptionsVim(t *testing.T) {
 	defaults, warnings := EditorOptions(nil)
-	if len(warnings) != 0 || defaults["bquiVim"] != (VimConfig{HintChars: DefaultHintChars}) {
+	if len(warnings) != 0 || defaults["bquiVim"] != (VimConfig{HintChars: DefaultHintChars, Leader: DefaultVimLeader}) {
 		t.Fatalf("default bquiVim = %#v, warnings %q", defaults["bquiVim"], warnings)
 	}
 
@@ -370,9 +370,10 @@ func TestEditorOptionsVim(t *testing.T) {
 			"editor":     true,
 			"navigation": true,
 			"hint_chars": "AOEUIDHTNS",
+			"leader":     ",",
 		},
 	})
-	want := VimConfig{Editor: true, Navigation: true, HintChars: "aoeuidhtns"}
+	want := VimConfig{Editor: true, Navigation: true, HintChars: "aoeuidhtns", Leader: ","}
 	if len(warnings) != 0 || opts["bquiVim"] != want {
 		t.Fatalf("bquiVim = %#v, warnings %q; want %#v", opts["bquiVim"], warnings, want)
 	}
@@ -380,10 +381,11 @@ func TestEditorOptionsVim(t *testing.T) {
 	bad, warnings := EditorOptions(map[string]any{
 		"vim": map[string]any{
 			"hint_chars": "1234",
+			"leader":     "ab",
 			"extra":      true,
 		},
 	})
-	if bad["bquiVim"] != (VimConfig{HintChars: DefaultHintChars}) || len(warnings) != 2 {
+	if bad["bquiVim"] != (VimConfig{HintChars: DefaultHintChars, Leader: DefaultVimLeader}) || len(warnings) != 3 {
 		t.Fatalf("invalid bquiVim = %#v, warnings %q", bad["bquiVim"], warnings)
 	}
 

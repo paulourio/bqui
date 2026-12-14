@@ -1008,3 +1008,165 @@ assert.equal(sandbox.window.bqui.vimState().mode, 'NORMAL', 'i refused on locked
 sendKey('p');
 assert.equal(h.ed.getModel().getValue(), 'SELECT 1\n', 'locked doc refuses all Vim edits');
 recv('setLock', { doc: 'vim-ro', locked: false });
+
+// =========================================================================
+// 23. System clipboard (<leader>y/Y/p/P), custom leader, gd/K, Ctrl+W, Hop (<leader>h)
+// =========================================================================
+{
+  // Wire native writeClipboard bridge check and mock pasteboard state.
+  let sysClip = '';
+  const origClip = sandbox.navigator.clipboard;
+  sandbox.navigator.clipboard = {
+    readText: () => Promise.resolve(sysClip),
+    writeText: (txt) => {
+      sysClip = String(txt);
+      return Promise.resolve();
+    },
+  };
+
+  try {
+    recv('setOptions', { bquiVim: { editor: true, navigation: true, hintChars: 'asdfghjkl', leader: ' ' } });
+    recv('setText', { doc: 'clip1', path: '/tmp/clip1.sql', text: 'SELECT alpha\nFROM beta\nWHERE gamma = 1' });
+    h.ed.setPosition({ lineNumber: 1, column: 8 }); // on 'alpha'
+
+    // <leader>yw yanks word to system clipboard (+).
+    sendKeys(' yw');
+    assert.equal(sysClip, 'alpha', '<leader>yw yanks word to system clipboard');
+
+    // <leader>yy yanks linewise and <leader>p preserves linewise paste!
+    h.ed.setPosition({ lineNumber: 2, column: 1 });
+    sendKeys(' yy');
+    assert.equal(sysClip, 'FROM beta', '<leader>yy yanks line to system clipboard');
+    sendKeys(' p');
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(h.ed.getModel().getValue(), 'SELECT alpha\nFROM beta\nFROM beta\nWHERE gamma = 1',
+      '<leader>p preserves linewise paste for matching + register');
+
+    // External clipboard text pastes charwise after (<leader>p) and before (<leader>P).
+    sysClip = 'XYZ';
+    h.ed.setPosition({ lineNumber: 1, column: 1 });
+    sendKeys(' P');
+    await new Promise(r => setTimeout(r, 15));
+    assert.equal(h.ed.getModel().getLineContent(1), 'XYZSELECT alpha', '<leader>P pastes before cursor from system clipboard');
+
+    // Visual <leader>y yanks visual selection to system clipboard.
+    h.ed.setPosition({ lineNumber: 1, column: 1 });
+    sendKeys('v2l y');
+    assert.equal(sysClip, 'XYZ', 'Visual <leader>y yanks selection to system clipboard');
+
+    // <leader>Y yanks whole line in Normal mode.
+    h.ed.setPosition({ lineNumber: 4, column: 1 });
+    sendKeys(' Y');
+    assert.equal(sysClip, 'WHERE gamma = 1', '<leader>Y yanks whole line to system clipboard');
+
+    // Custom leader (',') works identically.
+    recv('setOptions', { bquiVim: { editor: true, navigation: true, hintChars: 'asdfghjkl', leader: ',' } });
+    h.ed.setPosition({ lineNumber: 1, column: 1 });
+    sendKeys(',yiw');
+    assert.equal(sysClip, 'XYZSELECT', 'custom leader ,yiw yanks word to system clipboard');
+    recv('setOptions', { bquiVim: { editor: true, navigation: true, hintChars: 'asdfghjkl', leader: ' ' } });
+
+    // <leader>f opens GUI hints when navigation=true.
+    postedEnvs.length = 0;
+    sendKeys(' f');
+    assert.deepEqual(lastApp('vimNav'), { action: 'hints' }, '<leader>f triggers GUI hints');
+
+    // Ctrl+W emits clear WINDOW status prompt.
+    postedEnvs.length = 0;
+    sendKey('w', { ctrlKey: true });
+    assert.deepEqual(lastApp('vimMode'), { mode: 'WINDOW', pending: '⌃W (hjklw)' }, 'Ctrl+W emits clear WINDOW prompt');
+    sendKey('Escape');
+    assert.equal(sandbox.window.bqui.vimState().mode, 'NORMAL');
+
+    // gd triggers Go to Definition and K triggers Show Hover.
+    h.actionRuns.length = 0;
+    sendKeys('gd');
+    sendKey('K');
+    assert.ok(h.actionRuns.includes('editor.action.revealDefinition'), 'gd triggers revealDefinition');
+    assert.ok(h.actionRuns.includes('editor.action.showHover'), 'K triggers showHover');
+
+    // ---- Hop (<leader>h) tests ----
+    recv('setText', {
+      doc: 'hop1',
+      path: '/tmp/hop1.sql',
+      text: 'SELECT alpha, beta, gamma\nFROM delta_table\nWHERE epsilon = 42\nORDER BY zeta',
+    });
+
+    // <leader>hh (words anywhere): closest target gets 'a' (first hint_char).
+    h.ed.setPosition({ lineNumber: 1, column: 1 });
+    sendKeys(' hh');
+    assert.equal(sandbox.window.bqui.vimState().mode, 'HOP', '<leader>hh enters HOP mode');
+    sendKey('a'); // closest word to (1,1) is 'alpha' at (1,8)
+    assert.equal(sandbox.window.bqui.vimState().mode, 'NORMAL', 'hop exits to NORMAL after jump');
+    assert.deepEqual([h.ed.getPosition().lineNumber, h.ed.getPosition().column], [1, 8], '<leader>hh jumps to closest word');
+
+    // <leader>hj (words below/after cursor) skips words before cursor.
+    h.ed.setPosition({ lineNumber: 2, column: 1 }); // on 'FROM'
+    sendKeys(' hj');
+    assert.equal(sandbox.window.bqui.vimState().mode, 'HOP');
+    sendKey('a'); // closest word strictly after (2,1) is 'delta_table' at (2,6)
+    assert.deepEqual([h.ed.getPosition().lineNumber, h.ed.getPosition().column], [2, 6], '<leader>hj jumps forward/below');
+
+    // <leader>hk (words above/before cursor) skips words after cursor.
+    h.ed.setPosition({ lineNumber: 2, column: 6 }); // on 'delta_table'
+    sendKeys(' hk');
+    assert.equal(sandbox.window.bqui.vimState().mode, 'HOP');
+    sendKey('a'); // closest word strictly before (2,6) is 'FROM' at (2,1)
+    assert.deepEqual([h.ed.getPosition().lineNumber, h.ed.getPosition().column], [2, 1], '<leader>hk jumps backward/above');
+
+    // <leader>hl (line starts skip whitespace, excluding cursor line).
+    h.ed.setPosition({ lineNumber: 1, column: 1 });
+    sendKeys(' hl');
+    assert.equal(sandbox.window.bqui.vimState().mode, 'HOP');
+    sendKey('a'); // closest non-cursor line is line 2 col 1
+    assert.deepEqual([h.ed.getPosition().lineNumber, h.ed.getPosition().column], [2, 1], '<leader>hl jumps to line start');
+
+    // <leader>hf (1-char forward on current line): sole occurrence jumps immediately!
+    h.ed.setPosition({ lineNumber: 1, column: 1 });
+    sendKeys(' hfg'); // only one 'g' on line 1 ('gamma' at col 21)
+    assert.equal(sandbox.window.bqui.vimState().mode, 'NORMAL', 'sole occurrence jumps immediately without label phase');
+    assert.deepEqual([h.ed.getPosition().lineNumber, h.ed.getPosition().column], [1, 21], '<leader>hf sole-occurrence jump');
+
+    // <leader>hF (1-char backward on current line): sole occurrence jumps immediately.
+    sendKeys(' hFb'); // 'beta' at col 15
+    assert.deepEqual([h.ed.getPosition().lineNumber, h.ed.getPosition().column], [1, 15], '<leader>hF backward jump');
+
+    // <leader>ht / <leader>hT (till 1-char forward/backward on current line, offset -1/+1).
+    h.ed.setPosition({ lineNumber: 1, column: 1 });
+    sendKeys(' htg'); // 'g' at col 21 -> lands at col 20 (space before gamma)
+    assert.deepEqual([h.ed.getPosition().lineNumber, h.ed.getPosition().column], [1, 20], '<leader>ht lands 1 char before match');
+    sendKeys(' hTb'); // 'b' at col 15 -> lands at col 16 ('e' in beta)
+    assert.deepEqual([h.ed.getPosition().lineNumber, h.ed.getPosition().column], [1, 16], '<leader>hT lands 1 char after match');
+
+    // <leader>ha (1-char anywhere in viewport): sole occurrence '4' on line 3 col 17.
+    h.ed.setPosition({ lineNumber: 1, column: 1 });
+    sendKeys(' ha4');
+    assert.deepEqual([h.ed.getPosition().lineNumber, h.ed.getPosition().column], [3, 17], '<leader>ha jumps across lines');
+
+    // Visual Hop extends selection to hopped word.
+    h.ed.setPosition({ lineNumber: 1, column: 1 });
+    sendKeys('v hw');
+    assert.equal(sandbox.window.bqui.vimState().mode, 'HOP');
+    sendKey('a'); // jumps to 'alpha' (1,8)
+    assert.equal(sandbox.window.bqui.vimState().mode, 'VISUAL', 'Visual Hop stays in VISUAL mode');
+    assert.equal(h.ed.getModel().getValueInRange(h.ed.getSelection()), 'SELECT a', 'Visual Hop extends selection to target');
+    sendKey('Escape');
+
+    // Operator-pending Hop: d<leader>hw deletes up to hopped word.
+    recv('setText', { doc: 'hop-op', path: '/tmp/hop-op.sql', text: 'SELECT alpha beta' });
+    h.ed.setPosition({ lineNumber: 1, column: 1 });
+    sendKeys('d hwa'); // deletes 'SELECT ' up to 'alpha'
+    assert.equal(h.ed.getModel().getValue(), 'alpha beta', 'd<leader>hw deletes up to hopped word');
+
+    // Escape cancels active Hop cleanly with zero cursor movement (needs >= 2 targets so label phase opens).
+    recv('setText', { doc: 'hop-esc', path: '/tmp/hop-esc.sql', text: 'alpha beta gamma' });
+    h.ed.setPosition({ lineNumber: 1, column: 1 });
+    sendKeys(' hw');
+    assert.equal(sandbox.window.bqui.vimState().mode, 'HOP');
+    sendKey('Escape');
+    assert.equal(sandbox.window.bqui.vimState().mode, 'NORMAL', 'Esc cancels HOP cleanly');
+    assert.deepEqual([h.ed.getPosition().lineNumber, h.ed.getPosition().column], [1, 1], 'Esc cancel leaves cursor untouched');
+  } finally {
+    sandbox.navigator.clipboard = origClip;
+  }
+}

@@ -209,14 +209,21 @@ var coreUISettings = []Setting{
 		"Modal Vim editing in the SQL editor: Normal, Insert and Visual modes, multi-cursor motions, operators, search and Ex commands.",
 		bqconfig.KindBool, false, nil, asBool),
 	uiKey("ui.vim.navigation", "Interface Navigation",
-		"Vimium-style keyboard navigation across the sidebar, tabs, tables and inspector: hjkl motions, pane switching (⌃W), tab cycling (gt/gT) and link hints (f outside text fields, ⌃; anywhere).",
+		"Vimium-style keyboard navigation across the sidebar, tabs, tables and inspector: hjkl motions, pane switching (⌃H/J/K/L, ⌃W), quick return to editor (e, Esc), tab cycling (gt/gT) and link hints (f outside text fields, <leader>f in the editor, ⌃; anywhere).",
 		bqconfig.KindBool, false, nil, asBool),
 	{
 		Path: "ui.vim.hint_chars", Title: "Hint Characters",
-		Description: "Alphabet for Vimium hint badges: 4 to 26 unique lowercase ASCII letters (a-z). Digits are left out so numeric counts stay unambiguous.",
+		Description: "Alphabet for Vimium and Hop hint badges: 4 to 26 unique lowercase ASCII letters (a-z). Digits are left out so numeric counts stay unambiguous.",
 		Kind:        bqconfig.KindString, Default: vimnav.DefaultHintChars, Combine: bqconfig.CombineNearest,
 		UserOnly: true, convert: asHintChars,
 		docValues: fmt.Sprintf("%d to %d unique ASCII letters a-z, such as `%q`", vimnav.MinHintChars, vimnav.MaxHintChars, vimnav.DefaultHintChars),
+	},
+	{
+		Path: "ui.vim.leader", Title: "Leader Key",
+		Description: "Leader key in the SQL editor for system clipboard (<leader>y, <leader>p), Hop motions (<leader>h) and GUI hints (<leader>f). Use \" \" or \"space\" for Space.",
+		Kind:        bqconfig.KindString, Default: vimnav.DefaultLeader, Combine: bqconfig.CombineNearest,
+		UserOnly: true, convert: asVimLeader,
+		docValues: "`\" \"` (`\"space\"`) or any single printable non-digit ASCII character",
 	},
 	uiKey("ui.completion.bqpls", "Local Ghost Text", "Show suggestions from the local SQL language server while typing, unless AI Ghost Text is off.",
 		bqconfig.KindEnum, "automatic", []string{"automatic", "off"}, oneOf("automatic", "off")),
@@ -783,4 +790,23 @@ func asHintChars(v any) (any, error) {
 	}
 
 	return s, nil
+}
+
+// asVimLeader validates [ui.vim] leader: " " (or "space") or any single
+// printable non-digit ASCII character.
+func asVimLeader(v any) (any, error) {
+	raw, ok := v.(string)
+	if !ok {
+		return nil, fmt.Errorf("use a single printable ASCII character such as %q or \"space\", not %v", vimnav.DefaultLeader, v)
+	}
+
+	if strings.EqualFold(strings.TrimSpace(raw), "space") {
+		return vimnav.DefaultLeader, nil
+	}
+
+	if len(raw) != 1 || raw[0] < 0x20 || raw[0] > 0x7e || (raw[0] >= '0' && raw[0] <= '9') {
+		return nil, fmt.Errorf("%q: use \" \" (\"space\") or a single printable non-digit ASCII character", raw)
+	}
+
+	return raw, nil
 }

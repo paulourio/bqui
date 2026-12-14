@@ -123,6 +123,21 @@
   .bqui-vim-bar-msg { opacity: .75; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .bqui-vim-search { background: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, .28)); }
   .bqui-vim-search-current { background: var(--vscode-editor-findMatchBackground, rgba(81, 92, 106, .55)); }
+  /* Hop word/char/line jump overlay (bqui-vim.js), zero-cost when inactive. */
+  .bqui-vim-hop-dim .view-lines { opacity: .42; }
+  .bqui-vim-hop-layer {
+    position: absolute; inset: 0; pointer-events: none; z-index: 7; overflow: hidden;
+  }
+  .bqui-vim-hop-badge {
+    position: absolute; box-sizing: border-box; padding: 0 3px; border-radius: 3px;
+    font: 700 12px/1.25 "bqui mono", ui-monospace, Menlo, monospace;
+    background: var(--vscode-editorWidget-background, #1e1e1e);
+    border: 1px solid var(--vscode-focusBorder, #ff9500);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, .35);
+    white-space: pre;
+  }
+  .bqui-vim-hop-k1 { color: var(--vscode-editorWarning-foreground, #ff9500); }
+  .bqui-vim-hop-k2 { color: var(--vscode-editor-foreground, #ffd166); opacity: .85; }
   #boot-error { display: none; font: 13px -apple-system, sans-serif; padding: 16px; color: #c00; }
 </style>
 </head>

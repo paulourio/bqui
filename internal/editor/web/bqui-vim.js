@@ -15,6 +15,8 @@
   var MAX_SEARCH_DECORATIONS = 2000;
   var MAX_CURSORS = 1000;
   var MAX_BRACKET_SCAN = 2 << 20;
+  var MAX_HOP_TARGETS = 400;
+  var MAX_HOP_LINE_CHARS = 2000;
 
   var MODIFIER_KEYS = {
     Shift: true, Control: true, Alt: true, Meta: true,
@@ -789,13 +791,15 @@
   window.bquiVim = function (ctx) {
     var ed = ctx.editor, monaco = ctx.monaco, app = ctx.app, state = ctx.state;
 
-    var cfg = { editor: false, navigation: false, hintChars: 'asdfghjkl' };
+    var cfg = { editor: false, navigation: false, hintChars: 'asdfghjkl', leader: ' ' };
     var enabled = false;
     var curMode = ''; // '', 'NORMAL', 'INSERT', 'VISUAL', 'V-LINE', 'REPLACE'
     var disposables = [];
     var internalSelection = false;
     var applying = false;
     var lastEmittedKey = '';
+    var hopState = null; // null when idle (zero perf cost)
+    var hopLayer = null; // overlay <div> attached only while hopState is in 'label' phase
 
     // Pending command parser state grouped into one record.
     var pend = { count1: '', op: '', count2: '', prefix: '', reg: '', len: 0 };
@@ -835,13 +839,22 @@
       else ed.updateOptions({ cursorStyle: 'block' });
     }
 
+    function leaderGlyph() {
+      return cfg.leader === ' ' ? '␣' : cfg.leader;
+    }
+
     function pendingLabel() {
       var s = '';
       if (pend.reg) s += '"' + pend.reg;
       if (pend.count1) s += pend.count1;
       if (pend.op) s += pend.op;
       if (pend.count2) s += pend.count2;
-      if (pend.prefix) s += pend.prefix === ' ' ? '␣' : pend.prefix;
+      if (pend.prefix) {
+        if (pend.prefix === '<leader>') s += leaderGlyph();
+        else if (pend.prefix === '<leader>h') s += leaderGlyph() + 'h';
+        else if (pend.prefix === '^W') s += '⌃W (hjklw)';
+        else s += pend.prefix === ' ' ? '␣' : pend.prefix;
+      }
       return s;
     }
 
@@ -852,6 +865,13 @@
     function emitMode(force) {
       var m = enabled ? curMode : '';
       var pLabel = enabled ? pendingLabel() : '';
+      if (enabled && hopState) {
+        m = 'HOP';
+        pLabel = hopState.phase === 'char' ? '1 char' : hopState.typed;
+      } else if (enabled && pend.prefix === '^W') {
+        m = 'WINDOW';
+        pLabel = '⌃W (hjklw)';
+      }
       var key = m + '\x00' + pLabel;
       if (!force && key === lastEmittedKey) return;
       lastEmittedKey = key;
@@ -1014,6 +1034,8 @@
         registers['"'] = entry;
         if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
           try { Promise.resolve(navigator.clipboard.writeText(combined)).catch(function () {}); } catch (_) { /* ignore */ }
+        } else {
+          app('writeClipboard', { text: combined });
         }
         return true;
       }
@@ -2051,13 +2073,23 @@
       if ((regName === '+' || regName === '*') &&
           typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.readText === 'function') {
         var fallback = readRegister(regName);
+        var targetModel = ed.getModel();
         try {
           var p = navigator.clipboard.readText();
           if (p && typeof p.then === 'function') {
             p.then(function (clipText) {
-              var text = typeof clipText === 'string' && clipText.length ? clipText : (fallback ? fallback.text : '');
-              if (text) runPasteWithEntry({ text: text, linewise: false, parts: null }, before, count, regName, replaying);
+              if (!enabled || ed.getModel() !== targetModel) return;
+              if (typeof clipText === 'string' && clipText.length) {
+                if (fallback && clipText === fallback.text) {
+                  runPasteWithEntry(fallback, before, count, regName, replaying);
+                } else {
+                  runPasteWithEntry({ text: clipText, linewise: false, parts: null }, before, count, regName, replaying);
+                }
+              } else if (fallback) {
+                runPasteWithEntry(fallback, before, count, regName, replaying);
+              }
             }).catch(function () {
+              if (!enabled || ed.getModel() !== targetModel) return;
               if (fallback) runPasteWithEntry(fallback, before, count, regName, replaying);
             });
             return;
@@ -2654,6 +2686,373 @@
       bar.showMessage('Unknown command: :' + cmd);
     }
 
+    // ---- Hop jump engine (<leader>h) --------------------------------------
+    // Zero-cost when inactive (no listeners, no timers, no DOM nodes).
+    // Scans only visible viewport lines via ed.getVisibleRanges(), ranks
+    // targets by hop.nvim Manhattan distance (10*|dRow| + |dCol|), assigns
+    // prefix-free labels (TrieBacktrackFilling), jumps immediately on sole
+    // occurrence, dims unmatched lines with O(1) CSS class toggle, and draws
+    // badges in one batched DocumentFragment overlay with zero text reflow.
+
+    function runEditorAction(id) {
+      var a = typeof ed.getAction === 'function' ? ed.getAction(id) : null;
+      if (a && typeof a.run === 'function') a.run();
+      else if (typeof ed.trigger === 'function') ed.trigger('vim', id, {});
+    }
+
+    function generateHopLabels(alphabet, n) {
+      if (n <= 0) return [];
+      var keys = [];
+      var seen = Object.create(null);
+      var raw = (typeof alphabet === 'string' && alphabet.length >= 4) ? alphabet.toLowerCase() : 'asdfghjkl';
+      for (var i = 0; i < raw.length; i++) {
+        var ch = raw[i];
+        if (ch >= 'a' && ch <= 'z' && !seen[ch]) { seen[ch] = true; keys.push(ch); }
+      }
+      if (keys.length < 4) keys = 'asdfghjkl'.split('');
+      var k = keys.length;
+      var leaves = keys.slice();
+      var expandPos = leaves.length - 1;
+      while (leaves.length < n) {
+        var prefix = leaves.splice(expandPos, 1)[0];
+        for (var j = 0; j < k; j++) leaves.push(prefix + keys[j]);
+        expandPos = expandPos > 0 ? expandPos - 1 : 0;
+      }
+      return leaves.slice(0, n);
+    }
+
+    function hopVisibleColumnBounds() {
+      if (typeof ed.getLayoutInfo !== 'function' || typeof ed.getScrollLeft !== 'function') return null;
+      var layout = ed.getLayoutInfo();
+      if (!layout || !(layout.contentWidth > 0)) return null;
+      var charW = 8;
+      if (typeof ed.getOption === 'function' && monaco.editor && monaco.editor.EditorOption) {
+        var fi = ed.getOption(monaco.editor.EditorOption.fontInfo);
+        if (fi && fi.typicalHalfwidthCharacterWidth > 0) charW = fi.typicalHalfwidthCharacterWidth;
+      }
+      var scrollLeft = ed.getScrollLeft() || 0;
+      var minCol = Math.max(1, Math.floor(scrollLeft / charW) - 4);
+      var maxCol = Math.ceil((scrollLeft + layout.contentWidth) / charW) + 8;
+      return { minCol: minCol, maxCol: maxCol };
+    }
+
+    function collectHopTargets(kind, ch) {
+      var model = ed.getModel();
+      if (!model) return [];
+      var rawPos = ed.getPosition() || makePos(1, 1);
+      if (curMode === 'VISUAL') {
+        var vs = currentSelections()[0];
+        if (vs) rawPos = visualCellsFromSelection(model, vs).head;
+      }
+      var curPos = clampNormalPos(model, rawPos);
+      var curLine = curPos.lineNumber;
+      var curCol = curPos.column;
+      var lineCount = model.getLineCount();
+
+      var isLineOnly = kind === 'charAfterLine' || kind === 'charBeforeLine' ||
+        kind === 'tillAfterLine' || kind === 'tillBeforeLine';
+      var ranges;
+      if (isLineOnly) {
+        ranges = [{ startLineNumber: curLine, endLineNumber: curLine }];
+      } else if (typeof ed.getVisibleRanges === 'function') {
+        ranges = ed.getVisibleRanges();
+        if (!ranges || !ranges.length) ranges = [{ startLineNumber: 1, endLineNumber: lineCount }];
+      } else {
+        ranges = [{ startLineNumber: 1, endLineNumber: lineCount }];
+      }
+
+      var colBounds = hopVisibleColumnBounds();
+      var targets = [];
+      var seenLines = Object.create(null);
+      var needle = ch || '';
+      var smartIgnoreCase = needle.length === 1 && needle === needle.toLowerCase() && needle !== needle.toUpperCase();
+      var needleLow = smartIgnoreCase ? needle.toLowerCase() : needle;
+
+      for (var ri = 0; ri < ranges.length; ri++) {
+        var rStart = clamp(ranges[ri].startLineNumber, 1, lineCount);
+        var rEnd = clamp(ranges[ri].endLineNumber, 1, lineCount);
+        if (kind === 'wordsAfter') rStart = Math.max(rStart, curLine);
+        else if (kind === 'wordsBefore') rEnd = Math.min(rEnd, curLine);
+
+        for (var ln = rStart; ln <= rEnd; ln++) {
+          if (seenLines[ln]) continue;
+          seenLines[ln] = true;
+          var line = model.getLineContent(ln);
+          if (!line) continue;
+
+          if (kind === 'lines') {
+            if (ln === curLine) continue;
+            var fnb = firstNonBlankCol(line);
+            targets.push({ lineNumber: ln, column: fnb, displayCol: fnb });
+            continue;
+          }
+
+          var startIdx = 0;
+          var endIdx = Math.min(line.length, MAX_HOP_LINE_CHARS);
+          if (colBounds) {
+            startIdx = Math.max(0, colBounds.minCol - 1);
+            endIdx = Math.min(line.length, startIdx + MAX_HOP_LINE_CHARS, colBounds.maxCol);
+          }
+
+          if (kind === 'words' || kind === 'wordsAfter' || kind === 'wordsBefore') {
+            var slice = line.slice(startIdx, endIdx);
+            var wordRe = /[A-Za-z0-9_]+/g;
+            var wm;
+            while ((wm = wordRe.exec(slice)) !== null) {
+              var col = startIdx + wm.index + 1;
+              if (ln === curLine && col === curCol) continue;
+              if (kind === 'wordsAfter' && (ln < curLine || (ln === curLine && col <= curCol))) continue;
+              if (kind === 'wordsBefore' && (ln > curLine || (ln === curLine && col >= curCol))) continue;
+              targets.push({ lineNumber: ln, column: col, displayCol: col });
+            }
+          } else if (needle) {
+            var scanStart = startIdx;
+            var scanEnd = endIdx;
+            if (kind === 'charAfterLine' || kind === 'tillAfterLine') {
+              scanStart = Math.max(scanStart, curCol);
+            } else if (kind === 'charBeforeLine' || kind === 'tillBeforeLine') {
+              scanEnd = Math.min(scanEnd, curCol - 1);
+            }
+            var hay = line.slice(scanStart, scanEnd);
+            var hayCmp = smartIgnoreCase ? hay.toLowerCase() : hay;
+            var pos = 0;
+            while (pos < hayCmp.length) {
+              var hit = hayCmp.indexOf(needleLow, pos);
+              if (hit < 0) break;
+              var mCol = scanStart + hit + 1;
+              var jumpCol = mCol;
+              if (kind === 'tillAfterLine') jumpCol = Math.max(1, prevCodePointCol(line, mCol));
+              else if (kind === 'tillBeforeLine') jumpCol = Math.min(maxNormalCol(model, ln), nextCodePointCol(line, mCol));
+              if (!(ln === curLine && jumpCol === curCol)) {
+                targets.push({ lineNumber: ln, column: jumpCol, displayCol: mCol });
+              }
+              pos = hit + 1;
+            }
+          }
+        }
+      }
+
+      if (!targets.length) return [];
+
+      for (var ti = 0; ti < targets.length; ti++) {
+        var t = targets[ti];
+        t.score = 10 * Math.abs(t.lineNumber - curLine) + Math.abs(t.displayCol - curCol);
+      }
+      targets.sort(function (a, b) {
+        if (a.score !== b.score) return a.score - b.score;
+        if (a.lineNumber !== b.lineNumber) return a.lineNumber - b.lineNumber;
+        return a.displayCol - b.displayCol;
+      });
+      if (targets.length > MAX_HOP_TARGETS) targets = targets.slice(0, MAX_HOP_TARGETS);
+      var labels = generateHopLabels(cfg.hintChars, targets.length);
+      for (var li = 0; li < targets.length; li++) targets[li].label = labels[li];
+      return targets;
+    }
+
+    function teardownHopOverlay() {
+      if (hopLayer && hopLayer.parentNode) hopLayer.parentNode.removeChild(hopLayer);
+      hopLayer = null;
+      if (typeof ed.getDomNode === 'function') {
+        var dom = ed.getDomNode();
+        if (dom && dom.classList && typeof dom.classList.remove === 'function') dom.classList.remove('bqui-vim-hop-dim');
+      }
+    }
+
+    function renderHopOverlay() {
+      if (!hopState || hopState.phase !== 'label') return;
+      if (typeof document === 'undefined' || typeof ed.getDomNode !== 'function' || typeof ed.getScrolledVisiblePosition !== 'function') return;
+      var dom = ed.getDomNode();
+      if (!dom) return;
+
+      // Batch all geometry reads before mutating the DOM (zero layout thrashing).
+      var typed = hopState.typed;
+      var typedLen = typed.length;
+      var items = [];
+      for (var i = 0; i < hopState.targets.length; i++) {
+        var t = hopState.targets[i];
+        if (typedLen && t.label.indexOf(typed) !== 0) continue;
+        var vp = ed.getScrolledVisiblePosition({ lineNumber: t.lineNumber, column: t.displayCol });
+        if (!vp) continue;
+        items.push({ left: vp.left, top: vp.top, rem: t.label.slice(typedLen) });
+      }
+
+      if (!hopLayer) {
+        hopLayer = document.createElement('div');
+        hopLayer.className = 'bqui-vim-hop-layer';
+        dom.appendChild(hopLayer);
+      }
+      if (dom.classList && typeof dom.classList.add === 'function') dom.classList.add('bqui-vim-hop-dim');
+
+      var frag = document.createDocumentFragment();
+      for (var j = 0; j < items.length; j++) {
+        var it = items[j];
+        var el = document.createElement('span');
+        el.className = 'bqui-vim-hop-badge';
+        el.style.left = Math.max(0, Math.floor(it.left)) + 'px';
+        el.style.top = Math.max(0, Math.floor(it.top)) + 'px';
+        var s1 = document.createElement('span');
+        s1.className = 'bqui-vim-hop-k1';
+        s1.textContent = it.rem.charAt(0);
+        el.appendChild(s1);
+        if (it.rem.length > 1) {
+          var s2 = document.createElement('span');
+          s2.className = 'bqui-vim-hop-k2';
+          s2.textContent = it.rem.slice(1);
+          el.appendChild(s2);
+        }
+        frag.appendChild(el);
+      }
+      hopLayer.textContent = '';
+      hopLayer.appendChild(frag);
+    }
+
+    function cancelHop(silent) {
+      if (!hopState && !hopLayer) return false;
+      hopState = null;
+      teardownHopOverlay();
+      if (!silent) emitMode();
+      return true;
+    }
+
+    function applyHopTarget(target, op, reg, prevMode, kind) {
+      var model = ed.getModel();
+      if (!model || !target) return;
+      var dest = clampNormalPos(model, makePos(target.lineNumber, target.column));
+      desiredCols = [];
+
+      if (op) {
+        var cur = clampNormalPos(model, ed.getPosition() || makePos(1, 1));
+        var linewise = kind === 'lines';
+        var range;
+        if (linewise) {
+          var sl = Math.min(cur.lineNumber, dest.lineNumber);
+          var el = Math.max(cur.lineNumber, dest.lineNumber);
+          range = new monaco.Range(sl, 1, el, model.getLineMaxColumn(el));
+        } else {
+          var forward = cmpPos(dest, cur) >= 0;
+          var inclusive = kind === 'charAfterLine' || kind === 'tillAfterLine' || kind === 'charAnywhere';
+          if (forward) {
+            var endCol = inclusive ? nextCodePointCol(model.getLineContent(dest.lineNumber), dest.column) : dest.column;
+            range = new monaco.Range(cur.lineNumber, cur.column, dest.lineNumber, endCol);
+          } else {
+            range = new monaco.Range(dest.lineNumber, dest.column, cur.lineNumber, cur.column);
+          }
+        }
+        applyOperator(op, [{ range: range, linewise: linewise }], reg, null, false);
+        return;
+      }
+
+      if (prevMode === 'VISUAL' || prevMode === 'V-LINE') {
+        var sels = currentSelections();
+        var s0 = sels[0] || new monaco.Selection(dest.lineNumber, dest.column, dest.lineNumber, dest.column);
+        var nextSel;
+        if (prevMode === 'V-LINE') {
+          nextSel = selectionFromVisualLines(monaco, model, selAnchorPos(s0).lineNumber, dest.lineNumber);
+        } else {
+          var cells = visualCellsFromSelection(model, s0);
+          nextSel = selectionFromVisualCells(monaco, model, cells.anchor, dest);
+        }
+        setSelectionsVim([nextSel]);
+        if (typeof ed.revealPositionInCenterIfOutsideViewport === 'function') {
+          ed.revealPositionInCenterIfOutsideViewport(dest);
+        }
+        return;
+      }
+
+      setSelectionsVim([new monaco.Selection(dest.lineNumber, dest.column, dest.lineNumber, dest.column)]);
+      if (typeof ed.revealPositionInCenterIfOutsideViewport === 'function') {
+        ed.revealPositionInCenterIfOutsideViewport(dest);
+      }
+    }
+
+    function beginHopTargets(kind, ch, op, reg, prevMode) {
+      var targets = collectHopTargets(kind, ch);
+      if (!targets.length) {
+        cancelHop();
+        return;
+      }
+      if (targets.length === 1) {
+        cancelHop(true);
+        applyHopTarget(targets[0], op, reg, prevMode, kind);
+        emitMode();
+        return;
+      }
+      hopState = { phase: 'label', kind: kind, targets: targets, typed: '', op: op, reg: reg, prevMode: prevMode };
+      renderHopOverlay();
+      emitMode();
+    }
+
+    function startHop(kind, op, reg) {
+      var prevMode = curMode;
+      var needsChar = kind === 'charAfterLine' || kind === 'charBeforeLine' ||
+        kind === 'tillAfterLine' || kind === 'tillBeforeLine' || kind === 'charAnywhere';
+      if (needsChar) {
+        hopState = { phase: 'char', kind: kind, targets: null, typed: '', op: op, reg: reg, prevMode: prevMode };
+        emitMode();
+        return;
+      }
+      beginHopTargets(kind, '', op, reg, prevMode);
+    }
+
+    function handleHopKey(e, key, ctrl) {
+      consume(e);
+      if (key === 'Escape' || e.keyCode === monaco.KeyCode.Escape ||
+          (ctrl && (key === '[' || key === 'c' || key === 'C'))) {
+        cancelHop();
+        return;
+      }
+      if (ctrl) {
+        cancelHop();
+        return;
+      }
+      if (hopState.phase === 'char') {
+        if (!isSingleCodePoint(key)) {
+          cancelHop();
+          return;
+        }
+        var hsChar = hopState;
+        hopState = null;
+        beginHopTargets(hsChar.kind, key, hsChar.op, hsChar.reg, hsChar.prevMode);
+        return;
+      }
+      if (key === 'Backspace' || e.keyCode === monaco.KeyCode.Backspace) {
+        if (!hopState.typed) {
+          cancelHop();
+          return;
+        }
+        hopState.typed = hopState.typed.slice(0, -1);
+        renderHopOverlay();
+        emitMode();
+        return;
+      }
+      if (!isSingleCodePoint(key)) {
+        cancelHop();
+        return;
+      }
+      var nextTyped = hopState.typed + key.toLowerCase();
+      var exact = null;
+      var matchCount = 0;
+      for (var i = 0; i < hopState.targets.length; i++) {
+        var t = hopState.targets[i];
+        if (t.label === nextTyped) { exact = t; break; }
+        if (t.label.indexOf(nextTyped) === 0) matchCount++;
+      }
+      if (exact) {
+        var done = hopState;
+        cancelHop(true);
+        applyHopTarget(exact, done.op, done.reg, done.prevMode, done.kind);
+        emitMode();
+        return;
+      }
+      if (matchCount > 0) {
+        hopState.typed = nextTyped;
+        renderHopOverlay();
+        emitMode();
+        return;
+      }
+      cancelHop();
+    }
+
     // ---- Two-Stage Escape -------------------------------------------------
 
     function getContextKey(name) {
@@ -2663,6 +3062,11 @@
 
     function handleEscape() {
       if (!enabled) return false;
+
+      if (hopState) {
+        cancelHop();
+        return true;
+      }
 
       // Stage 1: Dismiss active widgets first.
       // Priority: Vim bar -> Compose -> Suggest -> ParameterHints -> CodeActions -> Ghost -> Snippet -> Find.
@@ -2783,6 +3187,12 @@
         else if (e.keyCode === monaco.KeyCode.Tab) key = 'Tab';
       }
       if (!key || MODIFIER_KEYS[key]) return;
+
+      // Active Hop session consumes keys directly until match or cancel.
+      if (hopState) {
+        handleHopKey(e, key, ctrl);
+        return;
+      }
 
       // Escape, Ctrl+[, or Ctrl+C
       if (key === 'Escape' || e.keyCode === monaco.KeyCode.Escape ||
@@ -2944,17 +3354,90 @@
 
       // ---- Resolve pending prefixes ----
 
-      if (pend.prefix === ' ') {
+      if (pend.prefix === '<leader>') {
+        var lOp = pend.op;
+        var lReg = pend.reg;
+        var lCount = effectiveCount(1);
+        if (key === 'h') {
+          pend.prefix = '<leader>h';
+          if (!bumpPending()) return;
+          emitMode();
+          return;
+        }
+        if (lOp) {
+          clearPending();
+          emitMode();
+          return;
+        }
+        if (key === 'y') {
+          if (curMode === 'VISUAL' || curMode === 'V-LINE') {
+            clearPending();
+            emitMode();
+            runVisualOperator('y', '+');
+            return;
+          }
+          pend.reg = '+';
+          pend.op = 'y';
+          pend.prefix = '';
+          if (!bumpPending()) return;
+          emitMode();
+          return;
+        }
+        if (key === 'Y') {
+          clearPending();
+          emitMode();
+          if (curMode === 'VISUAL' || curMode === 'V-LINE') {
+            var mLY = ed.getModel();
+            if (mLY) {
+              setSelectionsVim(currentSelections().map(function (s) {
+                return selectionFromVisualLines(monaco, mLY, s.startLineNumber, s.endLineNumber);
+              }));
+              curMode = 'V-LINE';
+            }
+            runVisualOperator('y', '+');
+            return;
+          }
+          runOpLinewise('y', lCount, '+', false);
+          return;
+        }
+        if (key === 'p' || key === 'P') {
+          clearPending();
+          emitMode();
+          runPaste(key === 'P', lCount, '+', false);
+          return;
+        }
         clearPending();
         emitMode();
-        if (key === 'f' && cfg.navigation) {
+        if (key === 'f' && cfg.navigation && curMode === 'NORMAL') {
           app('vimNav', { action: 'hints' });
           return;
         }
-        if (key === ' ') {
-          applyMotion({ kind: 'l' }, 1);
+        if (key === cfg.leader && cfg.leader === ' ') {
+          applyMotion({ kind: 'l' }, lCount);
           return;
         }
+        return;
+      }
+
+      if (pend.prefix === '<leader>h') {
+        var hOp = pend.op;
+        var hReg = pend.reg;
+        clearPending();
+        emitMode();
+        var hopMap = {
+          h: 'words',
+          w: 'words',
+          j: 'wordsAfter',
+          k: 'wordsBefore',
+          l: 'lines',
+          f: 'charAfterLine',
+          F: 'charBeforeLine',
+          t: 'tillAfterLine',
+          T: 'tillBeforeLine',
+          a: 'charAnywhere',
+        };
+        var hopKind = hopMap[key];
+        if (hopKind) startHop(hopKind, hOp, hReg);
         return;
       }
 
@@ -2998,6 +3481,12 @@
       }
 
       if (pend.prefix === 'g') {
+        if (key === 'd' && !pend.op && curMode === 'NORMAL') {
+          clearPending();
+          emitMode();
+          runEditorAction('editor.action.revealDefinition');
+          return;
+        }
         if (key === 'g') {
           var ggOp = pend.op;
           var ggReg = pend.reg;
@@ -3086,18 +3575,12 @@
         return;
       }
 
-      // Leader <Space> for Hints in Normal mode when navigation is enabled.
-      if (key === ' ' && !pend.op && curMode === 'NORMAL') {
-        if (cfg.navigation) {
-          pend.prefix = ' ';
-          if (!bumpPending()) return;
-          emitMode();
-        } else {
-          var sc = effectiveCount(1);
-          clearPending();
-          emitMode();
-          applyMotion({ kind: 'l' }, sc);
-        }
+      // Leader key (default <Space>) for system clipboard (<leader>y/Y/p/P),
+      // Hop motions (<leader>h...), and GUI hints (<leader>f).
+      if (key === cfg.leader) {
+        pend.prefix = '<leader>';
+        if (!bumpPending()) return;
+        emitMode();
         return;
       }
 
@@ -3331,6 +3814,9 @@
         case 'J':
           runJoinLines(count, false);
           break;
+        case 'K':
+          runEditorAction('editor.action.showHover');
+          break;
         case 'p':
           runPaste(false, count, reg, false);
           break;
@@ -3428,6 +3914,7 @@
 
     function leaving() {
       if (!enabled) return;
+      cancelHop(true);
       clearSearchHighlights();
       bar.hide();
       insertSession = null;
@@ -3459,6 +3946,20 @@
       leaving();
     }
 
+    function onDidBlurEditor() {
+      if (!enabled) return;
+      var changed = cancelHop(true);
+      if (hasPending()) {
+        clearPending();
+        changed = true;
+      }
+      if (changed) emitMode();
+    }
+
+    function onDidScrollChange() {
+      if (hopState) cancelHop();
+    }
+
     // ---- Enable / Disable / Dispose ---------------------------------------
 
     function attachListeners() {
@@ -3467,6 +3968,12 @@
       disposables.push(ed.onDidChangeCursorSelection(onDidChangeCursorSelection));
       disposables.push(ed.onDidChangeModelContent(onDidChangeModelContent));
       disposables.push(ed.onDidChangeModel(onDidChangeModel));
+      if (typeof ed.onDidBlurEditorWidget === 'function') {
+        disposables.push(ed.onDidBlurEditorWidget(onDidBlurEditor));
+      }
+      if (typeof ed.onDidScrollChange === 'function') {
+        disposables.push(ed.onDidScrollChange(onDidScrollChange));
+      }
     }
 
     function detachListeners() {
@@ -3483,11 +3990,13 @@
         editor: !!c.editor,
         navigation: !!c.navigation,
         hintChars: typeof c.hintChars === 'string' && c.hintChars ? c.hintChars : 'asdfghjkl',
+        leader: typeof c.leader === 'string' && c.leader.length === 1 ? c.leader : ' ',
       };
       enabled = cfg.editor;
 
       if (!enabled) {
         detachListeners();
+        cancelHop(true);
         clearSearchHighlights();
         bar.hide();
         clearPending();
@@ -3514,7 +4023,7 @@
         applyCursorStyle();
         emitMode(true);
       } else {
-        if (!cfg.navigation && (pend.prefix === '^W' || pend.prefix === ' ')) {
+        if (!cfg.navigation && pend.prefix === '^W') {
           clearPending();
           emitMode();
         }
@@ -3523,7 +4032,7 @@
     }
 
     function dispose() {
-      configure({ editor: false, navigation: false, hintChars: cfg.hintChars });
+      configure({ editor: false, navigation: false, hintChars: cfg.hintChars, leader: cfg.leader });
       bar.dispose();
       searchDecos = null;
     }
@@ -3532,7 +4041,8 @@
       configure: configure,
       active: function () { return enabled; },
       inserting: function () { return !enabled || curMode === 'INSERT'; },
-      mode: function () { return enabled ? curMode : ''; },
+      mode: function () { return enabled ? (hopState ? 'HOP' : curMode) : ''; },
+      hopActive: function () { return !!hopState; },
       handleEscape: handleEscape,
       leaving: leaving,
       shown: shown,
