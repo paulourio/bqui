@@ -78,6 +78,33 @@ func TestLayoutFollowsOptions(t *testing.T) {
 	}
 }
 
+// Non-ASCII text before the line counts one column per character (a rune,
+// as formatter.Layout's Column is defined), not per UTF-8 byte or UTF-16
+// unit: after SELECT ('…' + the operand column is one indentation inside
+// the parenthesis whatever the literal holds, and after a comment of four
+// emoji (two UTF-16 units each) or three CJK characters SELECT's operand
+// column moves by four or three. ASCII is the control.
+func TestLayoutNonASCIIColumns(t *testing.T) {
+	for _, tc := range []struct {
+		name, sql string
+		column    int
+		stops     []int
+	}{
+		{"ascii", "SELECT ('abcd' +\n", 9, []int{0, 7, 9}},
+		{"accent", "SELECT ('café' +\n", 9, []int{0, 7, 9}},
+		{"cjk", "SELECT ('日本語' +\n", 9, []int{0, 7, 9}},
+		{"emoji", "SELECT ('😀😀😀😀' +\n", 9, []int{0, 7, 9}},
+		{"ascii comment", "/* abcd */ SELECT a,\n", 18, []int{0, 11, 18}},
+		{"emoji comment", "/* 😀😀😀😀 */ SELECT a,\n", 18, []int{0, 11, 18}},
+		{"cjk comment", "/* 日本語 */ SELECT a,\n", 17, []int{0, 10, 17}},
+	} {
+		r := layoutAt(t, tc.sql, LayoutEnter, nil)
+		if !r.OK || r.Column != tc.column || !slices.Equal(r.Stops, tc.stops) {
+			t.Errorf("%s: OK=%v column %d stops %v (%s); want column %d stops %v", tc.name, r.OK, r.Column, r.Stops, r.Why, tc.column, tc.stops)
+		}
+	}
+}
+
 func TestLayoutNoOpinion(t *testing.T) {
 	for _, text := range []string{
 		"",                         // no code before the line

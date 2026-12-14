@@ -1,7 +1,6 @@
 package editor
 
 import (
-	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -106,34 +105,5 @@ func TestReproSharedStoresFastPathDesync(t *testing.T) {
 		if watched != cur {
 			t.Fatalf("RACE REPRODUCED on trial %d: ss.Current()=%p != ss.watched=%p (index status subscriber attached to non-current store!)", trial, cur, watched)
 		}
-	}
-}
-
-func TestReproLayoutNonASCIIAnchor(t *testing.T) {
-	cases := []struct {
-		name string
-		sql  string
-	}{
-		{"ascii_expr", "SELECT ('abcd' +\n"},
-		{"accent_expr", "SELECT ('café' +\n"},
-		{"cjk_expr", "SELECT ('日本語' +\n"},
-		{"emoji_expr", "SELECT ('😀😀😀😀' +\n"},
-		{"emoji_comment_select", "/* 😀😀😀😀 */ SELECT a,\n"},
-	}
-	for _, tc := range cases {
-		var m TextMirror
-
-		_, err := m.Receive([]byte(fmt.Sprintf(`{"doc":"d","sync":{"epoch":1,"version":1,"text":%q}}`, tc.sql)))
-		if err != nil {
-			t.Fatalf("%s Receive: %v", tc.name, err)
-		}
-
-		w, why := m.LayoutWindow("d", 1, 1, m.len16)
-		if why != "" {
-			t.Fatalf("%s LayoutWindow: %s", tc.name, why)
-		}
-
-		rep := Layout(w, LayoutEnter, nil)
-		t.Logf("%s: bytes=%d len16=%d -> OK=%v Column=%d Stops=%v", tc.name, len(tc.sql), m.len16, rep.OK, rep.Column, rep.Stops)
 	}
 }
