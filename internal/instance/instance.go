@@ -1,11 +1,14 @@
 //go:build unix
 
-// Package instance coordinates single-instance launches per library using an
-// advisory file lock and a user-private Unix domain socket.
+// Package instance coordinates single-instance launches using an advisory
+// file lock and a user-private Unix domain socket. Options.Key scopes the
+// coordination; bqui uses one key for the whole app ("app", in cmd/bqui),
+// so every library shares one running instance.
 //
-// The first launch acquires the flock and binds the socket; subsequent launches
-// for the same library connect, ask the primary to open a new window, and exit
-// without initializing AppKit or opening the local database.
+// The first launch acquires the flock and binds the socket; later launches
+// with the same key connect, forward their commands (a new window, or paths
+// to open), and exit without initializing AppKit or opening the local
+// database.
 package instance
 
 import (
