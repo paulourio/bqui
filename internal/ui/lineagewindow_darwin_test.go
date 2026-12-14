@@ -241,3 +241,62 @@ func TestLineageWindowZoomKeepsVisibleCentre(t *testing.T) {
 		}
 	})
 }
+
+// On a graph smaller than the window, whose canvas fitCanvas offsets to
+// centre it, Zoom In and Zoom Out leave the view inside the canvas's
+// scroll range: the zoom centre is taken in the clip view's coordinates,
+// not the offset canvas's, and the clip view is kept inside the refit
+// canvas.
+func TestLineageWindowZoomKeepsSmallGraphInView(t *testing.T) {
+	s := newReleaseShell(t)
+
+	var lw *lineageWindow
+
+	onMain(t, func() {
+		s.SelectTab(TabResults)
+		s.OpenLineageWindow()
+		lw = s.lineage.win
+	})
+
+	if lw == nil {
+		t.Fatal("no lineage window")
+	}
+
+	applyLineage(t, s, lineageTestSQL)
+
+	p := lw.pane
+	waitMain(t, "the window's graph", func() bool { return p.Layout() != nil })
+
+	onMain(t, func() {
+		lw.runCommand("bqui.actualSize")
+
+		if b := objc.Send[appkit.Rect](p.Canvas, "bounds"); b.Origin.X == 0 && b.Origin.Y == 0 {
+			t.Errorf("canvas bounds %v: the graph fills the view, so the test checks no offset", b)
+
+			return
+		}
+
+		// The scroll view's top inset (the title bar over a full-size
+		// content view) lets the clip view start above the canvas by
+		// that inset, in canvas points.
+		type insets struct{ Top, Left, Bottom, Right float64 }
+
+		top := objc.Send[insets](p.Scroll, "contentInsets").Top
+
+		for _, id := range []string{"bqui.zoomIn", "bqui.zoomIn", "bqui.zoomOut", "bqui.zoomOut", "bqui.zoomOut"} {
+			lw.runCommand(id)
+
+			mag := objc.Send[float64](p.Scroll, "magnification")
+			vis := objc.Send[appkit.Rect](p.Scroll, "documentVisibleRect")
+			doc := objc.Send[appkit.Rect](p.Canvas, "bounds")
+
+			minX, maxX := doc.Origin.X, doc.Origin.X+max(0, doc.Size.Width-vis.Size.Width)
+			minY, maxY := doc.Origin.Y-top/mag, doc.Origin.Y+max(0, doc.Size.Height-vis.Size.Height)
+
+			if vis.Origin.X < minX-1 || vis.Origin.X > maxX+1 || vis.Origin.Y < minY-1 || vis.Origin.Y > maxY+1 {
+				t.Errorf("after %s (magnification %v) the view shows %v, off the canvas %v: origin outside x %v…%v, y %v…%v",
+					id, mag, vis, doc, minX, maxX, minY, maxY)
+			}
+		}
+	})
+}

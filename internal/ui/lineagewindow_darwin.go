@@ -105,11 +105,17 @@ func (w *lineageWindow) runCommand(id string) {
 		return
 	}
 
-	r := objc.Send[appkit.Rect](p.Scroll, "documentVisibleRect")
+	// The centre in the clip view's coordinates, as centeredAtPoint:
+	// takes it: they differ from the canvas's own (documentVisibleRect)
+	// by the bounds origin fitCanvas gives a graph smaller than the view.
+	r := objc.Send[appkit.Rect](objc.Msg(p.Scroll, "contentView"), "bounds")
 	centre := appkit.Point{X: r.Origin.X + r.Size.Width/2, Y: r.Origin.Y + r.Size.Height/2}
 
 	objc.Msg(p.Scroll, "setMagnification:centeredAtPoint:", min(max(mag, lineageMinZoom), lineageMaxZoom), centre)
 	p.fit()
+	// The refit canvas can be smaller than before: keep the clip view
+	// inside it.
+	appkit.ScrollDocumentTo(p.Scroll, objc.Send[appkit.Rect](p.Scroll, "documentVisibleRect").Origin)
 	p.minimap.update()
 }
 
