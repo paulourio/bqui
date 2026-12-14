@@ -79,6 +79,39 @@ func TestRegistryBindDeletesWithObject(t *testing.T) {
 	})
 }
 
+// Binding an object twice keeps one dealloc sentinel: the second Bind
+// replaces the state, and the object's release deletes the entry once and
+// leaves no sentinel pending.
+func TestRegistryBindTwiceTiesOnce(t *testing.T) {
+	WithPool(func() {
+		var r Registry[int]
+
+		base := FinalizerCount()
+		obj := New("NSObject")
+
+		r.Bind(obj, 1)
+		r.Bind(obj, 2)
+
+		if got := FinalizerCount(); got != base+1 {
+			t.Errorf("pending finalizers after two Binds = %d, want %d", got, base+1)
+		}
+
+		if v, _ := r.Get(obj); v != 2 {
+			t.Errorf("state after the second Bind = %d, want 2", v)
+		}
+
+		Release(obj)
+
+		if got := r.Released(); got != 1 {
+			t.Errorf("Released = %d, want 1", got)
+		}
+
+		if got := FinalizerCount(); got != base {
+			t.Errorf("pending finalizers after release = %d, want %d", got, base)
+		}
+	})
+}
+
 func TestTargetForLivesWithOwner(t *testing.T) {
 	base := TargetCount()
 

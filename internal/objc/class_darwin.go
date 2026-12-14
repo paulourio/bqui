@@ -362,9 +362,22 @@ type Registry[T any] struct {
 }
 
 // Bind associates v with id until id is destroyed: the entry is deleted
-// then (Tie), so the Go state lives exactly as long as the object.
+// then (Tie), so the Go state lives exactly as long as the object. Binding
+// an ID that is bound already replaces its state and ties nothing more.
 func (r *Registry[T]) Bind(id ID, v T) {
-	r.Put(id, v)
+	r.mu.Lock()
+	if r.m == nil {
+		r.m = make(map[ID]T)
+	}
+
+	_, bound := r.m[id]
+	r.m[id] = v
+	r.mu.Unlock()
+
+	if bound {
+		return
+	}
+
 	Tie(id, func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
