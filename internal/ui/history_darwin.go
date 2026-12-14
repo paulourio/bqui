@@ -60,6 +60,7 @@ type HistoryPane struct {
 	searchNote            objc.ID
 	withNote, withoutNote []objc.ID
 	help                  *searchHelp
+	navigateOff           func()
 	jobs                  objc.ID // the jobs table under its empty-state note
 	note                  objc.ID
 	shown                 bool
@@ -87,8 +88,8 @@ func (p *HistoryPane) rows() []app.JobRow {
 func (p *HistoryPane) Rows() []app.JobRow { return p.rows() }
 
 // SetFilter filters every scope: the jobs under the job grammar
-// (app.ParseJobQuery), whose past: and between: windows also go to
-// jobs.list, and the runs in the database (see RunsPane.SetFilter).
+// (app.ParseJobQuery), whose past:/between: windows and state: filters also go
+// to jobs.list, and the runs in the database (see RunsPane.SetFilter).
 func (p *HistoryPane) SetFilter(q string) {
 	p.filter = q
 	p.query = app.ParseJobQuery(q)
@@ -96,12 +97,76 @@ func (p *HistoryPane) SetFilter(q string) {
 
 	p.updateSearchNote()
 
-	// A changed window refetches the jobs, which reports the change.
-	if p.Model.SetWindow(p.query.Window()) {
+	// A changed window, stateFilter or pruned deep scan refetches the jobs,
+	// which reports the change.
+	if p.Model.SetQuery(p.query) {
 		return
 	}
 
 	p.changed()
+}
+
+// SubmitFilter handles Return/Enter in the History search field: in Runs it
+// queries the local database immediately; in My jobs / Project jobs it always
+// tries to fetch jobs (reloading on a missing or changed billing project,
+// retrying a failed page, scanning older pages past the automatic cap, or
+// refreshing from BigQuery).
+func (p *HistoryPane) SubmitFilter(q string) {
+	p.filter = q
+	p.query = app.ParseJobQuery(q)
+	p.updateSearchNote()
+
+	if !p.jobsScope() {
+		p.Runs.SubmitFilter(q)
+
+		return
+	}
+
+	p.Runs.SetFilter(q)
+
+	if p.Model.Project() != p.s.BillingProject() {
+		p.Model.SetQuery(p.query)
+		p.Reload()
+
+		return
+	}
+
+	if p.Model.SetQuery(p.query) {
+		return
+	}
+
+	if p.Model.SearchMore() {
+		p.updateNote()
+
+		return
+	}
+
+	p.changed()
+}
+
+// BillingChanged reloads History for the new billing project when a jobs scope
+// has been shown, or clears stale rows from the previous project.
+func (p *HistoryPane) BillingChanged() {
+	if p.Model.Project() == p.s.BillingProject() {
+		return
+	}
+
+	if p.shown && p.jobsScope() {
+		p.Reload()
+
+		return
+	}
+
+	if p.Model.Project() != "" {
+		p.Model.Reset()
+	}
+}
+
+func (p *HistoryPane) close() {
+	if p.navigateOff != nil {
+		p.navigateOff()
+		p.navigateOff = nil
+	}
 }
 
 func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
@@ -152,6 +217,15 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 	// the search field has narrowed to its own.
 	appkit.SetCompressionResistance(p.count, appkit.OrientHorizontal, historyCountPrio)
 	p.search = appkit.NewSearchField("Search, as u:ann past:1d", p.SetFilter)
+	p.navigateOff = appkit.SearchNavigation(p.search, func(cmd string) bool {
+		if cmd == "open" {
+			p.SubmitFilter(appkit.StringValue(p.search))
+
+			return true
+		}
+
+		return false
+	})
 	p.searchNote = appkit.SecondaryLabel("")
 	appkit.SetIdentifier(p.searchNote, "history-search-note")
 	appkit.SetCompressionResistance(p.searchNote, appkit.OrientHorizontal, historyNotePrio)

@@ -582,6 +582,10 @@ func (s *Shell) billingChanged(pinned bool) {
 	s.Editor.ConfigureLSP(s.lspOptions())
 	s.refreshTables() // queued behind didChangeConfiguration
 	s.rebuildBillingMenu()
+
+	if s.History != nil {
+		s.History.BillingChanged()
+	}
 }
 
 // showPinned shows the pinned projects in the explorer.

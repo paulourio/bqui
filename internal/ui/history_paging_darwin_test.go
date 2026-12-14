@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/objc"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -143,5 +145,73 @@ func TestHistorySearchPagingBounds(t *testing.T) {
 
 	if all != 120 {
 		t.Errorf("after Refresh the search loaded %d jobs, want 120", all)
+	}
+}
+
+// Pressing Enter (insertNewline:) in History's search box retries a failed
+// fetch and fetches jobs when the search is submitted; switching billing
+// projects reloads History for the new project.
+func TestHistoryEnterFetchesAndBillingReloads(t *testing.T) {
+	s, jobs := newFlakyJobsShell(t)
+	p := s.History
+
+	jobs.fail.Store(true) // page 1 loads, page 2 fails
+
+	onMain(t, func() {
+		s.SelectTab(TabHistory)
+		p.SetScope(HistoryScopeProject)
+	})
+	settleHistory(t, p)
+
+	onMain(t, func() {
+		appkit.SetString(p.search, "zzz-no-such-job")
+		p.SetFilter("zzz-no-such-job")
+	})
+	settleHistory(t, p)
+
+	if text, _ := func() (string, bool) {
+		var txt string
+		var ok bool
+		onMain(t, func() { txt, ok = p.NoteText() })
+		return txt, ok
+	}(); text != "Could not list jobs: no such host" {
+		t.Fatalf("after failed page 2: note %q", text)
+	}
+
+	// Clearing the failure and pressing Enter in the search field retries and
+	// fetches the remaining jobs.
+	jobs.fail.Store(false)
+	beforeEnter := jobs.calls.Load()
+
+	onMain(t, func() {
+		del := objc.Msg(p.search, "delegate")
+		if !objc.Send[bool](del, "control:textView:doCommandBySelector:", p.search, objc.Nil, objc.Sel("insertNewline:")) {
+			t.Error("insertNewline: was not handled by History search delegate")
+		}
+	})
+	waitMain(t, "Enter retry to load all jobs", func() bool { return !p.Model.HasMore() && !p.Model.Loading() })
+
+	if jobs.calls.Load() <= beforeEnter {
+		t.Errorf("pressing Enter made no fetch calls (before=%d after=%d)", beforeEnter, jobs.calls.Load())
+	}
+
+	// Pressing Enter again when all pages are loaded refreshes from BigQuery.
+	beforeRefresh := jobs.calls.Load()
+
+	onMain(t, func() { p.SubmitFilter("zzz-no-such-job") })
+	waitMain(t, "Enter refresh to settle", func() bool { return !p.Model.Loading() })
+
+	if jobs.calls.Load() <= beforeRefresh {
+		t.Errorf("SubmitFilter at end of history made no fetch calls")
+	}
+
+	// Switching billing project reloads History for the new project.
+	onMain(t, func() { s.SetBillingProject("bqui-other-proj") })
+	settleHistory(t, p)
+
+	var proj string
+	onMain(t, func() { proj = p.Model.Project() })
+	if proj != "bqui-other-proj" {
+		t.Errorf("after SetBillingProject: History project = %q, want bqui-other-proj", proj)
 	}
 }

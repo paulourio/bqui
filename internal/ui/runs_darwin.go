@@ -44,8 +44,9 @@ type RunsPane struct {
 const runsFilterDelay = 0.15
 
 const (
-	runsEmptyNote   = "Runs of this query appear here."
-	runsNoMatchNote = "No runs match."
+	runsEmptyNote         = "Runs of this query appear here."
+	runsNoMatchNote       = "No runs match."
+	runsPrefixNoMatchNote = "Prefixes don't apply to Runs — switch to My jobs or Project jobs."
 )
 
 // listFit bounds the History and Runs columns: the query column may grow
@@ -134,7 +135,12 @@ func (p *RunsPane) Reload() {
 
 			note := runsEmptyNote
 			if filter != "" {
-				note = runsNoMatchNote
+				q := app.ParseJobQuery(filter)
+				if !q.Qualifiers().Empty() || q.Note() != "" {
+					note = runsPrefixNoMatchNote
+				} else {
+					note = runsNoMatchNote
+				}
 			}
 
 			appkit.SetString(p.note, note)
@@ -170,6 +176,13 @@ func (p *RunsPane) SetFilter(q string) {
 			}
 		})
 	})
+}
+
+// SubmitFilter applies q and reloads the runs immediately (Enter in search).
+func (p *RunsPane) SubmitFilter(q string) {
+	p.filter = q
+	p.filterGen++
+	p.Reload()
 }
 
 // Count returns how many runs are listed and whether the list was cut.

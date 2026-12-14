@@ -335,6 +335,9 @@ func (s *Shell) Close() {
 	s.closeCompose()
 	s.usageBar.close()
 	s.healthBar.close()
+	if s.History != nil {
+		s.History.close()
+	}
 
 	for _, h := range s.searchHelps {
 		h.release()
