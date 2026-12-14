@@ -119,3 +119,54 @@ func TestSettingsStaysOnTheLibraryItWasShownFor(t *testing.T) {
 		t.Errorf("library 2's file exists (%v); the write must not reach it", err)
 	}
 }
+
+// Settings takes ⌘S, ⌘F and ⌘W only with no other modifier held: ⌃⌘F
+// (Enter Full Screen), ⇧⌘S and ⌥⌘W go on to the menu.
+func TestSettingsShortcutsTakeOnlyCommand(t *testing.T) {
+	s, _, _ := newLibraryShell(t, "SELECT 1")
+	defer onMain(t, s.Close)
+
+	onMain(t, func() {
+		s.ShowPreferences()
+
+		p := s.prefs
+		win := p.window
+		objc.Retain(win)
+
+		defer objc.Release(win)
+		defer objc.Msg(win, "orderOut:", objc.Nil)
+
+		key := func(chars string, flags uint64) bool {
+			return p.keyEquivalent(appkit.KeyEvent{Chars: chars, Flags: flags})
+		}
+
+		cmd, ctrl, opt, shift := appkit.ModCommand, appkit.ModControl, appkit.ModOption, appkit.ModShift
+
+		if key("f", ctrl|cmd) {
+			t.Error("⌃⌘F taken by Settings, want it left to Enter Full Screen")
+		}
+
+		if !key("f", cmd) {
+			t.Error("⌘F not taken in the list")
+		}
+
+		p.modes.Select(settingsModeTOML)
+		p.showTOML(0)
+
+		if key("s", shift|cmd) {
+			t.Error("⇧⌘S taken by Settings")
+		}
+
+		if !key("s", cmd) {
+			t.Error("⌘S not taken in the TOML view")
+		}
+
+		if key("w", opt|cmd) || !objc.Send[bool](win, "isVisible") {
+			t.Error("⌥⌘W taken by Settings")
+		}
+
+		if !key("w", cmd) {
+			t.Error("⌘W not taken")
+		}
+	})
+}

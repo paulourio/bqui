@@ -1714,8 +1714,11 @@ func (p *prefsWindow) resolveDirty(then func()) bool {
 	}
 }
 
+// keyEquivalent takes ⌘S, ⌘F and ⌘W with no other modifier held, so ⌃⌘F
+// (full screen), ⇧⌘S and ⌥⌘W go on to the menu.
 func (p *prefsWindow) keyEquivalent(ev appkit.KeyEvent) bool {
-	if ev.Flags&appkit.ModCommand == 0 {
+	const mods = appkit.ModShift | appkit.ModControl | appkit.ModOption | appkit.ModCommand
+	if ev.Flags&mods != appkit.ModCommand {
 		return false
 	}
 
