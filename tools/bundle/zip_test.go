@@ -61,3 +61,47 @@ func TestShortVersion(t *testing.T) {
 		}
 	}
 }
+
+// An output path with a trailing slash (dist/bqui.app/, as shell completion
+// writes it) still zips the bundle under its bqui.app/ root.
+func TestZipBundleTrailingSlashKeepsAppRoot(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "bqui-bin")
+
+	if err := os.WriteFile(exe, []byte(fakeExe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	appWithSlash := filepath.Join(dir, "bqui.app") + string(filepath.Separator)
+	if err := bundle.Build(exe, appWithSlash, "", bundle.Info{
+		Name: "bqui", Exe: "bqui", ID: "x.y", Version: "1.0.0", MinOS: "26.0",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	out := filepath.Join(dir, "bqui.zip")
+	if err := zipBundle(appWithSlash, out); err != nil {
+		t.Fatal(err)
+	}
+
+	zr, err := zip.OpenReader(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+
+	var names []string
+
+	hasBundledExe := false
+
+	for _, f := range zr.File {
+		names = append(names, f.Name)
+		if f.Name == "bqui.app/Contents/MacOS/bqui" {
+			hasBundledExe = true
+		}
+	}
+
+	if !hasBundledExe {
+		t.Errorf("zipBundle(%q) has no bqui.app/Contents/MacOS/bqui; entries %v", appWithSlash, names)
+	}
+}

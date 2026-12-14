@@ -378,3 +378,51 @@ func TestWriteQueryFollowsLinksAndKeepsPermissions(t *testing.T) {
 		t.Error("ReadOnly is false for a writable file in a read-only folder")
 	}
 }
+
+// A bqui header written with CRLF line ends is read, so EnsureID keeps its
+// ID instead of minting a new one and writing a second header.
+func TestReadQueryCRLFHeader(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "q.sql")
+	crlfFile := "/* bqui\r\nid = \"11111111-2222-4333-8444-555555555555\"\r\nproject = \"analytics-prod\"\r\n*/\r\nSELECT 1;\r\n"
+	if err := os.WriteFile(p, []byte(crlfFile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	meta, body, err := ReadQuery(p)
+	if err != nil {
+		t.Fatalf("ReadQuery: %v", err)
+	}
+
+	if meta.ID != "11111111-2222-4333-8444-555555555555" || meta.Project != "analytics-prod" {
+		gotID, eerr := EnsureID(p)
+		if eerr != nil {
+			t.Fatalf("EnsureID: %v", eerr)
+		}
+
+		rawAfter, _ := os.ReadFile(p)
+		t.Errorf("CRLF header not read (ID %q, project %q, body %q); EnsureID minted %q and wrote:\n%s",
+			meta.ID, meta.Project, body, gotID, string(rawAfter))
+	}
+}
+
+// WriteQuery then ReadQuery gives back a body that starts with blank lines
+// unchanged.
+func TestWriteQueryKeepsLeadingBlankLines(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "leading.sql")
+	origSQL := "\n\nSELECT 1;\n"
+
+	if err := WriteQuery(SavedQuery{Path: p, ID: "11111111-2222-4333-8444-555555555555"}, origSQL); err != nil {
+		t.Fatalf("WriteQuery: %v", err)
+	}
+
+	_, gotSQL, err := ReadQuery(p)
+	if err != nil {
+		t.Fatalf("ReadQuery: %v", err)
+	}
+
+	if gotSQL != origSQL {
+		t.Errorf("WriteQuery then ReadQuery: wrote %q, read back %q", origSQL, gotSQL)
+	}
+}

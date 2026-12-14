@@ -4,6 +4,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/BurntSushi/toml"
 )
 
 const userFile = `# Your bqlang settings.
@@ -297,5 +299,100 @@ func TestHexEscapeEdgeCases(t *testing.T) {
 		if _, err := scan(bad + "\n"); err == nil {
 			t.Errorf("scan(%q) unexpectedly succeeded", bad)
 		}
+	}
+}
+
+// tomlValue decodes src and returns the value at path, ok false when src
+// does not decode or has no value there.
+func tomlValue(t *testing.T, src []byte, path []string) (any, bool) {
+	t.Helper()
+
+	var doc map[string]any
+	if _, err := toml.Decode(string(src), &doc); err != nil {
+		t.Errorf("the edited document does not decode: %v\n%s", err, src)
+
+		return nil, false
+	}
+
+	var cur any = doc
+	for _, k := range path {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+
+		if cur, ok = m[k]; !ok {
+			return nil, false
+		}
+	}
+
+	return cur, true
+}
+
+// A TOML 1.1 \x escape in another key's string does not stop Locate or
+// Set on an unrelated key, and the edit decodes to the new value.
+func TestEditBesideTOML11HexEscape(t *testing.T) {
+	input := []byte("[cost]\ncurrency_symbol = \"\\x24\"\n\n[ui.editor]\nminimap = true\n")
+	path := []string{"ui", "editor", "minimap"}
+
+	if line := Locate(input, path); line != 5 {
+		t.Errorf("Locate(ui.editor.minimap) = %d, want 5", line)
+	}
+
+	out, err := Set(input, path, false)
+	if err != nil {
+		t.Fatalf("Set(ui.editor.minimap): %v", err)
+	}
+
+	if v, ok := tomlValue(t, out, path); !ok || v != false {
+		t.Errorf("after Set, ui.editor.minimap = %v (found %v), want false:\n%s", v, ok, out)
+	}
+
+	if v, ok := tomlValue(t, out, []string{"cost", "currency_symbol"}); !ok || v != "$" {
+		t.Errorf("after Set, cost.currency_symbol = %v (found %v), want $:\n%s", v, ok, out)
+	}
+}
+
+// Set adds a key next to dotted keys that define the same tables, inside a
+// table and at the top level, and the result decodes with both values.
+func TestSetBesideDottedKeys(t *testing.T) {
+	cases := []struct {
+		name, src  string
+		path, kept []string
+		val, old   any
+	}{
+		{
+			name: "dotted_in_table_then_sibling_subtable",
+			src:  "[ui.compose]\nagents.kiro.model = \"claude\"\n",
+			path: []string{"ui", "compose", "agents", "agy", "model"},
+			val:  "gemini",
+			kept: []string{"ui", "compose", "agents", "kiro", "model"},
+			old:  "claude",
+		},
+		{
+			name: "top_dotted_then_parent_table_sibling",
+			src:  "ui.editor.minimap = false\n",
+			path: []string{"ui", "appearance", "font_size"},
+			val:  int64(14),
+			kept: []string{"ui", "editor", "minimap"},
+			old:  false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := Set([]byte(tc.src), tc.path, tc.val)
+			if err != nil {
+				t.Fatalf("Set(%v): %v", tc.path, err)
+			}
+
+			if v, ok := tomlValue(t, out, tc.path); !ok || v != tc.val {
+				t.Errorf("after Set, %v = %v (found %v), want %v:\n%s", tc.path, v, ok, tc.val, out)
+			}
+
+			if v, ok := tomlValue(t, out, tc.kept); !ok || v != tc.old {
+				t.Errorf("after Set, %v = %v (found %v), want %v:\n%s", tc.kept, v, ok, tc.old, out)
+			}
+		})
 	}
 }

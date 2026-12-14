@@ -677,3 +677,43 @@ func TestReadBoundedOutput(t *testing.T) {
 		t.Fatalf("over limit: len=%d trunc=%v err=%v", len(out), trunc, err)
 	}
 }
+
+// A lookup cut short by its context is not remembered: the next lookup
+// asks the shell again and finds the binary.
+func TestFinderCancelledLookupIsNotCached(t *testing.T) {
+	dir := t.TempDir()
+
+	bin := filepath.Join(dir, "custom-kiro")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	shellCalls := 0
+	f := &Finder{
+		Dirs: []string{},
+		Shell: func(ctx context.Context, _ string) (string, error) {
+			shellCalls++
+			select {
+			case <-time.After(120 * time.Millisecond):
+				return bin, nil
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		},
+	}
+
+	prof := Profile{Key: "kiro", Name: "Kiro", Kind: KindKiro, Command: []string{"custom-kiro", "acp"}}
+
+	ctx1, cancel1 := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel1()
+
+	got1 := f.Find(ctx1, prof)
+	if got1 != "" {
+		t.Fatalf("expected cancelled lookup to fail, got %q", got1)
+	}
+
+	got2 := f.Find(t.Context(), prof)
+	if got2 != bin {
+		t.Fatalf("after a cancelled lookup, Finder.Find returned %q (want %q), shell calls %d", got2, bin, shellCalls)
+	}
+}

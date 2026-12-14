@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -611,5 +612,223 @@ func TestLibraryHoldsUnderSymlinkedAncestor(t *testing.T) {
 
 	if _, ok := l.Holds(link); ok {
 		t.Error("Holds accepted a link below the root")
+	}
+}
+
+// Library.Queries refuses a workbook path that leaves the library's root,
+// and a query with a stem of the longest sanitized length can be
+// duplicated three times: each copy's name is cut to fit NAME_MAX.
+func TestLibraryStaysInRootAndDuplicatesLongNames(t *testing.T) {
+	parent := t.TempDir()
+	secretDir := filepath.Join(parent, "outside-secret")
+	libDir := filepath.Join(parent, "lib")
+
+	if err := os.MkdirAll(secretDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.MkdirAll(libDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	secretSQL := filepath.Join(secretDir, "leak.sql")
+	if err := os.WriteFile(secretSQL, []byte("SELECT 'secret';\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	lib, err := OpenFolder(libDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lib.Close()
+
+	qs, _, err := lib.Queries("../outside-secret")
+	if err == nil && len(qs) > 0 {
+		t.Errorf("Library.Queries(\"../outside-secret\") left the root %q and listed %q", lib.Root, qs[0].Path)
+	}
+
+	longTitle := strings.Repeat("a", maxSanitizedStemBytes)
+
+	q, err := lib.CreateNamedQuery("", longTitle, "SELECT 1;\n")
+	if err != nil {
+		t.Fatalf("CreateNamedQuery(%d bytes): %v", len(longTitle), err)
+	}
+
+	for i := range 3 {
+		if q, err = lib.DuplicateQuery(q); err != nil {
+			t.Fatalf("DuplicateQuery #%d: %v", i+1, err)
+		}
+	}
+}
+
+// Renaming a folder onto a name whose old sidecar folder is still there
+// (the folder was removed outside bqui) keeps the moved queries' sidecars.
+func TestRenameDirKeepsSidecarsOverOrphanedDest(t *testing.T) {
+	libDir := t.TempDir()
+
+	lib, err := OpenFolder(libDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lib.Close()
+
+	// "finance" had rev.sql with a sidecar, then was removed in Finder or git.
+	if _, cerr := lib.CreateDir("finance"); cerr != nil {
+		t.Fatal(cerr)
+	}
+
+	oldQ, err := lib.CreateNamedQuery("finance", "old_rev", "SELECT 1;\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if werr := WriteSidecar(oldQ.Path, Sidecar{Chart: json.RawMessage(`{"type":"bar"}`)}); werr != nil {
+		t.Fatal(werr)
+	}
+
+	if rerr := os.RemoveAll(filepath.Join(libDir, "finance")); rerr != nil {
+		t.Fatal(rerr)
+	}
+
+	// drafts/q1.sql with a sidecar, then drafts renamed to finance in bqui.
+	if _, cerr := lib.CreateDir("drafts"); cerr != nil {
+		t.Fatal(cerr)
+	}
+
+	q1, err := lib.CreateNamedQuery("drafts", "q1", "SELECT 2;\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if werr := WriteSidecar(q1.Path, Sidecar{Styles: json.RawMessage(`{"v":1}`)}); werr != nil {
+		t.Fatal(werr)
+	}
+
+	wb, err := lib.RenameDir("drafts", "finance")
+	if err != nil {
+		t.Fatalf("RenameDir(drafts -> finance): %v", err)
+	}
+
+	movedQ1 := filepath.Join(wb.Path, "q1.sql")
+
+	sc, exists, err := ReadSidecar(movedQ1)
+	if err != nil {
+		t.Fatalf("ReadSidecar: %v", err)
+	}
+
+	if !exists || string(sc.Styles) != `{"v":1}` {
+		t.Errorf("after RenameDir q1.sql's sidecar exists=%v, styles=%s; want the moved one (left at %s?)",
+			exists, string(sc.Styles), SidecarPath(q1.Path))
+	}
+}
+
+// DuplicateQuery refuses a file or folder symbolic link that leads out of
+// the library, and a body of blank lines alone round-trips through
+// WriteQuery and ReadQuery.
+func TestDuplicateQueryRefusesSymlinksAndKeepsBlankBody(t *testing.T) {
+	outside := t.TempDir()
+	secretPath := filepath.Join(outside, "secret.sql")
+
+	if err := os.WriteFile(secretPath, []byte("SELECT 'SECRET';\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	root := t.TempDir()
+
+	lib, err := OpenLibrary(root, "wb")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lib.Close()
+
+	symFile := filepath.Join(root, "wb", "leak.sql")
+	if serr := os.Symlink(secretPath, symFile); serr != nil {
+		t.Fatal(serr)
+	}
+
+	if _, derr := lib.DuplicateQuery(Query{Name: "leak", Workbook: "wb", Path: symFile}); derr == nil {
+		t.Errorf("DuplicateQuery followed the file link %s -> %s out of the root", symFile, secretPath)
+	}
+
+	symDir := filepath.Join(root, "wb", "linkdir")
+	if serr := os.Symlink(outside, symDir); serr != nil {
+		t.Fatal(serr)
+	}
+
+	if _, derr := lib.DuplicateQuery(Query{Name: "secret", Workbook: "wb/linkdir", Path: filepath.Join(symDir, "secret.sql")}); derr == nil {
+		t.Errorf("DuplicateQuery followed the folder link %s -> %s out of the root", symDir, outside)
+	}
+
+	p := filepath.Join(t.TempDir(), "blanks.sql")
+	if werr := WriteQuery(SavedQuery{Path: p, ID: "id-1"}, "\n\n"); werr != nil {
+		t.Fatal(werr)
+	}
+
+	if _, got, rerr := ReadQuery(p); rerr != nil || got != "\n\n" {
+		t.Errorf("WriteQuery/ReadQuery of blank lines = %q, %v; want %q", got, rerr, "\n\n")
+	}
+}
+
+// RenameDir onto a name whose sidecar folder is left over clears that
+// folder first (empty subfolders, .DS_Store and old sidecars included),
+// and an empty folder at the moved sidecar's own path does not stop it.
+func TestRenameDirClearsOrphanedSidecarFolder(t *testing.T) {
+	root := t.TempDir()
+
+	lib, err := OpenLibrary(root, "wb1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lib.Close()
+
+	if merr := os.MkdirAll(filepath.Join(root, "wb1", "sub"), 0o700); merr != nil {
+		t.Fatal(merr)
+	}
+
+	q, err := lib.CreateQuery("wb1/sub", "SELECT 1;\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if werr := WriteSidecar(q.Path, Sidecar{Styles: json.RawMessage(`{"v":1}`)}); werr != nil {
+		t.Fatal(werr)
+	}
+
+	orphanDir := filepath.Join(lib.Root, BquiMetaSubdir, QueriesMetaSubdir, "wb2")
+	if merr := os.MkdirAll(filepath.Join(orphanDir, "sub", "deeper"), 0o700); merr != nil {
+		t.Fatal(merr)
+	}
+
+	if werr := os.WriteFile(filepath.Join(orphanDir, ".DS_Store"), []byte("junk"), 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+
+	if werr := os.WriteFile(filepath.Join(orphanDir, "old.json"), []byte(`{"v":1}`), 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+
+	if _, rerr := lib.RenameDir("wb1", "wb2"); rerr != nil {
+		t.Fatalf("RenameDir(wb1 -> wb2) over a left-over sidecar folder: %v", rerr)
+	}
+
+	movedQ := filepath.Join(lib.Root, "wb2", "sub", filepath.Base(q.Path))
+	if _, exists, rerr := ReadSidecar(movedQ); rerr != nil || !exists {
+		t.Errorf("ReadSidecar(%s) = (%v, %v), want exists=true", movedQ, exists, rerr)
+	}
+
+	if _, serr := os.Stat(filepath.Join(orphanDir, "sub", "deeper")); !os.IsNotExist(serr) {
+		t.Errorf("the left-over sub/deeper stayed in the sidecar folder")
+	}
+
+	if _, serr := os.Stat(filepath.Join(orphanDir, ".DS_Store")); !os.IsNotExist(serr) {
+		t.Errorf("the left-over .DS_Store stayed in the sidecar folder")
+	}
+
+	if merr := os.MkdirAll(filepath.Join(lib.Root, BquiMetaSubdir, QueriesMetaSubdir, "wb3", "sub", filepath.Base(SidecarPath(movedQ))), 0o700); merr != nil {
+		t.Fatal(merr)
+	}
+
+	if _, rerr := lib.RenameDir("wb2", "wb3"); rerr != nil {
+		t.Errorf("RenameDir(wb2 -> wb3) with an empty folder at the sidecar's path: %v", rerr)
 	}
 }
