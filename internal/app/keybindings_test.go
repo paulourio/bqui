@@ -669,6 +669,10 @@ func TestVimNavKeymap(t *testing.T) {
 		t.Errorf("VimNav off: MenuShortcut(bqui.vimHints) = %v, want none", sc)
 	}
 
+	if cmd, _, ok := lookup(t, off, "ctrl+j", CtxEditor|CtxTextInput); !ok || cmd != "bqui.showHover" {
+		t.Errorf("VimNav off: ctrl+j = %q, %v; want bqui.showHover", cmd, ok)
+	}
+
 	// Removing ctrl+; when VimNav is off warns because there is no default to remove.
 	entries, w, err := ParseKeybindings([]byte(`[{"key": "ctrl+;", "command": "-bqui.vimHints"}]`))
 	if err != nil || len(w) != 0 {
@@ -711,6 +715,10 @@ func TestVimNavKeymap(t *testing.T) {
 
 	if sc, ok := on.MenuShortcut("bqui.vimHints"); !ok || sc.String() != "ctrl+;" || sc.Symbols() != "⌃;" {
 		t.Errorf("VimNav on: MenuShortcut(bqui.vimHints) = %v (%s), %v; want ctrl+; (⌃;)", sc, sc.Symbols(), ok)
+	}
+
+	if cmd, _, ok := lookup(t, on, "ctrl+j", CtxEditor|CtxTextInput); ok {
+		t.Errorf("VimNav on: ctrl+j bound to %q, want unbound (yielded to pane navigation)", cmd)
 	}
 
 	for _, ctx := range []Context{0, CtxEditor | CtxTextInput, CtxTextInput, CtxList | CtxExplorer, CtxResults} {

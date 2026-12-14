@@ -222,6 +222,36 @@ func TestHintOverlayViewRectAndBadge(t *testing.T) {
 		if darkPixels == 0 {
 			t.Error("DrawHintBadge painted 0 dark pixels")
 		}
+
+		// Child overlay window mounts above parent, reports flipped window rects,
+		// and tears down cleanly without leaving registry entries behind.
+		if wr, ok := ViewRectInWindow(win, top); !ok || wr.Size.Width != 80 || wr.Size.Height != 24 {
+			t.Errorf("ViewRectInWindow(top) = (%+v, %v), want 80x24 true", wr, ok)
+		}
+
+		ovWin, ovView := NewHintOverlayWindow(win, func(Rect) {})
+		if ovWin == objc.Nil || ovView == objc.Nil {
+			t.Fatal("NewHintOverlayWindow returned nil")
+		}
+
+		if !objc.Send[bool](ovWin, "ignoresMouseEvents") {
+			t.Error("hint overlay window must ignore mouse events")
+		}
+
+		ShowHintOverlayWindow(win, ovWin, ovView)
+		if objc.Msg(ovWin, "parentWindow") != win {
+			t.Error("ShowHintOverlayWindow did not attach overlayWin as child of parent")
+		}
+
+		HideHintOverlayWindow(win, ovWin, ovView)
+		if objc.Msg(ovWin, "parentWindow") != objc.Nil {
+			t.Error("HideHintOverlayWindow did not detach overlayWin from parent")
+		}
+
+		DestroyHintOverlayWindow(win, ovWin, ovView)
+		if _, ok := hintOverlays.Get(ovView); ok {
+			t.Error("DestroyHintOverlayWindow leaked hintOverlays entry")
+		}
 	})
 }
 

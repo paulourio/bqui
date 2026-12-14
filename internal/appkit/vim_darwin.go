@@ -63,6 +63,145 @@ func NewHintOverlay(draw func(bounds Rect)) objc.ID {
 	return objc.Msg(v, "autorelease")
 }
 
+// NewHintOverlayWindow creates a transparent, non-activating, click-through
+// borderless child NSWindow hosting a BQUIHintOverlayView so hint badges draw
+// above NSTitlebarContainerView and toolbar controls (including collapsed
+// sidebar/inspector toggles) as well as window content. The returned window is
+// retained (+1); release it via DestroyHintOverlayWindow.
+func NewHintOverlayWindow(parent objc.ID, draw func(bounds Rect)) (win, view objc.ID) {
+	frame := MakeRect(0, 0, 0, 0)
+	if parent != objc.Nil {
+		frame = objc.Send[Rect](parent, "frame")
+	}
+
+	win = objc.Msg(objc.Msg(objc.Cls("NSWindow"), "alloc"),
+		"initWithContentRect:styleMask:backing:defer:", frame, uint64(0), backingStoreBuffered, false)
+	objc.Msg(win, "setOpaque:", false)
+	objc.Msg(win, "setBackgroundColor:", objc.Msg(objc.Cls("NSColor"), "clearColor"))
+	objc.Msg(win, "setHasShadow:", false)
+	objc.Msg(win, "setIgnoresMouseEvents:", true)
+	objc.Msg(win, "setReleasedWhenClosed:", false)
+	objc.Msg(win, "setRestorable:", false)
+	objc.Msg(win, "setExcludedFromWindowsMenu:", true)
+	objc.Msg(win, "setAnimationBehavior:", int64(2)) // NSWindowAnimationBehaviorNone
+
+	view = NewHintOverlay(draw)
+	objc.Msg(view, "setTranslatesAutoresizingMaskIntoConstraints:", true)
+	objc.Msg(view, "setFrame:", MakeRect(0, 0, frame.Size.Width, frame.Size.Height))
+	objc.Msg(win, "setContentView:", view)
+
+	return win, view
+}
+
+// ShowHintOverlayWindow aligns overlayWin with parent's frame, attaches it
+// above parent as a child window, and marks overlayView for display.
+func ShowHintOverlayWindow(parent, overlayWin, overlayView objc.ID) {
+	if parent == objc.Nil || overlayWin == objc.Nil {
+		return
+	}
+
+	frame := objc.Send[Rect](parent, "frame")
+	objc.Msg(overlayWin, "setFrame:display:", frame, false)
+
+	if overlayView != objc.Nil {
+		objc.Msg(overlayView, "setFrame:", MakeRect(0, 0, frame.Size.Width, frame.Size.Height))
+		SetHidden(overlayView, false)
+		SetNeedsDisplay(overlayView)
+	}
+
+	if objc.Msg(overlayWin, "parentWindow") != parent {
+		objc.Msg(parent, "addChildWindow:ordered:", overlayWin, int64(1)) // NSWindowAbove
+	}
+}
+
+// HideHintOverlayWindow detaches and orders out overlayWin.
+func HideHintOverlayWindow(parent, overlayWin, overlayView objc.ID) {
+	if overlayView != objc.Nil {
+		SetHidden(overlayView, true)
+	}
+
+	if overlayWin == objc.Nil {
+		return
+	}
+
+	if parent != objc.Nil && objc.Msg(overlayWin, "parentWindow") == parent {
+		objc.Msg(parent, "removeChildWindow:", overlayWin)
+	}
+
+	objc.Msg(overlayWin, "orderOut:", objc.Nil)
+}
+
+// DestroyHintOverlayWindow hides, detaches, closes, and releases overlayWin
+// and removes overlayView from the overlay callback registry.
+func DestroyHintOverlayWindow(parent, overlayWin, overlayView objc.ID) {
+	HideHintOverlayWindow(parent, overlayWin, overlayView)
+
+	if overlayView != objc.Nil {
+		hintOverlays.Delete(overlayView)
+	}
+
+	if overlayWin != objc.Nil {
+		objc.Msg(overlayWin, "setContentView:", objc.Nil)
+		objc.Msg(overlayWin, "close")
+		objc.Release(overlayWin)
+	}
+}
+
+// ContentOriginInWindow returns the top-left origin of window.contentView in
+// flipped window coordinates (0, 0 for full-size content view windows).
+func ContentOriginInWindow(window objc.ID) Point {
+	if window == objc.Nil {
+		return Point{}
+	}
+
+	cv := objc.Msg(window, "contentView")
+	if cv == objc.Nil {
+		return Point{}
+	}
+
+	winFrame := objc.Send[Rect](window, "frame")
+	cvInWin := objc.Send[Rect](cv, "convertRect:toView:", ViewBounds(cv), objc.Nil)
+
+	return Point{
+		X: cvInWin.Origin.X,
+		Y: winFrame.Size.Height - (cvInWin.Origin.Y + cvInWin.Size.Height),
+	}
+}
+
+// ViewRectInWindow converts view's visible bounds into flipped window
+// coordinates (origin top-left of window frame), clipped to the window's
+// frame. Use for views that live outside contentView, such as NSToolbar items
+// in NSTitlebarContainerView.
+func ViewRectInWindow(window, view objc.ID) (Rect, bool) {
+	if window == objc.Nil || view == objc.Nil {
+		return Rect{}, false
+	}
+
+	if !IsVisible(view) || objc.Msg(view, "window") != window {
+		return Rect{}, false
+	}
+
+	vis, ok := clippedVisibleRect(view)
+	if !ok {
+		return Rect{}, false
+	}
+
+	winFrame := objc.Send[Rect](window, "frame")
+	if winFrame.Size.Width <= 0 || winFrame.Size.Height <= 0 {
+		return Rect{}, false
+	}
+
+	inWin := objc.Send[Rect](view, "convertRect:toView:", vis, objc.Nil)
+	if inWin.Size.Width <= 0 || inWin.Size.Height <= 0 {
+		return Rect{}, false
+	}
+
+	y := winFrame.Size.Height - (inWin.Origin.Y + inWin.Size.Height)
+	out := MakeRect(inWin.Origin.X, y, inWin.Size.Width, inWin.Size.Height)
+
+	return intersectRect(out, MakeRect(0, 0, winFrame.Size.Width, winFrame.Size.Height))
+}
+
 // clippedVisibleRect returns view's visibleRect intersected with its bounds.
 // On macOS 14+, NSView.clipsToBounds defaults to false, so visibleRect can
 // extend outside view.bounds to the enclosing clip or content view.

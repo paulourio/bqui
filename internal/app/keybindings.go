@@ -131,8 +131,8 @@ type defaultKey struct {
 
 // defaultsFor are bqui's default bindings for the tabs t: defaultKeys
 // with the bottom tabs' ⌃⌘ digits after the sidebar's, plus ctrl+; for
-// bqui.vimHints when Vim navigation is on. A command's first default is
-// the one its menu item shows.
+// bqui.vimHints when Vim navigation is on (yielding ctrl+j to pane navigation).
+// A command's first default is the one its menu item shows.
 func defaultsFor(t Tabs) []defaultKey {
 	at := slices.IndexFunc(defaultKeys, func(d defaultKey) bool { return d.cmd == "bqui.showHistory" }) + 1
 	tabs := BottomTabCommands(t)
@@ -148,7 +148,14 @@ func defaultsFor(t Tabs) []defaultKey {
 		out = append(out, defaultKey{key: "ctrl+cmd+" + strconv.Itoa(i+1), cmd: cmd})
 	}
 
-	out = append(out, defaultKeys[at:]...)
+	for _, d := range defaultKeys[at:] {
+		if t.VimNav && d.key == "ctrl+j" && d.cmd == "bqui.showHover" {
+			continue
+		}
+
+		out = append(out, d)
+	}
+
 	if t.VimNav {
 		out = append(out, defaultKey{key: "ctrl+;", cmd: "bqui.vimHints"})
 	}

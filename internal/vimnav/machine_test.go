@@ -278,9 +278,9 @@ func TestNegativeControls(t *testing.T) {
 			t.Fatalf("hints Ctrl+[: got (%v, %+v)", st.Mode(), act)
 		}
 
-		// Clean ModeNormal passes through as ActionNone.
+		// Clean ModeNormal returns ActionFocusEditor so Esc/Ctrl+[ returns quickly to the editor.
 		st, act = Step(State{}, ctrlEsc, FocusGrid)
-		if act.Kind != ActionNone || st.Mode() != ModeNormal {
+		if act.Kind != ActionFocusEditor || st.Mode() != ModeNormal {
 			t.Fatalf("clean normal Ctrl+[: got (%v, %+v)", st.Mode(), act)
 		}
 	})
@@ -294,12 +294,49 @@ func TestNegativeControls(t *testing.T) {
 			key("o"), key("i"), key("+"), key("-"),
 			{Enter: true},
 			ctrl("d"), ctrl("u"),
-			{Escape: true},
 		}
 		for _, ev := range ignored {
 			_, act := Step(State{}, ev, FocusNone)
 			if act.Kind != ActionNone {
 				t.Errorf("FocusNone ev=%+v: got %v, want ActionNone", ev, act.Kind)
+			}
+		}
+	})
+
+	t.Run("fluid_editor_return_and_ctrl_hjkl", func(t *testing.T) {
+		t.Parallel()
+
+		// 'e' and clean Escape return straight to the SQL editor from GUI panes or FocusNone.
+		for _, focus := range []FocusKind{FocusGrid, FocusTable, FocusOutline, FocusCanvas, FocusNone} {
+			for _, ev := range []KeyInput{key("e"), {Escape: true}} {
+				st, act := Step(State{}, ev, focus)
+				if act.Kind != ActionFocusEditor || st.Mode() != ModeNormal {
+					t.Errorf("focus=%v ev=%+v: got (%v, %+v), want ActionFocusEditor", focus, ev, st.Mode(), act)
+				}
+			}
+		}
+
+		// Ctrl+H/J/K/L switch panes symmetrically from GUI panes and FocusNone.
+		dirs := []struct {
+			ch  string
+			dir PaneDir
+		}{{"h", DirLeft}, {"j", DirDown}, {"k", DirUp}, {"l", DirRight}}
+		for _, focus := range []FocusKind{FocusGrid, FocusOutline, FocusNone} {
+			for _, tc := range dirs {
+				st, act := Step(State{}, ctrl(tc.ch), focus)
+				if act.Kind != ActionFocusPane || act.Dir != tc.dir || act.Count != 1 || st.Pending() != "" {
+					t.Errorf("focus=%v Ctrl+%s: got (%q, %+v), want ActionFocusPane %v", focus, tc.ch, st.Pending(), act, tc.dir)
+				}
+			}
+		}
+
+		// Ctrl+H/J/K/L are NOT hijacked in FocusEditor (editor=false), FocusVimEditor, or FocusTextInput.
+		for _, focus := range []FocusKind{FocusEditor, FocusVimEditor, FocusTextInput} {
+			for _, tc := range dirs {
+				_, act := Step(State{}, ctrl(tc.ch), focus)
+				if act.Kind != ActionNone {
+					t.Errorf("focus=%v Ctrl+%s: got %v, want ActionNone", focus, tc.ch, act.Kind)
+				}
 			}
 		}
 	})

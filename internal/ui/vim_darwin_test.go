@@ -60,6 +60,8 @@ func keyCodeForChar(ch string) uint16 {
 		return 4
 	case "l":
 		return 37
+	case "e":
+		return 14
 	case "f":
 		return 3
 	case "v":
@@ -209,8 +211,8 @@ func TestVimLiveToggleAndNavigation(t *testing.T) {
 	// 1. Sidebar navigation: j/k, /, Esc blur, l/h expand/collapse.
 	onMain(t, func() {
 		s.unified.Outline.Focus()
-		if got := s.Bar.VimStatusText(); got != "NORMAL" {
-			t.Errorf("sidebar status pill = %q, want NORMAL", got)
+		if got := s.Bar.VimStatusText(); got != "NAV · SIDEBAR" {
+			t.Errorf("sidebar status pill = %q, want NAV · SIDEBAR", got)
 		}
 
 		// Move selection down with j.
@@ -281,8 +283,8 @@ func TestVimLiveToggleAndNavigation(t *testing.T) {
 
 		sendVimKey(s.Window, "j", 0)
 		sendVimKey(s.Window, "v", 0)
-		if got := s.Bar.VimStatusText(); got != "VISUAL" {
-			t.Errorf("VisualGrid status pill = %q, want VISUAL", got)
+		if got := s.Bar.VimStatusText(); got != "VISUAL · RESULTS" {
+			t.Errorf("VisualGrid status pill = %q, want VISUAL · RESULTS", got)
 		}
 
 		sendVimKey(s.Window, "l", 0)
@@ -298,8 +300,8 @@ func TestVimLiveToggleAndNavigation(t *testing.T) {
 
 		appkit.CopyToPasteboard("")
 		sendVimKey(s.Window, "y", 0)
-		if got := s.Bar.VimStatusText(); got != "NORMAL" {
-			t.Errorf("after y in VisualGrid, status pill = %q, want NORMAL", got)
+		if got := s.Bar.VimStatusText(); got != "NAV · RESULTS" {
+			t.Errorf("after y in VisualGrid, status pill = %q, want NAV · RESULTS", got)
 		}
 	})
 
@@ -668,8 +670,8 @@ func TestVimDualModeEditorAndNavigation(t *testing.T) {
 
 	onMain(t, func() {
 		sendVimKey(s.Window, "w", appkit.ModControl)
-		if got := s.Bar.VimStatusText(); got != "NORMAL ⌃W" {
-			t.Errorf("editor=false FocusEditor Ctrl+W status = %q, want %q", got, "NORMAL ⌃W")
+		if got := s.Bar.VimStatusText(); got != "WINDOW ⌃W (hjklw)" {
+			t.Errorf("editor=false FocusEditor Ctrl+W status = %q, want %q", got, "WINDOW ⌃W (hjklw)")
 		}
 
 		sendVimKey(s.Window, "\x1b", 0)
@@ -1187,5 +1189,166 @@ func TestVimSecondaryWindowsResultsInspectorLineage(t *testing.T) {
 		}
 
 		objc.Msg(lw.window, "close")
+	})
+}
+
+func TestVimFluidSwitchCollapsedHintsAndClipboard(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.toml")
+	writeVimTestConfig(t, cfgPath, true, true)
+	t.Setenv(bqconfig.UserConfigEnv, cfgPath)
+
+	s, _, _ := newLibraryShell(t, "SELECT alpha, beta\nFROM gamma")
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	if !s.Editor.WaitReady(20 * time.Second) {
+		t.Fatal("editor not ready")
+	}
+
+	onMain(t, func() {
+		objc.Msg(s.NSApp, "activateIgnoringOtherApps:", true)
+		objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)
+		s.setPaneCollapsed(sidebarItem, true)
+		s.setPaneCollapsed(inspectorItem, true)
+		objc.Msg(s.Window, "layoutIfNeeded")
+	})
+	waitKeyWindow(t, s.Window)
+
+	// 1. Collapsed sidebar & inspector toggle buttons get window-space hints in the child overlay window.
+	onMain(t, func() {
+		s.Editor.Focus()
+		s.ShowVimHints()
+		if !s.vim.overlay.active() {
+			t.Fatal("ShowVimHints did not activate child overlay window")
+		}
+
+		if objc.Msg(s.vim.overlay.overlayWin, "parentWindow") != s.Window {
+			t.Error("hint overlay child window is not attached above Shell window")
+		}
+
+		var windowTargets int
+		for _, it := range s.vim.targets {
+			if it.inWindow {
+				windowTargets++
+			}
+		}
+
+		if windowTargets == 0 {
+			t.Errorf("collapsed panels produced 0 toolbar window targets (total targets=%d)", len(s.vim.targets))
+		}
+
+		s.vim.cancelHints()
+		s.setPaneCollapsed(sidebarItem, false)
+		s.setPaneCollapsed(inspectorItem, false)
+		objc.Msg(s.Window, "layoutIfNeeded")
+	})
+
+	// 2. Return to editor via 'e' and clean Escape from Sidebar, plus Editor hint badge from GUI pane.
+	onMain(t, func() {
+		s.unified.Outline.Focus()
+		if got := s.Bar.VimStatusText(); got != "NAV · SIDEBAR" {
+			t.Errorf("sidebar pill = %q, want NAV · SIDEBAR", got)
+		}
+
+		// Hint Mode from Sidebar includes a badge for the SQL editor.
+		s.ShowVimHints()
+		edRect, ok := appkit.ViewRectInContent(s.Window, s.Editor.Web.View)
+		if !ok {
+			t.Fatal("ViewRectInContent(Editor) failed")
+		}
+
+		var edHint string
+		for _, it := range s.vim.targets {
+			if !it.inWindow && math.Abs(it.rect.Origin.X-edRect.Origin.X) <= 1 && math.Abs(it.rect.Origin.Y-edRect.Origin.Y) <= 1 {
+				edHint = it.label
+
+				break
+			}
+		}
+
+		if edHint == "" {
+			t.Fatalf("Editor target missing from Hint Mode when focused in Sidebar (%d targets)", len(s.vim.targets))
+		}
+
+		for _, ch := range edHint {
+			sendVimKey(s.Window, string(ch), 0)
+		}
+
+		if !s.Editor.isViewOrDescendant(objc.Msg(s.Window, "firstResponder")) {
+			t.Error("activating Editor hint did not focus Editor")
+		}
+
+		// 'e' from Sidebar returns straight to Editor.
+		s.unified.Outline.Focus()
+		sendVimKey(s.Window, "e", 0)
+		if !s.Editor.isViewOrDescendant(objc.Msg(s.Window, "firstResponder")) {
+			t.Error("'e' in Sidebar did not return focus to Editor")
+		}
+
+		// Clean Esc from Sidebar returns straight to Editor.
+		s.unified.Outline.Focus()
+		sendVimKey(s.Window, "\x1b", 0)
+		if !s.Editor.isViewOrDescendant(objc.Msg(s.Window, "firstResponder")) {
+			t.Error("clean Esc in Sidebar did not return focus to Editor")
+		}
+
+		// Ctrl+L from Sidebar jumps right back to Editor.
+		s.unified.Outline.Focus()
+		sendVimKey(s.Window, "l", appkit.ModControl)
+		if !s.Editor.isViewOrDescendant(objc.Msg(s.Window, "firstResponder")) {
+			t.Error("Ctrl+L in Sidebar did not jump right to Editor")
+		}
+
+		// Hinting a bottom tab from Editor focuses that tab.
+		s.ShowBottomTab(TabResults)
+		s.Editor.Focus()
+		s.ShowVimHints()
+		tabRects := s.tabs.VisibleSegmentRects(s.Window)
+		if len(tabRects) > 1 {
+			var jsonHint string
+			for _, it := range s.vim.targets {
+				if !it.inWindow && math.Abs(it.rect.Origin.X-tabRects[1].Origin.X) <= 1 && math.Abs(it.rect.Origin.Y-tabRects[1].Origin.Y) <= 1 {
+					jsonHint = it.label
+
+					break
+				}
+			}
+
+			if jsonHint != "" {
+				for _, ch := range jsonHint {
+					sendVimKey(s.Window, string(ch), 0)
+				}
+
+				if s.Editor.isViewOrDescendant(objc.Msg(s.Window, "firstResponder")) {
+					t.Error("hinting a bottom tab from Editor left focus stuck in Editor")
+				}
+			} else {
+				s.vim.cancelHints()
+			}
+		} else {
+			s.vim.cancelHints()
+		}
+	})
+
+	// 3. Native system clipboard write via <leader>yy in the real WKWebView.
+	onMain(t, func() {
+		appkit.CopyToPasteboard("before")
+		s.Editor.Focus()
+	})
+
+	if !waitFor(5*time.Second, func() bool { return editorTextFocus(t, s) }) {
+		t.Fatal("Monaco has no focus")
+	}
+
+	eval := ghostPage(t, s)
+	eval(`
+		await waitFor(() => { const v = window.bqui.vimState(); return v && v.active && v.mode === 'NORMAL'; });
+		ed.setPosition({ lineNumber: 1, column: 1 });
+		key(' ', 'Space', 32);
+		key('y', 'KeyY', 89);
+		key('y', 'KeyY', 89);
+	`)
+
+	waitMain(t, "<leader>yy wrote line to macOS pasteboard", func() bool {
+		return appkit.PasteboardString() == "SELECT alpha, beta"
 	})
 }

@@ -122,8 +122,16 @@ func tablePaneAdapter(id string, win objc.ID, t *appkit.Table, view, filter objc
 		view:       view,
 		filterView: filter,
 		kind:       vimnav.FocusTable,
-		focus:      func() bool { return objc.Send[bool](win, "makeFirstResponder:", t.View) },
-		isFocused:  func(fr objc.ID) bool { return fr == t.View },
+		focus: func() bool {
+			if t.Rows() > 0 {
+				if _, ok := t.FirstSelectedRow(); !ok {
+					t.JumpRow(0, false)
+				}
+			}
+
+			return objc.Send[bool](win, "makeFirstResponder:", t.View)
+		},
+		isFocused: func(fr objc.ID) bool { return fr == t.View },
 		act: func(act vimnav.Action) bool {
 			return handleTableAction(win, t, filter, act, onOpen, onCopy)
 		},
@@ -176,8 +184,14 @@ func outlinePaneAdapter(id string, win objc.ID, o *appkit.Outline, view, filter 
 		view:       view,
 		filterView: filter,
 		kind:       vimnav.FocusOutline,
-		focus:      func() bool { return objc.Send[bool](win, "makeFirstResponder:", o.View) },
-		isFocused:  func(fr objc.ID) bool { return fr == o.View },
+		focus: func() bool {
+			if o.Selected() == 0 && o.Rows() > 0 {
+				o.JumpRow(0)
+			}
+
+			return objc.Send[bool](win, "makeFirstResponder:", o.View)
+		},
+		isFocused: func(fr objc.ID) bool { return fr == o.View },
 		act: func(act vimnav.Action) bool {
 			return handleOutlineAction(win, o, filter, act, onOpen, onInsert, onCopy)
 		},
@@ -324,27 +338,44 @@ func runPanesVimPane(id string, win objc.ID, rp *runPanes, tab int) (vimPane, bo
 
 	switch tab {
 	case TabResults:
-		return visibleResultsVimPane(id, win, rp.Results)
+		vp, ok := visibleResultsVimPane(id, win, rp.Results)
+		vp.label = "RESULTS"
+
+		return vp, ok
 	case TabJSON:
-		return visibleJSONVimPane(id, win, rp.JSON)
+		vp, ok := visibleJSONVimPane(id, win, rp.JSON)
+		vp.label = "JSON"
+
+		return vp, ok
 	case TabChart:
 		if rp.Chart != nil && appkit.IsVisible(rp.Chart.Canvas) {
-			return canvasPaneAdapter(id, win, rp.Chart.View, rp.Chart.Canvas, objc.Nil, false, nil, nil), true
+			vp := canvasPaneAdapter(id, win, rp.Chart.View, rp.Chart.Canvas, objc.Nil, false, nil, nil)
+			vp.label = "CHART"
+
+			return vp, true
 		}
 	case TabPlan:
-		return visiblePlanVimPane(id, win, rp.Plan)
+		vp, ok := visiblePlanVimPane(id, win, rp.Plan)
+		vp.label = "PLAN"
+
+		return vp, ok
 	case TabGraph:
 		if rp.Graph != nil && appkit.IsVisible(rp.Graph.Canvas) {
 			g := rp.Graph
-
-			return canvasPaneAdapter(id, win, g.View, g.Canvas, g.Scroll, false, func() {
+			vp := canvasPaneAdapter(id, win, g.View, g.Canvas, g.Scroll, false, func() {
 				g.fit()
 				g.minimap.update()
-			}, g.resetZoom), true
+			}, g.resetZoom)
+			vp.label = "GRAPH"
+
+			return vp, true
 		}
 	case TabJob:
 		if rp.Job != nil && appkit.IsVisible(rp.Job.Outline.View) {
-			return outlinePaneAdapter(id, win, rp.Job.Outline, rp.Job.View, objc.Nil, nil, nil, nil), true
+			vp := outlinePaneAdapter(id, win, rp.Job.Outline, rp.Job.View, objc.Nil, nil, nil, nil)
+			vp.label = "JOB"
+
+			return vp, true
 		}
 	}
 
@@ -417,7 +448,7 @@ func (s *Shell) sidebarVimPane() (vimPane, bool) {
 
 	u := s.unified
 
-	return outlinePaneAdapter("sidebar", s.Window, u.Outline, u.View, u.Filter,
+	vp := outlinePaneAdapter("sidebar", s.Window, u.Outline, u.View, u.Filter,
 		u.openVimRow,
 		func(uint64) {
 			if s.insertEnabled() {
@@ -425,7 +456,10 @@ func (s *Shell) sidebarVimPane() (vimPane, bool) {
 			}
 		},
 		func(id uint64) { copyStringIfNonEmpty(u.copyText(id)) },
-	), true
+	)
+	vp.label = "SIDEBAR"
+
+	return vp, true
 }
 
 func copyStringIfNonEmpty(txt string) {
@@ -449,6 +483,7 @@ func (s *Shell) contentVimPanes() []vimPane {
 
 		out = append(out, vimPane{
 			id:        "editor",
+			label:     "EDITOR",
 			view:      s.Editor.Web.View,
 			kind:      kind,
 			focus:     func() bool { s.Editor.Focus(); return true },
@@ -458,7 +493,9 @@ func (s *Shell) contentVimPanes() []vimPane {
 
 	if s.pick != nil && s.pick.list != nil && !s.pick.list.isFolded && appkit.IsVisible(s.pick.list.outline.View) {
 		l := s.pick.list
-		out = append(out, outlinePaneAdapter("jobs", s.Window, l.outline, l.View, objc.Nil, l.doubleClicked, nil, nil))
+		vp := outlinePaneAdapter("jobs", s.Window, l.outline, l.View, objc.Nil, l.doubleClicked, nil, nil)
+		vp.label = "JOBS"
+		out = append(out, vp)
 	}
 
 	if bp, ok := s.bottomVimPane(); ok {
@@ -478,18 +515,23 @@ func (s *Shell) bottomVimPane() (vimPane, bool) {
 	case TabLineage:
 		if s.lineage != nil && s.lineage.tab != nil && appkit.IsVisible(s.lineage.tab.Canvas) {
 			lp := s.lineage.tab
-
-			return canvasPaneAdapter("bottom", s.Window, lp.View, lp.Canvas, lp.Scroll, false, func() {
+			vp := canvasPaneAdapter("bottom", s.Window, lp.View, lp.Canvas, lp.Scroll, false, func() {
 				lp.fit()
 				lp.minimap.update()
-			}, lp.zoomToFit), true
+			}, lp.zoomToFit)
+			vp.label = "LINEAGE"
+
+			return vp, true
 		}
 	case TabDiags:
 		if s.Diags != nil && appkit.IsVisible(s.Diags.Table.View) {
-			return tablePaneAdapter("bottom", s.Window, s.Diags.Table, s.Diags.View, s.Diags.search,
+			vp := tablePaneAdapter("bottom", s.Window, s.Diags.Table, s.Diags.View, s.Diags.search,
 				s.Diags.goToRow,
 				func() { objc.Msg(s.Diags.Table.View, "copy:", objc.Nil) },
-			), true
+			)
+			vp.label = "DIAGS"
+
+			return vp, true
 		}
 	case TabHistory:
 		return s.historyVimPane()
@@ -505,18 +547,23 @@ func (s *Shell) historyVimPane() (vimPane, bool) {
 
 	if !s.History.jobsScope() && s.History.Runs != nil && appkit.IsVisible(s.History.Runs.Table.View) {
 		r := s.History.Runs
-
-		return tablePaneAdapter("bottom", s.Window, r.Table, s.History.View, s.History.search,
+		vp := tablePaneAdapter("bottom", s.Window, r.Table, s.History.View, s.History.search,
 			r.openResults,
 			func() { objc.Msg(r.Table.View, "copy:", objc.Nil) },
-		), true
+		)
+		vp.label = "HISTORY"
+
+		return vp, true
 	}
 
 	if appkit.IsVisible(s.History.Table.View) {
-		return tablePaneAdapter("bottom", s.Window, s.History.Table, s.History.View, s.History.search,
+		vp := tablePaneAdapter("bottom", s.Window, s.History.Table, s.History.View, s.History.search,
 			s.History.openInEditor,
 			func() { objc.Msg(s.History.Table.View, "copy:", objc.Nil) },
-		), true
+		)
+		vp.label = "HISTORY"
+
+		return vp, true
 	}
 
 	return vimPane{}, false
@@ -528,25 +575,40 @@ func inspectorVimPane(win objc.ID, p *InspectorPane) (vimPane, bool) {
 	}
 
 	if p.rows != nil && p.rows.values != nil && appkit.IsVisible(p.rows.values.View) {
-		return outlinePaneAdapter("inspector", win, p.rows.values, p.View, objc.Nil, nil, nil, nil), true
+		vp := outlinePaneAdapter("inspector", win, p.rows.values, p.View, objc.Nil, nil, nil, nil)
+		vp.label = "INSPECTOR"
+
+		return vp, true
 	}
 
 	switch p.Segment() {
 	case segSchema:
 		if p.schema != nil && appkit.IsVisible(p.schema.View) {
-			return outlinePaneAdapter("inspector", win, p.schema, p.View, objc.Nil, nil, nil, nil), true
+			vp := outlinePaneAdapter("inspector", win, p.schema, p.View, objc.Nil, nil, nil, nil)
+			vp.label = "INSPECTOR"
+
+			return vp, true
 		}
 	case segDetails:
 		if p.details != nil && appkit.IsVisible(p.details.View) {
-			return outlinePaneAdapter("inspector", win, p.details, p.View, objc.Nil, nil, nil, nil), true
+			vp := outlinePaneAdapter("inspector", win, p.details, p.View, objc.Nil, nil, nil, nil)
+			vp.label = "INSPECTOR"
+
+			return vp, true
 		}
 	case segPreview:
 		if p.preview != nil && appkit.IsVisible(p.preview.Table.View) {
-			return resultsPaneAdapter("inspector", win, p.preview), true
+			vp := resultsPaneAdapter("inspector", win, p.preview)
+			vp.label = "INSPECTOR"
+
+			return vp, true
 		}
 	case segPartitions:
 		if p.parts != nil && p.parts.pane != nil && appkit.IsVisible(p.parts.pane.Table.View) {
-			return resultsPaneAdapter("inspector", win, p.parts.pane), true
+			vp := resultsPaneAdapter("inspector", win, p.parts.pane)
+			vp.label = "INSPECTOR"
+
+			return vp, true
 		}
 	}
 
@@ -669,9 +731,10 @@ func (h shellVimHost) collectTargets(limit int) []vimHintItem {
 }
 
 func (c *targetCollector) addShellControls(s *Shell) {
-	c.addToolbarTargets()
+	c.addShellToolbarTargets(s)
 
 	if !s.ContentCollapsed() {
+		c.addEditorTarget(s)
 		c.addShellBottomControls(s)
 	}
 
@@ -686,16 +749,25 @@ func (c *targetCollector) addShellControls(s *Shell) {
 	c.addShellStatusBarControls(s)
 }
 
+func (c *targetCollector) addEditorTarget(s *Shell) {
+	if c.full() || s == nil || s.Editor == nil || s.Editor.Web == nil || !appkit.IsVisible(s.Editor.Web.View) {
+		return
+	}
+
+	if s.Editor.isViewOrDescendant(objc.Msg(s.Window, "firstResponder")) {
+		return
+	}
+
+	if r, ok := appkit.ViewRectInContent(c.win, s.Editor.Web.View); ok {
+		c.add(r, func() { s.Editor.Focus() })
+	}
+}
+
 func (c *targetCollector) addShellBottomControls(s *Shell) {
 	c.addSegmented(s.tabs, func(seg int) bool {
 		return s.tabEnabled(tabAt(s.tabOrder, seg))
 	}, func(seg int) {
-		container := objc.Nil
-		if s.tabDeck != nil {
-			container = s.tabDeck.parent
-		}
-
-		s.switchBottomTabKeepingFocus(tabAt(s.tabOrder, seg), c.shouldRefocusContainer(container))
+		s.switchBottomTabKeepingFocus(tabAt(s.tabOrder, seg), true)
 	})
 	c.addButton(s.tabMore)
 	s.addVimHeaderTargets(c, s.SelectedTab())
@@ -711,12 +783,9 @@ func (c *targetCollector) addShellBottomControls(s *Shell) {
 	case TabHistory:
 		if s.History != nil {
 			c.addSegmented(s.History.scope, func(i int) bool { return s.History.scope.Enabled(i) }, func(i int) {
-				refocus := c.shouldRefocusContainer(s.History.View)
 				s.History.SetScope(i)
-				if refocus {
-					if hp, ok := s.historyVimPane(); ok && hp.focus != nil {
-						hp.focus()
-					}
+				if hp, ok := s.historyVimPane(); ok && hp.focus != nil {
+					hp.focus()
 				}
 			})
 			c.addButton(s.History.refresh)
@@ -875,12 +944,7 @@ func (h resultsVimHost) collectTargets(limit int) []vimHintItem {
 	c := newTargetCollector(w.Window, w.vim, limit)
 	c.addButton(w.copyBtn)
 	c.addSegmented(w.tabs, w.tabEnabled, func(tab int) {
-		container := objc.Nil
-		if w.deck != nil {
-			container = w.deck.parent
-		}
-
-		w.selectTabKeepingFocus(tab, c.shouldRefocusContainer(container))
+		w.selectTabKeepingFocus(tab, true)
 	})
 	w.panes.addVimHeaderTargets(c, w.tabs.Selected())
 	c.addJobListFoldButton(w.pick)
@@ -1020,19 +1084,6 @@ func (c *targetCollector) full() bool {
 	return len(c.items) >= c.limit
 }
 
-func (c *targetCollector) shouldRefocusContainer(container objc.ID) bool {
-	if c.win == objc.Nil {
-		return false
-	}
-
-	fr := objc.Msg(c.win, "firstResponder")
-	if container != objc.Nil && isResponderInView(fr, container) {
-		return true
-	}
-
-	return c.vc != nil && c.vc.currentFocusKind() == vimnav.FocusNone
-}
-
 func (c *targetCollector) add(rect appkit.Rect, run func()) {
 	if c.full() {
 		return
@@ -1041,7 +1092,15 @@ func (c *targetCollector) add(rect appkit.Rect, run func()) {
 	c.items = append(c.items, vimHintItem{rect: rect, run: run})
 }
 
-func (c *targetCollector) addToolbarTargets() {
+func (c *targetCollector) addWindowRect(rect appkit.Rect, run func()) {
+	if c.full() {
+		return
+	}
+
+	c.items = append(c.items, vimHintItem{rect: rect, inWindow: true, run: run})
+}
+
+func (c *targetCollector) addShellToolbarTargets(s *Shell) {
 	if c.full() || c.win == objc.Nil {
 		return
 	}
@@ -1071,18 +1130,44 @@ func (c *targetCollector) addToolbarTargets() {
 			continue
 		}
 
-		r, ok := appkit.ViewRectInContent(c.win, v)
+		r, ok := appkit.ViewRectInWindow(c.win, v)
 		if !ok {
 			continue
 		}
 
 		item := it
 		action := act
-		c.add(r, func() {
-			target := objc.Msg(item, "target")
-			nsApp := objc.Msg(objc.Cls("NSApplication"), "sharedApplication")
-			objc.Send[bool](nsApp, "sendAction:to:from:", action, target, item)
+		itemID := objc.GoString(objc.Msg(it, "itemIdentifier"))
+		c.addWindowRect(r, func() {
+			activateShellToolbarItem(s, item, action, itemID)
 		})
+	}
+}
+
+func activateShellToolbarItem(s *Shell, item objc.ID, action objc.SEL, itemID string) {
+	wasSidebarCollapsed := s != nil && itemID == "NSToolbarToggleSidebarItem" && s.paneCollapsed(sidebarItem)
+	wasInspectorCollapsed := s != nil && itemID == "NSToolbarToggleInspectorItem" && s.paneCollapsed(inspectorItem)
+
+	target := objc.Msg(item, "target")
+	nsApp := objc.Msg(objc.Cls("NSApplication"), "sharedApplication")
+	objc.Send[bool](nsApp, "sendAction:to:from:", action, target, item)
+
+	if s == nil {
+		return
+	}
+
+	if wasSidebarCollapsed && !s.paneCollapsed(sidebarItem) {
+		if sp, ok := s.sidebarVimPane(); ok && sp.focus != nil {
+			sp.focus()
+		}
+
+		return
+	}
+
+	if wasInspectorCollapsed && !s.paneCollapsed(inspectorItem) {
+		if ip, ok := inspectorVimPane(s.Window, s.Inspector); ok && ip.focus != nil {
+			ip.focus()
+		}
 	}
 }
 

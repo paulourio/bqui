@@ -92,7 +92,7 @@ A `bqui.*` binding needs `cmd` or `ctrl`, or must be a function key: only those 
 | `bqui.format` | Query > Format | ⇧⌘F |
 | `bqui.fixAll` | Query > Fix All Lint Problems | none |
 | `bqui.goToDefinition` | Query > Go to Definition | F12 |
-| `bqui.showHover` | Query > Show Hover | ⌃J |
+| `bqui.showHover` | Query > Show Hover | ⌃J; none with Vim navigation on |
 | `bqui.toggleSession` | Query > BigQuery Session Mode | none |
 | `bqui.endSession` | Query > End Session | none |
 | `bqui.help` | Help > bqui Help | none |
@@ -105,7 +105,7 @@ In the main window, ⌘1 to ⌘9 open the first nine queries of the folder that 
 
 The bottom pane and inspector commands number their tabs by position, as Xcode does: ⌃⌘1 to ⌃⌘9 for the bottom pane and ⌃⇧1 to ⌃⇧4 for the inspector, since ⌃⇧⌘3 and ⌃⇧⌘4 take screenshots. The Lineage tab sits fourth, so `[ui.lineage] enabled = false` removes it and its key, and the five tabs after it take ⌃⌘4 to ⌃⌘8 again. A binding in keybindings.json names a command, not a position, so it keeps its command either way. In the sidebar, ⇧⌘0 shows Explorer and ⇧⌘1 shows Folders. No default uses ⌥: on layouts such as Dvorak, ⌥ with a character key types an accent, so the key never arrives. A command for a collapsed pane shows the pane first, and the focus stays where it was. A tab that is disabled, such as Execution Details without a job or Preview for a view, disables its command, and its key beeps.
 
-With `[ui.vim] navigation = true`, View > Vim Hints (`bqui.vimHints`) takes ⌃; in the main, Results, Inspector and Lineage windows. With `navigation = false` (the default), the command stays hidden and claims no shortcut.
+With `[ui.vim] navigation = true`, View > Vim Hints (`bqui.vimHints`) takes ⌃; in the main, Results, Inspector and Lineage windows, and `bqui.showHover` yields ⌃J to pane navigation (in Vim Normal mode, `K` shows hover and `gd` goes to definition). With `navigation = false` (the default), `bqui.vimHints` stays hidden and claims no shortcut, and ⌃J runs `bqui.showHover`.
 
 ⌘N creates a query in the selected folder (or at the folder root when none is selected). ⇧⌘N opens a new window with a new query in the current query’s folder. ⌃⌘O opens another folder in a window, or focuses its window when that folder is already open.
 

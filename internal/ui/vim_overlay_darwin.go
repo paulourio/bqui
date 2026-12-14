@@ -9,21 +9,26 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
-// vimHintItem binds a visible target rectangle in flipped content-view
-// coordinates to its assigned hint label and activation callback.
+// vimHintItem binds a visible target rectangle (in flipped content-view
+// coordinates, or flipped window coordinates when inWindow is true) to its
+// assigned hint label and activation callback.
 type vimHintItem struct {
-	label string
-	rect  appkit.Rect
-	run   func()
+	label    string
+	rect     appkit.Rect
+	inWindow bool
+	run      func()
 }
 
-// hintOverlay lazily attaches a click-through BQUIHintOverlayView to a
-// window's contentView only while Hint Mode is active.
+// hintOverlay lazily attaches a transparent, click-through child NSWindow
+// above its parent window while Hint Mode is active so hint badges draw above
+// NSTitlebarContainerView and toolbar buttons as well as content views.
 type hintOverlay struct {
-	window objc.ID
-	view   objc.ID
-	items  []vimHintItem
-	typed  string
+	window        objc.ID
+	overlayWin    objc.ID
+	view          objc.ID
+	contentOrigin appkit.Point
+	items         []vimHintItem
+	typed         string
 }
 
 func newHintOverlay(window objc.ID) *hintOverlay {
@@ -35,14 +40,7 @@ func (o *hintOverlay) ensureView() {
 		return
 	}
 
-	cv := objc.Msg(o.window, "contentView")
-	if cv == objc.Nil {
-		return
-	}
-
-	o.view = appkit.NewHintOverlay(o.draw)
-	appkit.AddFilling(cv, o.view, 0)
-	appkit.SetHidden(o.view, true)
+	o.overlayWin, o.view = appkit.NewHintOverlayWindow(o.window, o.draw)
 }
 
 func (o *hintOverlay) show(items []vimHintItem) {
@@ -52,11 +50,11 @@ func (o *hintOverlay) show(items []vimHintItem) {
 
 	o.items = items
 	o.typed = ""
+	o.contentOrigin = appkit.ContentOriginInWindow(o.window)
 	o.ensureView()
 
-	if o.view != objc.Nil {
-		appkit.SetHidden(o.view, false)
-		appkit.SetNeedsDisplay(o.view)
+	if o.overlayWin != objc.Nil {
+		appkit.ShowHintOverlayWindow(o.window, o.overlayWin, o.view)
 	}
 }
 
@@ -80,9 +78,8 @@ func (o *hintOverlay) hide() {
 	o.items = nil
 	o.typed = ""
 
-	if o.view != objc.Nil {
-		appkit.SetHidden(o.view, true)
-		appkit.SetNeedsDisplay(o.view)
+	if o.overlayWin != objc.Nil || o.view != objc.Nil {
+		appkit.HideHintOverlayWindow(o.window, o.overlayWin, o.view)
 	}
 }
 
@@ -91,10 +88,12 @@ func (o *hintOverlay) teardown() {
 		return
 	}
 
-	o.hide()
+	o.items = nil
+	o.typed = ""
 
-	if o.view != objc.Nil {
-		objc.Msg(o.view, "removeFromSuperview")
+	if o.overlayWin != objc.Nil || o.view != objc.Nil {
+		appkit.DestroyHintOverlayWindow(o.window, o.overlayWin, o.view)
+		o.overlayWin = objc.Nil
 		o.view = objc.Nil
 	}
 }
@@ -117,12 +116,18 @@ func (o *hintOverlay) draw(bounds appkit.Rect) {
 			continue
 		}
 
-		appkit.DrawHintBadge(it.rect, bounds, strings.ToUpper(it.label), len(o.typed), colors)
+		r := it.rect
+		if !it.inWindow {
+			r.Origin.X += o.contentOrigin.X
+			r.Origin.Y += o.contentOrigin.Y
+		}
+
+		appkit.DrawHintBadge(r, bounds, strings.ToUpper(it.label), len(o.typed), colors)
 	}
 }
 
 func (o *hintOverlay) active() bool {
-	return o != nil && len(o.items) > 0 && o.view != objc.Nil && !objc.Send[bool](o.view, "isHidden")
+	return o != nil && len(o.items) > 0 && o.overlayWin != objc.Nil && o.view != objc.Nil && !objc.Send[bool](o.view, "isHidden")
 }
 
 func (o *hintOverlay) count() int {

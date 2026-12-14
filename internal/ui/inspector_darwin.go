@@ -1956,12 +1956,9 @@ func (p *InspectorPane) addVimSegmentTargets(c *targetCollector) {
 		idx := i
 		if r, ok := appkit.ViewRectInContent(c.win, p.seg.Button(i)); ok {
 			c.add(r, func() {
-				refocus := c.shouldRefocusContainer(p.View)
 				p.SelectSegment(idx)
-				if refocus {
-					if ip, ok := inspectorVimPane(c.win, p); ok && ip.focus != nil {
-						ip.focus()
-					}
+				if ip, ok := inspectorVimPane(c.win, p); ok && ip.focus != nil {
+					ip.focus()
 				}
 			})
 		}

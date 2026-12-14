@@ -107,6 +107,8 @@ const (
 	ActionInsertRef
 	// ActionFocusPane moves focus to a neighboring pane in direction Dir.
 	ActionFocusPane
+	// ActionFocusEditor returns focus directly to the SQL editor pane.
+	ActionFocusEditor
 	// ActionSwitchTab switches tabs by relative TabDelta or 1-based TabIndex.
 	ActionSwitchTab
 	// ActionZoom adjusts canvas zoom by ZoomDelta (0 resets/fits).
@@ -325,7 +327,7 @@ func stepEscape(st State) (State, Action) {
 	if st.pending != "" || st.count > 0 {
 		return st.Reset(), Action{Kind: ActionConsume}
 	}
-	return st, Action{Kind: ActionNone}
+	return st, Action{Kind: ActionFocusEditor}
 }
 
 func stepPending(st State, ev KeyInput, focus FocusKind) (State, Action) {
@@ -392,12 +394,22 @@ func stepPendingY(st State, ev KeyInput, focus FocusKind) (State, Action) {
 }
 
 func stepCtrl(st State, ev KeyInput, focus FocusKind) (State, Action) {
+	n := countOrOne(st.count)
+	k := ctrlKey(ev)
+	switch k {
+	case "h", "j", "k", "l":
+		dir, _ := ParsePaneDir(k)
+		return st.Reset(), Action{
+			Kind:  ActionFocusPane,
+			Dir:   dir,
+			Count: n,
+		}
+	}
 	if focus == FocusNone {
 		return unhandled(st)
 	}
-	n := countOrOne(st.count)
 	ext := isExtending(st, focus)
-	switch ctrlKey(ev) {
+	switch k {
 	case "d":
 		return clearPending(st), Action{
 			Kind:   ActionPage,
@@ -455,6 +467,8 @@ func stepDigit(st State, ev KeyInput) (State, Action, bool) {
 
 func stepGlobalCommand(st State, ev KeyInput, focus FocusKind) (State, Action, bool) {
 	switch ev.Char {
+	case "e":
+		return st.Reset(), Action{Kind: ActionFocusEditor}, true
 	case "f":
 		return st.Reset(), Action{Kind: ActionEnterHints}, true
 	case "/":

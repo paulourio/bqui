@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -310,15 +311,17 @@ func (b *StatusBar) SetVimStatus(mode, pending string) {
 
 	colorName := "systemBlueColor"
 
-	switch mode {
-	case "INSERT":
+	switch {
+	case mode == "INSERT":
 		colorName = "systemGreenColor"
-	case "VISUAL", "V-LINE":
+	case mode == "VISUAL" || mode == "V-LINE" || strings.HasPrefix(mode, "VISUAL "):
 		colorName = "systemPurpleColor"
-	case "HINTS":
+	case mode == "HINTS" || mode == "HOP":
 		colorName = "systemOrangeColor"
-	case "REPLACE":
+	case mode == "REPLACE":
 		colorName = "systemRedColor"
+	case mode == "NAV" || mode == "WINDOW" || strings.HasPrefix(mode, "NAV "):
+		colorName = "systemTealColor"
 	}
 
 	b.vimPill.SetColors(appkit.SystemColor(colorName), true, 0.16)

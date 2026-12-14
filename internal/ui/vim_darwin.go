@@ -31,6 +31,7 @@ type vimHost interface {
 // vimPane describes one focusable, navigable pane inside a window.
 type vimPane struct {
 	id         string
+	label      string  // short uppercase pane name shown in the status bar pill
 	view       objc.ID // container view used for spatial layout bounds
 	filterView objc.ID // optional search/filter field owned by this pane
 	table      *appkit.Table
@@ -288,6 +289,8 @@ func (vc *vimController) handleKeyDown(ev appkit.KeyEvent) bool {
 		vc.focusPane(act.Dir, act.Count)
 
 		return true
+	case vimnav.ActionFocusEditor:
+		return vc.focusEditor()
 	case vimnav.ActionSwitchTab:
 		vc.collapseVisualTable()
 		vc.host.switchTab(act.TabDelta, act.TabIndex)
@@ -422,6 +425,27 @@ func (vc *vimController) focusPane(dir vimnav.PaneDir, count int) {
 	vc.syncStatus()
 }
 
+func (vc *vimController) focusEditor() bool {
+	if vc == nil || !vc.enabled {
+		return false
+	}
+
+	for _, p := range vc.host.panes() {
+		if p.id != "editor" || p.focus == nil {
+			continue
+		}
+
+		vc.collapseVisualTable()
+		p.focus()
+		vc.state = vc.state.Reset()
+		vc.syncStatus()
+
+		return true
+	}
+
+	return false
+}
+
 func findFocusedPaneIdx(fr objc.ID, panes []vimPane) int {
 	for i := range panes {
 		p := &panes[i]
@@ -473,19 +497,15 @@ func (vc *vimController) syncStatus() {
 		return
 	}
 
-	kind, _ := vc.currentFocus()
-	if kind == vimnav.FocusVimEditor {
-		vc.host.syncEditorStatus()
+	if pending := vc.state.Pending(); strings.HasSuffix(pending, "⌃W") {
+		vc.host.setStatus("WINDOW", pending+" (hjklw)")
 
 		return
 	}
 
-	if kind == vimnav.FocusEditor {
-		if pending := vc.state.Pending(); pending != "" {
-			vc.host.setStatus(vimnav.ModeNormal.Label(), pending)
-		} else {
-			vc.host.syncEditorStatus()
-		}
+	kind, pane := vc.currentFocus()
+	if kind == vimnav.FocusVimEditor || kind == vimnav.FocusEditor {
+		vc.host.syncEditorStatus()
 
 		return
 	}
@@ -496,7 +516,16 @@ func (vc *vimController) syncStatus() {
 		return
 	}
 
-	vc.host.setStatus(vc.state.Mode().Label(), vc.state.Pending())
+	mode := "NAV"
+	if vc.state.Mode() == vimnav.ModeVisualGrid {
+		mode = vimnav.ModeVisualGrid.Label()
+	}
+
+	if pane != nil && pane.label != "" {
+		mode += " · " + pane.label
+	}
+
+	vc.host.setStatus(mode, vc.state.Pending())
 }
 
 func toVimKeyInput(ev appkit.KeyEvent) vimnav.KeyInput {
