@@ -33,6 +33,14 @@ func (e *QueryError) Error() string { return "bq: query failed: " + e.Message }
 // Is reports ErrQueryFailed as a match.
 func (e *QueryError) Is(target error) bool { return target == ErrQueryFailed }
 
+// IsForbidden reports whether err wraps an HTTP 403 error from the Google API
+// (for example lacking bigquery.jobs.listAll on a project).
+func IsForbidden(err error) bool {
+	var g *googleapi.Error
+
+	return errors.As(err, &g) && g.Code == http.StatusForbidden
+}
+
 // JobError is the QueryError of a finished job's error result (nil for
 // nil).
 func JobError(e *bigquery.ErrorProto) error {

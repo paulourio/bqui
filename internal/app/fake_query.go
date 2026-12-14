@@ -1126,6 +1126,17 @@ func matchesFakeJobFilter(j *bigquery.Job, filter bq.JobFilter) bool {
 		return false
 	}
 
+	if len(filter.States) > 0 {
+		state := ""
+		if j.Status != nil {
+			state = strings.ToLower(j.Status.State)
+		}
+
+		if !slices.ContainsFunc(filter.States, func(s string) bool { return strings.EqualFold(s, state) }) {
+			return false
+		}
+	}
+
 	if (filter.MinCreation.IsZero() && filter.MaxCreation.IsZero()) || j.Statistics == nil {
 		return true
 	}

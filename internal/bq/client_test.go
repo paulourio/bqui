@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	bigquery "google.golang.org/api/bigquery/v2"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/option"
 )
 
@@ -292,6 +294,22 @@ func TestListJobsFilter(t *testing.T) {
 
 	if q.Get("minCreationTime") == "" || q.Get("maxCreationTime") == "" {
 		t.Errorf("creation time bounds missing: %v", q)
+	}
+
+	if _, err := c.ListJobs(context.Background(), JobFilter{Fields: HistoryJobFields}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := f.pageQuery.Load().Get("fields"); got != HistoryJobFields {
+		t.Errorf("history fields = %q, want %q", got, HistoryJobFields)
+	}
+
+	if !IsForbidden(fmt.Errorf("wrap: %w", &googleapi.Error{Code: http.StatusForbidden})) {
+		t.Error("IsForbidden(403) = false")
+	}
+
+	if IsForbidden(fmt.Errorf("wrap: %w", &googleapi.Error{Code: http.StatusNotFound})) {
+		t.Error("IsForbidden(404) = true")
 	}
 }
 

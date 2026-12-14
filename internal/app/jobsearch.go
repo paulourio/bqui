@@ -73,6 +73,102 @@ func ParseJobQuery(input string) JobQuery {
 // Window returns the creation-time window jobs.list should get.
 func (q JobQuery) Window() JobWindow { return q.q.Window() }
 
+// jobStateCandidates pairs each app-level JobRow.State with the BigQuery
+// jobs.list stateFilter value that can return it (failed jobs have BigQuery
+// state DONE with errorResult set).
+var jobStateCandidates = [...]struct {
+	appState string
+	bqState  string
+}{
+	{"pending", "pending"},
+	{"running", "running"},
+	{"done", "done"},
+	{"error", "done"},
+}
+
+func stateTermsMatch(appState string, terms []search.Term) bool {
+	for _, t := range terms {
+		if search.ContainsFold(appState, t.Text) == t.Negated {
+			return false
+		}
+	}
+
+	return true
+}
+
+// StateFilter returns the BigQuery jobs.list stateFilter values ("pending",
+// "running", "done") that can satisfy q's state: and error: terms, and whether
+// no job state can match (impossible). A nil states slice with impossible=false
+// means all states may match and stateFilter should be omitted.
+func (q JobQuery) StateFilter() (states []string, impossible bool) {
+	var (
+		stateTerms       []search.Term
+		hasPositiveError bool
+	)
+
+	for _, t := range q.q.Terms() {
+		switch {
+		case t.Field == "state":
+			stateTerms = append(stateTerms, t)
+		case t.Field == "error" && !t.Negated:
+			hasPositiveError = true
+		}
+	}
+
+	if len(stateTerms) == 0 && !hasPositiveError {
+		return nil, false
+	}
+
+	allow := map[string]bool{}
+	for _, c := range jobStateCandidates {
+		if hasPositiveError && c.appState != "error" {
+			continue
+		}
+
+		if stateTermsMatch(c.appState, stateTerms) {
+			allow[c.bqState] = true
+		}
+	}
+
+	for _, s := range [...]string{"pending", "running", "done"} {
+		if allow[s] {
+			states = append(states, s)
+		}
+	}
+
+	switch len(states) {
+	case 0:
+		return nil, true
+	case 3:
+		return nil, false
+	default:
+		return states, false
+	}
+}
+
+// HasUserFilter reports whether q includes a positive u:/user: qualifier.
+func (q JobQuery) HasUserFilter() bool {
+	for _, t := range q.q.Terms() {
+		if t.Field == "u" && !t.Negated {
+			return true
+		}
+	}
+
+	return false
+}
+
+// HasClientFilter reports whether q constrains fields beyond positive creation
+// time windows, so jobs.list may return rows that q filters out client-side.
+func (q JobQuery) HasClientFilter() bool {
+	for _, t := range q.q.Terms() {
+		if t.Negated || (t.Field != "past" && t.Field != "between") {
+			return true
+		}
+	}
+
+	return false
+}
+
 // Empty reports whether q keeps every row.
 func (q JobQuery) Empty() bool { return q.q.Empty() }
 

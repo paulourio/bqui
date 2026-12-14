@@ -377,25 +377,56 @@ type History struct {
 	err      error
 	gen      int
 
-	// window is the creation-time window fetches send to jobs.list,
-	// resolved at at (the last Reload); cut records that MaxHistoryRows
-	// stopped loading while jobs.list had more.
-	window JobWindow
-	at     time.Time
-	cut    bool
-	now    func() time.Time
+	// query is the active search (SetQuery); window, states and impossible
+	// are the server-side filters sent to jobs.list, resolved at at (the
+	// last Reload).
+	query      JobQuery
+	window     JobWindow
+	states     []string
+	impossible bool
+	at         time.Time
+	cut        bool
+	cutToken   string // NextPageToken held when unfiltered paging stopped at MaxHistoryRows
+	// scanned counts raw jobs.list entries inspected since Reload; oldest is
+	// the oldest creation time seen across them; scanLimit bounds automatic
+	// paging (MaxHistoryRows unfiltered, MaxSearchScanRows while searching,
+	// extended by SearchMore up to MaxSearchScanTotal); filteredOnly records
+	// that non-matching rows were pruned past MaxHistoryRows so a later
+	// filter change reloads from the start.
+	scanned      int
+	emptyPages   int
+	oldest       time.Time
+	scanLimit    int
+	filteredOnly bool
+	now          func() time.Time
 }
 
-// HistoryPage is how many jobs one fetch returns; MaxHistoryRows caps how
-// many jobs stay in memory across an 8-hour session.
+const maxEmptyHistoryPages = 10
+
+// HistoryPage is how many jobs one unfiltered fetch returns; HistorySearchPage
+// is the larger page used while scanning for a search filter. MaxHistoryRows
+// caps how many jobs stay in memory across an 8-hour session; MaxSearchScanRows
+// bounds automatic scanning per search, and MaxSearchScanTotal caps repeated
+// SearchMore presses.
 const (
-	HistoryPage    = 50
-	MaxHistoryRows = 1000
+	HistoryPage        = 50
+	HistorySearchPage  = 250
+	MaxHistoryRows     = 1000
+	MaxSearchScanRows  = 5000
+	MaxSearchScanTotal = 25000
 )
 
 // NewHistory creates an empty history.
 func NewHistory(be JobsBackend, post func(func()), changed func()) *History {
-	return &History{be: be, post: post, changed: changed, now: time.Now}
+	return &History{be: be, post: post, changed: changed, scanLimit: MaxHistoryRows, now: time.Now}
+}
+
+func (h *History) initialScanLimit() int {
+	if h.query.HasClientFilter() {
+		return MaxSearchScanRows
+	}
+
+	return MaxHistoryRows
 }
 
 // Reload starts over for a project (allUsers: project-wide history). The
@@ -404,9 +435,22 @@ func NewHistory(be JobsBackend, post func(func()), changed func()) *History {
 func (h *History) Reload(project string, allUsers bool) {
 	h.gen++
 	h.project, h.allUsers = project, allUsers
-	h.rows, h.next, h.err, h.loading, h.cut = nil, "", nil, false, false
+	h.rows, h.next, h.err, h.loading, h.cut, h.cutToken = nil, "", nil, false, false, ""
+	h.scanned, h.emptyPages, h.oldest, h.filteredOnly = 0, 0, time.Time{}, false
+	h.scanLimit = h.initialScanLimit()
 	h.at = h.now()
 	h.fetch()
+	h.changed()
+}
+
+// Reset drops loaded jobs and cancels any in-flight fetch (used when the
+// billing project changes while a jobs scope is not shown).
+func (h *History) Reset() {
+	h.gen++
+	h.project = ""
+	h.rows, h.next, h.err, h.loading, h.cut, h.cutToken = nil, "", nil, false, false, ""
+	h.scanned, h.emptyPages, h.oldest, h.filteredOnly = 0, 0, time.Time{}, false
+	h.scanLimit = h.initialScanLimit()
 	h.changed()
 }
 
@@ -428,6 +472,77 @@ func (h *History) SetWindow(w JobWindow) bool {
 	return true
 }
 
+// SetQuery records the active job search query, forwarding its creation-time
+// window and stateFilter to jobs.list and refetching when server-side filters
+// changed or when a previous deep search pruned non-matching rows. It reports
+// whether it refetched.
+func (h *History) SetQuery(q JobQuery) bool {
+	w := q.Window()
+	states, impossible := q.StateFilter()
+	queryChanged := !slices.Equal(h.query.q.Terms(), q.q.Terms())
+
+	// If every job for the current server filter is already in memory, a
+	// narrower state: filter (e.g. state:done after loading all states) can be
+	// answered immediately without wiping the table or round-tripping.
+	complete := h.project != "" && h.next == "" && !h.cut && !h.filteredOnly && !h.loading && h.err == nil
+	if complete && w == h.window && !impossible && statesSubset(states, h.states) {
+		states = h.states
+	}
+
+	serverChanged := w != h.window || !slices.Equal(states, h.states) || impossible != h.impossible
+	needReload := h.filteredOnly && queryChanged
+
+	h.query = q
+	h.window = w
+	h.states = states
+	h.impossible = impossible
+
+	if q.HasClientFilter() {
+		if h.scanLimit < MaxSearchScanRows {
+			h.scanLimit = MaxSearchScanRows
+		}
+
+		// Resume past an unfiltered MaxHistoryRows cap without re-fetching
+		// the first MaxHistoryRows pages.
+		if h.cut && h.next == "" && h.cutToken != "" {
+			h.next, h.cutToken, h.cut = h.cutToken, "", false
+		}
+	} else {
+		h.scanLimit = MaxHistoryRows
+		if !h.filteredOnly && len(h.rows) >= MaxHistoryRows && h.next != "" {
+			h.cutToken, h.next, h.cut = h.next, "", true
+		}
+	}
+
+	if (serverChanged || needReload) && h.project != "" {
+		h.Reload(h.project, h.allUsers)
+
+		return true
+	}
+
+	return false
+}
+
+// statesSubset reports whether every BigQuery state in sub is covered by sup
+// (nil means all states: pending, running, done).
+func statesSubset(sub, sup []string) bool {
+	if len(sup) == 0 {
+		return true
+	}
+
+	if len(sub) == 0 {
+		return false
+	}
+
+	for _, s := range sub {
+		if !slices.Contains(sup, s) {
+			return false
+		}
+	}
+
+	return true
+}
+
 // Window returns the creation-time window fetches send to jobs.list.
 func (h *History) Window() JobWindow { return h.window }
 
@@ -443,14 +558,30 @@ func (h *History) Filter(q JobQuery) []JobRow {
 	return q.Filter(h.rows, at)
 }
 
-// CutNote describes a time window that holds more jobs than MaxHistoryRows:
-// short for the header ("cut at 2026-11-20 14:03"), tip for its tooltip.
-// Both are "" unless a window is on and the cap stopped loading. The bound
-// is the creation time of the oldest loaded job that has one: older jobs
-// in the window were not loaded. Without any creation time the note names
-// no bound.
+// CutNote describes a time window or search scan that stopped before BigQuery
+// ran out of jobs: short for the header, tip for its tooltip. Both are ""
+// unless the cap stopped loading.
 func (h *History) CutNote() (short, tip string) {
-	if !h.cut || h.window.IsZero() || len(h.rows) == 0 {
+	if !h.cut {
+		return "", ""
+	}
+
+	if h.filteredOnly {
+		tip = "Searched the newest " + CountInt(int64(h.scanned)) + " jobs"
+		if !h.oldest.IsZero() {
+			bound := h.oldest.Local().Format("2006-01-02 15:04")
+			if h.CanScanOlder() {
+				return "searched " + CountInt(int64(h.scanned)) + " to " + bound,
+					tip + " (to " + bound + "). Press Enter in the search box to search older jobs."
+			}
+
+			return "cut at " + bound, tip + ": jobs created before " + bound + " are left out."
+		}
+
+		return "searched " + CountInt(int64(h.scanned)), tip + "."
+	}
+
+	if h.window.IsZero() || len(h.rows) == 0 {
 		return "", ""
 	}
 
@@ -469,10 +600,20 @@ func (h *History) CutNote() (short, tip string) {
 }
 
 // CanLoadMore reports whether LoadMore would fetch: a next page exists,
-// no fetch is in flight and the last one did not fail. After a failure
-// only Reload (the Refresh button) tries again, so paging never retries
-// a failing page in a loop.
-func (h *History) CanLoadMore() bool { return h.next != "" && !h.loading && h.err == nil }
+// no fetch is in flight, the last one did not fail and the current scan
+// budget has not been reached. After a failure only Reload or SearchMore
+// tries again, so paging never retries a failing page in a loop.
+func (h *History) CanLoadMore() bool {
+	return h.next != "" && !h.loading && h.err == nil && h.scanned < h.scanLimit && len(h.rows) < MaxHistoryRows
+}
+
+// CanScanOlder reports whether a filtered search paused at its per-burst scan
+// limit while BigQuery still has older pages (Enter / SearchMore continues).
+func (h *History) CanScanOlder() bool {
+	return h.next != "" && !h.loading && h.err == nil &&
+		h.query.HasClientFilter() && h.scanned >= h.scanLimit &&
+		h.scanned < MaxSearchScanTotal && len(h.rows) < MaxHistoryRows
+}
 
 // LoadMore fetches the next page when CanLoadMore.
 func (h *History) LoadMore() {
@@ -481,8 +622,57 @@ func (h *History) LoadMore() {
 	}
 }
 
+// SearchMore fetches jobs on an explicit user submit (Enter in the search
+// box): retries a failed page, loads the next page (extending the scan budget
+// up to MaxSearchScanTotal when paused at the limit), or reloads fresh jobs
+// when every page has been read. It reports whether a fetch started.
+func (h *History) SearchMore() bool {
+	if h.loading || h.project == "" || h.window.Empty() || h.impossible {
+		return false
+	}
+
+	if h.err != nil {
+		if h.next != "" && len(h.rows) < MaxHistoryRows && h.scanned < MaxSearchScanTotal {
+			h.err = nil
+			if h.scanned >= h.scanLimit {
+				h.scanLimit = min(h.scanLimit+MaxSearchScanRows, MaxSearchScanTotal)
+			}
+
+			h.cut = false
+			h.fetch()
+			h.changed()
+
+			return true
+		}
+
+		h.Reload(h.project, h.allUsers)
+
+		return true
+	}
+
+	if h.next != "" && len(h.rows) < MaxHistoryRows && h.scanned < MaxSearchScanTotal {
+		if h.scanned >= h.scanLimit {
+			h.scanLimit = min(h.scanLimit+MaxSearchScanRows, MaxSearchScanTotal)
+		}
+
+		h.cut = false
+		h.fetch()
+		h.changed()
+
+		return true
+	}
+
+	h.Reload(h.project, h.allUsers)
+
+	return true
+}
+
 // Rows returns the loaded jobs.
 func (h *History) Rows() []JobRow { return h.rows }
+
+// Scanned returns how many raw jobs.list entries have been inspected since the
+// last Reload.
+func (h *History) Scanned() int { return h.scanned }
 
 // Loading reports whether a fetch is in flight; HasMore whether more exist.
 func (h *History) Loading() bool { return h.loading }
@@ -517,15 +707,21 @@ func (h *History) EmptyNote(shown int, filtered bool) string {
 		return "Choose a billing project in the status bar to list jobs."
 	case h.err != nil:
 		return "Could not list jobs: " + cutLineText(h.err.Error(), NoteErrorBytes)
-	case h.loading && filtered && len(h.rows) > 0:
+	case h.loading && filtered && (len(h.rows) > 0 || h.scanned > 0):
 		return "Searching older jobs…"
 	case h.loading:
 		return "Loading jobs…"
+	case filtered && h.CanScanOlder():
+		return "No match in the newest " + CountInt(int64(h.scanned)) + " jobs. Press Enter to search older."
+	case filtered && !h.allUsers && h.query.HasUserFilter() && h.next == "":
+		return "No match in My jobs — switch to Project jobs to search other users."
+	case filtered && h.filteredOnly && h.scanned >= MaxSearchScanTotal:
+		return "No match in the newest " + CountInt(int64(h.scanned)) + " jobs."
 	case filtered && len(h.rows) >= MaxHistoryRows:
 		return "No match in the newest " + CountInt(MaxHistoryRows) + " jobs."
 	case filtered && h.next != "":
 		return "No loaded jobs match."
-	case filtered && len(h.rows) > 0:
+	case filtered && (len(h.rows) > 0 || h.scanned > 0 || h.window.Empty() || h.impossible || !h.window.IsZero() || len(h.states) > 0):
 		return "No jobs match."
 	case h.allUsers:
 		return "No jobs in " + h.project + "."
@@ -572,14 +768,28 @@ func (h *History) fetch() {
 		return
 	}
 
-	// No job fits a window such as past:1d between:30d-15d.
-	if h.window.Empty() {
+	// No job fits an empty window (past:1d between:30d-15d) or an impossible
+	// state combination (state:running state:error).
+	if h.window.Empty() || h.impossible {
 		return
 	}
 
 	h.loading = true
 	gen, token := h.gen, h.next
-	filter := bq.JobFilter{Project: h.project, AllUsers: h.allUsers, Limit: HistoryPage, PageToken: token}
+
+	limit := HistoryPage
+	if h.query.HasClientFilter() {
+		limit = HistorySearchPage
+	}
+
+	filter := bq.JobFilter{
+		Project:   h.project,
+		AllUsers:  h.allUsers,
+		States:    slices.Clone(h.states),
+		Limit:     limit,
+		PageToken: token,
+		Fields:    bq.HistoryJobFields,
+	}
 	filter.MinCreation, filter.MaxCreation = h.window.Bounds(h.at)
 
 	go func() {
@@ -605,14 +815,96 @@ func (h *History) fetch() {
 }
 
 func (h *History) appendPage(page *bq.JobPage) {
+	if page == nil {
+		h.next = ""
+
+		return
+	}
+
+	if len(page.Jobs) == 0 {
+		h.emptyPages++
+		if h.emptyPages >= maxEmptyHistoryPages {
+			h.next = ""
+
+			return
+		}
+	} else {
+		h.emptyPages = 0
+	}
+
+	searching := h.query.HasClientFilter()
+	at := h.at
+	if at.IsZero() {
+		at = h.now()
+	}
+
+	// When a filtered search crosses MaxHistoryRows raw jobs, prune
+	// non-matching rows in place so memory stays bounded at MaxHistoryRows
+	// matches while scanning deeper into BigQuery history.
+	if searching && !h.filteredOnly && len(h.rows)+len(page.Jobs) > MaxHistoryRows {
+		h.rows = h.query.Filter(h.rows, at)
+		h.filteredOnly = true
+	}
+
+	if h.filteredOnly {
+		h.appendFilteredPage(page, at)
+
+		return
+	}
+
+	h.appendRawPage(page, searching)
+}
+
+func (h *History) appendFilteredPage(page *bq.JobPage, at time.Time) {
 	for i, j := range page.Jobs {
+		row := JobRowFromList(j)
+		if !row.Created.IsZero() {
+			h.oldest = row.Created
+		}
+
+		if h.scanned >= MaxSearchScanTotal || len(h.rows) >= MaxHistoryRows {
+			h.cut = true
+
+			break
+		}
+
+		h.scanned++
+		if h.query.Match(&row, at) {
+			h.rows = append(h.rows, row)
+		}
+
+		if i == len(page.Jobs)-1 && (len(h.rows) >= MaxHistoryRows || h.scanned >= h.scanLimit) && page.NextPageToken != "" {
+			h.cut = true
+		}
+	}
+
+	if len(h.rows) >= MaxHistoryRows || h.scanned >= MaxSearchScanTotal {
+		h.next = ""
+
+		return
+	}
+
+	h.next = page.NextPageToken
+	if h.scanned >= h.scanLimit && h.next != "" {
+		h.cut = true
+	}
+}
+
+func (h *History) appendRawPage(page *bq.JobPage, searching bool) {
+	for i, j := range page.Jobs {
+		row := JobRowFromList(j)
+		if !row.Created.IsZero() {
+			h.oldest = row.Created
+		}
+
 		if len(h.rows) >= MaxHistoryRows {
 			h.cut = true
 
 			break
 		}
 
-		h.rows = append(h.rows, JobRowFromList(j))
+		h.rows = append(h.rows, row)
+		h.scanned++
 
 		if i == len(page.Jobs)-1 && len(h.rows) >= MaxHistoryRows && page.NextPageToken != "" {
 			h.cut = true
@@ -621,6 +913,9 @@ func (h *History) appendPage(page *bq.JobPage) {
 
 	if len(h.rows) >= MaxHistoryRows {
 		h.next = ""
+		if !searching && page.NextPageToken != "" {
+			h.cutToken = page.NextPageToken
+		}
 
 		return
 	}

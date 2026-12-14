@@ -29,6 +29,12 @@ func jobRefFrom(r *bigquery.JobReference) *JobRef {
 // billed, omitting SQL text and query plans.
 const UsageJobFields = "nextPageToken,jobs(id,jobReference(projectId,jobId,location),state,configuration(dryRun),statistics(creationTime,totalSlotMs,parentJobId,query(totalBytesBilled)))"
 
+// HistoryJobFields is the partial-response selector for History and Telescope
+// jobs.list calls: every field app.JobRowFromList reads, omitting unused load,
+// copy, extract, query-parameter and schema payloads while keeping
+// projection=full's user_email, labels and SQL text.
+const HistoryJobFields = "nextPageToken,jobs(user_email,state,jobReference(projectId,jobId,location),errorResult(message),configuration(jobType,labels,query(query)),statistics(creationTime,startTime,endTime,totalSlotMs,query(totalBytesProcessed,statementType,cacheHit)))"
+
 // JobFilter selects jobs for ListJobs.
 type JobFilter struct {
 	Project     string

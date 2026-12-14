@@ -605,3 +605,332 @@ func TestHistoryWindowCutNote(t *testing.T) {
 		t.Errorf("no window: note %q", short)
 	}
 }
+
+func TestJobQueryStateFilterAndHelpers(t *testing.T) {
+	tests := []struct {
+		query      string
+		wantStates []string
+		impossible bool
+		hasUser    bool
+		hasClient  bool
+	}{
+		{"", nil, false, false, false},
+		{"past:1d", nil, false, false, false},
+		{"between:7d-1d", nil, false, false, false},
+		{"-past:1d", nil, false, false, true},
+		{"u:ann", nil, false, true, true},
+		{"-u:ann", nil, false, false, true},
+		{"state:running", []string{"running"}, false, false, true},
+		{"state:run", []string{"running"}, false, false, true},
+		{"state:pending", []string{"pending"}, false, false, true},
+		{"state:done", []string{"done"}, false, false, true},
+		{"state:error", []string{"done"}, false, false, true},
+		{"error:quota", []string{"done"}, false, false, true},
+		{"-state:done", nil, false, false, true}, // error jobs have BQ state DONE
+		{"-state:done -state:error", []string{"pending", "running"}, false, false, true},
+		{"-state:running", []string{"pending", "done"}, false, false, true},
+		{"-state:pending", []string{"running", "done"}, false, false, true},
+		{"state:running state:error", nil, true, false, true},
+		{"state:running error:quota", nil, true, false, true},
+		{"state:done -state:done", nil, true, false, true},
+		{"state:unknown", nil, true, false, true},
+	}
+
+	for _, tc := range tests {
+		q := ParseJobQuery(tc.query)
+		gotStates, gotImp := q.StateFilter()
+		if !slices.Equal(gotStates, tc.wantStates) || gotImp != tc.impossible {
+			t.Errorf("%q StateFilter() = (%v, %v), want (%v, %v)", tc.query, gotStates, gotImp, tc.wantStates, tc.impossible)
+		}
+
+		if got := q.HasUserFilter(); got != tc.hasUser {
+			t.Errorf("%q HasUserFilter() = %v, want %v", tc.query, got, tc.hasUser)
+		}
+
+		if got := q.HasClientFilter(); got != tc.hasClient {
+			t.Errorf("%q HasClientFilter() = %v, want %v", tc.query, got, tc.hasClient)
+		}
+	}
+}
+
+// deepSearchJobs serves total jobs newest first where only targetIdx belongs to
+// targetUser (and every job carries state), recording each ListJobs filter.
+type deepSearchJobs struct {
+	FakeBackend
+	total      int
+	targetIdx  int
+	targetUser string
+	now        time.Time
+
+	mu   sync.Mutex
+	seen []bq.JobFilter
+}
+
+func (d *deepSearchJobs) ListJobs(_ context.Context, f bq.JobFilter) (*bq.JobPage, error) {
+	d.mu.Lock()
+	d.seen = append(d.seen, f)
+	d.mu.Unlock()
+
+	start, _ := strconv.Atoi(f.PageToken)
+	limit := f.Limit
+	if limit <= 0 {
+		limit = HistoryPage
+	}
+
+	end := min(start+limit, d.total)
+	page := &bq.JobPage{}
+
+	for i := start; i < end; i++ {
+		user := "other@example.com"
+		if i == d.targetIdx {
+			user = d.targetUser
+		}
+
+		page.Jobs = append(page.Jobs, &bigquery.JobListJobs{
+			JobReference: &bigquery.JobReference{ProjectId: f.Project, JobId: "job_" + strconv.Itoa(i)},
+			UserEmail:    user,
+			State:        "DONE",
+			Statistics:   &bigquery.JobStatistics{CreationTime: d.now.Add(-time.Duration(i) * time.Minute).UnixMilli()},
+		})
+	}
+
+	if end < d.total {
+		page.NextPageToken = strconv.Itoa(end)
+	}
+
+	return page, nil
+}
+
+func (d *deepSearchJobs) filters() []bq.JobFilter {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	return slices.Clone(d.seen)
+}
+
+// TestHistoryDeepSearchAndSearchMore checks that a user search scans past
+// MaxHistoryRows with pruned memory, sends HistorySearchPage and
+// HistoryJobFields, pauses at MaxSearchScanRows with an Enter hint, and
+// continues scanning older jobs on SearchMore (Enter).
+func TestHistoryDeepSearchAndSearchMore(t *testing.T) {
+	be := &deepSearchJobs{
+		total:      MaxSearchScanRows + 2000,
+		targetIdx:  MaxSearchScanRows + 500, // beyond first 5,000 scan burst
+		targetUser: "alice@example.com",
+		now:        searchNow,
+	}
+
+	l := newUILoop(t)
+	changed := make(chan struct{}, 4096)
+	h := NewHistory(be, l.post, func() { changed <- struct{}{} })
+	h.now = func() time.Time { return searchNow }
+
+	waitIdle := func() {
+		t.Helper()
+
+		deadline := time.After(10 * time.Second)
+
+		for {
+			var busy bool
+
+			l.do(func() { busy = h.Loading() })
+
+			if !busy {
+				return
+			}
+
+			select {
+			case <-changed:
+			case <-deadline:
+				t.Fatal("history did not settle")
+			}
+		}
+	}
+
+	// Load page 1 unfiltered, then search for alice.
+	l.do(func() { h.Reload("p", true) })
+	waitIdle()
+
+	q := ParseJobQuery("u:alice")
+	l.do(func() { h.SetQuery(q) })
+
+	for {
+		var more bool
+
+		l.do(func() { more = h.CanLoadMore() })
+
+		if !more {
+			break
+		}
+
+		l.do(h.LoadMore)
+		waitIdle()
+	}
+
+	var (
+		rows        []JobRow
+		scanned     int
+		canOlder    bool
+		emptyNote   string
+		cutShort    string
+		filterLimit int
+		filterFlds  string
+	)
+
+	l.do(func() {
+		rows = h.Filter(q)
+		scanned = h.Scanned()
+		canOlder = h.CanScanOlder()
+		emptyNote = h.EmptyNote(len(rows), true)
+		cutShort, _ = h.CutNote()
+	})
+
+	seen := be.filters()
+	if len(seen) < 2 {
+		t.Fatalf("expected multiple fetches, got %d", len(seen))
+	}
+
+	filterLimit, filterFlds = seen[1].Limit, seen[1].Fields
+	if filterLimit != HistorySearchPage || filterFlds != bq.HistoryJobFields {
+		t.Errorf("search fetch limit=%d fields=%q, want %d and HistoryJobFields", filterLimit, filterFlds, HistorySearchPage)
+	}
+
+	if len(rows) != 0 || scanned < MaxSearchScanRows || !canOlder || !strings.Contains(emptyNote, "Press Enter to search older") || cutShort == "" {
+		t.Fatalf("after first scan burst: rows=%d scanned=%d canOlder=%v note=%q cut=%q", len(rows), scanned, canOlder, emptyNote, cutShort)
+	}
+
+	// Pressing Enter (SearchMore) extends the scan budget and finds alice's job.
+	l.do(func() {
+		if !h.SearchMore() {
+			t.Error("SearchMore() = false when older pages exist")
+		}
+	})
+	waitIdle()
+
+	for {
+		var more bool
+
+		l.do(func() {
+			more = len(h.Filter(q)) == 0 && h.CanLoadMore()
+		})
+
+		if !more {
+			break
+		}
+
+		l.do(h.LoadMore)
+		waitIdle()
+	}
+
+	l.do(func() { rows = h.Filter(q) })
+	if len(rows) != 1 || rows[0].User != "alice@example.com" || rows[0].Ref.JobID != "job_"+strconv.Itoa(be.targetIdx) {
+		t.Fatalf("after SearchMore: rows = %+v, want alice's job", rows)
+	}
+
+	// Clearing the filter after a pruned deep scan reloads from page 1.
+	beforeClear := len(be.filters())
+	l.do(func() {
+		if !h.SetQuery(ParseJobQuery("")) {
+			t.Error("clearing filter after deep scan did not reload")
+		}
+	})
+	waitIdle()
+
+	if len(be.filters()) != beforeClear+1 {
+		t.Errorf("expected 1 reload after clearing filter, got %d", len(be.filters())-beforeClear)
+	}
+}
+
+// TestHistoryStateFilterPushdownAndMyJobsHint checks that state: and error:
+// forward stateFilter to jobs.list when more pages exist on the server, skip
+// redundant refetches when the listing is already complete, skip jobs.list on
+// impossible states, and hint to switch to Project jobs for u: in My jobs.
+func TestHistoryStateFilterPushdownAndMyJobsHint(t *testing.T) {
+	// Paged listing (more pages on server): state:running pushes stateFilter.
+	paged := &deepSearchJobs{total: 200, targetIdx: -1, now: searchNow}
+	l := newUILoop(t)
+	changed := make(chan struct{}, 64)
+	h := NewHistory(paged, l.post, func() { changed <- struct{}{} })
+
+	waitIdle := func() {
+		deadline := time.After(5 * time.Second)
+		for {
+			var busy bool
+			l.do(func() { busy = h.Loading() })
+			if !busy {
+				return
+			}
+			select {
+			case <-changed:
+			case <-deadline:
+				t.Fatal("history did not settle")
+			}
+		}
+	}
+
+	l.do(func() { h.Reload("p", true) })
+	waitIdle()
+
+	l.do(func() {
+		if !h.SetQuery(ParseJobQuery("state:running")) {
+			t.Error("SetQuery(state:running) on paged history did not refetch")
+		}
+	})
+	waitIdle()
+
+	seen := paged.filters()
+	if got := seen[len(seen)-1].States; !slices.Equal(got, []string{"running"}) {
+		t.Errorf("state:running sent States=%v, want [running]", got)
+	}
+
+	// Impossible state skips jobs.list completely.
+	before := len(paged.filters())
+	l.do(func() { h.SetQuery(ParseJobQuery("state:running state:error")) })
+	waitIdle()
+
+	if len(paged.filters()) != before {
+		t.Errorf("impossible state called jobs.list (%d calls)", len(paged.filters())-before)
+	}
+
+	// Complete listing (all jobs already in memory): state:done filters in
+	// place without refetching, and u: in My jobs hints to switch to Project jobs.
+	small := &deepSearchJobs{total: 5, targetIdx: -1, now: searchNow}
+	h2 := NewHistory(small, l.post, func() { changed <- struct{}{} })
+	waitIdle2 := func() {
+		deadline := time.After(5 * time.Second)
+		for {
+			var busy bool
+			l.do(func() { busy = h2.Loading() })
+			if !busy {
+				return
+			}
+			select {
+			case <-changed:
+			case <-deadline:
+				t.Fatal("history2 did not settle")
+			}
+		}
+	}
+
+	l.do(func() { h2.Reload("p", false) })
+	waitIdle2()
+
+	beforeSmall := len(small.filters())
+	l.do(func() {
+		if h2.SetQuery(ParseJobQuery("state:done")) {
+			t.Error("SetQuery(state:done) on complete listing refetched unnecessarily")
+		}
+	})
+	if len(small.filters()) != beforeSmall {
+		t.Errorf("complete listing made %d extra calls", len(small.filters())-beforeSmall)
+	}
+
+	l.do(func() { h2.SetQuery(ParseJobQuery("u:alice")) })
+	waitIdle2()
+
+	var note string
+	l.do(func() { note = h2.EmptyNote(0, true) })
+	if !strings.Contains(note, "Project jobs") {
+		t.Errorf("My jobs u: empty note = %q, want hint about Project jobs", note)
+	}
+}
