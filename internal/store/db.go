@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -221,9 +222,7 @@ func Open(path string) (*DB, error) {
 		path = absPath
 	}
 
-	if err := privateDBFiles(path); err != nil {
-		return nil, err
-	}
+	privateDBFiles(path)
 
 	uri := url.URL{
 		Scheme:   "file",
@@ -251,20 +250,27 @@ func Open(path string) (*DB, error) {
 // query text and run history, so only the owner reads them.
 const dbFilePerm = 0o600
 
-// privateDBFiles creates the database file with dbFilePerm when it is
-// absent, before SQLite opens it, and tightens an existing database and
-// its -wal and -shm files that grant group or other access (files from an
-// older bqui are 0644). SQLite gives -wal and -shm the database file's
-// mode when it creates them. Open always passes a file path, never
-// ":memory:" or a URI, so the path names a real file.
-func privateDBFiles(path string) error {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, dbFilePerm)
-	if err != nil {
-		return fmt.Errorf("store: %w", err)
-	}
+// chmod is os.Chmod; tests replace it to make it fail.
+var chmod = os.Chmod
 
-	if err := f.Close(); err != nil {
-		return fmt.Errorf("store: %w", err)
+// privateDBFiles creates the database file with dbFilePerm when it is
+// absent, before SQLite opens it, and removes group and other access from
+// an existing database and its -wal and -shm files (files from an older
+// bqui are 0644). SQLite gives -wal and -shm the database file's mode when
+// it creates them. Open always passes a file path, never ":memory:" or a
+// URI, so the path names a real file.
+//
+// It is best effort and never fails Open: an existing file is not opened
+// for writing (a read-only database still opens as before), a file SQLite
+// removes meanwhile is skipped, and any other failure is logged.
+func privateDBFiles(path string) {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_EXCL, dbFilePerm)
+		if err == nil {
+			_ = f.Close()
+		} else if !errors.Is(err, os.ErrExist) {
+			slog.Default().Warn("store: creating the database file", "path", path, "err", err)
+		}
 	}
 
 	for _, p := range []string{path, path + "-wal", path + "-shm"} {
@@ -274,19 +280,21 @@ func privateDBFiles(path string) error {
 		}
 
 		if err != nil {
-			return fmt.Errorf("store: %w", err)
-		}
+			slog.Default().Warn("store: the database file stays readable by others", "path", p, "err", err)
 
-		if info.Mode().Perm()&0o077 == 0 {
 			continue
 		}
 
-		if err := os.Chmod(p, dbFilePerm); err != nil {
-			return fmt.Errorf("store: %w", err)
+		perm := info.Mode().Perm()
+		if perm&0o077 == 0 {
+			continue
+		}
+
+		// Only take access away: a read-only database stays read-only.
+		if err := chmod(p, perm&^0o077); err != nil && !errors.Is(err, os.ErrNotExist) {
+			slog.Default().Warn("store: the database file stays readable by others", "path", p, "err", err)
 		}
 	}
-
-	return nil
 }
 
 // openBusyWait bounds the retries of a first connection that another
