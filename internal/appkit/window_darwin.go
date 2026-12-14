@@ -22,7 +22,8 @@ const (
 )
 
 // NewWindow creates a titled, resizable window with a full-size content view,
-// the standard layout for sidebar apps on macOS 26.
+// the standard layout for sidebar apps on macOS 26. The window is retained
+// (+1) and not released when closed: the caller releases it after close.
 func NewWindow(title string, frame Rect) objc.ID {
 	style := WindowStyleTitled | WindowStyleClosable | WindowStyleMiniaturizable |
 		WindowStyleResizable | WindowStyleFullSizeContentView

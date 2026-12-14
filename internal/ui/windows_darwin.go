@@ -330,6 +330,7 @@ func (s *Shell) Close() {
 
 	_ = s.Workspace.Forget()
 	s.State.RemoveWindow(s.id)
+	s.forgetLineageFrame()
 	s.closeCompose()
 	s.usageBar.close()
 	s.healthBar.close()

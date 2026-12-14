@@ -437,3 +437,24 @@ func TestTextViewReplaceSpansZeroWidth(t *testing.T) {
 		}
 	}
 }
+
+// ScrollToRange clamps a range past the text and ignores an inverted one:
+// none of these calls raises.
+func TestTextViewScrollToRangeClampsStaleRanges(t *testing.T) {
+	onMain(t, func() {
+		tv := NewTextView()
+		win := NewWindow("scroll to range", MakeRect(100, 100, 300, 200))
+		defer objc.Msg(win, "close")
+		AddFilling(objc.Msg(win, "contentView"), tv.Scroll, 0)
+		objc.Msg(win, "orderFront:", objc.Nil)
+		objc.Msg(win, "layoutIfNeeded")
+
+		// textStorage holds 27 units (the NUL shows as U+FFFD); a stale
+		// range can lie past them, or be inverted.
+		tv.SetSpans([]Span{{Text: "abc\x00defghijklmnopqrstuvwxyz"}})
+		tv.ScrollToRange(Range16{Start: -1, End: 2})
+		tv.ScrollToRange(Range16{Start: 5, End: 2})
+		tv.ScrollToRange(Range16{Start: 10, End: 20})
+		tv.ScrollToRange(Range16{Start: 30, End: 40})
+	})
+}

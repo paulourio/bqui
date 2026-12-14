@@ -808,10 +808,6 @@ func (l *JobList) CollapsePast(id int64) {
 // calling onPick, expanding its group if it is a run.
 func (l *JobList) Select(stmt int) { l.SelectNode(treeNode{stmt: stmt, group: -1}) }
 
-// SelectGroup selects the current run's group node g without calling
-// back.
-func (l *JobList) SelectGroup(g int) { l.SelectNode(treeNode{stmt: -1, group: g}) }
-
 // SelectNode selects node n without calling onPick, expanding its run's
 // root (a past run's) and its group into view.
 func (l *JobList) SelectNode(n treeNode) {
@@ -886,16 +882,6 @@ func (l *JobList) doubleClicked(item uint64) {
 // checks).
 func (l *JobList) GroupItem(g int) uint64 { return groupItem(g) }
 
-// PickedGroup is the current run's picked group (-1: none; smoke
-// checks).
-func (l *JobList) PickedGroup() int {
-	if l.picked.past != 0 {
-		return -1
-	}
-
-	return l.picked.group
-}
-
 // IsExpanded reports whether group g shows its runs (smoke checks).
 func (l *JobList) IsExpanded(g int) bool { return l.outline.IsExpanded(groupItem(g)) }
 
@@ -910,10 +896,6 @@ func (l *JobList) Folded() bool { return l.isFolded }
 
 // Width is the tree's width constraint (smoke checks).
 func (l *JobList) Width() float64 { return objc.Send[float64](l.width, "constant") }
-
-// TrailWidth is the trailing column's measured width (tests and smoke
-// checks).
-func (l *JobList) TrailWidth() float64 { return l.trailW }
 
 // MaxWidth is the widest the unfolded tree may be in its pane now: the
 // bound clampWidth applies to unfolding, a drag, a resize and a restore

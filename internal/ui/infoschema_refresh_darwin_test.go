@@ -141,3 +141,78 @@ func TestInfoSchemaRefreshOutlivesTheWindowThatAsked(t *testing.T) {
 		}
 	})
 }
+
+// RefreshInformationSchema refreshes the other windows' catalogs only
+// once it is done, and clears the inspector's caches.
+func TestRefreshInformationSchemaRefreshesSiblingsAfterAndClearsCache(t *testing.T) {
+	w1, _, _ := newLibraryShell(t, "SELECT 1")
+	defer onMain(t, w1.Close)
+
+	var w2 *Shell
+	gate := make(chan struct{})
+	started := make(chan struct{}, 1)
+
+	onMain(t, func() {
+		w2 = w1.NewWindow()
+		if w2 == nil {
+			t.Error("NewWindow returned nil")
+
+			return
+		}
+
+		w1.opts.Live = true
+		w1.Inspector.store("p.d.t", &bigquery.Table{})
+		w2.Inspector.store("p.d.t", &bigquery.Table{})
+
+		w1.refreshInfoSchema = func(context.Context, []string) (catalog.InfoSchemaRefresh, error) {
+			started <- struct{}{}
+			<-gate
+
+			return catalog.InfoSchemaRefresh{}, nil
+		}
+
+		w1.RefreshInformationSchema()
+	})
+	defer onMain(t, func() {
+		if w2 != nil {
+			w2.Close()
+		}
+	})
+	if w2 == nil {
+		close(gate)
+
+		return
+	}
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		close(gate)
+		t.Fatal("RefreshInformationSchema goroutine did not start")
+	}
+
+	// While RefreshInformationSchema is still in flight, sibling refresh must not have run.
+	time.Sleep(50 * time.Millisecond)
+	onMain(t, func() {
+		if w2.refresh.done != 0 {
+			t.Errorf("expected sibling w2 refresh deferred until completion, got done=%d", w2.refresh.done)
+		}
+		if _, ok := w1.Inspector.cached("p.d.t"); !ok {
+			t.Error("expected w1 cache still present before completion")
+		}
+	})
+
+	close(gate)
+	waitMain(t, "both windows refreshed after InfoSchema completion", func() bool {
+		return w1.refresh.done > 0 && w2.refresh.done > 0
+	})
+
+	onMain(t, func() {
+		if _, ok := w1.Inspector.cached("p.d.t"); ok {
+			t.Error("expected w1.Inspector cache cleared after RefreshInformationSchema")
+		}
+		if _, ok := w2.Inspector.cached("p.d.t"); ok {
+			t.Error("expected w2.Inspector cache cleared after RefreshInformationSchema")
+		}
+	})
+}

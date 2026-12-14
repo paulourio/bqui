@@ -159,7 +159,7 @@ The user's report: a `DECLARE … DEFAULT (WITH … SELECT …)` drew a box with
 - **Canvas menu:** Expand All, Collapse All, Layout ›, Names ›, Zoom to Fit, Copy Image. It opens anywhere off the nodes, also on the background past a graph smaller than the view: the canvas is always at least the view's size (`lineageview.Fit`).
 - **Placement:** a graph smaller than the view is centred across its layers, horizontally top to bottom and vertically left to right. Along the layers it starts at the top or left edge. The canvas moves its bounds origin to centre the graph, so layout coordinates stay the canvas's own for drawing, clicks and scrolling.
 - **Zoom:** pinch and ⌘-scroll between 0.2× and 2×, as `appkit.MagnifyingScroll` gives the Execution graph. The minimap appears when the graph overflows the view (`plan.Overflows`).
-- **Window:** the button opens one lineage window per editor window, and pressing it again brings that window forward. The window draws the same graph as its editor window's tab with its own view state, follows that editor window to whichever query it opens, and closes with it.
+- **Window:** the button opens one lineage window per editor window, and pressing it again brings that window forward. The window draws the same graph as its editor window's tab with its own view state, follows that editor window to whichever query it opens, and closes with it. With the lineage window in front, editor commands such as Run, Save and Format act on its editor window, and View > Zoom In, Zoom Out and Actual Size zoom its canvas around the centre of the view, in steps of 1.25×, from 0.2× to 2×.
 
 ## Broken SQL
 

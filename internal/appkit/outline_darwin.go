@@ -977,7 +977,7 @@ func NewOutline(src OutlineSource, opts OutlineOptions) *Outline {
 	}
 
 	// The scroll view keeps the outline view; the caller's view tree keeps
-	// the scroll view (see NewView).
+	// the scroll view (see the package doc on ownership).
 	o.Scroll = objc.Msg(objc.New("NSScrollView"), "autorelease")
 	objc.Msg(o.Scroll, "setDocumentView:", o.View)
 

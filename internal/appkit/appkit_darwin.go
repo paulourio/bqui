@@ -3,6 +3,14 @@
 // Package appkit holds hand-written AppKit bindings: only the classes,
 // selectors and constants bqui uses. All functions must be called on the
 // main thread.
+//
+// Ownership: a view constructor documented as autoreleased (NewView,
+// NewCanvas, MagnifyingScroll and most controls) leaves the view to the
+// view tree. Add it to a parent before the autorelease pool drains, and it
+// lives as long as that parent; keep it past that only with objc.Retain
+// and a matching objc.Release. A function documented as returning a
+// retained object (+1), such as objc.New or NewWindow, leaves the release
+// to the caller; any other returned object is borrowed.
 package appkit
 
 import (
@@ -214,10 +222,8 @@ func redrawnImage(src objc.ID, description string, mirror bool) objc.ID {
 	return img
 }
 
-// NewView returns an empty, autoreleased NSView that uses Auto Layout.
-// Like every view constructor here it leaves the view to the view tree:
-// add it to a parent before the autorelease pool drains, and it lives as
-// long as that parent.
+// NewView returns an empty, autoreleased NSView that uses Auto Layout
+// (see the package doc on ownership).
 func NewView() objc.ID {
 	v := objc.New("NSView")
 	UseAutoLayout(v)
@@ -297,16 +303,6 @@ func AddFilling(parent, child objc.ID, inset float64) {
 		Equal(Anchor(child, "trailingAnchor"), Anchor(parent, "trailingAnchor"), -inset),
 		Equal(Anchor(child, "topAnchor"), Anchor(parent, "topAnchor"), inset),
 		Equal(Anchor(child, "bottomAnchor"), Anchor(parent, "bottomAnchor"), -inset),
-	)
-}
-
-// AddCentered adds child to parent, centered in both axes.
-func AddCentered(parent, child objc.ID) {
-	UseAutoLayout(child)
-	objc.Msg(parent, "addSubview:", child)
-	Activate(
-		Equal(Anchor(child, "centerXAnchor"), Anchor(parent, "centerXAnchor"), 0),
-		Equal(Anchor(child, "centerYAnchor"), Anchor(parent, "centerYAnchor"), 0),
 	)
 }
 

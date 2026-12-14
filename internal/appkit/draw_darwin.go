@@ -149,7 +149,7 @@ func eventPoint(view, event objc.ID) Point {
 	return objc.Send[Point](view, "convertPoint:fromView:", win, objc.Nil)
 }
 
-// NewCanvas creates a flipped, autoreleased view drawn by h (see NewView).
+// NewCanvas creates a flipped, autoreleased view drawn by h (see the package doc on ownership).
 // A handler that implements CanvasHoverHandler gets mouse-moved and
 // exited events over the canvas's visible rect while the app is active.
 func NewCanvas(h CanvasHandler) objc.ID {
@@ -296,7 +296,7 @@ func StrokeCurve(a, b Point, width float64, color objc.ID) {
 func DrawText(s string, r Rect, font, color objc.ID) { DrawTextAligned(s, r, font, color, AlignLeft) }
 
 // MagnifyingScroll wraps a document view in an autoreleased scroll view
-// with pinch and ⌘-scroll zoom (see NewView).
+// with pinch and ⌘-scroll zoom (see the package doc on ownership).
 func MagnifyingScroll(doc objc.ID, minZoom, maxZoom float64) objc.ID {
 	sv := objc.New("NSScrollView")
 	objc.Msg(sv, "setDocumentView:", doc)

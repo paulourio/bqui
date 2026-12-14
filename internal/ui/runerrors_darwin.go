@@ -475,9 +475,6 @@ func (s *Shell) editCommand(cmd string) {
 	}
 }
 
-// SearchField is the explorer's filter field (smoke checks).
-func (p *ExplorerPane) SearchField() objc.ID { return p.search }
-
 // isOpenQuery reports whether path is the library query in the editor.
 // Opening it again would save and reload it: the reload resets the cursor
 // and, as the saved text differs (a final newline), wipes Monaco's undo.

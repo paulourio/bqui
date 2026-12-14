@@ -534,10 +534,7 @@ func (p *EditorPane) onCompose(method string, params json.RawMessage) {
 
 	switch method {
 	case "composeProbe":
-		select {
-		case p.composeProbe <- params:
-		default:
-		}
+		deliverProbe(p.reply(method), params)
 
 		return
 	case "composeStatus":
@@ -749,7 +746,7 @@ func (p *EditorPane) ProbeCompose(do, text string, timeout time.Duration) (json.
 	})
 
 	select {
-	case r := <-p.composeProbe:
+	case r := <-p.reply("composeProbe"):
 		return r, nil
 	case <-time.After(timeout):
 		return nil, errors.New("compose probe timed out")

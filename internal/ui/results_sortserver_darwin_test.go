@@ -368,3 +368,48 @@ func sortDebug(t *testing.T, p *ResultsPane) string {
 
 	return out
 }
+
+// A window is busy while a server sort job runs, and not once that job is
+// done, though the pane keeps the job.
+func TestBusyClearsAfterServerSortCompletes(t *testing.T) {
+	s, _, _ := newLibraryShell(t, "SELECT 1")
+	defer onMain(t, s.Close)
+
+	hold := make(chan struct{})
+	defer close(hold)
+
+	var doneRun *app.Run
+	onMain(t, func() {
+		doneRun = s.Runner.OpenJob(bq.JobRef{Project: "p", Location: "US", JobID: "sort_done"})
+		s.Results.sort.job = doneRun
+	})
+	waitDone(t, doneRun)
+	onMain(t, func() {
+		if s.busy() {
+			t.Errorf("expected busy() == false once server-sort job reached RunDone, got true (state=%v)", doneRun.Snapshot().State)
+		}
+		doneRun.Release()
+		s.Results.sort.job = nil
+	})
+
+	holdBackend := &app.FakeBackend{QueryHold: hold}
+	holdRunner := app.NewRunner(app.RunnerOptions{
+		Backend: holdBackend, Metadata: holdBackend, Jobs: holdBackend, Post: s.main, SpillDir: t.TempDir(),
+	})
+	var heldSort *app.Run
+	onMain(t, func() {
+		heldSort = holdRunner.Start(bq.QueryRequest{SQL: "SELECT 1", Project: app.FakeProject})
+		s.Results.sort.job = heldSort
+		if !s.busy() {
+			t.Error("expected busy() == true while server-sort job is running")
+		}
+		heldSort.Cancel()
+	})
+	waitDone(t, heldSort)
+	onMain(t, func() {
+		if s.busy() {
+			t.Error("expected busy() == false after server-sort job stopped")
+		}
+		s.Results.sort.job = nil
+	})
+}

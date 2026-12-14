@@ -58,7 +58,9 @@ func copyImage(post func(func()), notify, notifyError func(string), what string,
 
 	go func() {
 		paste, err := appkit.NewPasteImage(img)
-		objc.Release(img)
+		// This goroutine has no autorelease pool; the image's dealloc may
+		// autorelease.
+		objc.WithPool(func() { objc.Release(img) })
 
 		var landed atomic.Bool
 

@@ -193,7 +193,7 @@ func TestCompletionNewWordNoConsoleError(t *testing.T) {
 		}
 
 		select {
-		case raw := <-p.Editor.keyProbe:
+		case raw := <-p.Editor.reply("keyProbe"):
 			if err := json.Unmarshal(raw, &st); err != nil {
 				t.Fatalf("probe reply %s: %v", raw, err)
 			}

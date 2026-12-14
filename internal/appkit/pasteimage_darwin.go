@@ -37,6 +37,7 @@ var errNoImageBitmap = errors.New("appkit: image has no bitmap to copy")
 // releases the data.
 type PasteImage struct {
 	data *atomic.Pointer[imageData]
+	size int // the encodings' bytes, recorded when built
 }
 
 // imageData holds the retained encodings.
@@ -78,7 +79,8 @@ func NewPasteImage(img objc.ID) (PasteImage, error) {
 		return PasteImage{}, err
 	}
 
-	p := PasteImage{data: new(atomic.Pointer[imageData])}
+	size := int(objc.Send[uint64](d.png, "length") + objc.Send[uint64](d.tiff, "length")) //nolint:gosec // NSData lengths fit an int
+	p := PasteImage{data: new(atomic.Pointer[imageData]), size: size}
 	p.data.Store(&d)
 
 	return p, nil
@@ -93,19 +95,10 @@ func (p PasteImage) take() *imageData {
 	return p.data.Swap(nil)
 }
 
-// Bytes is the size of the encodings (status messages, tests).
-func (p PasteImage) Bytes() int {
-	if p.data == nil {
-		return 0
-	}
-
-	d := p.data.Load()
-	if d == nil {
-		return 0
-	}
-
-	return int(objc.Send[uint64](d.png, "length") + objc.Send[uint64](d.tiff, "length")) //nolint:gosec // NSData lengths fit an int
-}
+// Bytes is the size of the encodings as built (status messages, tests).
+// It reads the size recorded then, never the data, so it is safe on any
+// thread, also while or after Copy or Drop releases the data.
+func (p PasteImage) Bytes() int { return p.size }
 
 // Copy replaces the general pasteboard's contents with the image as PNG
 // and TIFF (main thread) and releases the data. A PasteImage copies

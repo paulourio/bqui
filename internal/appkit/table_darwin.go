@@ -892,7 +892,7 @@ func NewTable(src TableSource, opts TableOptions) *Table {
 	}
 
 	// The scroll view keeps the table view; the caller's view tree keeps
-	// the scroll view (see NewView).
+	// the scroll view (see the package doc on ownership).
 	t.Scroll, t.lines = newGridScroll()
 	objc.Msg(t.Scroll, "setDocumentView:", t.View)
 	objc.Release(t.View)

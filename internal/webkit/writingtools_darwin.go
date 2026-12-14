@@ -41,6 +41,16 @@ var throwawayText = strings.Repeat("Writing Tools takes this selection. ", 8)
 // thread).
 var throwawayWin objc.ID
 
+// maxHeldWhileThrowaway bounds heldWhileThrowaway: views closed in the 2 s
+// a throwaway lives. Past it the oldest flag is dropped, and that view is
+// not checked again.
+const maxHeldWhileThrowaway = 16
+
+// heldWhileThrowaway are the gone flags of views that closed, still held,
+// while a throwaway window lived: closeThrowaway checks each again (main
+// thread).
+var heldWhileThrowaway []*atomic.Bool
+
 // releaseHeldAfterClose checks, heldCheckDelay after a Close, whether the
 // closed view is still alive while Writing Tools' affordance window
 // exists, and if so gives Writing Tools another selection. gone reports
@@ -56,8 +66,8 @@ func releaseHeldAfterClose(gone *atomic.Bool) {
 }
 
 // writingToolsShown reports whether Writing Tools' affordance window
-// exists in the app. Main thread.
-func writingToolsShown() bool {
+// exists in the app. Main thread. A variable so tests can say it is up.
+var writingToolsShown = func() bool {
 	for _, w := range objc.ArrayItems(objc.Msg(appkit.SharedApplication(), "windows")) {
 		if objc.GoString(objc.Msg(w, "className")) == affordanceWindowClass {
 			return true
@@ -71,10 +81,17 @@ func writingToolsShown() bool {
 // never shown (no focus or key window changes), keeps that window until
 // the held view goes or throwawayTurns polls pass, and then closes it.
 // Writing Tools keeps the small text view in place of the web view. One
-// throwaway at a time: a second call while one lives does nothing, since
-// that one's selection already replaced the held view. Main thread.
+// throwaway at a time: a second call while one lives only remembers gone,
+// and closeThrowaway checks that view again, since Writing Tools may have
+// taken it after the throwaway's selection. Main thread.
 func releaseWritingTools(gone *atomic.Bool) {
 	if throwawayWin != objc.Nil {
+		if len(heldWhileThrowaway) == maxHeldWhileThrowaway {
+			heldWhileThrowaway = heldWhileThrowaway[1:]
+		}
+
+		heldWhileThrowaway = append(heldWhileThrowaway, gone)
+
 		return
 	}
 
@@ -110,9 +127,21 @@ func releaseWritingTools(gone *atomic.Bool) {
 	appkit.After(throwawayPoll, func() { poll(1) })
 }
 
-// closeThrowaway closes the throwaway window. Its text view leaves the
-// window first, as Writing Tools keeps it. Main thread.
+// closeThrowaway closes the throwaway window and checks again each view
+// that closed while it lived. Its text view leaves the window first, as
+// Writing Tools keeps it. Main thread.
 func closeThrowaway() {
+	defer func() {
+		held := heldWhileThrowaway
+		heldWhileThrowaway = nil
+
+		for _, g := range held {
+			if !g.Load() {
+				releaseHeldAfterClose(g)
+			}
+		}
+	}()
+
 	win := throwawayWin
 	throwawayWin = objc.Nil
 

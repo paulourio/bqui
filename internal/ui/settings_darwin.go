@@ -1520,7 +1520,7 @@ func (p *prefsWindow) showTOML(line int) {
 
 	p.page.SetText(string(p.view.Text), line)
 	p.setTOMLReadOnly(p.view.Unwritable)
-	p.page.SetMarkers(markers(p.view.Problems))
+	p.page.SetMarkers(markers(p.view.Text, p.view.Problems))
 	p.page.Focus()
 }
 
@@ -1535,15 +1535,6 @@ func (p *prefsWindow) setTOMLReadOnly(ro bool) {
 	} else {
 		p.web.Eval("window.monaco&&monaco.editor&&monaco.editor.getEditors().forEach(function(e){e.updateOptions({readOnly:false})})")
 	}
-}
-
-func markers(problems []bqconfig.Problem) []editor.Marker {
-	out := make([]editor.Marker, 0, len(problems))
-	for _, pr := range problems {
-		out = append(out, editor.Marker{Line: pr.Line, Column: pr.Column, Message: pr.Message, Warning: pr.Warning})
-	}
-
-	return out
 }
 
 func (p *prefsWindow) ensureWeb() error {
@@ -1577,7 +1568,8 @@ func (p *prefsWindow) ensureWeb() error {
 	page.OnSave = p.saveText
 	page.OnCheck = func(text string) {
 		if p.view != nil && len(text) <= bqconfig.MaxFileBytes {
-			page.SetMarkers(markers(bqconfig.CheckFile(p.view.Tab.Path, []byte(text))))
+			data := []byte(text)
+			page.SetMarkers(markers(data, bqconfig.CheckFile(p.view.Tab.Path, data)))
 		}
 	}
 
@@ -1598,13 +1590,14 @@ func (p *prefsWindow) saveText(text string, version int) {
 		return
 	}
 
-	_, err := settings.SaveText(p.view, []byte(text))
+	data := []byte(text)
+	_, err := settings.SaveText(p.view, data)
 
 	var perr *settings.ProblemsError
 
 	switch {
 	case errors.As(err, &perr):
-		p.page.SetMarkers(markers(perr.Problems))
+		p.page.SetMarkers(markers(data, perr.Problems))
 		p.showBanner("Not saved", err.Error(), "Fix the marked line and save again (⌘S).")
 	case errors.Is(err, settings.ErrChangedOnDisk):
 		p.showChangedOnDisk()
@@ -1615,7 +1608,7 @@ func (p *prefsWindow) saveText(text string, version int) {
 		p.dirty = false
 		objc.Msg(p.window, "setDocumentEdited:", false)
 		p.reload()
-		p.page.SetMarkers(markers(p.view.Problems))
+		p.page.SetMarkers(markers(p.view.Text, p.view.Problems))
 		p.s.ApplyUserSettings()
 
 		if then := p.afterSave; then != nil {
@@ -1655,7 +1648,7 @@ func (p *prefsWindow) refreshFromDisk() {
 	if p.web != nil && p.modes.Selected() == settingsModeTOML {
 		p.page.SetText(string(p.view.Text), 0)
 		p.setTOMLReadOnly(p.view.Unwritable)
-		p.page.SetMarkers(markers(p.view.Problems))
+		p.page.SetMarkers(markers(p.view.Text, p.view.Problems))
 	}
 }
 
@@ -1680,7 +1673,7 @@ func (p *prefsWindow) reloadTOML() {
 		if p.modes.Selected() == settingsModeTOML {
 			p.setTOMLReadOnly(p.view.Unwritable)
 		}
-		p.page.SetMarkers(markers(p.view.Problems))
+		p.page.SetMarkers(markers(p.view.Text, p.view.Problems))
 	}
 }
 
@@ -1721,8 +1714,11 @@ func (p *prefsWindow) resolveDirty(then func()) bool {
 	}
 }
 
+// keyEquivalent takes ⌘S, ⌘F and ⌘W with no other modifier held, so ⌃⌘F
+// (full screen), ⇧⌘S and ⌥⌘W go on to the menu.
 func (p *prefsWindow) keyEquivalent(ev appkit.KeyEvent) bool {
-	if ev.Flags&appkit.ModCommand == 0 {
+	const mods = appkit.ModShift | appkit.ModControl | appkit.ModOption | appkit.ModCommand
+	if ev.Flags&mods != appkit.ModCommand {
 		return false
 	}
 

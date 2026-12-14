@@ -23,7 +23,7 @@ type Segmented struct {
 // NewSegmented creates a select-one segmented control.
 func NewSegmented(labels []string, onChange func(index int)) *Segmented {
 	s := &Segmented{}
-	s.View = objc.Msg(objc.New("NSSegmentedControl"), "autorelease") // see NewView
+	s.View = objc.Msg(objc.New("NSSegmentedControl"), "autorelease") // see the package doc on ownership
 	objc.Msg(s.View, "setSegmentCount:", int64(len(labels)))
 	objc.Msg(s.View, "setTrackingMode:", segmentSwitchTrackingSelectOne)
 	FitUIFont(s.View)
@@ -145,15 +145,6 @@ func (s *Segmented) SetSegmentLabel(i int, label string) {
 	objc.Msg(s.View, "setLabel:forSegment:", nsString(label), int64(i))
 }
 
-// SetSegmentWidth sets the explicit width of segment i.
-func (s *Segmented) SetSegmentWidth(i int, width float64) {
-	if i < 0 || i >= s.SegmentCount() {
-		return
-	}
-
-	objc.Msg(s.View, "setWidth:forSegment:", width, int64(i))
-}
-
 // SetFont sets the segmented control font to the system font at pointSize.
 func (s *Segmented) SetFont(pointSize float64) {
 	if s == nil || s.View == objc.Nil || pointSize <= 0 {
@@ -229,7 +220,7 @@ func (s *Segmented) FitWidths(padding, minWidth float64) {
 
 // NewSearchField creates an NSSearchField that calls onChange as the user types.
 func NewSearchField(placeholder string, onChange func(text string)) objc.ID {
-	f := objc.Msg(objc.New("NSSearchField"), "autorelease") // see NewView
+	f := objc.Msg(objc.New("NSSearchField"), "autorelease") // see the package doc on ownership
 	objc.Msg(f, "setPlaceholderString:", objc.String(placeholder))
 	objc.Msg(f, "setSendsSearchStringImmediately:", true)
 	FitUIFont(f)

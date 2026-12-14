@@ -852,13 +852,24 @@ func (p *WorkbooksPane) scheduleSelectCurrent() {
 	})
 }
 
+// queriesReselectHook, nil outside tests, hears each selectCurrent right
+// before it reaches the unified sidebar: whether the Queries outline and
+// the sidebar outline are alive then (main thread).
+var queriesReselectHook func(queriesAlive, sidebarAlive bool)
+
 // selectCurrent selects the open document's row, with the tree's native
 // selection: the open query. Nothing is selected when that row is hidden
 // (folded, filtered out) or when an unlinked buffer is open. It does not switch
 // documents (the row is already open).
 func (p *WorkbooksPane) selectCurrent() {
 	// The unified sidebar follows the open query on every path out.
-	defer p.s.unifiedSelectOpen()
+	defer func() {
+		if queriesReselectHook != nil && p.s.unified != nil {
+			queriesReselectHook(p.Outline.Alive(), p.s.unified.Outline.Alive())
+		}
+
+		p.s.unifiedSelectOpen()
+	}()
 
 	switched := p.ensureActiveAncestorsExpanded()
 
@@ -1042,16 +1053,6 @@ func (p *WorkbooksPane) lookupShownID(path string) (uint64, bool) {
 func inFolderChain(target, top, leaf, sep string) bool {
 	return target == top || target == leaf ||
 		(strings.HasPrefix(target, top+sep) && strings.HasPrefix(leaf, target+sep))
-}
-
-// SelectedQuery returns the query selected in the tree (smoke checks).
-func (p *WorkbooksPane) SelectedQuery() (store.Query, bool) {
-	n, ok := p.nodes[p.Outline.Selected()]
-	if !ok || n.query == nil {
-		return store.Query{}, false
-	}
-
-	return *n.query, true
 }
 
 func (p *WorkbooksPane) unifiedSelectedWorkbook() (string, bool) {
@@ -1743,38 +1744,6 @@ func (s *Shell) RenameWorkbookTo(w store.Workbook, name string) {
 	}
 
 	s.finishDirMove(w, nw)
-}
-
-// MoveFolderTo moves folder w under targetParentRel ("" for root), following
-// open queries and nested subfolders across windows.
-func (s *Shell) MoveFolderTo(w store.Workbook, targetParentRel string) bool {
-	lib := s.Workspace.Library()
-	if lib == nil {
-		return false
-	}
-
-	s.flushOpenUnderDir(w.Path)
-
-	var nw store.Workbook
-	err := s.Workspace.Sidecars().MoveDir(w.Path, func() (string, error) {
-		var err error
-		nw, err = lib.MoveDir(w.Name, targetParentRel)
-
-		return nw.Path, err
-	})
-	if err != nil {
-		s.failText(folderNameError(err))
-
-		return false
-	}
-
-	if targetParentRel != "" && s.Workbooks.rememberExpandedRel(targetParentRel) {
-		s.recordWorkbooksExpansion()
-	}
-
-	s.finishDirMove(w, nw)
-
-	return true
 }
 
 func (s *Shell) flushOpenUnderDir(dirPath string) {

@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"image/png"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/paulourio/bqui/internal/objc"
@@ -64,7 +65,8 @@ func TestPasteImage(t *testing.T) {
 		t.Fatal(b.err)
 	}
 
-	if b.p.Bytes() == 0 {
+	size := b.p.Bytes()
+	if size == 0 {
 		t.Error("Bytes = 0 before Copy")
 	}
 
@@ -103,8 +105,65 @@ func TestPasteImage(t *testing.T) {
 		t.Errorf("pixels: left red %#x, right green %#x; want a red half and a white half", left, rightG)
 	}
 
-	if b.p.Bytes() != 0 {
-		t.Errorf("Bytes = %d after Copy, want 0", b.p.Bytes())
+	if b.p.Bytes() != size {
+		t.Errorf("Bytes = %d after Copy, want the %d recorded when built", b.p.Bytes(), size)
+	}
+
+	if b.p.data.Load() != nil {
+		t.Error("Copy kept its encodings: the PasteImage still holds them")
+	}
+}
+
+// Bytes reads the size recorded when the image was built, never the
+// encodings: after Drop released them on another goroutine, which frees
+// both NSData objects, it still answers that size and messages no
+// released object.
+func TestPasteImageBytesAfterDrop(t *testing.T) {
+	var img objc.ID
+
+	onMain(t, func() {
+		img = RenderImage(Size{Width: 8, Height: 8}, 1, func() { FillRect(MakeRect(0, 0, 8, 8), RGB(1, 0, 0, 1)) })
+	})
+
+	if img == objc.Nil {
+		t.Fatal("RenderImage returned nil")
+	}
+
+	defer onMain(t, func() { objc.Release(img) })
+
+	p, err := NewPasteImage(img)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	size := p.Bytes()
+	if size == 0 {
+		t.Fatal("Bytes = 0 for a built image")
+	}
+
+	var pngGone, tiffGone atomic.Bool
+
+	d := p.data.Load()
+	objc.WithPool(func() {
+		objc.Tie(d.png, func() { pngGone.Store(true) })
+		objc.Tie(d.tiff, func() { tiffGone.Store(true) })
+	})
+
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		objc.WithPool(p.Drop)
+	}()
+	<-done
+
+	if !pngGone.Load() || !tiffGone.Load() {
+		t.Errorf("after Drop: PNG freed %v, TIFF freed %v; want both freed", pngGone.Load(), tiffGone.Load())
+	}
+
+	if got := p.Bytes(); got != size {
+		t.Errorf("Bytes after Drop = %d, want the %d recorded when built", got, size)
 	}
 }
 

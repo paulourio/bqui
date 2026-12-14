@@ -664,8 +664,8 @@ func runGoingState(st app.RunState) bool {
 }
 
 // offerPastRun looks up the open document's last recorded run off the main
-// thread and offers it in the empty results pane. A job document offers its
-// own job. Nothing is asked of BigQuery until the user clicks, except when
+// thread and offers it in the empty results pane. A draft opened from a
+// job (Open Job) offers that job. Nothing is asked of BigQuery until the user clicks, except when
 // auto is set (the user opened the query) and the run qualifies
 // (app.OpensPastRun): then its results load as the click would load them,
 // on the Results tab, and the keyboard focus stays where it is.

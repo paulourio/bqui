@@ -7,6 +7,15 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
+// lineageAutosavePrefix starts the frame autosave name of a lineage
+// window; the owner window's ID ends it, so each editor window's lineage
+// window keeps its own frame.
+const lineageAutosavePrefix = "bqui.lineage"
+
+// lineageZoomStep is the magnification factor of one View ▸ Zoom In or
+// Zoom Out step on the lineage canvas.
+const lineageZoomStep = 1.25
+
 // Lineage window size at first open; later opens use the saved frame.
 const (
 	lineageWinWidth  = 900
@@ -39,7 +48,7 @@ func (c *lineageCtl) openWindow() {
 	w := &lineageWindow{ctl: c}
 	w.window = appkit.NewWindow(c.windowTitle(), appkit.MakeRect(0, 0, lineageWinWidth, lineageWinHeight))
 	objc.Msg(w.window, "center")
-	objc.Msg(w.window, "setFrameAutosaveName:", objc.String("bqui.lineage"))
+	objc.Msg(w.window, "setFrameAutosaveName:", objc.String(c.s.lineageAutosaveName()))
 
 	w.pane = newLineagePane(c, true)
 	content := objc.Msg(w.window, "contentView")
@@ -50,6 +59,87 @@ func (c *lineageCtl) openWindow() {
 	c.win = w
 	c.sync()
 	objc.Msg(w.window, "makeKeyAndOrderFront:", objc.Nil)
+}
+
+// lineageAutosaveName is the frame autosave name of s's lineage window.
+func (s *Shell) lineageAutosaveName() string {
+	return lineageAutosavePrefix + s.opts.AutosaveSuffix + "." + s.id
+}
+
+// forgetLineageFrame drops the lineage window's saved frame: s closed for
+// good, and no later window has its ID.
+func (s *Shell) forgetLineageFrame() {
+	appkit.RemoveDefault(appkit.WindowAutosaveKey(s.lineageAutosaveName()))
+}
+
+// keyLineageWindow is s's lineage window when it is the key window.
+func (s *Shell) keyLineageWindow() *lineageWindow {
+	if !s.ownsLineageWindow(s.frontWindow("keyWindow")) {
+		return nil
+	}
+
+	return s.lineage.win
+}
+
+// ownsLineageWindow reports whether win is s's lineage window.
+func (s *Shell) ownsLineageWindow(win objc.ID) bool {
+	return win != objc.Nil && s.lineage != nil && s.lineage.win != nil && s.lineage.win.window == win
+}
+
+// runCommand runs View ▸ Zoom In, Zoom Out and Actual Size on the canvas
+// while the lineage window is key; its editor window runs the rest. The
+// canvas magnifies around the centre of what shows, and the canvas size
+// and the minimap follow, as Zoom to Fit does.
+func (w *lineageWindow) runCommand(id string) {
+	p := w.pane
+	mag := objc.Send[float64](p.Scroll, "magnification")
+
+	switch id {
+	case "bqui.zoomIn":
+		mag *= lineageZoomStep
+	case "bqui.zoomOut":
+		mag /= lineageZoomStep
+	case "bqui.actualSize":
+		mag = 1
+	default:
+		return
+	}
+
+	// The centre in the clip view's coordinates, as centeredAtPoint:
+	// takes it: they differ from the canvas's own (documentVisibleRect)
+	// by the bounds origin fitCanvas gives a graph smaller than the view.
+	r := objc.Send[appkit.Rect](objc.Msg(p.Scroll, "contentView"), "bounds")
+	centre := appkit.Point{X: r.Origin.X + r.Size.Width/2, Y: r.Origin.Y + r.Size.Height/2}
+
+	objc.Msg(p.Scroll, "setMagnification:centeredAtPoint:", min(max(mag, lineageMinZoom), lineageMaxZoom), centre)
+	p.fit()
+	// The refit canvas can be smaller than before: keep the clip view
+	// inside it.
+	appkit.ScrollDocumentTo(p.Scroll, objc.Send[appkit.Rect](p.Scroll, "documentVisibleRect").Origin)
+	p.minimap.update()
+}
+
+// commandEnabled reports whether a zoom command would change the canvas.
+func (w *lineageWindow) commandEnabled(id string) bool {
+	const eps = 1e-6
+
+	mag := objc.Send[float64](w.pane.Scroll, "magnification")
+
+	switch id {
+	case "bqui.zoomIn":
+		return mag < lineageMaxZoom-eps
+	case "bqui.zoomOut":
+		return mag > lineageMinZoom+eps
+	case "bqui.actualSize":
+		return mag < 1-eps || mag > 1+eps
+	}
+
+	return false
+}
+
+// isZoomCommand reports whether id is one of View's zoom commands.
+func isZoomCommand(id string) bool {
+	return id == "bqui.zoomIn" || id == "bqui.zoomOut" || id == "bqui.actualSize"
 }
 
 // windowTitle names the window after its editor window's query.

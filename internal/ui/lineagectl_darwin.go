@@ -480,6 +480,3 @@ func (s *Shell) LineageRetained() bool {
 
 	return false
 }
-
-// LineageShown is what the Lineage tab shows (smoke checks).
-func (s *Shell) LineageShown() lineageview.Shown { return s.lineage.shown }

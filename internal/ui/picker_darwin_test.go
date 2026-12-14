@@ -389,3 +389,22 @@ func TestPickerPersistsSourceSelections(t *testing.T) {
 		return len(w.rows) == 0 && strings.HasPrefix(objc.GoString(objc.Msg(w.note, "stringValue")), "No matches")
 	})
 }
+
+// Opening and closing the picker again and again retains no more theme
+// colours.
+func TestPickerReopenKeepsThemeColorsBounded(t *testing.T) {
+	s, _, _ := newLibraryShell(t, "SELECT 1")
+	defer onMain(t, s.Close)
+
+	onMain(t, func() {
+		before := len(s.themeColors)
+		for range 3 {
+			s.openPicker()
+			s.closePicker()
+		}
+		after := len(s.themeColors)
+		if after != before {
+			t.Errorf("expected s.themeColors unchanged across openPicker/closePicker cycles, got %d -> %d", before, after)
+		}
+	})
+}

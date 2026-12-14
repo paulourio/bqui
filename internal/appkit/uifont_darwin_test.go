@@ -121,3 +121,31 @@ func TestMenuPopUpFollowsUISize(t *testing.T) {
 		}
 	})
 }
+
+// SetUIFontSize drops the bold fonts derived from the font it releases,
+// and an image from redrawnImage frees its draw target with the image.
+func TestUIFontSizeDropsBoldFontsAndRedrawnImageFreesTarget(t *testing.T) {
+	onMain(t, func() {
+		origSize := UIFontSize()
+		defer SetUIFontSize(origSize)
+
+		SetUIFontSize(13)
+		oldMono := monoTextFont()
+		_ = boldFont(oldMono)
+
+		SetUIFontSize(15)
+		if _, stale := boldFonts[oldMono]; stale {
+			t.Errorf("boldFonts still holds freed unretained NSFont key %#x after SetUIFontSize", oldMono)
+		}
+
+		src := SymbolImage("star", "")
+		beforeTargets := objc.TargetCount()
+		objc.WithPool(func() {
+			img := objc.Retain(redrawnImage(src, "tip", false))
+			objc.Release(img)
+		})
+		if afterTargets := objc.TargetCount(); afterTargets != beforeTargets {
+			t.Errorf("redrawnImage leaked %d BQUIActionTarget(s): before=%d after=%d", afterTargets-beforeTargets, beforeTargets, afterTargets)
+		}
+	})
+}

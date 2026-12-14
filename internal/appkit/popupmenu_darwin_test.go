@@ -161,3 +161,29 @@ func TestPopUpSubmenus(t *testing.T) {
 		}
 	})
 }
+
+// A pop-up menu the user holds open keeps its items' actions while the
+// pop-up gets two new menus: clicking the open menu's item runs it.
+func TestPopUpMenuOpenMenuRunsAfterTwoRefills(t *testing.T) {
+	onMain(t, func() {
+		var ran []string
+		items := func(prefix string) []MenuItem {
+			return []MenuItem{{Title: prefix + "a", Run: func() { ran = append(ran, prefix+"a") }}}
+		}
+
+		p := objc.Retain(MenuPopUp(false))
+		defer objc.Release(p)
+
+		SetPopUpMenu(p, items("v1-"), 0)
+		open := objc.Retain(objc.Msg(p, "menu")) // AppKit retains the tracked menu while open
+		defer objc.Release(open)
+
+		SetPopUpMenu(p, items("v2-"), 0)
+		SetPopUpMenu(p, items("v3-"), 0)
+
+		objc.Msg(open, "performActionForItemAtIndex:", int64(0))
+		if !slices.Equal(ran, []string{"v1-a"}) {
+			t.Fatalf("clicked item on still-open menu dropped after 2 refills: ran=%v, want [v1-a]", ran)
+		}
+	})
+}

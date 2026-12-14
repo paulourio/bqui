@@ -119,3 +119,113 @@ func TestSettingsStaysOnTheLibraryItWasShownFor(t *testing.T) {
 		t.Errorf("library 2's file exists (%v); the write must not reach it", err)
 	}
 }
+
+// Settings takes ⌘S, ⌘F and ⌘W only with no other modifier held: ⌃⌘F
+// (Enter Full Screen), ⇧⌘S and ⌥⌘W go on to the menu.
+func TestSettingsShortcutsTakeOnlyCommand(t *testing.T) {
+	s, _, _ := newLibraryShell(t, "SELECT 1")
+	defer onMain(t, s.Close)
+
+	onMain(t, func() {
+		s.ShowPreferences()
+
+		p := s.prefs
+		win := p.window
+		objc.Retain(win)
+
+		defer objc.Release(win)
+		defer objc.Msg(win, "orderOut:", objc.Nil)
+
+		key := func(chars string, flags uint64) bool {
+			return p.keyEquivalent(appkit.KeyEvent{Chars: chars, Flags: flags})
+		}
+
+		cmd, ctrl, opt, shift := appkit.ModCommand, appkit.ModControl, appkit.ModOption, appkit.ModShift
+
+		if key("f", ctrl|cmd) {
+			t.Error("⌃⌘F taken by Settings, want it left to Enter Full Screen")
+		}
+
+		if !key("f", cmd) {
+			t.Error("⌘F not taken in the list")
+		}
+
+		p.modes.Select(settingsModeTOML)
+		p.showTOML(0)
+
+		if key("s", shift|cmd) {
+			t.Error("⇧⌘S taken by Settings")
+		}
+
+		if !key("s", cmd) {
+			t.Error("⌘S not taken in the TOML view")
+		}
+
+		if key("w", opt|cmd) || !objc.Send[bool](win, "isVisible") {
+			t.Error("⌥⌘W taken by Settings")
+		}
+
+		if !key("w", cmd) {
+			t.Error("⌘W not taken")
+		}
+	})
+}
+
+// Picking another workbook in Settings changes the selection only after
+// the dirty check: Cancel keeps the workbook index, the workbook and the
+// shown view in step.
+func TestSettingsWorkbookCancelKeepsSelection(t *testing.T) {
+	s, lib, _ := newLibraryShell(t, "SELECT 1")
+	defer onMain(t, s.Close)
+
+	fillWorkbook(t, lib, "wb_other", 1)
+
+	var setupErr error
+	onMain(t, func() {
+		s.ShowPreferences()
+		p := s.prefs
+		if err := p.ensureWeb(); err != nil {
+			setupErr = err
+
+			return
+		}
+		defer func() {
+			p.dirty = false
+			objc.Msg(p.window, "close")
+		}()
+		p.selectTab(int(settings.LevelWorkbook))
+		origIdx := p.wbIndex
+		origDir := p.view.Tab.Dir
+
+		otherIdx := -1
+		for i, dir := range p.workbooks {
+			if strings.HasSuffix(dir, "wb_other") {
+				otherIdx = i
+				break
+			}
+		}
+		if otherIdx < 0 || otherIdx == origIdx {
+			t.Errorf("missing second workbook in %v", p.workbooks)
+
+			return
+		}
+
+		p.dirty = true
+		p.confirm = func(string, string, ...string) int { return alertSecond + 1 } // Cancel
+
+		appkit.ChoosePopUpItem(p.workbook, otherIdx)
+
+		_, envTab := p.env(p.view.Tab.Level)
+		if p.wbIndex != origIdx || appkit.PopUpIndex(p.workbook) != origIdx {
+			t.Errorf("expected wbIndex=%d and popup=%d after Cancel, got wbIndex=%d popup=%d",
+				origIdx, origIdx, p.wbIndex, appkit.PopUpIndex(p.workbook))
+		}
+		if p.view.Tab.Dir != origDir || envTab.Dir != origDir {
+			t.Errorf("expected p.view.Tab.Dir=%q == envTab.Dir=%q == %q after Cancel",
+				p.view.Tab.Dir, envTab.Dir, origDir)
+		}
+	})
+	if setupErr != nil {
+		t.Fatal(setupErr)
+	}
+}

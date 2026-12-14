@@ -156,3 +156,96 @@ func TestRedrawVisibleThenResize(t *testing.T) {
 		}
 	})
 }
+
+type bodyRedrawProofSrc struct {
+	link string
+	tip  string
+	bold bool
+}
+
+func (*bodyRedrawProofSrc) Children(parent uint64) []uint64 {
+	if parent != 0 {
+		return nil
+	}
+	return []uint64{1}
+}
+
+func (*bodyRedrawProofSrc) Expandable(uint64) bool { return false }
+
+func (*bodyRedrawProofSrc) Cell(uint64) OutlineCell { return OutlineCell{Title: "step"} }
+
+func (s *bodyRedrawProofSrc) CellText(_ uint64, col string) CellText {
+	if col == "body" {
+		return CellText{
+			Body: true,
+			Spans: []Span{{
+				Text:    "READ $1",
+				Link:    s.link,
+				ToolTip: s.tip,
+			}},
+		}
+	}
+	return CellText{
+		Spans: []Span{{
+			Text: "plain",
+			Bold: s.bold,
+		}},
+	}
+}
+
+// RedrawVisible updates a body cell's span link and tooltip when its text
+// and colours stay the same, and a text cell's bold.
+func TestOutlineRedrawUpdatesBodyLinksTooltipsAndBold(t *testing.T) {
+	src := &bodyRedrawProofSrc{link: "var:1", tip: "stage 1", bold: false}
+
+	var (
+		o   *Outline
+		win objc.ID
+	)
+
+	onMain(t, func() {
+		o = NewOutline(src, OutlineOptions{
+			Columns: []Column{
+				{ID: "name", Title: "Name", Width: 80},
+				{ID: "body", Title: "Body", Width: 180},
+				{ID: "span", Title: "Span", Width: 100},
+			},
+			AutomaticRowHeights: true,
+		})
+		win = NewWindow("redraw", MakeRect(100, 100, 420, 240))
+		AddFilling(objc.Msg(win, "contentView"), o.Scroll, 0)
+		objc.Msg(win, "orderFront:", objc.Nil)
+		o.Reload(0)
+		objc.Msg(win, "layoutIfNeeded")
+	})
+	t.Cleanup(func() { onMain(t, func() { objc.Msg(win, "close") }) })
+
+	onMain(t, func() {
+		src.link = "var:99"
+		src.tip = "stage 99"
+		src.bold = true
+		o.RedrawVisible()
+
+		bodyCell := objc.Msg(o.View, "viewAtColumn:row:makeIfNecessary:", int64(1), int64(0), false)
+		bc := o.bodies[bodyCell]
+		if bc == nil || bc.tv == objc.Nil {
+			t.Fatalf("missing bodyCell entry for cell %#x", bodyCell)
+		}
+		bodyAttr := objc.Msg(bc.tv, "textStorage")
+		gotLink := objc.GoString(objc.Msg(bodyAttr, "attribute:atIndex:effectiveRange:", linkKey(), uint64(0), objc.Nil))
+		gotTip := objc.GoString(objc.Msg(bodyAttr, "attribute:atIndex:effectiveRange:", toolTipKey(), uint64(0), objc.Nil))
+		if gotLink != "var:99" || gotTip != "stage 99" {
+			t.Errorf("after RedrawVisible on Body cell: link=%q tip=%q, want link=\"var:99\" tip=\"stage 99\"", gotLink, gotTip)
+		}
+
+		spanCell := objc.Msg(o.View, "viewAtColumn:row:makeIfNecessary:", int64(2), int64(0), false)
+		spanTF := objc.Msg(spanCell, "textField")
+		spanAttr := objc.Msg(spanTF, "attributedStringValue")
+		fontKey, _ := attributeKeys()
+		font := objc.Msg(spanAttr, "attribute:atIndex:effectiveRange:", fontKey, uint64(0), uintptr(0))
+		traits := objc.Send[uint64](objc.Msg(objc.Cls("NSFontManager"), "sharedFontManager"), "traitsOfFont:", font)
+		if traits&boldFontMask == 0 {
+			t.Errorf("after RedrawVisible with Bold=true: cell font traits=%#x missing boldFontMask", traits)
+		}
+	})
+}

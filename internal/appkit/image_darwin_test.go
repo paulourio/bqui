@@ -131,3 +131,42 @@ func TestRenderImageTextUpright(t *testing.T) {
 		}
 	})
 }
+
+// RenderImage draws nothing without a CGContext, and restores the
+// graphics context when draw panics.
+func TestRenderImageWithoutContextOrAfterPanic(t *testing.T) {
+	onMain(t, func() {
+		ctxClass := objc.Cls("NSGraphicsContext")
+		if got := flippedGraphicsContext(ctxClass, objc.Nil); got != objc.Nil {
+			t.Errorf("flippedGraphicsContext(nil) = %#x, want Nil", got)
+		}
+
+		plainRep := objc.New("NSImageRep")
+		defer objc.Release(plainRep)
+		if img := renderWithRep(Size{Width: 16, Height: 16}, plainRep, func() {
+			t.Fatal("draw ran despite nil CGContext")
+		}); img != objc.Nil {
+			objc.Release(img)
+			t.Errorf("renderWithRep(NSImageRep) = %#x, want Nil", img)
+		}
+
+		before := objc.Msg(ctxClass, "currentContext")
+		func() {
+			defer func() {
+				if r := recover(); r == nil {
+					t.Error("expected panic from draw")
+				}
+			}()
+			img := RenderImage(Size{Width: 16, Height: 16}, 1, func() {
+				panic("draw boom")
+			})
+			if img != objc.Nil {
+				objc.Release(img)
+			}
+		}()
+
+		if after := objc.Msg(ctxClass, "currentContext"); after != before {
+			t.Errorf("NSGraphicsContext.currentContext after panicking RenderImage = %#x, want %#x", after, before)
+		}
+	})
+}

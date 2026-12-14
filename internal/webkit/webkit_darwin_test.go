@@ -3,6 +3,7 @@
 package webkit
 
 import (
+	"fmt"
 	"os"
 	"runtime"
 	"slices"
@@ -15,15 +16,24 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
-func TestMain(m *testing.M) {
-	runtime.LockOSThread()
+// init locks the main goroutine to the process's main thread before
+// TestMain runs: AppKit and the main run loop TestMain pumps belong to
+// that thread, and by TestMain the runtime may have moved the goroutine
+// to another. cmd/bqui locks in init for the same reason.
+func init() { runtime.LockOSThread() }
 
+func TestMain(m *testing.M) {
 	// Every purego message of the tests runs the arm64 argument shape
 	// check (objc.SetArgShapeCheck).
 	objc.SetArgShapeCheck(true)
 
 	if err := objc.Load(); err != nil {
 		panic(err)
+	}
+
+	if !objc.IsMainThread() {
+		fmt.Fprintln(os.Stderr, "TestMain is not on the main thread: objc.Main closures would never run")
+		os.Exit(2)
 	}
 
 	done := make(chan int, 1)
@@ -283,5 +293,85 @@ func TestNavigateAllowlistBlocksDisallowedSchemesAndDownloads(t *testing.T) {
 
 	if curURL != startURL {
 		t.Errorf("URL after blocked navigations = %q, want %q", curURL, startURL)
+	}
+}
+
+// A Serve callback that closes the web view stops its own scheme task;
+// the handler then sends that stopped task nothing (WebKit raises on it).
+func TestServeSurvivesCloseDuringServe(t *testing.T) {
+	served := make(chan struct{}, 1)
+
+	var w *WebView
+	onMain(t, func() {
+		var err error
+		w, err = New(Options{
+			Scheme:    "bqui",
+			Ephemeral: true,
+			Serve: func(_, _ string) Response {
+				// Reentrantly stops active scheme tasks via [w.View stopLoading]
+				// -> webView:stopURLSchemeTask:.
+				w.Close()
+				select {
+				case served <- struct{}{}:
+				default:
+				}
+				return Response{
+					Status:      200,
+					ContentType: "text/html; charset=utf-8",
+					Body:        []byte("<p>hi</p>"),
+				}
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Load("bqui://app/index.html")
+	})
+
+	select {
+	case <-served:
+	case <-time.After(3 * time.Second):
+		onMain(t, func() { w.Close() })
+		t.Fatal("timed out waiting for bqui:// Serve callback")
+	}
+}
+
+// A response whose content type holds invalid UTF-8 is still served:
+// the header is sanitized instead of passed on as nil.
+func TestServeInvalidUTF8ContentType(t *testing.T) {
+	done := make(chan struct{}, 1)
+
+	var w *WebView
+	onMain(t, func() {
+		var err error
+		w, err = New(Options{
+			Scheme:      "bqui",
+			Ephemeral:   true,
+			MessageName: "ready",
+			OnMessage: func(string) {
+				select {
+				case done <- struct{}{}:
+				default:
+				}
+			},
+			Serve: func(_, _ string) Response {
+				return Response{
+					Status:      200,
+					ContentType: "text/html; charset=utf-8\xff",
+					Body:        []byte("<script>window.webkit.messageHandlers.ready.postMessage('ok')</script>"),
+				}
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Load("bqui://app/bad-ct.html")
+	})
+	defer onMain(t, func() { w.Close() })
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for response with non-UTF8 ContentType")
 	}
 }

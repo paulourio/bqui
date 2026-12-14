@@ -90,19 +90,6 @@ func (p *JobPane) ShowJobDetails(job *bigquery.Job) {
 // group's summary).
 func (p *JobPane) ShowSections(sections []app.Section) { p.apply(p.loading(), sections, nil) }
 
-// ShowJobResult displays an already-fetched job or error (sharing a single
-// GetJob RPC with InspectorPane).
-func (p *JobPane) ShowJobResult(job *bigquery.Job, err error) {
-	gen, f := p.loading(), p.fmt
-	if err != nil {
-		p.apply(gen, nil, err)
-
-		return
-	}
-
-	go p.format(f, gen, job, nil)
-}
-
 func (p *JobPane) cancelFetch() {
 	if p.cancel != nil {
 		p.cancel()

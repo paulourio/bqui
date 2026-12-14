@@ -336,3 +336,174 @@ func TestUnifiedSidebarRootRowsKeepGroupStyle(t *testing.T) {
 		}
 	}
 }
+
+// SelectedWorkbook follows the unified sidebar's selection, and a layout
+// reset folds the folders the user expanded there.
+func TestUnifiedSidebarSelectionDrivesWorkbookCommands(t *testing.T) {
+	s, lib, _ := newLibraryShell(t, "SELECT 1")
+	defer onMain(t, s.Close)
+
+	fillWorkbook(t, lib, "reports", 1)
+
+	onMain(t, func() {
+		s.SelectSidebar(SidebarWorkbooks)
+		s.Workbooks.rebuild()
+		s.unified.Refresh()
+
+		folderID, ok := rowByKey(s.unified, "dir:reports")
+		if !ok {
+			t.Error("missing dir:reports in unified sidebar")
+
+			return
+		}
+		s.unified.Outline.Select(folderID)
+		s.unified.onExpand(folderID)
+
+		if got := s.Workbooks.SelectedWorkbook(); got != "reports" {
+			t.Errorf("expected SelectedWorkbook() == %q from unified selection, got %q", "reports", got)
+		}
+
+		s.resetInterface(true)
+		if s.unified.open[folderID] || s.unified.Outline.IsExpanded(folderID) {
+			t.Error("expected dir:reports collapsed and cleared from s.unified.open after resetInterface(true)")
+		}
+		if s.unified.open[s.unified.idOf(sectionPrefix+"queries")] {
+			t.Error("expected section:queries cleared from s.unified.open after resetInterface(true)")
+		}
+	})
+}
+
+// A new window loads its workbooks even when it starts on the Explorer,
+// so the unified sidebar's folders show and expand, and the other windows
+// see its new query.
+func TestNewWindowLoadsWorkbookFolders(t *testing.T) {
+	w1, _, _ := newLibraryShell(t, "SELECT 1")
+	defer onMain(t, w1.Close)
+
+	var w2 *Shell
+	onMain(t, func() {
+		w2 = w1.NewWindow()
+		if w2 == nil {
+			t.Error("NewWindow returned nil")
+
+			return
+		}
+		defer w2.Close()
+
+		secID, ok := rowByKey(w2.unified, "section:queries")
+		if !ok {
+			t.Error("missing section:queries header")
+
+			return
+		}
+		if kids := w2.unified.nodes[secID].kids; len(kids) == 0 {
+			t.Error("expected NewWindow Folders section to be populated, got 0 kids")
+		}
+		if !w2.Workbooks.read {
+			t.Error("expected NewWindow Workbooks to be read")
+		}
+	})
+}
+
+// The unified sidebar shows a query note as a secondary row that does
+// nothing when picked.
+func TestUnifiedSidebarShowsQueryNotesAsPlainRows(t *testing.T) {
+	s, _, _ := newLibraryShell(t, "SELECT 1")
+	defer onMain(t, s.Close)
+
+	onMain(t, func() {
+		s.Workbooks.tree.RootTruncated = true
+		s.Workbooks.tree.FolderLimit = 500
+		s.unified.Refresh()
+
+		noteKey := "note:" + s.Workbooks.tree.Root + "\x00note"
+		noteID, ok := rowByKey(s.unified, noteKey)
+		if !ok {
+			t.Errorf("missing QueryNote row %q in unified sidebar", noteKey)
+
+			return
+		}
+
+		cell := (unifiedSource{s.unified}).Cell(noteID)
+		if !cell.Secondary || cell.Title == "" || cell.ToolTip == "" || cell.Symbol != "" {
+			t.Errorf("unexpected QueryNote cell: %+v", cell)
+		}
+
+		n := s.unified.nodes[noteID]
+		if wid, ok := s.unified.queriesID(n); ok || wid != 0 {
+			t.Errorf("expected queriesID false for note node, got (%d, %v)", wid, ok)
+		}
+		if m := s.unified.menu(noteID); m != nil {
+			t.Errorf("expected nil context menu for note node, got %d items", len(m))
+		}
+	})
+}
+
+// The unified sidebar marks starred datasets with star.fill, and Add
+// Project and Toggle Star reach the other open windows.
+func TestUnifiedSidebarStarsAndBroadcastsToSiblings(t *testing.T) {
+	w1, _, _ := newLibraryShell(t, "SELECT 1")
+	defer onMain(t, w1.Close)
+
+	var w2 *Shell
+	onMain(t, func() {
+		w2 = w1.NewWindow()
+		if w2 == nil {
+			t.Error("NewWindow returned nil")
+
+			return
+		}
+
+		w1.AddProject("proj-sibling-sync")
+		if _, ok := w2.Explorer.Model.Find("proj-sibling-sync", "", ""); !ok {
+			t.Error("expected AddProject to pin proj-sibling-sync in sibling window w2")
+		}
+
+		w1.RevealObject(app.FakeProject + ".analytics.users")
+		w2.RevealObject(app.FakeProject + ".analytics.users")
+	})
+	defer onMain(t, func() {
+		if w2 != nil {
+			w2.Close()
+		}
+	})
+	if w2 == nil {
+		return
+	}
+
+	waitMain(t, "analytics dataset loaded in both windows", func() bool {
+		_, ok1 := w1.Explorer.Model.Find(app.FakeProject, "analytics", "")
+		_, ok2 := w2.Explorer.Model.Find(app.FakeProject, "analytics", "")
+
+		return ok1 && ok2
+	})
+
+	onMain(t, func() {
+		ds := app.ObjectInfo{Kind: app.KindDataset, Project: app.FakeProject, Dataset: "analytics"}
+		w1.Explorer.ToggleStar(ds)
+
+		w1.unified.Refresh()
+		w2.unified.Refresh()
+
+		ds1, _ := w1.Explorer.Model.Find(app.FakeProject, "analytics", "")
+		ds2, _ := w2.Explorer.Model.Find(app.FakeProject, "analytics", "")
+		if !w2.Explorer.Model.IsStarred(ds2) {
+			t.Error("expected ToggleStar to propagate starred dataset to sibling window w2")
+		}
+
+		r1, ok1 := rowByKey(w1.unified, "node:"+strconv.FormatUint(ds1, 10))
+		r2, ok2 := rowByKey(w2.unified, "node:"+strconv.FormatUint(ds2, 10))
+		if !ok1 || !ok2 {
+			t.Errorf("missing dataset row in unified sidebar: ok1=%v ok2=%v", ok1, ok2)
+
+			return
+		}
+
+		if sym := (unifiedSource{w1.unified}).Cell(r1).Symbol; sym != "star.fill" {
+			t.Errorf("w1 dataset symbol = %q, want star.fill", sym)
+		}
+		if sym := (unifiedSource{w2.unified}).Cell(r2).Symbol; sym != "star.fill" {
+			t.Errorf("w2 dataset symbol = %q, want star.fill", sym)
+		}
+	})
+}

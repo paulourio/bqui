@@ -244,18 +244,45 @@ func NewShell(opts Options) (*Shell, error) {
 	return a.Main(), nil
 }
 
-// Main is the window commands act on: the main window, or the window that
-// was main last.
+// Main is the window commands act on: the main window, the editor window
+// whose lineage window is main, or the window that was main last.
 func (a *App) Main() *Shell {
-	if w := objc.Msg(a.NSApp, "mainWindow"); w != objc.Nil {
-		for _, s := range a.windows {
-			if s.Window == w {
-				return s
-			}
-		}
+	if s := a.shellOf(a.frontWindow("mainWindow")); s != nil {
+		return s
 	}
 
 	return a.last
+}
+
+// shellOf is the editor window that win is or whose lineage window win
+// is, nil for any other window.
+func (a *App) shellOf(win objc.ID) *Shell {
+	if win == objc.Nil {
+		return nil
+	}
+
+	for _, s := range a.windows {
+		if s.Window == win || s.ownsLineageWindow(win) {
+			return s
+		}
+	}
+
+	return nil
+}
+
+// frontOverride, Nil outside tests, stands in for both the key and the
+// main window in frontWindow: a test binary's app is not active, so AppKit
+// makes none of its windows key or main.
+var frontOverride objc.ID
+
+// frontWindow is NSApp's window for which ("keyWindow" or "mainWindow"),
+// the one command routing follows.
+func (a *App) frontWindow(which string) objc.ID {
+	if frontOverride != objc.Nil {
+		return frontOverride
+	}
+
+	return objc.Msg(a.NSApp, which)
 }
 
 // CatalogStores reports how many shared catalog stores are open (smoke

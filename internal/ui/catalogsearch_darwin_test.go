@@ -28,14 +28,17 @@ func TestCatalogSearchDoneAsksAgain(t *testing.T) {
 	replies := func() int64 {
 		return s.Editor.Bridge.Stats().ServerByMethod["response:textDocument/completion"].N
 	}
-	// settled waits until every completion request has its reply, then a
-	// little longer for the page to note it.
+	// settled waits until every completion request has its reply and the
+	// page has handled it: a probe's round trip goes through the same
+	// queue to the page, after the replies.
 	settled := func() int64 {
 		if !waitFor(10*time.Second, func() bool { n := requests(); return n > 0 && replies() >= n }) {
 			t.Fatalf("completion: %d requests, %d replies", requests(), replies())
 		}
 
-		time.Sleep(300 * time.Millisecond)
+		if _, err := s.Editor.ProbeKeys(5 * time.Second); err != nil {
+			t.Fatal(err)
+		}
 
 		return requests()
 	}
@@ -92,12 +95,17 @@ func TestCatalogSearchDoneAsksAgain(t *testing.T) {
 		t.Errorf("a second notice for the same place: asked %v (%s)", asked, why)
 	}
 
-	// The text changes after the last request: its place is gone.
+	// The text changes after the last request: its place is gone. The
+	// page's change report says the model has the new version.
+	changes := s.Editor.Changes()
+
 	if err := s.Editor.Bridge.SendApp("appendText", map[string]string{"text": "\n"}); err != nil {
 		t.Fatal(err)
 	}
 
-	time.Sleep(500 * time.Millisecond)
+	if !waitFor(5*time.Second, func() bool { return s.Editor.Changes() > changes }) {
+		t.Fatal("the page reported no change after appendText")
+	}
 
 	if asked, why := done(); asked || why != "the cursor or text moved" {
 		t.Errorf("a notice after the text changed: asked %v (%s)", asked, why)
