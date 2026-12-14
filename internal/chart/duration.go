@@ -146,7 +146,9 @@ func durLayout(lo, hi float64, n int, u float64, nice bool) (float64, float64, f
 // unit. Ticks step on the clock (1, 2, 5, 10, 15, 30 s and min; 1, 3, 6,
 // 12 h; 1-2-5 days; 1-2-5 decimals below a second) instead of decimals of
 // the unit, and are labelled numfmt.Duration(unit, Units): "0s, 30s, 1m,
-// 1m 30s". o.Format is ignored.
+// 1m 30s". o.Format is ignored, except where the clock steps fail: when
+// they give neighbours the same label, or fewer ticks than a Linear axis
+// would (spans near ±MaxFloat64, subnormal spans), the axis is Linear's.
 func DurationAxis(d Domain, unit numfmt.TimeUnit, sp Space, o LinearOptions) Axis {
 	ext, ok := sp.extent()
 	if !ok || !d.valid() {
@@ -162,11 +164,34 @@ func DurationAxis(d Domain, unit numfmt.TimeUnit, sp Space, o LinearOptions) Axi
 	lo, hi := prepareLinear(d, o)
 	w0 := max(sp.labelSize(label(spec, lo)), sp.labelSize(label(spec, hi)))
 
-	return sp.fit(ext, w0, func(n int) layout {
+	a := sp.fit(ext, w0, func(n int) layout {
 		nlo, nhi, st, vs := durLayout(lo, hi, n, u, o.Nice)
 
 		return layout{lo: nlo, hi: nhi, values: vs, labels: durLabels(unit, u, st, vs), step: st}
 	})
+
+	if !distinctTicks(a.Ticks) {
+		return Linear(d, sp, o)
+	}
+
+	if len(a.Ticks) < 2 {
+		if lin := Linear(d, sp, o); len(lin.Ticks) > len(a.Ticks) {
+			return lin
+		}
+	}
+
+	return a
+}
+
+// distinctTicks reports whether neighbouring ticks have different labels.
+func distinctTicks(ticks []Tick) bool {
+	for i := 1; i < len(ticks); i++ {
+		if ticks[i].Label == ticks[i-1].Label {
+			return false
+		}
+	}
+
+	return true
 }
 
 // durLabels labels ticks as Units durations, unless neighbours would share

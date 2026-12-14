@@ -126,13 +126,50 @@ func FuzzDurationAxis(f *testing.F) {
 		u := numfmt.TimeUnit(unit % 7)
 		a := DurationAxis(Domain{lo, lo + math.Abs(span)}, u, Space{ExtentPx: ext}, LinearOptions{Nice: unit&8 != 0})
 		checkTicks(t, a)
-
-		// Labels stay distinct while the step is a representable count
-		// of fraction digits (MaxDecimals of a second) and the values have
-		// at most 40 digits of nanoseconds (about 10^26 days), beyond
-		// which numfmt writes durations in scientific notation.
-		if a.Step*unitNs[u]/1e9 >= 1e-30 && max(math.Abs(lo), math.Abs(lo+span))*unitNs[u] < 1e40 {
-			checkLabels(t, a)
-		}
+		checkLabels(t, a)
 	})
+}
+
+// TestDurationAxisFallsBackToLinear: where the clock steps give no ticks
+// (±MaxFloat64 on a short axis) or repeated labels (1e41 days), the axis
+// is Linear's. A two-ulp subnormal span has no ticks either way: Linear
+// finds no 1-2-5 step that small. Ordinary spans, and ±MaxFloat64 with
+// room for its labels, keep duration labels (controls).
+func TestDurationAxisFallsBackToLinear(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		d        Domain
+		unit     numfmt.TimeUnit
+		ext      float64
+		minTicks int
+	}{
+		{Domain{-math.MaxFloat64, math.MaxFloat64}, numfmt.Days, 80, 1},
+		{Domain{5e-324, 1e-323}, numfmt.Nanos, 600, 0},
+		{Domain{1e41, 1.005e41}, numfmt.Days, 600, 2},
+	}
+
+	for _, c := range cases {
+		a := DurationAxis(c.d, c.unit, Space{ExtentPx: c.ext}, LinearOptions{})
+		checkTicks(t, a)
+		checkLabels(t, a)
+
+		lin := Linear(c.d, Space{ExtentPx: c.ext}, LinearOptions{})
+		if len(a.Ticks) < c.minTicks || labelsOf(a) != labelsOf(lin) {
+			t.Errorf("%+v %v: labels [%s], want Linear's [%s] with at least %d ticks", c.d, c.unit, labelsOf(a), labelsOf(lin), c.minTicks)
+		}
+	}
+
+	if a := DurationAxis(Domain{-math.MaxFloat64, math.MaxFloat64}, numfmt.Days, Space{ExtentPx: 300}, LinearOptions{}); len(a.Ticks) < 2 || !strings.HasSuffix(a.Ticks[0].Label, "d") {
+		t.Errorf("control ±MaxFloat64 at 300 px: labels %s", labelsOf(a))
+	}
+
+	if a := DurationAxis(Domain{0, 90}, numfmt.Seconds, Space{ExtentPx: 600}, LinearOptions{}); len(a.Ticks) < 2 || a.Ticks[0].Label != "0s" {
+		t.Errorf("control [0, 90] s: labels %s", labelsOf(a))
+	}
+
+	// Narrow: one duration tick, not a Linear number.
+	if a := DurationAxis(Domain{0, 90}, numfmt.Seconds, Space{ExtentPx: 15}, LinearOptions{}); len(a.Ticks) != 1 || !strings.HasSuffix(a.Ticks[0].Label, "s") {
+		t.Errorf("narrow [0, 90] s: labels %s", labelsOf(a))
+	}
 }
