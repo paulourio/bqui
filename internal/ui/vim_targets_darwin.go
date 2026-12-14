@@ -178,7 +178,14 @@ func handleTableAction(win objc.ID, t *appkit.Table, filter objc.ID, act vimnav.
 	return false
 }
 
-func outlinePaneAdapter(id string, win objc.ID, o *appkit.Outline, view, filter objc.ID, onOpen, onInsert, onCopy func(uint64)) vimPane {
+type outlineHandlers struct {
+	open   func(uint64)
+	insert func(uint64)
+	copy   func(uint64)
+	tree   func(uint64, vimnav.ActionKind) bool
+}
+
+func outlinePaneAdapter(id string, win objc.ID, o *appkit.Outline, view, filter objc.ID, h outlineHandlers) vimPane {
 	return vimPane{
 		id:         id,
 		view:       view,
@@ -193,12 +200,12 @@ func outlinePaneAdapter(id string, win objc.ID, o *appkit.Outline, view, filter 
 		},
 		isFocused: func(fr objc.ID) bool { return fr == o.View },
 		act: func(act vimnav.Action) bool {
-			return handleOutlineAction(win, o, filter, act, onOpen, onInsert, onCopy)
+			return handleOutlineAction(win, o, filter, act, h)
 		},
 	}
 }
 
-func handleOutlineAction(win objc.ID, o *appkit.Outline, filter objc.ID, act vimnav.Action, onOpen, onInsert, onCopy func(uint64)) bool {
+func handleOutlineAction(win objc.ID, o *appkit.Outline, filter objc.ID, act vimnav.Action, h outlineHandlers) bool {
 	switch act.Kind {
 	case vimnav.ActionMove:
 		return o.StepRow(act.DRow)
@@ -219,11 +226,17 @@ func handleOutlineAction(win objc.ID, o *appkit.Outline, filter objc.ID, act vim
 			return objc.Send[bool](win, "makeFirstResponder:", filter)
 		}
 	case vimnav.ActionOpen:
-		return runOutlineItemAction(o, onOpen)
+		return runOutlineItemAction(o, h.open)
 	case vimnav.ActionInsertRef:
-		return runOutlineItemAction(o, onInsert)
+		return runOutlineItemAction(o, h.insert)
 	case vimnav.ActionCopy:
-		return runOutlineItemAction(o, onCopy)
+		return runOutlineItemAction(o, h.copy)
+	case vimnav.ActionNewQuery, vimnav.ActionNewFolder, vimnav.ActionRename, vimnav.ActionDelete:
+		if h.tree == nil {
+			return false
+		}
+
+		return h.tree(o.Selected(), act.Kind)
 	default:
 	}
 
@@ -372,7 +385,7 @@ func runPanesVimPane(id string, win objc.ID, rp *runPanes, tab int) (vimPane, bo
 		}
 	case TabJob:
 		if rp.Job != nil && appkit.IsVisible(rp.Job.Outline.View) {
-			vp := outlinePaneAdapter(id, win, rp.Job.Outline, rp.Job.View, objc.Nil, nil, nil, nil)
+			vp := outlinePaneAdapter(id, win, rp.Job.Outline, rp.Job.View, objc.Nil, outlineHandlers{})
 			vp.label = "JOB"
 
 			return vp, true
@@ -406,10 +419,10 @@ func visiblePlanVimPane(id string, win objc.ID, p *PlanPane) (vimPane, bool) {
 		return vimPane{}, false
 	}
 
-	return outlinePaneAdapter(id, win, p.Outline, p.View, objc.Nil,
-		p.selectItem, nil,
-		func(item uint64) { copyStringIfNonEmpty(p.copyText(item)) },
-	), true
+	return outlinePaneAdapter(id, win, p.Outline, p.View, objc.Nil, outlineHandlers{
+		open: p.selectItem,
+		copy: func(item uint64) { copyStringIfNonEmpty(p.copyText(item)) },
+	}), true
 }
 
 // --- Shell vimHost ----------------------------------------------------------
@@ -448,15 +461,16 @@ func (s *Shell) sidebarVimPane() (vimPane, bool) {
 
 	u := s.unified
 
-	vp := outlinePaneAdapter("sidebar", s.Window, u.Outline, u.View, u.Filter,
-		u.openVimRow,
-		func(uint64) {
+	vp := outlinePaneAdapter("sidebar", s.Window, u.Outline, u.View, u.Filter, outlineHandlers{
+		open: u.openVimRow,
+		insert: func(uint64) {
 			if s.insertEnabled() {
 				s.InsertReference()
 			}
 		},
-		func(id uint64) { copyStringIfNonEmpty(u.copyText(id)) },
-	)
+		copy: func(id uint64) { copyStringIfNonEmpty(u.copyText(id)) },
+		tree: u.vimTreeAction,
+	})
 	vp.label = "SIDEBAR"
 
 	return vp, true
@@ -493,7 +507,7 @@ func (s *Shell) contentVimPanes() []vimPane {
 
 	if s.pick != nil && s.pick.list != nil && !s.pick.list.isFolded && appkit.IsVisible(s.pick.list.outline.View) {
 		l := s.pick.list
-		vp := outlinePaneAdapter("jobs", s.Window, l.outline, l.View, objc.Nil, l.doubleClicked, nil, nil)
+		vp := outlinePaneAdapter("jobs", s.Window, l.outline, l.View, objc.Nil, outlineHandlers{open: l.doubleClicked})
 		vp.label = "JOBS"
 		out = append(out, vp)
 	}
@@ -575,7 +589,7 @@ func inspectorVimPane(win objc.ID, p *InspectorPane) (vimPane, bool) {
 	}
 
 	if p.rows != nil && p.rows.values != nil && appkit.IsVisible(p.rows.values.View) {
-		vp := outlinePaneAdapter("inspector", win, p.rows.values, p.View, objc.Nil, nil, nil, nil)
+		vp := outlinePaneAdapter("inspector", win, p.rows.values, p.View, objc.Nil, outlineHandlers{})
 		vp.label = "INSPECTOR"
 
 		return vp, true
@@ -584,14 +598,14 @@ func inspectorVimPane(win objc.ID, p *InspectorPane) (vimPane, bool) {
 	switch p.Segment() {
 	case segSchema:
 		if p.schema != nil && appkit.IsVisible(p.schema.View) {
-			vp := outlinePaneAdapter("inspector", win, p.schema, p.View, objc.Nil, nil, nil, nil)
+			vp := outlinePaneAdapter("inspector", win, p.schema, p.View, objc.Nil, outlineHandlers{})
 			vp.label = "INSPECTOR"
 
 			return vp, true
 		}
 	case segDetails:
 		if p.details != nil && appkit.IsVisible(p.details.View) {
-			vp := outlinePaneAdapter("inspector", win, p.details, p.View, objc.Nil, nil, nil, nil)
+			vp := outlinePaneAdapter("inspector", win, p.details, p.View, objc.Nil, outlineHandlers{})
 			vp.label = "INSPECTOR"
 
 			return vp, true
@@ -890,7 +904,7 @@ func (h resultsVimHost) panes() []vimPane {
 
 	if w.pick != nil && w.pick.list != nil && !w.pick.list.isFolded && appkit.IsVisible(w.pick.list.outline.View) {
 		l := w.pick.list
-		out = append(out, outlinePaneAdapter("jobs", w.Window, l.outline, l.View, objc.Nil, l.doubleClicked, nil, nil))
+		out = append(out, outlinePaneAdapter("jobs", w.Window, l.outline, l.View, objc.Nil, outlineHandlers{open: l.doubleClicked}))
 	}
 
 	if vp, ok := runPanesVimPane("main", w.Window, &w.panes, w.tabs.Selected()); ok {
@@ -898,7 +912,7 @@ func (h resultsVimHost) panes() []vimPane {
 	}
 
 	if w.drawer != nil && w.drawer.open() && w.drawer.rows != nil && appkit.IsVisible(w.drawer.rows.values.View) {
-		out = append(out, outlinePaneAdapter("drawer", w.Window, w.drawer.rows.values, w.drawer.view, objc.Nil, nil, nil, nil))
+		out = append(out, outlinePaneAdapter("drawer", w.Window, w.drawer.rows.values, w.drawer.view, objc.Nil, outlineHandlers{}))
 	}
 
 	return out
@@ -982,7 +996,7 @@ func (h inspectorVimHost) panes() []vimPane {
 	}
 
 	if w.drawer != nil && w.drawer.open() && w.drawer.rows != nil && appkit.IsVisible(w.drawer.rows.values.View) {
-		out = append(out, outlinePaneAdapter("drawer", w.Window, w.drawer.rows.values, w.drawer.view, objc.Nil, nil, nil, nil))
+		out = append(out, outlinePaneAdapter("drawer", w.Window, w.drawer.rows.values, w.drawer.view, objc.Nil, outlineHandlers{}))
 	}
 
 	return out

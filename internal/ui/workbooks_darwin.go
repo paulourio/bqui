@@ -1932,6 +1932,44 @@ func (s *Shell) forgetTrashedQueries(keys []string) {
 	}
 }
 
+// confirmTrash asks for confirmation before moving a query or folder to the
+// Trash (or discarding a draft). Tests answer through s.confirm.
+func (s *Shell) confirmTrash(message, info, action string) bool {
+	if s.confirm != nil {
+		return s.confirm(message, info, action, "Cancel") == appkit.AlertFirst
+	}
+
+	if s.opts.Deterministic {
+		return true
+	}
+
+	return appkit.Confirm(message, info, action, "Cancel") == appkit.AlertFirst
+}
+
+// ConfirmTrashQuery asks for confirmation before moving a query to the Trash.
+func (s *Shell) ConfirmTrashQuery(q store.Query) {
+	if !s.confirmTrash("Move “"+q.DisplayTitle()+"” to the Trash?",
+		"You can restore it from the Trash.", "Move to Trash") {
+		return
+	}
+
+	s.TrashQuery(q)
+}
+
+// ConfirmDiscardDraft asks for confirmation before discarding the current draft.
+func (s *Shell) ConfirmDiscardDraft(title string) {
+	msg := "Discard this draft?"
+	if title != "" {
+		msg = "Discard “" + title + "”?"
+	}
+
+	if !s.confirmTrash(msg, "Unsaved changes in this draft will be lost.", "Discard") {
+		return
+	}
+
+	s.discardDraft()
+}
+
 // TrashQuery moves a query to the Trash; the open query is replaced by another
 // remaining query (or an empty unlinked buffer when none remain).
 func (s *Shell) TrashQuery(q store.Query) {
@@ -1996,8 +2034,7 @@ func (s *Shell) TrashWorkbook(w store.Workbook) {
 	}
 
 	ls := folderTrashListing(lib, w.Name)
-	if !s.opts.Deterministic && appkit.Confirm("Move “"+w.Name+"” to the Trash?",
-		trashWorkbookDetail(ls), "Move to Trash", "Cancel") != appkit.AlertFirst {
+	if !s.confirmTrash("Move “"+w.Name+"” to the Trash?", trashWorkbookDetail(ls), "Move to Trash") {
 		return
 	}
 

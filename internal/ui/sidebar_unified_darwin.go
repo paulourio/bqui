@@ -16,6 +16,7 @@ import (
 	"github.com/paulourio/bqui/internal/search"
 	"github.com/paulourio/bqui/internal/sidebar"
 	"github.com/paulourio/bqui/internal/store"
+	"github.com/paulourio/bqui/internal/vimnav"
 )
 
 // sectionPrefix starts the key of each section header ("section:queries").
@@ -621,6 +622,139 @@ func (u *UnifiedSidebar) openVimRow(id uint64) {
 	}
 
 	u.onDoubleClick(id)
+}
+
+// vimTreeAction runs file-tree Vim commands (%, A, r, dd) on the Queries
+// section of the sidebar, dispatching modal prompts after the key event.
+func (u *UnifiedSidebar) vimTreeAction(id uint64, kind vimnav.ActionKind) bool {
+	if u == nil || u.s == nil || u.s.Workspace.Library() == nil {
+		return false
+	}
+
+	if id == 0 {
+		return u.vimCreateIn("", kind)
+	}
+
+	n, ok := u.nodes[id]
+	if !ok {
+		return false
+	}
+
+	if n.header {
+		return n.key == sectionPrefix+"queries" && u.vimCreateIn("", kind)
+	}
+
+	if n.kind.Source != app.SourceQueries {
+		return false
+	}
+
+	switch n.kind.Query {
+	case app.QueryDraft:
+		return u.vimDraftAction(n, kind)
+	case app.QueryDraftFolder:
+		return u.vimCreateIn("", kind)
+	case app.QueryNote:
+		return false
+	case app.QueryFolder, app.QuerySaved:
+	}
+
+	wid, ok := u.queriesID(n)
+	if !ok {
+		return false
+	}
+
+	wn, ok := u.s.Workbooks.nodes[wid]
+	if !ok {
+		return false
+	}
+
+	switch kind {
+	case vimnav.ActionNewQuery, vimnav.ActionNewFolder:
+		wb, ok := workbookOfNode(wn)
+		if !ok {
+			return false
+		}
+
+		return u.vimCreateIn(wb, kind)
+	case vimnav.ActionRename:
+		return u.vimRenameNode(wn)
+	case vimnav.ActionDelete:
+		return u.vimDeleteNode(wn)
+	default:
+		return false
+	}
+}
+
+func (u *UnifiedSidebar) vimCreateIn(wb string, kind vimnav.ActionKind) bool {
+	switch kind {
+	case vimnav.ActionNewQuery:
+		u.s.main(func() { u.s.PromptNewQueryIn(wb) })
+	case vimnav.ActionNewFolder:
+		u.s.main(func() { u.s.PromptNewFolder(wb) })
+	default:
+		return false
+	}
+
+	return true
+}
+
+func (u *UnifiedSidebar) vimDraftAction(n sidebarNode, kind vimnav.ActionKind) bool {
+	d, ok := u.s.Workspace.Draft()
+	wb := ""
+	title := n.title
+	if ok {
+		wb = d.Workbook
+		if d.Name != "" {
+			title = d.Name
+		}
+	}
+
+	switch kind {
+	case vimnav.ActionNewQuery, vimnav.ActionNewFolder:
+		return u.vimCreateIn(wb, kind)
+	case vimnav.ActionRename:
+		u.s.main(u.s.renameDraft)
+	case vimnav.ActionDelete:
+		u.s.main(func() { u.s.ConfirmDiscardDraft(title) })
+	default:
+		return false
+	}
+
+	return true
+}
+
+func (u *UnifiedSidebar) vimRenameNode(wn wbNode) bool {
+	switch {
+	case wn.workbook != nil:
+		w := *wn.workbook
+		u.s.main(func() { u.s.RenameWorkbook(w) })
+	case wn.query != nil:
+		q := *wn.query
+		u.s.main(func() { u.s.RenameQuery(q) })
+	default:
+		return false
+	}
+
+	return true
+}
+
+func (u *UnifiedSidebar) vimDeleteNode(wn wbNode) bool {
+	switch {
+	case wn.workbook != nil:
+		top := wn.topWorkbook
+		if top.Path == "" {
+			top = *wn.workbook
+		}
+
+		u.s.main(func() { u.s.TrashWorkbook(top) })
+	case wn.query != nil:
+		q := *wn.query
+		u.s.main(func() { u.s.ConfirmTrashQuery(q) })
+	default:
+		return false
+	}
+
+	return true
 }
 
 func (u *UnifiedSidebar) addVimTargets(c *targetCollector, viewport bool) {

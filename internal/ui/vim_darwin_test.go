@@ -1352,3 +1352,177 @@ func TestVimFluidSwitchCollapsedHintsAndClipboard(t *testing.T) {
 		return appkit.PasteboardString() == "SELECT alpha, beta"
 	})
 }
+
+func TestVimSidebarTreeOperations(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.toml")
+	writeVimTestConfig(t, cfgPath, false, true)
+	t.Setenv(bqconfig.UserConfigEnv, cfgPath)
+
+	s, lib, _ := newLibraryShell(t, "")
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	teamDir := filepath.Join(lib.Root, "team")
+	if err := os.MkdirAll(teamDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	reportPath := filepath.Join(teamDir, "report.sql")
+	if err := os.WriteFile(reportPath, []byte("SELECT 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	onMain(t, func() {
+		objc.Msg(s.NSApp, "activateIgnoringOtherApps:", true)
+		objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)
+		s.Workbooks.Reload()
+		s.unified.Outline.Expand(s.unified.idOf("section:queries"), true)
+		s.unified.Outline.Expand(s.unified.idOf("dir:team"), true)
+	})
+	waitKeyWindow(t, s.Window)
+
+	var queryRowID, folderRowID, currentRowID uint64
+	onMain(t, func() {
+		queryRowID = s.unified.idOf("query:" + reportPath)
+		folderRowID = s.unified.idOf("dir:team")
+		currentRowID = s.unified.idOf("section:current")
+		if _, ok := s.unified.nodes[queryRowID]; !ok {
+			t.Fatalf("sidebar missing query row for %s", reportPath)
+		}
+
+		s.unified.Outline.Focus()
+		s.unified.Outline.Select(queryRowID)
+	})
+
+	// 1. Unbound plain keys and single 'd' never trigger macOS type-to-select.
+	onMain(t, func() {
+		sendVimKey(s.Window, "x", 0)
+		if got := s.unified.Outline.Selected(); got != queryRowID {
+			t.Errorf("after unbound 'x', selected = %d, want %d (type-select leaked)", got, queryRowID)
+		}
+
+		sendVimKey(s.Window, "d", 0)
+		if got := s.unified.Outline.Selected(); got != queryRowID {
+			t.Errorf("after first 'd', selected = %d, want %d (type-select leaked)", got, queryRowID)
+		}
+
+		if got := s.vim.state.Pending(); got != "d" {
+			t.Errorf("after first 'd', pending = %q, want \"d\"", got)
+		}
+
+		sendVimKey(s.Window, "\x1b", 0)
+		if got := s.vim.state.Pending(); got != "" {
+			t.Errorf("after d+Esc, pending = %q, want empty", got)
+		}
+
+		if !s.unified.Outline.Focused() {
+			t.Error("d+Esc left sidebar focus instead of only cancelling pending d")
+		}
+	})
+
+	// 2. '%' prompts New Query in the query's folder; 'A' prompts New Folder; 'r' prompts Rename.
+	var prompts []string
+	onMain(t, func() {
+		s.SetPrompt(func(message, _, value string) (string, bool) {
+			prompts = append(prompts, message+"|"+value)
+
+			return "", false
+		})
+		sendVimKey(s.Window, "%", appkit.ModShift)
+		sendVimKey(s.Window, "A", appkit.ModShift)
+		sendVimKey(s.Window, "r", 0)
+	})
+
+	waitMain(t, "sidebar %, A, r dispatched prompts", func() bool {
+		return len(prompts) == 3
+	})
+
+	onMain(t, func() {
+		s.SetPrompt(nil)
+		want := []string{
+			"New Query in “team”|",
+			"New Folder in “team”|",
+			"Rename Query|report",
+		}
+		if !slices.Equal(prompts, want) {
+			t.Errorf("prompts = %q, want %q", prompts, want)
+		}
+	})
+
+	// 3. 'dd' on a query always asks for confirmation; Cancel keeps file, Confirm trashes it.
+	var confirms []string
+	answer := appkit.AlertSecond
+	onMain(t, func() {
+		s.confirm = func(message, _ string, _ ...string) int {
+			confirms = append(confirms, message)
+
+			return answer
+		}
+		sendVimKey(s.Window, "d", 0)
+		sendVimKey(s.Window, "d", 0)
+	})
+
+	waitMain(t, "first dd prompted confirmation", func() bool {
+		return len(confirms) == 1
+	})
+
+	if _, err := os.Stat(reportPath); err != nil {
+		t.Fatalf("cancelled dd removed query: %v", err)
+	}
+
+	onMain(t, func() {
+		answer = appkit.AlertFirst
+		sendVimKey(s.Window, "d", 0)
+		sendVimKey(s.Window, "d", 0)
+	})
+
+	waitMain(t, "confirmed dd trashed query", func() bool {
+		_, err := os.Stat(reportPath)
+
+		return os.IsNotExist(err)
+	})
+
+	// 4. 'dd' on a folder asks for confirmation and respects Cancel.
+	onMain(t, func() {
+		answer = appkit.AlertSecond
+		s.unified.Outline.Select(folderRowID)
+		sendVimKey(s.Window, "d", 0)
+		sendVimKey(s.Window, "d", 0)
+	})
+
+	waitMain(t, "folder dd prompted confirmation", func() bool {
+		return len(confirms) == 3
+	})
+
+	if _, err := os.Stat(teamDir); err != nil {
+		t.Fatalf("cancelled folder dd removed folder: %v", err)
+	}
+
+	// 5. Non-Queries rows ignore %, A, r, dd cleanly without prompting.
+	onMain(t, func() {
+		prompts = nil
+		s.SetPrompt(func(message, _, value string) (string, bool) {
+			prompts = append(prompts, message+"|"+value)
+
+			return "", false
+		})
+		s.unified.Outline.Select(currentRowID)
+		sendVimKey(s.Window, "%", appkit.ModShift)
+		sendVimKey(s.Window, "A", appkit.ModShift)
+		sendVimKey(s.Window, "r", 0)
+		sendVimKey(s.Window, "d", 0)
+		sendVimKey(s.Window, "d", 0)
+	})
+
+	onMain(t, func() {
+		s.SetPrompt(nil)
+		s.confirm = nil
+		if len(prompts) != 0 {
+			t.Errorf("non-Queries row triggered prompts: %q", prompts)
+		}
+
+		if len(confirms) != 3 {
+			t.Errorf("non-Queries row triggered confirm: %q", confirms)
+		}
+	})
+}
+

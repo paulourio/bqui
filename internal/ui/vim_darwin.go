@@ -333,7 +333,9 @@ func (vc *vimController) dispatchPaneAction(pane *vimPane, act vimnav.Action) bo
 	case vimnav.ActionMove, vimnav.ActionEdge, vimnav.ActionPage,
 		vimnav.ActionExpand, vimnav.ActionCollapseOrParent,
 		vimnav.ActionFocusFilter, vimnav.ActionOpen,
-		vimnav.ActionInsertRef, vimnav.ActionZoom:
+		vimnav.ActionInsertRef, vimnav.ActionNewQuery,
+		vimnav.ActionNewFolder, vimnav.ActionRename,
+		vimnav.ActionDelete, vimnav.ActionZoom:
 		if pane != nil && pane.act != nil {
 			pane.act(act)
 		}

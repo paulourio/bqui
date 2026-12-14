@@ -105,6 +105,14 @@ const (
 	ActionOpen
 	// ActionInsertRef inserts a reference to the selected outline item.
 	ActionInsertRef
+	// ActionNewQuery prompts to create a new query in the selected folder.
+	ActionNewQuery
+	// ActionNewFolder prompts to create a new folder in the selected folder.
+	ActionNewFolder
+	// ActionRename prompts to rename the selected outline item.
+	ActionRename
+	// ActionDelete prompts to delete/trash the selected outline item.
+	ActionDelete
 	// ActionFocusPane moves focus to a neighboring pane in direction Dir.
 	ActionFocusPane
 	// ActionFocusEditor returns focus directly to the SQL editor pane.
@@ -157,6 +165,7 @@ const (
 	pendingCtrlW = "⌃W"
 	pendingG     = "g"
 	pendingY     = "y"
+	pendingD     = "d"
 )
 
 // State is the immutable value-type state of the pane navigation machine.
@@ -339,6 +348,8 @@ func stepPending(st State, ev KeyInput, focus FocusKind) (State, Action) {
 		return stepPendingG(st, ev, focus)
 	case pendingY:
 		return stepPendingY(st, ev, focus)
+	case pendingD:
+		return stepPendingD(st, ev, focus)
 	default:
 		return clearPending(st), Action{Kind: ActionConsume}
 	}
@@ -389,6 +400,13 @@ func stepPendingY(st State, ev KeyInput, focus FocusKind) (State, Action) {
 			WholeRow: true,
 			Count:    countOrOne(st.count),
 		}
+	}
+	return clearPending(st), Action{Kind: ActionConsume}
+}
+
+func stepPendingD(st State, ev KeyInput, focus FocusKind) (State, Action) {
+	if ev.Char == "d" && focus == FocusOutline {
+		return st.Reset(), Action{Kind: ActionDelete}
 	}
 	return clearPending(st), Action{Kind: ActionConsume}
 }
@@ -490,6 +508,11 @@ func stepGlobalCommand(st State, ev KeyInput, focus FocusKind) (State, Action, b
 }
 
 func stepFocusAction(st State, ev KeyInput, focus FocusKind) (State, Action, bool) {
+	if focus == FocusOutline {
+		if next, act, ok := stepOutlineAction(st, ev); ok {
+			return next, act, true
+		}
+	}
 	switch ev.Char {
 	case "y":
 		if st.mode == ModeVisualGrid && focus == FocusGrid {
@@ -507,10 +530,6 @@ func stepFocusAction(st State, ev KeyInput, focus FocusKind) (State, Action, boo
 			WholeRow: false,
 			Count:    countOrOne(st.count),
 		}, true
-	case "i":
-		if focus == FocusOutline {
-			return st.Reset(), Action{Kind: ActionInsertRef}, true
-		}
 	case "+", "=", "-":
 		if focus == FocusCanvas {
 			n := countOrOne(st.count)
@@ -532,6 +551,24 @@ func stepFocusAction(st State, ev KeyInput, focus FocusKind) (State, Action, boo
 	return State{}, Action{}, false
 }
 
+func stepOutlineAction(st State, ev KeyInput) (State, Action, bool) {
+	switch ev.Char {
+	case "i":
+		return st.Reset(), Action{Kind: ActionInsertRef}, true
+	case "%":
+		return st.Reset(), Action{Kind: ActionNewQuery}, true
+	case "A":
+		return st.Reset(), Action{Kind: ActionNewFolder}, true
+	case "r":
+		return st.Reset(), Action{Kind: ActionRename}, true
+	case "d":
+		next, act := startPending(st, pendingD)
+		return next, act, true
+	default:
+		return State{}, Action{}, false
+	}
+}
+
 func stepMotion(st State, ev KeyInput, focus FocusKind) (State, Action) {
 	n := countOrOne(st.count)
 	ext := isExtending(st, focus)
@@ -549,13 +586,14 @@ func stepMotion(st State, ev KeyInput, focus FocusKind) (State, Action) {
 			Extend:     ext,
 		}
 	case "h", "l", "w", "b", "0", "$":
-		return stepHorizontal(st, ev.Char, focus, n, ext)
+		return stepHorizontal(st, ev, focus, n, ext)
 	default:
-		return unhandled(st)
+		return unhandledNormal(st, ev)
 	}
 }
 
-func stepHorizontal(st State, ch string, focus FocusKind, n int, ext bool) (State, Action) {
+func stepHorizontal(st State, ev KeyInput, focus FocusKind, n int, ext bool) (State, Action) {
+	ch := ev.Char
 	if focus == FocusOutline {
 		switch ch {
 		case "l":
@@ -563,7 +601,7 @@ func stepHorizontal(st State, ch string, focus FocusKind, n int, ext bool) (Stat
 		case "h":
 			return clearPending(st), Action{Kind: ActionCollapseOrParent}
 		default:
-			return unhandled(st)
+			return unhandledNormal(st, ev)
 		}
 	}
 	switch ch {
@@ -580,7 +618,7 @@ func stepHorizontal(st State, ch string, focus FocusKind, n int, ext bool) (Stat
 			return clearPending(st), Action{Kind: ActionEdge, Horizontal: true, End: true, Extend: ext}
 		}
 	}
-	return unhandled(st)
+	return unhandledNormal(st, ev)
 }
 
 func startPending(st State, prefix string) (State, Action) {
@@ -601,6 +639,13 @@ func clearPending(st State) State {
 
 func unhandled(st State) (State, Action) {
 	if st.count > 0 || st.pending != "" {
+		return clearPending(st), Action{Kind: ActionConsume}
+	}
+	return st, Action{Kind: ActionNone}
+}
+
+func unhandledNormal(st State, ev KeyInput) (State, Action) {
+	if st.count > 0 || st.pending != "" || isPrintable(ev.Char) {
 		return clearPending(st), Action{Kind: ActionConsume}
 	}
 	return st, Action{Kind: ActionNone}

@@ -546,7 +546,7 @@ func TestGridVisualAndTableMotions(t *testing.T) {
 		{name: "table_j", focus: FocusTable, keys: []KeyInput{key("j")}, want: Action{Kind: ActionMove, DRow: 1, Count: 1}},
 		{name: "table_0", focus: FocusTable, keys: []KeyInput{key("0")}, want: Action{Kind: ActionEdge, Horizontal: true, End: false}},
 		{name: "table_dollar", focus: FocusTable, keys: []KeyInput{key("$")}, want: Action{Kind: ActionEdge, Horizontal: true, End: true}},
-		{name: "table_v_ignored", focus: FocusTable, keys: []KeyInput{key("v")}, want: Action{Kind: ActionNone}},
+		{name: "table_v_consumed", focus: FocusTable, keys: []KeyInput{key("v")}, want: Action{Kind: ActionConsume}},
 	}
 
 	for _, tc := range tests {
@@ -614,10 +614,19 @@ func TestOutlineAndCanvasActions(t *testing.T) {
 		{name: "outline_expand", focus: FocusOutline, keys: []KeyInput{key("l")}, want: Action{Kind: ActionExpand}},
 		{name: "outline_collapse", focus: FocusOutline, keys: []KeyInput{key("h")}, want: Action{Kind: ActionCollapseOrParent}},
 		{name: "outline_insert_ref", focus: FocusOutline, keys: []KeyInput{key("i")}, want: Action{Kind: ActionInsertRef}},
-		{name: "grid_i_ignored", focus: FocusGrid, keys: []KeyInput{key("i")}, want: Action{Kind: ActionNone}},
+		{name: "outline_new_query", focus: FocusOutline, keys: []KeyInput{{Char: "%", Shift: true}}, want: Action{Kind: ActionNewQuery}},
+		{name: "outline_new_folder", focus: FocusOutline, keys: []KeyInput{{Char: "A", Shift: true}}, want: Action{Kind: ActionNewFolder}},
+		{name: "outline_rename", focus: FocusOutline, keys: []KeyInput{key("r")}, want: Action{Kind: ActionRename}},
+		{name: "outline_delete_dd", focus: FocusOutline, keys: []KeyInput{key("d"), key("d")}, want: Action{Kind: ActionDelete}},
+		{name: "outline_d_other_cancels", focus: FocusOutline, keys: []KeyInput{key("d"), key("j")}, want: Action{Kind: ActionConsume}},
+		{name: "grid_i_consumed", focus: FocusGrid, keys: []KeyInput{key("i")}, want: Action{Kind: ActionConsume}},
+		{name: "grid_percent_consumed", focus: FocusGrid, keys: []KeyInput{{Char: "%", Shift: true}}, want: Action{Kind: ActionConsume}},
+		{name: "grid_dd_consumed", focus: FocusGrid, keys: []KeyInput{key("d")}, want: Action{Kind: ActionConsume}},
 		{name: "outline_j", focus: FocusOutline, keys: []KeyInput{key("j")}, want: Action{Kind: ActionMove, DRow: 1, Count: 1}},
 		{name: "outline_open", focus: FocusOutline, keys: []KeyInput{key("o")}, want: Action{Kind: ActionOpen}},
-		{name: "outline_v_ignored", focus: FocusOutline, keys: []KeyInput{key("v")}, want: Action{Kind: ActionNone}},
+		{name: "outline_v_consumed", focus: FocusOutline, keys: []KeyInput{key("v")}, want: Action{Kind: ActionConsume}},
+		{name: "outline_w_consumed", focus: FocusOutline, keys: []KeyInput{key("w")}, want: Action{Kind: ActionConsume}},
+		{name: "outline_zero_consumed", focus: FocusOutline, keys: []KeyInput{key("0")}, want: Action{Kind: ActionConsume}},
 		{name: "canvas_zoom_in_plus", focus: FocusCanvas, keys: []KeyInput{key("+")}, want: Action{Kind: ActionZoom, ZoomDelta: 1, Count: 1}},
 		{name: "canvas_zoom_in_eq", focus: FocusCanvas, keys: []KeyInput{key("=")}, want: Action{Kind: ActionZoom, ZoomDelta: 1, Count: 1}},
 		{name: "canvas_zoom_in_count", focus: FocusCanvas, keys: []KeyInput{key("3"), key("+")}, want: Action{Kind: ActionZoom, ZoomDelta: 3, Count: 3}},
@@ -626,19 +635,60 @@ func TestOutlineAndCanvasActions(t *testing.T) {
 		{name: "canvas_count_with_zero_moves", focus: FocusCanvas, keys: []KeyInput{key("1"), key("0"), key("j")}, want: Action{Kind: ActionMove, DRow: 10, Count: 10}},
 		{name: "canvas_pan_left", focus: FocusCanvas, keys: []KeyInput{key("h")}, want: Action{Kind: ActionMove, DCol: -1, Count: 1}},
 		{name: "canvas_pan_right", focus: FocusCanvas, keys: []KeyInput{key("l")}, want: Action{Kind: ActionMove, DCol: 1, Count: 1}},
-		{name: "grid_plus_ignored", focus: FocusGrid, keys: []KeyInput{key("+")}, want: Action{Kind: ActionNone}},
+		{name: "grid_plus_consumed", focus: FocusGrid, keys: []KeyInput{key("+")}, want: Action{Kind: ActionConsume}},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, act := stepSeq(State{}, tc.focus, tc.keys...)
-			if act != tc.want {
-				t.Fatalf("got %+v, want %+v", act, tc.want)
+			st, act := stepSeq(State{}, tc.focus, tc.keys...)
+			if act != tc.want || st.Pending() != "" {
+				t.Fatalf("got (%+v, pending=%q), want (%+v, pending=\"\")", act, st.Pending(), tc.want)
 			}
 		})
 	}
+
+	t.Run("outline_pending_d_and_escape", func(t *testing.T) {
+		t.Parallel()
+
+		st, act := Step(State{}, key("d"), FocusOutline)
+		if act.Kind != ActionConsume || st.Pending() != "d" {
+			t.Fatalf("first d: got (%+v, pending=%q), want (ActionConsume, \"d\")", act, st.Pending())
+		}
+
+		st, act = Step(st, KeyInput{Escape: true}, FocusOutline)
+		if act.Kind != ActionConsume || st.Pending() != "" {
+			t.Fatalf("d then Esc: got (%+v, pending=%q), want (ActionConsume, \"\")", act, st.Pending())
+		}
+	})
+
+	t.Run("gui_panes_consume_unbound_printable_but_pass_special_keys", func(t *testing.T) {
+		t.Parallel()
+
+		panes := []FocusKind{FocusOutline, FocusTable, FocusGrid, FocusCanvas}
+		for _, focus := range panes {
+			for _, ev := range []KeyInput{key("a"), key("x"), key("z"), key(" ")} {
+				st, act := Step(State{}, ev, focus)
+				if act.Kind != ActionConsume || st.Pending() != "" {
+					t.Errorf("focus=%v printable %+v: got (%+v, pending=%q), want ActionConsume", focus, ev, act, st.Pending())
+				}
+			}
+			for _, ev := range []KeyInput{
+				{Char: "\uF701"}, // macOS NSUp/DownArrowFunctionKey (PUA)
+				{Char: "\uF705"}, // macOS NSF2FunctionKey (PUA)
+				{Char: "\t"},
+				{Char: "\x19", Shift: true},
+				{Backspace: true},
+				ctrl(";"),
+			} {
+				st, act := Step(State{}, ev, focus)
+				if act.Kind != ActionNone || st.Pending() != "" {
+					t.Errorf("focus=%v special %+v: got (%+v, pending=%q), want ActionNone", focus, ev, act, st.Pending())
+				}
+			}
+		}
+	})
 }
 
 func TestWindowAndTabChords(t *testing.T) {
