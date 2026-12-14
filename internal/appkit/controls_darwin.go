@@ -218,6 +218,77 @@ func (s *Segmented) FitWidths(padding, minWidth float64) {
 	s.SizeToFit()
 }
 
+// VisibleSegmentRects returns one flipped window.contentView rectangle per
+// segment (a zero Rect for any segment that is hidden or off-screen).
+// Auto-sized segments (width == 0) evenly divide the remaining control width.
+func (s *Segmented) VisibleSegmentRects(window objc.ID) []Rect {
+	if s == nil || s.View == objc.Nil || window == objc.Nil {
+		return nil
+	}
+
+	n := s.SegmentCount()
+	if n <= 0 {
+		return nil
+	}
+
+	out := make([]Rect, n)
+	if !IsVisible(s.View) || objc.Msg(s.View, "window") != window {
+		return out
+	}
+
+	bounds := ViewBounds(s.View)
+	if bounds.Size.Width <= 0 || bounds.Size.Height <= 0 {
+		return out
+	}
+
+	widths, totalW := s.resolvedSegmentWidths(n, bounds.Size.Width)
+	x := bounds.Origin.X + max((bounds.Size.Width-totalW)/2, 0)
+
+	for i, w := range widths {
+		local := MakeRect(x, bounds.Origin.Y, w, bounds.Size.Height)
+		x += w
+
+		if r, ok := ViewSubrectInContent(window, s.View, local); ok {
+			out[i] = r
+		}
+	}
+
+	return out
+}
+
+func (s *Segmented) resolvedSegmentWidths(n int, boundsWidth float64) (widths []float64, total float64) {
+	widths = make([]float64, n)
+
+	var (
+		explicitSum float64
+		autoCount   int
+	)
+
+	for i := range n {
+		w := s.SegmentWidth(i)
+		widths[i] = w
+
+		if w > 0 {
+			explicitSum += w
+		} else {
+			autoCount++
+		}
+	}
+
+	if autoCount > 0 {
+		autoWidth := max(0.0, boundsWidth-explicitSum) / float64(autoCount)
+		for i, w := range widths {
+			if w <= 0 {
+				widths[i] = autoWidth
+			}
+		}
+
+		return widths, explicitSum + float64(autoCount)*autoWidth
+	}
+
+	return widths, explicitSum
+}
+
 // NewSearchField creates an NSSearchField that calls onChange as the user types.
 func NewSearchField(placeholder string, onChange func(text string)) objc.ID {
 	f := objc.Msg(objc.New("NSSearchField"), "autorelease") // see the package doc on ownership
