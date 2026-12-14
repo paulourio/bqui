@@ -134,3 +134,31 @@ func TestSamplerMissingTool(t *testing.T) {
 		t.Errorf("no warning for a missing tool: %q", buf.String())
 	}
 }
+
+// TestSamplerKeepsSamplesPrivate: the tool writes the file under its own
+// umask (0644 here); the sampler leaves it 0600.
+func TestSamplerKeepsSamplesPrivate(t *testing.T) {
+	tool := filepath.Join(t.TempDir(), "sample")
+	if err := os.WriteFile(tool, []byte("#!/bin/sh\numask 022\necho \"$@\" > \"$5\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	s := NewSampler(t.TempDir(), slog.New(slog.DiscardHandler))
+	s.Command = tool
+
+	path := s.Sample()
+	if path == "" {
+		t.Fatal("first run did not start")
+	}
+
+	s.wg.Wait()
+
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := info.Mode().Perm(); got != 0o600 {
+		t.Errorf("sample file mode %#o, want 0600", got)
+	}
+}

@@ -1,11 +1,14 @@
 //go:build unix
 
-// Package instance coordinates single-instance launches per library using an
-// advisory file lock and a user-private Unix domain socket.
+// Package instance coordinates single-instance launches using an advisory
+// file lock and a user-private Unix domain socket. Options.Key scopes the
+// coordination; bqui uses one key for the whole app ("app", in cmd/bqui),
+// so every library shares one running instance.
 //
-// The first launch acquires the flock and binds the socket; subsequent launches
-// for the same library connect, ask the primary to open a new window, and exit
-// without initializing AppKit or opening the local database.
+// The first launch acquires the flock and binds the socket; later launches
+// with the same key connect, forward their commands (a new window, or paths
+// to open), and exit without initializing AppKit or opening the local
+// database.
 package instance
 
 import (
@@ -593,8 +596,8 @@ func readBoundedLineFrom(br *bufio.Reader, limit int64) (string, error) {
 }
 
 func resolvePaths(dir, key string) (lockPath, sockPath string, err error) {
-	if err = os.MkdirAll(dir, 0o700); err != nil {
-		return "", "", fmt.Errorf("creating instance directory: %w", err)
+	if err = privateDir(dir); err != nil {
+		return "", "", err
 	}
 
 	base := baseName(key)
@@ -629,33 +632,67 @@ func baseName(key string) string {
 }
 
 func ensureShortSocketDir() (string, error) {
-	uid := os.Getuid()
-	dir := filepath.Join("/tmp", "bqui-"+strconv.Itoa(uid))
+	dir := filepath.Join("/tmp", "bqui-"+strconv.Itoa(os.Getuid()))
 
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("creating short socket directory: %w", err)
 	}
 
+	// The shared /tmp may hold a link another user planted: refuse links.
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return "", err
 	}
 
-	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+	if info.Mode()&os.ModeSymlink != 0 {
 		return "", fmt.Errorf("short socket directory %s is not a real directory", dir)
 	}
 
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || int(st.Uid) != uid {
-		return "", fmt.Errorf("short socket directory %s is not owned by uid %d", dir, uid)
-	}
-
-	if info.Mode().Perm()&0o077 != 0 {
-		//nolint:gosec // G302: user-private socket directory requires owner execute bit (0700).
-		if err := os.Chmod(dir, 0o700); err != nil {
-			return "", fmt.Errorf("securing short socket directory: %w", err)
-		}
+	if err := requirePrivate("short socket directory", dir, info); err != nil {
+		return "", err
 	}
 
 	return dir, nil
+}
+
+// privateDir creates dir 0700 when it is absent and checks it with
+// requirePrivate. It follows a link: the default folder lies under
+// ~/Library/Caches, which a user may link elsewhere, and a link to a
+// private folder of the user's is fine.
+func privateDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("creating instance directory: %w", err)
+	}
+
+	info, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("instance directory: %w", err)
+	}
+
+	return requirePrivate("instance directory", dir, info)
+}
+
+// requirePrivate checks that info describes a directory owned by this
+// user and removes group and other access from it when it has any. role
+// names the folder in its errors.
+func requirePrivate(role, dir string, info os.FileInfo) error {
+	if !info.IsDir() {
+		return fmt.Errorf("%s %s is not a directory", role, dir)
+	}
+
+	uid := os.Getuid()
+
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || int(st.Uid) != uid {
+		return fmt.Errorf("%s %s is not owned by uid %d", role, dir, uid)
+	}
+
+	if info.Mode().Perm()&0o077 != 0 {
+		//nolint:gosec // G302: a private folder needs the owner's execute bit (0700).
+		if err := os.Chmod(dir, 0o700); err != nil {
+			return fmt.Errorf("securing %s %s: %w", role, dir, err)
+		}
+	}
+
+	return nil
 }

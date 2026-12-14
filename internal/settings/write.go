@@ -12,6 +12,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/paulourio/bqlang/bqconfig"
+	"golang.org/x/sys/unix"
 
 	"github.com/paulourio/bqui/internal/tomledit"
 )
@@ -27,8 +28,18 @@ type ProblemsError struct {
 	Problems []bqconfig.Problem
 }
 
+// Error names the first error, else the first warning; write builds the
+// value only with an error, but a caller may build one with warnings
+// alone or none.
 func (e *ProblemsError) Error() string {
 	p := firstError(e.Problems)
+	if p == nil && len(e.Problems) > 0 {
+		p = &e.Problems[0]
+	}
+
+	if p == nil {
+		return "settings: the file has problems"
+	}
 
 	return fmt.Sprintf("line %d: %s", p.Line, p.Message)
 }
@@ -271,8 +282,14 @@ func hasTOMLValues(doc map[string]any) bool {
 // replace writes text to a temporary file beside path and renames it over
 // path. The user file and its folder stay private (0600, 0700); a folder
 // file is shared with the SQL beside it (0644, 0755). An existing file
-// keeps its mode.
+// keeps its mode. When path is a link (into a dotfiles folder, say), the
+// write goes to the file it points to and the link stays.
 func replace(path string, text []byte, private bool) error {
+	path, linkErr := linkTarget(path)
+	if linkErr != nil {
+		return fmt.Errorf("settings: %w", linkErr)
+	}
+
 	dir := filepath.Dir(path)
 	dirMode, fileMode := os.FileMode(0o755), os.FileMode(0o644)
 
@@ -307,6 +324,36 @@ func replace(path string, text []byte, private bool) error {
 	}
 
 	return nil
+}
+
+// linkTarget returns the file a link at path points to, or path itself
+// when it is not a link or does not exist. A link that cannot be written
+// through is an error whose text, a sentence naming the link, Load shows
+// as the view's ReadOnly reason:
+//   - its target is missing: writing would either replace the link or
+//     create a file the user may not expect;
+//   - its target's folder is not writable (a link into /nix/store, say):
+//     the temporary file cannot be made there.
+func linkTarget(path string) (string, error) {
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return path, nil //nolint:nilerr // a missing or plain file is written in place
+	}
+
+	target, err := filepath.EvalSymlinks(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("%s is a link whose target is missing", path)
+	}
+
+	if err != nil {
+		return "", err
+	}
+
+	if dir := filepath.Dir(target); unix.Access(dir, unix.W_OK|unix.X_OK) != nil {
+		return "", fmt.Errorf("%s is a link into a folder bqui can't write: %s", path, dir)
+	}
+
+	return target, nil
 }
 
 func writeAll(f *os.File, text []byte, mode os.FileMode) error {

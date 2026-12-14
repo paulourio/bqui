@@ -357,3 +357,66 @@ func TestTypedNilLogValuerAndMultilineError(t *testing.T) {
 		t.Errorf("missing log output: %q", out.String())
 	}
 }
+
+// TestSetupMakesTheLogFolderPrivate: a folder an older bqui left 0750 ends
+// 0700, as does a new one, since records carry SQL and prompts.
+func TestSetupMakesTheLogFolderPrivate(t *testing.T) {
+	for name, existing := range map[string]bool{"older folder": true, "new folder": false} {
+		t.Run(name, func(t *testing.T) {
+			keepDefault(t)
+
+			dir := filepath.Join(t.TempDir(), "bqui")
+			if existing {
+				if err := os.Mkdir(dir, 0o750); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := os.Chmod(dir, 0o750); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stderr.Close()
+
+			closeFn, err := setup(dir, Options{}, stderr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeFn()
+
+			info, err := os.Stat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := info.Mode().Perm(); got != 0o700 {
+				t.Errorf("log folder mode %#o, want 0700", got)
+			}
+		})
+	}
+}
+
+// TestHandlerLogsATypedNilError: an attribute holding a typed nil error
+// pointer is written like any other record, without a panic.
+func TestHandlerLogsATypedNilError(t *testing.T) {
+	var buf bytes.Buffer
+	h := newHandler(sink{out: &buf, level: slog.LevelDebug, blocks: true})
+	logger := slog.New(h)
+
+	var pathErr *os.PathError // typed-nil error pointer
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("logger panicked on typed-nil error attr: %v", r)
+		}
+	}()
+
+	logger.Info("operation finished", "err", pathErr)
+
+	if !strings.Contains(buf.String(), "operation finished") {
+		t.Errorf("record missing: %q", buf.String())
+	}
+}

@@ -1,13 +1,16 @@
 package kiroapi
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -15,6 +18,8 @@ import (
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/paulourio/bqui/internal/netbound"
 )
 
 var testToken = Token{Access: testSecret, ProfileARN: testARN, Region: "us-east-1", Source: SourceCLI}
@@ -319,5 +324,88 @@ func TestClean(t *testing.T) {
 		if got := Clean(in); got != want {
 			t.Errorf("Clean(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// silentProxy is a CONNECT proxy that reads the CONNECT and never
+// answers. It reports each CONNECT on connects and each client close on
+// closed.
+func silentProxy(t *testing.T) (u *url.URL, connects, closed <-chan struct{}) {
+	t.Helper()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = ln.Close() })
+
+	conn, done := make(chan struct{}, 8), make(chan struct{}, 8)
+
+	go func() {
+		for {
+			c, acceptErr := ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+
+			go func() {
+				defer c.Close()
+
+				br := bufio.NewReader(c)
+				if _, err := http.ReadRequest(br); err != nil {
+					return
+				}
+
+				conn <- struct{}{}
+				_, _ = io.Copy(io.Discard, br)
+				done <- struct{}{}
+			}()
+		}
+	}()
+
+	return &url.URL{Scheme: "http", Host: ln.Addr().String()}, conn, done
+}
+
+// TestCompleteEndsItsDialWhenCancelled: a completion cancelled at the next
+// keystroke while its proxy has not answered CONNECT closes that
+// connection at once, though the CONNECT limit is far off. Go's transport
+// would keep the dial for a minute.
+func TestCompleteEndsItsDialWhenCancelled(t *testing.T) {
+	srv := httptest.NewTLSServer(reply(http.StatusOK, `{"completions":[]}`))
+	t.Cleanup(srv.Close)
+
+	proxyURL, connects, closed := silentProxy(t)
+
+	tr := srv.Client().Transport.(*http.Transport).Clone()
+	tr.Proxy = http.ProxyURL(proxyURL)
+
+	if err := netbound.Install(tr, netbound.Limits{Connect: 30 * time.Second}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(tr.CloseIdleConnections)
+
+	c := NewClient()
+	c.http.Transport = tr
+	c.endpoint = func(string) string { return srv.URL + "/generatecompletions" }
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+
+	if _, err := c.Complete(ctx, testToken, Request{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Complete: %v, want a deadline", err)
+	}
+
+	select {
+	case <-connects:
+	case <-time.After(time.Second):
+		t.Fatal("the request did not go through the proxy")
+	}
+
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("the proxy saw no close within 1s of the request's end")
 	}
 }

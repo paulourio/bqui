@@ -2,6 +2,7 @@ package logs
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -99,6 +100,12 @@ func (s *Sampler) Sample() string {
 
 		if err := cmd.Run(); err != nil {
 			s.logger().Warn("stall sample failed", "cmd", s.Command, "err", err, "output", strings.TrimSpace(out.String()))
+		}
+
+		// The tool writes the file under its own umask; a sample holds
+		// this process's stacks, so only the owner reads it.
+		if err := os.Chmod(path, filePerm); err != nil && !errors.Is(err, os.ErrNotExist) {
+			s.logger().Warn("stall sample stays readable by others", "file", path, "err", err)
 		}
 	})
 

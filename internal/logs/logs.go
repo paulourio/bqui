@@ -15,7 +15,7 @@ const (
 	logName  = "bqui.log"
 	maxSize  = 5 << 20 // rotate bqui.log beyond this
 	keep     = 3       // bqui.log.1 .. bqui.log.3
-	dirPerm  = 0o750
+	dirPerm  = 0o700
 	filePerm = 0o600
 
 	// termDrain bounds how long closing waits for the terminal.
@@ -72,6 +72,8 @@ func setup(dir string, opts Options, stderr *os.File) (func(), error) {
 		return func() {}, fmt.Errorf("logs: %w", err)
 	}
 
+	tightenErr := tightenDir(dir)
+
 	discarded := stderrDiscarded(stderr)
 
 	var reopened func(*os.File)
@@ -100,6 +102,10 @@ func setup(dir string, opts Options, stderr *os.File) (func(), error) {
 	started := append([]slog.Attr{slog.Int("pid", os.Getpid()), slog.Bool("verbose", opts.Verbose)}, opts.Build...)
 	logger.LogAttrs(context.Background(), slog.LevelInfo, "bqui started", started...)
 
+	if tightenErr != nil {
+		logger.Warn("the log folder stays readable by others", "err", tightenErr)
+	}
+
 	if c, err := archiveCrash(dir); err != nil {
 		logger.Warn("reading the last crash report", "err", err)
 	} else if c.File != "" {
@@ -122,6 +128,27 @@ func setup(dir string, opts Options, stderr *os.File) (func(), error) {
 			term.Close(termDrain)
 		}
 	}, nil
+}
+
+// tightenDir makes dir private to the owner when it grants group or other
+// access, as a folder from an older bqui (0750) does. MkdirAll leaves an
+// existing folder's mode alone.
+func tightenDir(dir string) error {
+	info, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("logs: %w", err)
+	}
+
+	if info.Mode().Perm()&0o077 == 0 {
+		return nil
+	}
+
+	//nolint:gosec // G302: a folder needs the owner's execute bit (0700).
+	if err := os.Chmod(dir, dirPerm); err != nil {
+		return fmt.Errorf("logs: %w", err)
+	}
+
+	return nil
 }
 
 func fileLevel(verbose bool) slog.Level {

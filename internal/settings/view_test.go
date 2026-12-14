@@ -492,3 +492,201 @@ func paths(rows []Row) []string {
 
 	return out
 }
+
+// linkedUserView loads a user file at dir/config.toml that is a link to
+// target, as a dotfiles setup makes it.
+func linkedUserView(t *testing.T, target string) (*View, string) {
+	t.Helper()
+
+	link := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	l, err := bqconfig.NewLoader("", bqconfig.WithHome(t.TempDir()), bqconfig.WithUserConfig(link))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return Load(Env{Loader: l}, Tab{Level: LevelUser, Path: link}), link
+}
+
+func assertStillLink(t *testing.T, link string) {
+	t.Helper()
+
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("%s was replaced by a plain file", link)
+	}
+}
+
+// TestSetWritesThroughALinkedUserFile: Settings writes the file a linked
+// config.toml points to, keeps its mode, and leaves the link in place.
+func TestSetWritesThroughALinkedUserFile(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "bqlang-config.toml")
+	writeFile(t, target, "[ui.editor]\ntab_size = 2\n")
+
+	if err := os.Chmod(target, 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	v, link := linkedUserView(t, target)
+
+	if _, err := Set(v, "ui.editor.tab_size", int64(4)); err != nil {
+		t.Fatal(err)
+	}
+
+	assertStillLink(t, link)
+
+	if text, _ := os.ReadFile(target); !strings.Contains(string(text), "tab_size = 4") {
+		t.Errorf("link target = %q, want the new tab_size", text)
+	}
+
+	if info, err := os.Stat(target); err != nil || info.Mode().Perm() != 0o640 {
+		t.Errorf("link target mode = %v, %v; want 0640 kept", info.Mode(), err)
+	}
+}
+
+// TestSetRefusesADanglingLinkedUserFile: a link whose target is missing is
+// an error that says so; nothing is written and the link stays.
+func TestSetRefusesADanglingLinkedUserFile(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "gone.toml")
+	v, link := linkedUserView(t, target)
+
+	_, err := Set(v, "ui.editor.tab_size", int64(4))
+	if err == nil || !strings.Contains(err.Error(), "target is missing") {
+		t.Fatalf("Set = %v, want an error about the missing target", err)
+	}
+
+	assertStillLink(t, link)
+
+	if _, statErr := os.Stat(target); !errors.Is(statErr, os.ErrNotExist) {
+		t.Errorf("the missing target was created: %v", statErr)
+	}
+
+	entries, err := os.ReadDir(filepath.Dir(link))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(entries) != 1 {
+		t.Errorf("the link's folder holds %d entries, want only the link", len(entries))
+	}
+}
+
+// TestALinkIntoAReadOnlyFolderIsUnwritable: a config.toml linked into a
+// folder bqui cannot write (a /nix/store link, say) loads as unwritable with
+// a reason that names the link and the folder, before any save; a save
+// that still reaches replace gives the same reason.
+func TestALinkIntoAReadOnlyFolderIsUnwritable(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes into a read-only folder")
+	}
+
+	folder := filepath.Join(t.TempDir(), "store")
+	target := filepath.Join(folder, "bqlang-config.toml")
+	writeFile(t, target, "[ui.editor]\ntab_size = 2\n")
+
+	if err := os.Chmod(folder, 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = os.Chmod(folder, 0o755) })
+
+	v, link := linkedUserView(t, target)
+	want := link + " is a link into a folder bqui can't write: " + folder
+
+	if !v.Unwritable || v.ReadOnly != want {
+		t.Errorf("view: Unwritable=%v ReadOnly=%q, want true and %q", v.Unwritable, v.ReadOnly, want)
+	}
+
+	if _, err := Set(v, "ui.editor.tab_size", int64(4)); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Set = %v, want %q", err, want)
+	}
+
+	if err := replace(link, []byte("x = 1\n"), true); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("replace = %v, want %q", err, want)
+	}
+
+	assertStillLink(t, link)
+
+	if text, _ := os.ReadFile(target); string(text) != "[ui.editor]\ntab_size = 2\n" {
+		t.Errorf("target changed: %q", text)
+	}
+}
+
+// TestProblemsErrorText: the message names the first error, else the
+// first warning, else says the file has problems; it never panics.
+func TestProblemsErrorText(t *testing.T) {
+	warn := bqconfig.Problem{Line: 2, Message: "unknown key", Warning: true}
+	bad := bqconfig.Problem{Line: 5, Message: "not a number"}
+
+	cases := []struct {
+		name     string
+		problems []bqconfig.Problem
+		want     string
+	}{
+		{"error after a warning", []bqconfig.Problem{warn, bad}, "line 5: not a number"},
+		{"warnings only", []bqconfig.Problem{warn}, "line 2: unknown key"},
+		{"none", nil, "settings: the file has problems"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := (&ProblemsError{Problems: c.problems}).Error(); got != c.want {
+				t.Errorf("Error() = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
+// TestResetOfTheOnlyFolderKeyRestoresInheritance: resetting the only key a
+// workbook file set leaves no file behind that hides the user file's
+// values.
+func TestResetOfTheOnlyFolderKeyRestoresInheritance(t *testing.T) {
+	tr := newTree(t, "[format]\nkeyword_style = \"LOWER_CASE\"\nsoft_max_cols = 120\n")
+
+	// Before any workbook edit, the workbook inherits soft_max_cols = 120 from User.
+	vWb := Load(tr.env, tr.wb)
+	r0 := rowOf(t, vWb, "format.soft_max_cols")
+	if r0.Effective != int64(120) {
+		t.Fatalf("initial workbook effective soft_max_cols = %v (marker=%v), want 120", r0.Effective, r0.Marker)
+	}
+
+	// Set format.indentation on the workbook, then reset it.
+	if _, err := Set(vWb, "format.indentation", int64(4)); err != nil {
+		t.Fatalf("Set wb indentation: %v", err)
+	}
+	vWb = Load(tr.env, tr.wb)
+	if _, err := Reset(vWb, "format.indentation"); err != nil {
+		t.Fatalf("Reset wb indentation: %v", err)
+	}
+
+	// The workbook again inherits the user file's value.
+	vWbAfter := Load(tr.env, tr.wb)
+	modified := Filter(vWbAfter.Rows, ModifiedToken)
+	rAfter := rowOf(t, vWbAfter, "format.soft_max_cols")
+	if rAfter.Effective != int64(120) {
+		t.Errorf("after Reset of the only workbook setting (@modified=%d), format.soft_max_cols Effective = %v (Marker=%v), want inherited 120 from User",
+			len(modified), rAfter.Effective, rAfter.Marker)
+	}
+}
+
+// TestResetOfAnEmptyLabelKeyCreatesNoFile: Reset of "labels." on a
+// workbook without a file creates none, so the workbook keeps inheriting.
+func TestResetOfAnEmptyLabelKeyCreatesNoFile(t *testing.T) {
+	tr := newTree(t, "[format]\nsoft_max_cols = 120\n")
+	v := Load(tr.env, tr.wb)
+
+	stamp, err := Reset(v, "labels.")
+	if err == nil && stamp.Exists {
+		vAfter := Load(tr.env, tr.wb)
+		rAfter := rowOf(t, vAfter, "format.soft_max_cols")
+		t.Errorf("Reset(v, \"labels.\") created a workbook file, hiding the inherited soft_max_cols (Effective=%v, want 120)",
+			rAfter.Effective)
+	}
+}

@@ -8,7 +8,9 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -267,5 +269,332 @@ func TestBoundedCommandHandling(t *testing.T) {
 
 	if accepted.Load() != 2 {
 		t.Fatalf("accepted after open command = %d, want 2", accepted.Load())
+	}
+}
+
+// acquireOnce claims the primary in dir and closes it at the end of the test.
+func acquireOnce(t *testing.T, dir string) error {
+	t.Helper()
+
+	inst, _, err := Acquire(Options{Dir: dir, Key: "default"})
+	if err == nil && inst != nil {
+		t.Cleanup(func() { _ = inst.Close() })
+	}
+
+	return err
+}
+
+func assertDirMode(t *testing.T, dir string, want os.FileMode) {
+	t.Helper()
+
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := info.Mode().Perm(); got != want {
+		t.Errorf("%s: mode %#o, want %#o", dir, got, want)
+	}
+}
+
+// TestAcquireMakesTheInstanceFolderPrivate: the folder that holds the lock
+// and the socket ends 0700, even when it existed with wider access.
+func TestAcquireMakesTheInstanceFolderPrivate(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "bqui")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := acquireOnce(t, dir); err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+
+	assertDirMode(t, dir, 0o700)
+}
+
+// TestAcquireRefusesAFileAsTheInstanceFolder: a regular file where the folder
+// should be is an error that names the path.
+func TestAcquireRefusesAFileAsTheInstanceFolder(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "bqui")
+	if err := os.WriteFile(dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := acquireOnce(t, dir)
+	if err == nil || !strings.Contains(err.Error(), dir) {
+		t.Fatalf("Acquire = %v, want an error naming %s", err, dir)
+	}
+}
+
+// TestAcquireFollowsALinkToAPrivateFolder: a user may link the cache folder
+// elsewhere; a link to a folder of theirs works and stays a link.
+func TestAcquireFollowsALinkToAPrivateFolder(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "real")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	link := filepath.Join(t.TempDir(), "bqui")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := acquireOnce(t, link); err != nil {
+		t.Fatalf("Acquire through a link: %v", err)
+	}
+
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Error("the link was replaced")
+	}
+
+	assertDirMode(t, target, 0o700)
+}
+
+// TestForwardKeepsTrailingSpaceAndDropsAnUnterminatedCommand: a forwarded
+// path keeps its trailing space, and a client that closes before the line
+// break runs no command.
+func TestForwardKeepsTrailingSpaceAndDropsAnUnterminatedCommand(t *testing.T) {
+	dir := t.TempDir()
+	inst, forwarded, err := Acquire(Options{Dir: dir, Key: "repro"})
+	if err != nil || forwarded {
+		t.Fatalf("Acquire primary: forwarded=%v, err=%v", forwarded, err)
+	}
+	defer func() { _ = inst.Close() }()
+
+	var mu sync.Mutex
+	var got []string
+	inst.Serve(func(cmd string) error {
+		mu.Lock()
+		got = append(got, cmd)
+		mu.Unlock()
+		return nil
+	})
+
+	// A path that ends with a space.
+	wantPath := "/tmp/Q4 Revenue "
+	cmd, err := OpenCommand(wantPath)
+	if err != nil {
+		t.Fatalf("OpenCommand(%q): %v", wantPath, err)
+	}
+	_, forwarded, err = Acquire(Options{Dir: dir, Key: "repro", Command: cmd})
+	if err != nil || !forwarded {
+		t.Fatalf("Acquire secondary: forwarded=%v, err=%v", forwarded, err)
+	}
+
+	mu.Lock()
+	received := got[0]
+	mu.Unlock()
+	parsed, ok := ParseOpenCommand(received)
+	if !ok || parsed != wantPath {
+		t.Errorf("forwarded path corrupted: sent %q, primary received %q (ok=%v)", wantPath, parsed, ok)
+	}
+
+	// A client that stops before the line break: "open\t/tmp/foo" of
+	// "open\t/tmp/foobar.sql\n".
+	conn, err := net.Dial("unix", inst.SocketPath())
+	if err != nil {
+		t.Fatalf("Dial: %v", err)
+	}
+	_, _ = io.WriteString(conn, "open\t/tmp/foo")
+	if uc, ok := conn.(*net.UnixConn); ok {
+		_ = uc.CloseWrite()
+	}
+	reply, _ := io.ReadAll(conn)
+	_ = conn.Close()
+
+	mu.Lock()
+	count := len(got)
+	var second string
+	if count > 1 {
+		second = got[1]
+	}
+	mu.Unlock()
+	if count > 1 {
+		t.Errorf("primary ran an unterminated command: got %q (reply=%q)", second, string(reply))
+	}
+}
+
+// TestServeAndCloseConcurrently: Serve racing Close neither races (run
+// under -race) nor makes Close fail.
+func TestServeAndCloseConcurrently(t *testing.T) {
+	for range 50 {
+		dir := t.TempDir()
+		inst, _, err := Acquire(Options{Dir: dir, Key: "race"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var (
+			wg       sync.WaitGroup
+			closeErr error
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			inst.Serve(func(string) error { return nil })
+		}()
+		go func() {
+			defer wg.Done()
+			closeErr = inst.Close()
+		}()
+		wg.Wait()
+
+		if closeErr != nil {
+			t.Fatalf("Close: %v", closeErr)
+		}
+	}
+}
+
+// TestForwardMultipleCommandsSingleConn: Commands reach the primary in
+// order over one connection, and an invalid entry is refused before any
+// is sent.
+func TestForwardMultipleCommandsSingleConn(t *testing.T) {
+	dir := t.TempDir()
+	inst, forwarded, err := Acquire(Options{Dir: dir, Key: "multi"})
+	if err != nil || forwarded {
+		t.Fatalf("Acquire primary: forwarded=%v, err=%v", forwarded, err)
+	}
+	defer func() { _ = inst.Close() }()
+
+	var mu sync.Mutex
+	var got []string
+	inst.Serve(func(cmd string) error {
+		mu.Lock()
+		got = append(got, cmd)
+		mu.Unlock()
+		return nil
+	})
+
+	cmd1, err := OpenCommand("/tmp/first query .sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd2, err := OpenCommand("/tmp/second.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	_, forwarded, err = Acquire(Options{
+		Dir:      dir,
+		Key:      "multi",
+		Command:  CommandNewWindow, // ignored when Commands is non-empty
+		Commands: []string{cmd1, cmd2, CommandNewWindow},
+	})
+	if err != nil || !forwarded {
+		t.Fatalf("Acquire multi: forwarded=%v, err=%v", forwarded, err)
+	}
+
+	mu.Lock()
+	received := slices.Clone(got)
+	mu.Unlock()
+	want := []string{cmd1, cmd2, CommandNewWindow}
+	if !slices.Equal(received, want) {
+		t.Fatalf("received = %q, want %q", received, want)
+	}
+
+	// Invalid entry in Commands is rejected before connecting.
+	if _, _, err := Acquire(Options{Dir: dir, Key: "multi", Commands: []string{cmd1, "bogus"}}); err == nil {
+		t.Fatal("expected error for invalid command in Commands")
+	}
+}
+
+// TestCloseUnblocksQueuedConns: with every worker slot busy, Close returns
+// promptly and a connection still queued for a slot runs no command.
+func TestCloseUnblocksQueuedConns(t *testing.T) {
+	dir := t.TempDir()
+	inst, forwarded, err := Acquire(Options{Dir: dir, Key: "sem", IOTimeout: 5 * time.Second})
+	if err != nil || forwarded {
+		t.Fatalf("Acquire primary: forwarded=%v, err=%v", forwarded, err)
+	}
+
+	started := make(chan struct{}, maxConcurrentConns)
+	release := make(chan struct{})
+	var extraCalls atomic.Int32
+	inst.Serve(func(cmd string) error {
+		if cmd == CommandNewWindow {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-release
+			return nil
+		}
+		extraCalls.Add(1)
+		return nil
+	})
+
+	// Occupy all maxConcurrentConns worker slots.
+	var conns []net.Conn
+	for range maxConcurrentConns {
+		c, derr := net.Dial("unix", inst.SocketPath())
+		if derr != nil {
+			t.Fatalf("dial worker: %v", derr)
+		}
+		conns = append(conns, c)
+		_, _ = io.WriteString(c, CommandNewWindow+"\n")
+	}
+	for range maxConcurrentConns {
+		<-started
+	}
+
+	// Open a 5th connection that blocks waiting for sem, then send an open command.
+	queued, err := net.Dial("unix", inst.SocketPath())
+	if err != nil {
+		t.Fatalf("dial queued: %v", err)
+	}
+	defer func() { _ = queued.Close() }()
+	_, _ = io.WriteString(queued, "open\t/tmp/queued.sql\n")
+	time.Sleep(20 * time.Millisecond)
+
+	// Close in background; release workers after Close starts so queued conn sees closing.
+	closed := make(chan error, 1)
+	go func() {
+		closed <- inst.Close()
+	}()
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+	for _, c := range conns {
+		_ = c.Close()
+	}
+
+	select {
+	case cerr := <-closed:
+		if cerr != nil {
+			t.Fatalf("Close: %v", cerr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Close blocked on queued connection")
+	}
+
+	if extraCalls.Load() != 0 {
+		t.Fatalf("queued connection ran %d commands during shutdown, want 0", extraCalls.Load())
+	}
+}
+
+// TestRequirePrivateNamesTheFolderRole: the error names which folder failed
+// the check, so a bad /tmp socket folder is not reported as the instance
+// folder.
+func TestRequirePrivateNamesTheFolderRole(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bqui-501")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = requirePrivate("short socket directory", path, info)
+	if err == nil || !strings.HasPrefix(err.Error(), "short socket directory "+path) {
+		t.Fatalf("requirePrivate = %v, want an error naming the short socket directory", err)
 	}
 }

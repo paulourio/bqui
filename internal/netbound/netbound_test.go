@@ -10,6 +10,8 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -457,5 +459,60 @@ func TestPassthroughDropsOwner(t *testing.T) {
 
 	if o := owner("CONNECT x:443 HTTP/1.1\r\nHost: x:443\r\n\r\n"); o == nil {
 		t.Error("a CONNECT in progress lost its owner (control)")
+	}
+}
+
+// hookConn calls onClose on each Close before closing the connection.
+type hookConn struct {
+	net.Conn
+	onClose func()
+}
+
+func (h *hookConn) Close() error {
+	if h.onClose != nil {
+		h.onClose()
+	}
+	return h.Conn.Close()
+}
+
+// TestGuardTimerStopsWithClose: a CONNECT write racing Close leaves no
+// CONNECT timer armed, so the guard never closes the connection again
+// after Close has returned.
+func TestGuardTimerStopsWithClose(t *testing.T) {
+	var firedAfterClose atomic.Int32
+
+	for range 200 {
+		c1, c2 := net.Pipe()
+		var closed atomic.Bool
+		var closeCalls atomic.Int32
+		hc := &hookConn{
+			Conn: c1,
+			onClose: func() {
+				if closed.Load() {
+					firedAfterClose.Add(1)
+				}
+				closeCalls.Add(1)
+			},
+		}
+		g := &guard{Conn: hc, addr: "proxy:8080", limit: 25 * time.Millisecond}
+
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = g.Write([]byte("CONNECT bigquery.googleapis.com:443 HTTP/1.1\r\n\r\n"))
+		}()
+		go func() {
+			defer wg.Done()
+			_ = g.Close()
+			closed.Store(true)
+		}()
+		_ = c2.Close()
+		wg.Wait()
+	}
+
+	time.Sleep(60 * time.Millisecond)
+	if n := firedAfterClose.Load(); n > 0 {
+		t.Errorf("guard timer fired %d times after Close returned", n)
 	}
 }
