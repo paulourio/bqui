@@ -269,3 +269,90 @@ func TestBoundedCommandHandling(t *testing.T) {
 		t.Fatalf("accepted after open command = %d, want 2", accepted.Load())
 	}
 }
+
+// acquireOnce claims the primary in dir and closes it at the end of the test.
+func acquireOnce(t *testing.T, dir string) error {
+	t.Helper()
+
+	inst, _, err := Acquire(Options{Dir: dir, Key: "default"})
+	if err == nil && inst != nil {
+		t.Cleanup(func() { _ = inst.Close() })
+	}
+
+	return err
+}
+
+func assertDirMode(t *testing.T, dir string, want os.FileMode) {
+	t.Helper()
+
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := info.Mode().Perm(); got != want {
+		t.Errorf("%s: mode %#o, want %#o", dir, got, want)
+	}
+}
+
+// TestAcquireMakesTheInstanceFolderPrivate: the folder that holds the lock
+// and the socket ends 0700, even when it existed with wider access.
+func TestAcquireMakesTheInstanceFolderPrivate(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "bqui")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := acquireOnce(t, dir); err != nil {
+		t.Fatalf("Acquire: %v", err)
+	}
+
+	assertDirMode(t, dir, 0o700)
+}
+
+// TestAcquireRefusesAFileAsTheInstanceFolder: a regular file where the folder
+// should be is an error that names the path.
+func TestAcquireRefusesAFileAsTheInstanceFolder(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "bqui")
+	if err := os.WriteFile(dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := acquireOnce(t, dir)
+	if err == nil || !strings.Contains(err.Error(), dir) {
+		t.Fatalf("Acquire = %v, want an error naming %s", err, dir)
+	}
+}
+
+// TestAcquireFollowsALinkToAPrivateFolder: a user may link the cache folder
+// elsewhere; a link to a folder of theirs works and stays a link.
+func TestAcquireFollowsALinkToAPrivateFolder(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "real")
+	if err := os.Mkdir(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	link := filepath.Join(t.TempDir(), "bqui")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := acquireOnce(t, link); err != nil {
+		t.Fatalf("Acquire through a link: %v", err)
+	}
+
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if info.Mode()&os.ModeSymlink == 0 {
+		t.Error("the link was replaced")
+	}
+
+	assertDirMode(t, target, 0o700)
+}
