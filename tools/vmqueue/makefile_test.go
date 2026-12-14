@@ -168,8 +168,11 @@ func TestMakeVMObjcCheck(t *testing.T) {
 		}
 	}
 
-	if out, err := makeFile(t, nil, "-n", "vm-smoke-locked", "VM_OBJC_CHECK=yes"); err == nil || !strings.Contains(out, "VM_OBJC_CHECK must be 0 or 1") {
-		t.Errorf("VM_OBJC_CHECK=yes: want a refusal, got err=%v\n%s", err, out)
+	for _, bad := range []string{"yes", "1 0", "0 1", "1 1", "", "01", "$x"} {
+		out, err := makeFile(t, nil, "-n", "vm-smoke-locked", "VM_OBJC_CHECK="+bad)
+		if err == nil || !strings.Contains(out, "VM_OBJC_CHECK must be 0 or 1") {
+			t.Errorf("VM_OBJC_CHECK=%q: want a refusal, got err=%v\n%s", bad, err, out)
+		}
 	}
 }
 

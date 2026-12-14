@@ -269,7 +269,7 @@ VM_SMOKE_ENV ?=
 # from VM_SMOKE_ENV, which a VM_SMOKE_ENV of one's own would replace;
 # VM_OBJC_CHECK=0 turns it off.
 VM_OBJC_CHECK ?= 1
-ifeq (,$(filter 0 1,$(VM_OBJC_CHECK)))
+ifeq (,$(if $(filter 1,$(words $(value VM_OBJC_CHECK))),$(filter 0 1,$(value VM_OBJC_CHECK))))
 $(error VM_OBJC_CHECK must be 0 or 1)
 endif
 VM_OBJC_CHECK_ENV = $(if $(filter 1,$(VM_OBJC_CHECK)),--env BQUI_OBJC_CHECK_ARGS=1)
