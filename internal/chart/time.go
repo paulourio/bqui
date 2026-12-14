@@ -7,9 +7,7 @@ import (
 
 // TimeOptions shape a time axis.
 type TimeOptions struct {
-	Nice      bool
-	WeekStart time.Weekday // zero value Sunday, BigQuery's WEEK default
-	Clock12   bool         // "3 PM", "3:05 PM" instead of the default "15:00", "15:05"
+	Nice bool
 	// TimeOfDay is for TIME values, microseconds since midnight: the
 	// domain is clamped to [00:00, 24:00], steps go up to 12 hours,
 	// labels never name a date (midnight reads "00:00", the end "24:00"),
@@ -163,7 +161,7 @@ func hourStart(t time.Time) time.Time {
 
 // floor is the latest kept boundary of s at or before t (walking back a
 // bounded number of candidates for filtered steps).
-func (s timeStep) floor(t time.Time, o TimeOptions) time.Time {
+func (s timeStep) floor(t time.Time) time.Time {
 	y, m, d := t.Date()
 
 	switch s.kind {
@@ -181,7 +179,7 @@ func (s timeStep) floor(t time.Time, o TimeOptions) time.Time {
 	case dayStep:
 		return localDate(y, m, d-(d-1)%int(s.n), t.Location())
 	case weekStep:
-		back := (int(t.Weekday()) - int(o.WeekStart) + 7) % 7
+		back := int(t.Weekday()) // weeks start on Sunday, BigQuery's WEEK default
 
 		return localDate(y, m, d-back, t.Location())
 	case monthStep:
@@ -319,7 +317,7 @@ func timeLayout(lo, hi float64, n int, loc *time.Location, o TimeOptions) layout
 			nlo, nhi = niceTime(lo, hi, s, loc, o)
 		}
 
-		start := s.floor(timeOf(nlo, loc), o)
+		start := s.floor(timeOf(nlo, loc))
 
 		ts, ok := walk(start, int64(nlo), int64(nhi), s.keep, s.next, maxTimeIterations)
 		if !ok {
@@ -343,11 +341,11 @@ func timeLayout(lo, hi float64, n int, loc *time.Location, o TimeOptions) layout
 // (a day for TimeOfDay).
 func niceTime(lo, hi float64, s timeStep, loc *time.Location, o TimeOptions) (float64, float64) {
 	bmin, bmax := o.bounds()
-	if f := float64(s.floor(timeOf(lo, loc), o).UnixMicro()); f >= bmin {
+	if f := float64(s.floor(timeOf(lo, loc)).UnixMicro()); f >= bmin {
 		lo = f
 	}
 
-	end := s.floor(timeOf(hi, loc), o)
+	end := s.floor(timeOf(hi, loc))
 	for range 4 { // filtered steps may need a few candidates
 		if float64(end.UnixMicro()) >= hi && s.keep(end) {
 			break
@@ -431,7 +429,7 @@ func timeLabel(t time.Time, s timeStep, o TimeOptions) string {
 		top = levelHour // a TIME has no date
 
 		if t.UnixMicro() == usPerDay {
-			return map[bool]string{false: "24:00", true: "12 AM"}[o.Clock12]
+			return "24:00"
 		}
 	}
 
@@ -448,16 +446,8 @@ func timeLabel(t time.Time, s timeStep, o TimeOptions) string {
 	case levelSecond:
 		return t.Format(":05")
 	case levelMinute:
-		if o.Clock12 {
-			return t.Format("3:04 PM")
-		}
-
 		return t.Format("15:04")
 	case levelHour:
-		if o.Clock12 {
-			return t.Format("3 PM")
-		}
-
 		return t.Format("15") + ":00"
 	case levelDay:
 		return t.Format("Jan 2")

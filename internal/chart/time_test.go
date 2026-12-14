@@ -23,16 +23,16 @@ func zone(t *testing.T, name string) *time.Location {
 func us(t time.Time) float64 { return float64(t.UnixMicro()) }
 
 // ticksWith walks step s over [from, to) in loc.
-func ticksWith(s timeStep, from, to time.Time, o TimeOptions) []time.Time {
-	ts, _ := walk(s.floor(from, o), from.UnixMicro(), to.UnixMicro()-1, s.keep, s.next, maxTimeIterations)
+func ticksWith(s timeStep, from, to time.Time) []time.Time {
+	ts, _ := walk(s.floor(from), from.UnixMicro(), to.UnixMicro()-1, s.keep, s.next, maxTimeIterations)
 
 	return ts
 }
 
-func timeLabels(ts []time.Time, s timeStep, o TimeOptions) []string {
+func timeLabels(ts []time.Time, s timeStep) []string {
 	out := make([]string, len(ts))
 	for i, t := range ts {
-		out[i] = timeLabel(t, s, o)
+		out[i] = timeLabel(t, s, TimeOptions{})
 	}
 
 	return out
@@ -61,29 +61,24 @@ func TestTimeHoursAcrossDST(t *testing.T) {
 
 	ny := zone(t, "America/New_York")
 
-	fall := ticksWith(hour1, time.Date(2026, 11, 1, 0, 0, 0, 0, ny), time.Date(2026, 11, 2, 0, 0, 0, 0, ny), TimeOptions{})
+	fall := ticksWith(hour1, time.Date(2026, 11, 1, 0, 0, 0, 0, ny), time.Date(2026, 11, 2, 0, 0, 0, 0, ny))
 	checkIncreasing(t, fall)
 
-	labels := timeLabels(fall, hour1, TimeOptions{})
+	labels := timeLabels(fall, hour1)
 	if len(fall) != 25 || labels[1] != "01:00" || labels[2] != "01:00" || labels[0] != "Nov" {
 		t.Errorf("fall back: %d ticks %v", len(fall), labels)
 	}
 
-	spring := ticksWith(hour1, time.Date(2026, 3, 8, 0, 0, 0, 0, ny), time.Date(2026, 3, 9, 0, 0, 0, 0, ny), TimeOptions{})
+	spring := ticksWith(hour1, time.Date(2026, 3, 8, 0, 0, 0, 0, ny), time.Date(2026, 3, 9, 0, 0, 0, 0, ny))
 	checkIncreasing(t, spring)
 
-	labels = timeLabels(spring, hour1, TimeOptions{})
+	labels = timeLabels(spring, hour1)
 	if len(spring) != 23 || slices.Contains(labels, "02:00") || labels[2] != "03:00" {
 		t.Errorf("spring forward: %d ticks %v", len(spring), labels)
 	}
 
-	twelve := timeLabels(spring, hour1, TimeOptions{Clock12: true})
-	if twelve[1] != "1 AM" || twelve[15] != "4 PM" {
-		t.Errorf("12-hour labels: %v", twelve)
-	}
-
 	six := timeStep{hourStep, 6, 6 * usPerHour}
-	if got := timeLabels(ticksWith(six, time.Date(2026, 11, 1, 0, 0, 0, 0, ny), time.Date(2026, 11, 3, 0, 0, 0, 0, ny), TimeOptions{}), six, TimeOptions{}); strings.Join(got, " ") != "Nov 06:00 12:00 18:00 Nov 2 06:00 12:00 18:00" {
+	if got := timeLabels(ticksWith(six, time.Date(2026, 11, 1, 0, 0, 0, 0, ny), time.Date(2026, 11, 3, 0, 0, 0, 0, ny)), six); strings.Join(got, " ") != "Nov 06:00 12:00 18:00 Nov 2 06:00 12:00 18:00" {
 		t.Errorf("6-hour labels: %v", got)
 	}
 }
@@ -92,14 +87,14 @@ func TestTimeKolkataAndLordHowe(t *testing.T) {
 	t.Parallel()
 
 	kol := zone(t, "Asia/Kolkata")
-	for _, tk := range ticksWith(hour1, time.Date(2026, 5, 1, 0, 10, 0, 0, kol), time.Date(2026, 5, 1, 6, 0, 0, 0, kol), TimeOptions{}) {
+	for _, tk := range ticksWith(hour1, time.Date(2026, 5, 1, 0, 10, 0, 0, kol), time.Date(2026, 5, 1, 6, 0, 0, 0, kol)) {
 		if tk.Minute() != 0 || tk.UTC().Minute() != 30 {
 			t.Errorf("Kolkata hour tick %v", tk)
 		}
 	}
 
 	lh := zone(t, "Australia/Lord_Howe") // +10:30, +11 from the first Sunday of October
-	ts := ticksWith(hour1, time.Date(2026, 10, 3, 22, 0, 0, 0, lh), time.Date(2026, 10, 4, 6, 0, 0, 0, lh), TimeOptions{})
+	ts := ticksWith(hour1, time.Date(2026, 10, 3, 22, 0, 0, 0, lh), time.Date(2026, 10, 4, 6, 0, 0, 0, lh))
 	checkIncreasing(t, ts)
 
 	for _, tk := range ts {
@@ -113,14 +108,14 @@ func TestTimeKolkataAndLordHowe(t *testing.T) {
 	ktm := zone(t, "Asia/Kathmandu")
 	thirty := timeStep{fixedStep, 30 * usPerMinute, 30 * usPerMinute}
 
-	for _, tk := range ticksWith(thirty, time.Date(2026, 5, 1, 0, 10, 0, 0, ktm), time.Date(2026, 5, 1, 4, 0, 0, 0, ktm), TimeOptions{}) {
+	for _, tk := range ticksWith(thirty, time.Date(2026, 5, 1, 0, 10, 0, 0, ktm), time.Date(2026, 5, 1, 4, 0, 0, 0, ktm)) {
 		if tk.Minute()%30 != 0 || tk.UTC().Minute()%30 != 15 {
 			t.Errorf("Kathmandu 30-minute tick %v", tk)
 		}
 	}
 
 	half := timeStep{fixedStep, 30 * usPerMinute, 30 * usPerMinute}
-	ts = ticksWith(half, time.Date(2026, 10, 4, 0, 0, 0, 0, lh), time.Date(2026, 10, 4, 5, 0, 0, 0, lh), TimeOptions{})
+	ts = ticksWith(half, time.Date(2026, 10, 4, 0, 0, 0, 0, lh), time.Date(2026, 10, 4, 5, 0, 0, 0, lh))
 	checkIncreasing(t, ts)
 
 	for _, tk := range ts {
@@ -134,10 +129,10 @@ func TestTimeDayInGap(t *testing.T) {
 	t.Parallel()
 
 	sp := zone(t, "America/Sao_Paulo") // 2018-11-04 00:00 did not exist
-	ts := ticksWith(day1, time.Date(2018, 11, 2, 0, 0, 0, 0, sp), time.Date(2018, 11, 7, 0, 0, 0, 0, sp), TimeOptions{})
+	ts := ticksWith(day1, time.Date(2018, 11, 2, 0, 0, 0, 0, sp), time.Date(2018, 11, 7, 0, 0, 0, 0, sp))
 	checkIncreasing(t, ts)
 
-	labels := timeLabels(ts, day1, TimeOptions{})
+	labels := timeLabels(ts, day1)
 	if want := []string{"Nov 2", "Nov 3", "Nov 4", "Nov 5", "Nov 6"}; !slices.Equal(labels, want) {
 		t.Fatalf("labels %v, want %v", labels, want)
 	}
@@ -153,9 +148,9 @@ func TestTimeHourAfterSkippedMidnight(t *testing.T) {
 	t.Parallel()
 
 	sp := zone(t, "America/Sao_Paulo")
-	ts := ticksWith(hour1, time.Date(2018, 11, 3, 22, 0, 0, 0, sp), time.Date(2018, 11, 4, 3, 0, 0, 0, sp), TimeOptions{})
+	ts := ticksWith(hour1, time.Date(2018, 11, 3, 22, 0, 0, 0, sp), time.Date(2018, 11, 4, 3, 0, 0, 0, sp))
 
-	if got := strings.Join(timeLabels(ts, hour1, TimeOptions{}), " "); got != "22:00 23:00 Nov 4 02:00" {
+	if got := strings.Join(timeLabels(ts, hour1), " "); got != "22:00 23:00 Nov 4 02:00" {
 		t.Errorf("labels %q, want \"22:00 23:00 Nov 4 02:00\"", got)
 	}
 }
@@ -164,27 +159,24 @@ func TestTimeCalendarSteps(t *testing.T) {
 	t.Parallel()
 
 	utc := time.UTC
-	o := TimeOptions{}
 
-	months := timeLabels(ticksWith(month1, time.Date(2026, 11, 1, 0, 0, 0, 0, utc), time.Date(2027, 3, 1, 0, 0, 0, 0, utc), o), month1, o)
+	months := timeLabels(ticksWith(month1, time.Date(2026, 11, 1, 0, 0, 0, 0, utc), time.Date(2027, 3, 1, 0, 0, 0, 0, utc)), month1)
 	if strings.Join(months, " ") != "Nov Dec 2027 Feb" {
 		t.Errorf("months: %v", months)
 	}
 
-	quarters := timeLabels(ticksWith(quarter, time.Date(2026, 2, 1, 0, 0, 0, 0, utc), time.Date(2027, 6, 1, 0, 0, 0, 0, utc), o), quarter, o)
+	quarters := timeLabels(ticksWith(quarter, time.Date(2026, 2, 1, 0, 0, 0, 0, utc), time.Date(2027, 6, 1, 0, 0, 0, 0, utc)), quarter)
 	if strings.Join(quarters, " ") != "Apr Jul Oct 2027 Apr" {
 		t.Errorf("quarters: %v", quarters)
 	}
 
-	sun := ticksWith(week1, time.Date(2026, 11, 1, 0, 0, 0, 0, utc), time.Date(2026, 11, 30, 0, 0, 0, 0, utc), o)
-	mon := ticksWith(week1, time.Date(2026, 11, 1, 0, 0, 0, 0, utc), time.Date(2026, 11, 30, 0, 0, 0, 0, utc), TimeOptions{WeekStart: time.Monday})
-
-	if sun[0].Weekday() != time.Sunday || mon[0].Weekday() != time.Monday || len(sun) != 5 || len(mon) != 4 {
-		t.Errorf("weeks: Sunday %v, Monday %v", sun, mon)
+	sun := ticksWith(week1, time.Date(2026, 11, 1, 0, 0, 0, 0, utc), time.Date(2026, 11, 30, 0, 0, 0, 0, utc))
+	if sun[0].Weekday() != time.Sunday || len(sun) != 5 {
+		t.Errorf("weeks: %v", sun)
 	}
 
 	two := timeStep{dayStep, 2, 2 * usPerDay}
-	days := ticksWith(two, time.Date(2026, 1, 28, 0, 0, 0, 0, utc), time.Date(2026, 2, 6, 0, 0, 0, 0, utc), o)
+	days := ticksWith(two, time.Date(2026, 1, 28, 0, 0, 0, 0, utc), time.Date(2026, 2, 6, 0, 0, 0, 0, utc))
 
 	var dom []int
 	for _, d := range days {
@@ -279,11 +271,6 @@ func TestTimeOfDay(t *testing.T) {
 		t.Errorf("nice end %+v, domain %+v", last, nice.Scale.Domain)
 	}
 
-	twelve := TimeAxis(Domain{0, usPerDay}, nil, Space{ExtentPx: 600}, TimeOptions{TimeOfDay: true, Clock12: true})
-	if l := labelsOf(twelve); !strings.HasPrefix(l, "12 AM") || !strings.HasSuffix(l, "12 AM") {
-		t.Errorf("12-hour time of day: %s", l)
-	}
-
 	wide := TimeAxis(Domain{-1e18, 1e18}, time.Local, Space{ExtentPx: 300}, o)
 	if wide.Scale.Domain != (Domain{0, usPerDay}) {
 		t.Errorf("domain not clamped to a day: %+v", wide.Scale.Domain)
@@ -314,7 +301,7 @@ func FuzzTimeAxis(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, lo, span float64, z uint8) {
 		loc := zone(t, zones[int(z)%len(zones)])
-		o := TimeOptions{Nice: z&8 != 0, WeekStart: time.Weekday(z>>4) % 7, TimeOfDay: z&64 != 0}
+		o := TimeOptions{Nice: z&8 != 0, TimeOfDay: z&64 != 0}
 
 		a := TimeAxis(Domain{lo, lo + math.Abs(span)}, loc, Space{ExtentPx: 50 + float64(z)*4}, o)
 		checkTicks(t, a)
