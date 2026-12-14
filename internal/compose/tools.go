@@ -369,6 +369,10 @@ func (s *toolServer) serveConn(conn net.Conn) {
 	sc.Buffer(make([]byte, 0, 4<<10), maxIPCLineBytes)
 
 	if !sc.Scan() {
+		if errors.Is(sc.Err(), bufio.ErrTooLong) {
+			s.log.Warn("compose: tool request over the limit; closed without a reply", "limit_kib", maxIPCLineBytes>>10)
+		}
+
 		return
 	}
 

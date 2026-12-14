@@ -119,6 +119,10 @@ func RunMCP(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	if err := sc.Err(); err != nil {
+		if errors.Is(err, bufio.ErrTooLong) {
+			err = fmt.Errorf("a message is over the %d KiB limit: %w", maxMCPLineBytes>>10, err)
+		}
+
 		fmt.Fprintln(stderr, "compose-mcp:", err)
 
 		return 1
@@ -244,6 +248,10 @@ func callToolSocket(sock string, req ipcRequest) (ipcResponse, error) {
 	sc.Buffer(make([]byte, 0, 16<<10), maxIPCLineBytes)
 
 	if !sc.Scan() {
+		if errors.Is(sc.Err(), bufio.ErrTooLong) {
+			return ipcResponse{}, fmt.Errorf("the reply is over the %d KiB limit: %w", maxIPCLineBytes>>10, sc.Err())
+		}
+
 		if sc.Err() != nil {
 			return ipcResponse{}, sc.Err()
 		}

@@ -464,8 +464,9 @@ func ReadTreeMeta(anchor string) (m TreeMeta, exists bool, err error) {
 		// A title equal to the file's stem is kept here: the stem depends on
 		// the library's query extensions (a.bq.sql is "a" under .bq.sql),
 		// which a shared anchor does not know. Library.titleFromMeta ignores
-		// such a title and the next SetTitle drops it.
-		m.SetTitle(k, title, "")
+		// such a title and the next SetTitle drops it. A title over
+		// MaxQueryTitleBytes is cut, as one typed in the app is.
+		m.SetTitle(k, truncateUTF8Bytes(title, MaxQueryTitleBytes), "")
 	}
 
 	return m, true, nil

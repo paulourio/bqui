@@ -305,13 +305,16 @@ func snippetFiles(dir string) (files, warnings []string) {
 	}
 	defer f.Close()
 
-	entries, err := f.ReadDir(maxSnippetDirEntries)
+	// One entry past the bound tells a folder of exactly the bound from a
+	// larger one.
+	entries, err := f.ReadDir(maxSnippetDirEntries + 1)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, append(warnings, fmt.Sprintf("snippets: %s: %v", dir, err))
 	}
 
-	if len(entries) == maxSnippetDirEntries {
+	if len(entries) > maxSnippetDirEntries {
 		warnings = append(warnings, fmt.Sprintf("snippets: %s: only %d entries are looked at", dir, maxSnippetDirEntries))
+		entries = entries[:maxSnippetDirEntries]
 	}
 
 	for _, e := range entries {
