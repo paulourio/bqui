@@ -145,15 +145,6 @@ func (s *Segmented) SetSegmentLabel(i int, label string) {
 	objc.Msg(s.View, "setLabel:forSegment:", nsString(label), int64(i))
 }
 
-// SetSegmentWidth sets the explicit width of segment i.
-func (s *Segmented) SetSegmentWidth(i int, width float64) {
-	if i < 0 || i >= s.SegmentCount() {
-		return
-	}
-
-	objc.Msg(s.View, "setWidth:forSegment:", width, int64(i))
-}
-
 // SetFont sets the segmented control font to the system font at pointSize.
 func (s *Segmented) SetFont(pointSize float64) {
 	if s == nil || s.View == objc.Nil || pointSize <= 0 {

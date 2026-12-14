@@ -4,11 +4,10 @@ package appkit
 
 import "github.com/paulourio/bqui/internal/objc"
 
-// NSRectEdge values for Popover.Show.
+// NSRectEdge values for Popover.Show: the bottom and top edges, the only
+// ones bqui opens popovers on.
 const (
-	EdgeMinX uint64 = 0
 	EdgeMinY uint64 = 1
-	EdgeMaxX uint64 = 2
 	EdgeMaxY uint64 = 3 // top edge in non-flipped window coords (opens above)
 )
 

@@ -300,16 +300,6 @@ func AddFilling(parent, child objc.ID, inset float64) {
 	)
 }
 
-// AddCentered adds child to parent, centered in both axes.
-func AddCentered(parent, child objc.ID) {
-	UseAutoLayout(child)
-	objc.Msg(parent, "addSubview:", child)
-	Activate(
-		Equal(Anchor(child, "centerXAnchor"), Anchor(parent, "centerXAnchor"), 0),
-		Equal(Anchor(child, "centerYAnchor"), Anchor(parent, "centerYAnchor"), 0),
-	)
-}
-
 // AddCenteredWrapping adds child to parent centered in both axes, with
 // wrapping configured and leading/trailing bounded by inset.
 func AddCenteredWrapping(parent, child objc.ID, inset float64) {

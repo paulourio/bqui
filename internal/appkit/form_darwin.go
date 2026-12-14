@@ -4,16 +4,6 @@ package appkit
 
 import "github.com/paulourio/bqui/internal/objc"
 
-// NewPanelWindow creates a fixed-size titled, closable window (settings).
-func NewPanelWindow(title string, frame Rect) objc.ID {
-	w := objc.Msg(objc.Msg(objc.Cls("NSWindow"), "alloc"),
-		"initWithContentRect:styleMask:backing:defer:", frame, WindowStyleTitled|WindowStyleClosable, backingStoreBuffered, false)
-	objc.Msg(w, "setTitle:", nsString(title))
-	objc.Msg(w, "setReleasedWhenClosed:", false)
-
-	return w
-}
-
 // TextField creates an editable single-line text field. When width <= 0,
 // no fixed width constraint is added so its container controls its width.
 func TextField(placeholder string, width float64) objc.ID {
@@ -170,9 +160,6 @@ func Grid(rows [][]objc.ID) objc.ID {
 
 	return g
 }
-
-// GridEmptyCell is a placeholder for an empty grid cell.
-func GridEmptyCell() objc.ID { return objc.Msg(objc.Cls("NSGridCell"), "emptyContentView") }
 
 const (
 	gridRowSpacing                = 10.0
