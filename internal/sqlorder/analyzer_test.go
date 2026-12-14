@@ -218,3 +218,84 @@ func FuzzPlanAnalyzes(f *testing.F) {
 		}
 	})
 }
+
+// TestPlanKeepsOrderByComments: a sort that rewrites an ORDER BY keeps
+// every comment between its keys. Dropping the clicked key's old place
+// drops a plain "," beside it; a separator with a comment keeps the
+// comment and loses at most its comma. The result analyzes.
+func TestPlanKeepsOrderByComments(t *testing.T) {
+	a := newTestAnalyzer(t)
+
+	const head = "SELECT a, b, c\nFROM t\nORDER BY\n  "
+
+	cases := []struct {
+		name, sql string
+		path      []string
+		want      string
+	}{
+		{
+			"line comment before the clicked last key", head + "a, -- keep this comment\n  b", p("b"),
+			head + "b DESC, a -- keep this comment\n",
+		},
+		{
+			"line comments on both sides of the clicked key", head + "a, -- about a\n  b, -- about b\n  c", p("b"),
+			head + "b DESC, a, -- about a\n  -- about b\n  c",
+		},
+		{
+			"comment after another key", head + "a, -- about a\n  b,\n  c", p("c"),
+			head + "c DESC, a, -- about a\n  b",
+		},
+		{
+			"comment after the last key", "SELECT a, b FROM t ORDER BY a, b -- last\n", p("a"),
+			"SELECT a, b FROM t ORDER BY a DESC, b -- last\n",
+		},
+		{
+			"comment after the clicked first key", head + "a -- about a\n  , b", p("a"),
+			head + "a DESC, -- about a\n  b",
+		},
+		{
+			"hash comment", head + "a, # about a\n  b", p("b"),
+			head + "b DESC, a # about a\n",
+		},
+		{
+			"block comments", "SELECT a, b, c FROM t ORDER BY a /* one */, b, /* two */ c", p("b"),
+			"SELECT a, b, c FROM t ORDER BY b DESC, a /* one */, /* two */ c",
+		},
+		{
+			"comment with a comma", "SELECT a, b, c FROM t ORDER BY a, /* x, y */ b, c", p("c"),
+			"SELECT a, b, c FROM t ORDER BY c DESC, a, /* x, y */ b",
+		},
+		{
+			"key with COLLATE", "SELECT id, va FROM a ORDER BY id, -- note\n  va COLLATE 'und:ci'", p("va"),
+			"SELECT id, va FROM a ORDER BY va COLLATE 'und:ci' DESC, id -- note\n",
+		},
+		{
+			"new key", head + "a, -- x\n  b", p("c"),
+			head + "c DESC, a, -- x\n  b",
+		},
+		{
+			"pipe ORDER BY", "FROM t\n|> ORDER BY a, -- x\n  b", p("b"),
+			"FROM t\n|> ORDER BY b DESC, a -- x\n",
+		},
+		// Control: without comments the keys join with ", " as before.
+		{"no comments", "SELECT a, b, c FROM t ORDER BY a,\n  b, c", p("b"), "SELECT a, b, c FROM t ORDER BY b DESC, a, c"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			edits, err := Plan(c.sql, c.path, true)
+			if err != nil {
+				t.Fatalf("refused: %v", err)
+			}
+
+			got := Apply(c.sql, edits)
+			if got != c.want {
+				t.Errorf("got  %q\nwant %q", got, c.want)
+			}
+
+			if err := a.analyze(got); err != nil {
+				t.Errorf("edited SQL does not analyze: %v\n%s", err, got)
+			}
+		})
+	}
+}
