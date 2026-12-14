@@ -34,6 +34,19 @@ func TestParseTableRef(t *testing.T) {
 		{in: "p . d . t", wantErr: true},
 		{in: "example.com:proj .d.t", wantErr: true},
 		{in: "p.d\tt", wantErr: true},
+		// The project part: at most one ":", no empty part around it and
+		// a domain of two or more non-empty labels.
+		{in: "::ds.t", wantErr: true},
+		{in: "a::ds.t", wantErr: true},
+		{in: ":ds.t", wantErr: true},
+		{in: "example.com:.ds.t", wantErr: true},
+		{in: ".example.com:p.ds.t", wantErr: true},
+		{in: "example..com:p:ds.t", wantErr: true},
+		{in: "a:b.c:ds.t", wantErr: true},
+		{in: "com:p:ds.t", wantErr: true},
+		{in: "example.com:proj.ds.t", want: TableRef{"example.com:proj", "ds", "t"}},
+		{in: "proj:ds.t", want: TableRef{"proj", "ds", "t"}},
+		{in: "proj.ds.t", want: TableRef{"proj", "ds", "t"}},
 	}
 
 	for _, tt := range tests {
@@ -84,6 +97,13 @@ func TestParseDatasetRef(t *testing.T) {
 		{in: "p:d.t", wantErr: true},
 		{in: "p . d", wantErr: true},
 		{in: "p\td", wantErr: true},
+		{in: "::ds", wantErr: true},
+		{in: "example.com:.ds", wantErr: true},
+		{in: ":ds", wantErr: true},
+		{in: "a.b:ds", wantErr: true},
+		{in: "0:0:0", wantErr: true},
+		{in: "example.com:proj.ds", want: DatasetRef{"example.com:proj", "ds"}},
+		{in: "proj:ds", want: DatasetRef{"proj", "ds"}},
 	}
 
 	for _, tt := range tests {
@@ -92,4 +112,37 @@ func TestParseDatasetRef(t *testing.T) {
 			t.Errorf("ParseDatasetRef(%q) = %+v, %v", tt.in, got, err)
 		}
 	}
+}
+
+// FuzzParseRefs checks that every reference the parsers accept names a
+// valid project and parses back to itself from its String form.
+func FuzzParseRefs(f *testing.F) {
+	for _, s := range []string{
+		"p.d.t", "p:d.t", "example.com:proj.d.t", "example.com:proj:d.t",
+		"::ds.t", "a::ds.t", "example.com:.ds", "d.t", "p.d", "p:d", "a:b.c:d.e", "0:0:0",
+	} {
+		f.Add(s)
+	}
+
+	f.Fuzz(func(t *testing.T, s string) {
+		if r, err := ParseTableRef(s, "dp"); err == nil {
+			if !validProject(r.Project) {
+				t.Fatalf("ParseTableRef(%q) project %q is not valid", s, r.Project)
+			}
+
+			if back, err := ParseTableRef(r.String(), ""); err != nil || back != r {
+				t.Fatalf("ParseTableRef(%q) = %+v; its String parses to %+v, %v", s, r, back, err)
+			}
+		}
+
+		if r, err := ParseDatasetRef(s, "dp"); err == nil {
+			if !validProject(r.Project) {
+				t.Fatalf("ParseDatasetRef(%q) project %q is not valid", s, r.Project)
+			}
+
+			if back, err := ParseDatasetRef(r.Project+"."+r.Dataset, ""); err != nil || back != r {
+				t.Fatalf("ParseDatasetRef(%q) = %+v; it parses back to %+v, %v", s, r, back, err)
+			}
+		}
+	})
 }
