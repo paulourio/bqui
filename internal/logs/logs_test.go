@@ -357,3 +357,45 @@ func TestTypedNilLogValuerAndMultilineError(t *testing.T) {
 		t.Errorf("missing log output: %q", out.String())
 	}
 }
+
+// TestSetupMakesTheLogFolderPrivate: a folder an older bqui left 0750 ends
+// 0700, as does a new one, since records carry SQL and prompts.
+func TestSetupMakesTheLogFolderPrivate(t *testing.T) {
+	for name, existing := range map[string]bool{"older folder": true, "new folder": false} {
+		t.Run(name, func(t *testing.T) {
+			keepDefault(t)
+
+			dir := filepath.Join(t.TempDir(), "bqui")
+			if existing {
+				if err := os.Mkdir(dir, 0o750); err != nil {
+					t.Fatal(err)
+				}
+
+				if err := os.Chmod(dir, 0o750); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			stderr, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stderr.Close()
+
+			closeFn, err := setup(dir, Options{}, stderr)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer closeFn()
+
+			info, err := os.Stat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if got := info.Mode().Perm(); got != 0o700 {
+				t.Errorf("log folder mode %#o, want 0700", got)
+			}
+		})
+	}
+}
