@@ -12,7 +12,7 @@ import (
 )
 
 func ticksOf(lo, hi float64, n int) []float64 {
-	_, _, _, vs := linearLayout(lo, hi, n, false)
+	_, _, _, vs := linearLayout(lo, hi, n, false, stepAtMost(math.MaxFloat64))
 
 	return vs
 }
@@ -62,7 +62,7 @@ func TestLinearReference(t *testing.T) {
 		}
 	}
 
-	lo, hi, st, _ := linearLayout(105, 543, 5, true)
+	lo, hi, st, _ := linearLayout(105, 543, 5, true, stepAtMost(math.MaxFloat64))
 	if lo != 100 || hi != 600 || st.value() != 100 {
 		t.Errorf("nice(105, 543, 5) = [%v, %v] step %v, want [100, 600] step 100", lo, hi, st.value())
 	}
@@ -95,6 +95,51 @@ func TestLinearExtremes(t *testing.T) {
 	a := Linear(Domain{1e300, 1.7e308}, Space{ExtentPx: 600}, LinearOptions{Nice: true})
 	if a.Scale.Domain.Max != 1.7e308 || len(a.Ticks) == 0 {
 		t.Errorf("overflowing nice end: domain %+v, %d ticks", a.Scale.Domain, len(a.Ticks))
+	}
+}
+
+// TestLinearFullRange: on ±MaxFloat64 the step stays finite (1e308, the
+// largest 1-2-5 step float64 holds), and an axis with room for the
+// labels keeps more than one tick; a narrow one keeps one. IEC byte
+// labels, nice in 1024^8, keep a finite step too.
+func TestLinearFullRange(t *testing.T) {
+	t.Parallel()
+
+	full := Domain{-math.MaxFloat64, math.MaxFloat64}
+
+	for _, nice := range []bool{false, true} {
+		for _, c := range []struct {
+			ext      float64
+			minTicks int
+		}{{80, 1}, {300, 2}, {600, 2}} {
+			a := Linear(full, Space{ExtentPx: c.ext}, LinearOptions{Nice: nice})
+			checkTicks(t, a)
+			checkLabels(t, a)
+
+			if a.Step != 1e308 || len(a.Ticks) < c.minTicks {
+				t.Errorf("nice=%v at %v px: step %v, %d ticks %+v; want step 1e308 and at least %d ticks",
+					nice, c.ext, a.Step, len(a.Ticks), a.Ticks, c.minTicks)
+			}
+		}
+	}
+
+	if a := Linear(Domain{0, math.MaxFloat64}, Space{ExtentPx: 400}, LinearOptions{}); a.Step != 1e308 || len(a.Ticks) != 2 {
+		t.Errorf("[0, MaxFloat64]: step %v, ticks %+v; want step 1e308 and two ticks", a.Step, a.Ticks)
+	}
+
+	if s := stepAtMost(math.MaxFloat64); s != (step{1, 308}) {
+		t.Errorf("stepAtMost(MaxFloat64) = %+v, want 1e308", s)
+	}
+
+	if s := stepAtMost(4.9); s != (step{2, 0}) {
+		t.Errorf("stepAtMost(4.9) = %+v, want 2", s)
+	}
+
+	for _, d := range []Domain{full, {1e300, 1.7e308}} {
+		a := Linear(d, Space{ExtentPx: 102.5}, LinearOptions{Pad: 1.0 / 30, Format: numfmt.Bytes(numfmt.IEC)})
+		if len(a.Ticks) == 0 || math.IsInf(a.Step, 0) || !(a.Step > 0) {
+			t.Errorf("IEC bytes on %+v: step %v, ticks %+v", d, a.Step, a.Ticks)
+		}
 	}
 }
 
@@ -220,6 +265,51 @@ func TestScale(t *testing.T) {
 	}
 }
 
+// TestScaleOverflowingSpan: on a domain whose span overflows, Value stays
+// finite inside the domain and inverts Pos.
+func TestScaleOverflowingSpan(t *testing.T) {
+	t.Parallel()
+
+	s := Scale{Domain: Domain{-math.MaxFloat64, math.MaxFloat64}, From: 0, To: 100}
+
+	if got, want := s.Value(80), 0.6*math.MaxFloat64; math.IsInf(got, 0) || math.Abs(got-want) > 1e-12*want {
+		t.Errorf("Value(80) = %v, want about %v", got, want)
+	}
+
+	if got := s.Value(100); got != math.MaxFloat64 {
+		t.Errorf("Value(100) = %v, want MaxFloat64", got)
+	}
+
+	if got := s.Value(0); got != -math.MaxFloat64 {
+		t.Errorf("Value(0) = %v, want -MaxFloat64", got)
+	}
+
+	for _, v := range []float64{-math.MaxFloat64, -1e308, -1, 0, 1, 0.6 * math.MaxFloat64, math.MaxFloat64} {
+		if got := s.Value(s.Pos(v)); math.Abs(got/2-v/2) > 1e-12*math.MaxFloat64 {
+			t.Errorf("Value(Pos(%v)) = %v", v, got)
+		}
+	}
+}
+
+// TestScaleZeroExtent: a scale with no pixel extent maps every value,
+// infinite ones included, to From, never NaN.
+func TestScaleZeroExtent(t *testing.T) {
+	t.Parallel()
+
+	for _, d := range []Domain{{0, 1}, {3, 3}, {-math.MaxFloat64, math.MaxFloat64}} {
+		s := Scale{Domain: d, From: 42, To: 42}
+		for _, v := range []float64{math.Inf(1), math.Inf(-1), math.NaN(), 0, d.Min, d.Max} {
+			if got := s.Pos(v); got != 42 {
+				t.Errorf("%+v: Pos(%v) = %v, want 42", d, v, got)
+			}
+		}
+
+		if got := s.Value(42); got != d.Min {
+			t.Errorf("%+v: Value(42) = %v, want %v", d, got, d.Min)
+		}
+	}
+}
+
 func TestDomainOf(t *testing.T) {
 	t.Parallel()
 
@@ -275,6 +365,10 @@ func FuzzLinear(f *testing.F) {
 	f.Add(1e300, 1.7e308, 900.0, uint8(1))
 	f.Add(-math.MaxFloat64, math.MaxFloat64, 100.0, uint8(1))
 	f.Add(5.0, 5.0, 10.0, uint8(2))
+	f.Add(-math.MaxFloat64, math.MaxFloat64, 300.0, uint8(0))
+	f.Add(0.0, math.MaxFloat64, 400.0, uint8(0))
+	f.Add(0.0, 1.0, 40.666666666666664, uint8('j'))
+	f.Add(1e300, 1.7e308, 102.5, uint8(0x1a))
 
 	f.Fuzz(func(t *testing.T, lo, hi, extent float64, opts uint8) {
 		if lo > hi {
@@ -287,7 +381,23 @@ func FuzzLinear(f *testing.F) {
 		checkTicks(t, a)
 		checkLabels(t, a)
 
-		if len(a.Ticks) == 0 || o.Nice {
+		// Pos and Value invert each other across the whole float range.
+		if d := a.Scale.Domain; d.valid() && a.Scale.To != a.Scale.From && !a.Scale.Log {
+			for _, v := range []float64{d.Min, d.Max, d.Min/2 + d.Max/2} {
+				if got := a.Scale.Value(a.Scale.Pos(v)); math.IsInf(got, 0) || math.IsNaN(got) ||
+					math.Abs(got/2-v/2) > 1e-9*max(math.Abs(d.Min/2), math.Abs(d.Max/2)) {
+					t.Fatalf("Value(Pos(%v)) = %v on %+v", v, got, d)
+				}
+			}
+		}
+
+		if len(a.Ticks) > 0 && (math.IsInf(a.Step, 0) || !(a.Step > 0)) {
+			t.Fatalf("step %v with ticks %v on %+v", a.Step, a.Ticks, a.Scale.Domain)
+		}
+
+		// A one-tick axis is the narrow-space fallback: it keeps the tick
+		// nearest the middle, not one per step.
+		if len(a.Ticks) < 2 || o.Nice {
 			return
 		}
 

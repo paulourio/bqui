@@ -51,6 +51,34 @@ func (s step) next() step {
 	}
 }
 
+// stepAtMost is the largest 1-2-5 step whose value is at most limit
+// (limit > 0); stepAtMost(math.MaxFloat64) is 1e308, since 2e308
+// overflows.
+func stepAtMost(limit float64) step {
+	p := int(math.Floor(log10(limit)))
+	for range 3 {
+		for _, f := range []int64{5, 2, 1} {
+			if v := (step{f, p}).value(); v <= limit {
+				return step{f, p}
+			}
+		}
+
+		p-- // log10 rounded up across a power of ten
+	}
+
+	return step{1, p}
+}
+
+// atMost is s, or most when s is larger, so an axis over a span near
+// ±MaxFloat64 keeps a finite step and its ticks.
+func (s step) atMost(most step) step {
+	if s.value() > most.value() {
+		return most
+	}
+
+	return s
+}
+
 // tickStep is d3-array's tickIncrement: the 1-2-5 step nearest to
 // span/n, choosing the factor by the thresholds √50, √10 and √2.
 func tickStep(lo, hi float64, n int) (step, bool) {
@@ -162,12 +190,15 @@ func (s step) niceTo(lo, hi float64) (float64, float64) {
 }
 
 // linearLayout is d3's ticks and nice for a target count n, with steps
-// that would give more than MaxTicks moved up the 1-2-5 ladder.
-func linearLayout(lo, hi float64, n int, nice bool) (float64, float64, step, []float64) {
+// that would give more than MaxTicks moved up the 1-2-5 ladder, and no
+// step larger than most.
+func linearLayout(lo, hi float64, n int, nice bool, most step) (float64, float64, step, []float64) {
 	st, ok := tickStep(lo, hi, n)
 	if !ok {
 		return lo, hi, step{}, nil
 	}
+
+	st = st.atMost(most)
 
 	if nice {
 		for range maxNicePasses {
@@ -175,6 +206,8 @@ func linearLayout(lo, hi float64, n int, nice bool) (float64, float64, step, []f
 			lo, hi = nlo, nhi
 
 			next, ok := tickStep(lo, hi, n)
+			next = next.atMost(most)
+
 			if !ok || next == st {
 				break
 			}
@@ -190,13 +223,13 @@ func linearLayout(lo, hi float64, n int, nice bool) (float64, float64, step, []f
 		}
 
 		if ok { // no tick inside: d3 retries with twice the count
-			if half, ok := tickStep(lo, hi, 2*n); ok && half != st {
-				st = half
+			if half, ok := tickStep(lo, hi, 2*n); ok && half.atMost(most) != st {
+				st = half.atMost(most)
 				continue
 			}
 		}
 
-		st = st.next()
+		st = st.next().atMost(most)
 	}
 
 	return lo, hi, st, nil
@@ -269,9 +302,10 @@ func Linear(d Domain, sp Space, o LinearOptions) Axis {
 	w0 := max(sp.labelSize(label(guess, lo)), sp.labelSize(label(guess, hi)))
 
 	u := tickUnit(o.Format, maxAbs)
+	most := stepAtMost(math.MaxFloat64 / u) // the step stays finite back in plain units
 
 	return sp.fit(ext, w0, func(n int) layout {
-		nlo, nhi, st, vs := linearLayout(lo/u, hi/u, n, o.Nice)
+		nlo, nhi, st, vs := linearLayout(lo/u, hi/u, n, o.Nice, most)
 		// Back from display units; a niced end or tick that leaves
 		// float64 there is dropped, as linearLayout does in plain units.
 		nlo, nhi = keepFinite(nlo*u, lo), keepFinite(nhi*u, hi)
