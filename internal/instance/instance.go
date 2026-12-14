@@ -648,7 +648,7 @@ func ensureShortSocketDir() (string, error) {
 		return "", fmt.Errorf("short socket directory %s is not a real directory", dir)
 	}
 
-	if err := requirePrivate(dir, info); err != nil {
+	if err := requirePrivate("short socket directory", dir, info); err != nil {
 		return "", err
 	}
 
@@ -669,27 +669,28 @@ func privateDir(dir string) error {
 		return fmt.Errorf("instance directory: %w", err)
 	}
 
-	return requirePrivate(dir, info)
+	return requirePrivate("instance directory", dir, info)
 }
 
 // requirePrivate checks that info describes a directory owned by this
-// user and removes group and other access from it when it has any.
-func requirePrivate(dir string, info os.FileInfo) error {
+// user and removes group and other access from it when it has any. role
+// names the folder in its errors.
+func requirePrivate(role, dir string, info os.FileInfo) error {
 	if !info.IsDir() {
-		return fmt.Errorf("instance directory %s is not a directory", dir)
+		return fmt.Errorf("%s %s is not a directory", role, dir)
 	}
 
 	uid := os.Getuid()
 
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok || int(st.Uid) != uid {
-		return fmt.Errorf("instance directory %s is not owned by uid %d", dir, uid)
+		return fmt.Errorf("%s %s is not owned by uid %d", role, dir, uid)
 	}
 
 	if info.Mode().Perm()&0o077 != 0 {
 		//nolint:gosec // G302: a private folder needs the owner's execute bit (0700).
 		if err := os.Chmod(dir, 0o700); err != nil {
-			return fmt.Errorf("securing instance directory %s: %w", dir, err)
+			return fmt.Errorf("securing %s %s: %w", role, dir, err)
 		}
 	}
 

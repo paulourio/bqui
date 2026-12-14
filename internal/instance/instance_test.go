@@ -578,3 +578,23 @@ func TestCloseUnblocksQueuedConns(t *testing.T) {
 		t.Fatalf("queued connection ran %d commands during shutdown, want 0", extraCalls.Load())
 	}
 }
+
+// TestRequirePrivateNamesTheFolderRole: the error names which folder failed
+// the check, so a bad /tmp socket folder is not reported as the instance
+// folder.
+func TestRequirePrivateNamesTheFolderRole(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bqui-501")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	info, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	err = requirePrivate("short socket directory", path, info)
+	if err == nil || !strings.HasPrefix(err.Error(), "short socket directory "+path) {
+		t.Fatalf("requirePrivate = %v, want an error naming the short socket directory", err)
+	}
+}
