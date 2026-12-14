@@ -76,8 +76,8 @@ func refLayoutAt(p *Plan, scale float64) Layout {
 
 			l.Edges = append(l.Edges, Edge{
 				From: in, To: s.ID,
-				A: Point{from.X + nodeW/2, from.Y + nodeH},
-				B: Point{to.X + nodeW/2, to.Y},
+				A: dag.Point{X: from.X + nodeW/2, Y: from.Y + nodeH},
+				B: dag.Point{X: to.X + nodeW/2, Y: to.Y},
 			})
 		}
 	}

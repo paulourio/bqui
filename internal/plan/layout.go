@@ -20,9 +20,6 @@ const (
 	Margin      = 24.0
 )
 
-// Point is a layout coordinate (origin top-left, y grows downward).
-type Point struct{ X, Y float64 }
-
 // Node is a laid-out stage or data source.
 type Node struct {
 	ID           int64 // a stage's ID, or TableID(k) for a data source
@@ -39,7 +36,7 @@ type Node struct {
 // Edge connects an input stage or data source (From) to a consumer (To).
 type Edge struct {
 	From, To int64
-	A, B     Point // bottom-center of From → top-center of To
+	A, B     dag.Point // bottom-center of From → top-center of To
 }
 
 // Layout is a layered drawing of the stage DAG, inputs on top.
@@ -230,7 +227,7 @@ func (p *Plan) fill(l *Layout, d dag.Layout, drop dag.Dropped, sizes []dag.Size)
 
 	for _, r := range d.Routes {
 		from, to := p.id(int(r.From)), p.id(int(r.To))
-		l.Edges = append(l.Edges, Edge{From: from, To: to, A: Point(r.A), B: Point(r.B)})
+		l.Edges = append(l.Edges, Edge{From: from, To: to, A: r.A, B: r.B})
 
 		if n, ok := l.Nodes[from]; ok {
 			n.Out = true

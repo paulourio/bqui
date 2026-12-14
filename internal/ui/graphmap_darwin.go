@@ -4,8 +4,8 @@ package ui
 
 import (
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/dag"
 	"github.com/paulourio/bqui/internal/objc"
-	"github.com/paulourio/bqui/internal/plan"
 )
 
 // Minimap box: at most this size and these shares of the pane, inset from
@@ -29,7 +29,7 @@ type minimapSource interface {
 	// draw.
 	docSize() (w, h float64, ok bool)
 	// drawOverview draws the graph scaled down by geo, inside Draw.
-	drawOverview(geo plan.Minimap)
+	drawOverview(geo dag.Minimap)
 }
 
 // graphMinimap is a graph's overview: the whole graph scaled down, with
@@ -42,7 +42,7 @@ type graphMinimap struct {
 	View         objc.ID
 	// w and h size the view to the scaled graph.
 	w, h objc.ID
-	geo  plan.Minimap
+	geo  dag.Minimap
 }
 
 // newGraphMinimap adds the overview of src to pane, whose scroll view
@@ -77,12 +77,12 @@ func (m *graphMinimap) update() {
 	boxW := min(minimapMaxW, minimapMaxShare*pane.Width)
 	boxH := min(minimapMaxH, minimapMaxTall*pane.Height)
 
-	m.geo = plan.Minimap{}
+	m.geo = dag.Minimap{}
 	if ok && boxW >= minimapMinBox && boxH >= minimapMinBox {
-		m.geo = plan.NewMinimap(w, h, boxW, boxH, minimapPad)
+		m.geo = dag.NewMinimap(w, h, boxW, boxH, minimapPad)
 	}
 
-	show := ok && m.geo.Scale > 0 && plan.Overflows(w, h, m.visible())
+	show := ok && m.geo.Scale > 0 && dag.Overflows(w, h, m.visible())
 
 	appkit.SetHidden(m.View, !show)
 
@@ -103,10 +103,10 @@ func (m *graphMinimap) update() {
 }
 
 // visible is the graph area the pane shows, in graph coordinates.
-func (m *graphMinimap) visible() plan.Rect {
+func (m *graphMinimap) visible() dag.Rect {
 	r := objc.Send[appkit.Rect](m.scroll, "documentVisibleRect")
 
-	return plan.Rect{X: r.Origin.X, Y: r.Origin.Y, W: r.Size.Width, H: r.Size.Height}
+	return dag.Rect{X: r.Origin.X, Y: r.Origin.Y, W: r.Size.Width, H: r.Size.Height}
 }
 
 // Draw implements appkit.CanvasHandler.
@@ -133,7 +133,7 @@ func (g *GraphPane) docSize() (w, h float64, ok bool) {
 // drawOverview implements minimapSource: edges, then nodes filled with
 // their heat colour (share, as the graph draws them); data sources with
 // the idle fill and a separator outline.
-func (g *GraphPane) drawOverview(geo plan.Minimap) {
+func (g *GraphPane) drawOverview(geo dag.Minimap) {
 	edge := appkit.SystemColor("tertiaryLabelColor")
 	for _, e := range g.layout.Edges {
 		appkit.StrokeCurve(appkit.Point(geo.ToMap(e.A)), appkit.Point(geo.ToMap(e.B)), 0.75, edge)
@@ -143,7 +143,7 @@ func (g *GraphPane) drawOverview(geo plan.Minimap) {
 	sep := appkit.SystemColor("separatorColor")
 
 	for _, n := range g.layout.Nodes {
-		r := mapRect(geo.ToMapRect(plan.Rect{X: n.X, Y: n.Y, W: n.W, H: n.H}))
+		r := mapRect(geo.ToMapRect(dag.Rect{X: n.X, Y: n.Y, W: n.W, H: n.H}))
 		appkit.FillRoundedRect(r, 1.5, ink(pal.fill(g.share(n.ID))))
 
 		if n.Table >= 0 {
@@ -164,10 +164,10 @@ func (m *graphMinimap) panTo(p appkit.Point) {
 	}
 
 	v := m.visible()
-	appkit.ScrollDocumentTo(m.scroll, appkit.Point(m.geo.PanTo(plan.Point(p), v.W, v.H)))
+	appkit.ScrollDocumentTo(m.scroll, appkit.Point(m.geo.PanTo(dag.Point(p), v.W, v.H)))
 }
 
-func mapRect(r plan.Rect) appkit.Rect { return appkit.MakeRect(r.X, r.Y, r.W, r.H) }
+func mapRect(r dag.Rect) appkit.Rect { return appkit.MakeRect(r.X, r.Y, r.W, r.H) }
 
 // MinimapView is the overview's view (smoke checks).
 func (g *GraphPane) MinimapView() objc.ID { return g.minimap.View }
@@ -176,7 +176,7 @@ func (g *GraphPane) MinimapView() objc.ID { return g.minimap.View }
 func (g *GraphPane) MinimapShown() bool { return !objc.Send[bool](g.minimap.View, "isHidden") }
 
 // Minimap returns the overview's geometry (smoke checks).
-func (g *GraphPane) Minimap() plan.Minimap { return g.minimap.geo }
+func (g *GraphPane) Minimap() dag.Minimap { return g.minimap.geo }
 
 // VisibleRect is the graph area the pane shows (smoke checks).
-func (g *GraphPane) VisibleRect() plan.Rect { return g.minimap.visible() }
+func (g *GraphPane) VisibleRect() dag.Rect { return g.minimap.visible() }

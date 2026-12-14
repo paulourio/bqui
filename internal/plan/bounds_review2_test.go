@@ -56,9 +56,8 @@ func TestTranslateDepth(t *testing.T) {
 	}
 }
 
-// TestNonFiniteGeometry: an infinite or NaN scale or size draws at the
-// default scale, or gives the zero minimap; finite values still lay out
-// (control).
+// TestNonFiniteGeometry: an infinite or NaN scale draws at the default
+// scale; finite values still lay out (control).
 func TestNonFiniteGeometry(t *testing.T) {
 	p := planOf([]int64{0}, []int64{1, 0})
 
@@ -77,21 +76,6 @@ func TestNonFiniteGeometry(t *testing.T) {
 
 	if l, base := p.LayoutAt(2), p.LayoutAt(1); l.Width <= base.Width {
 		t.Errorf("control: LayoutAt(2) width %v not above LayoutAt(1) width %v", l.Width, base.Width)
-	}
-
-	for _, args := range [][5]float64{
-		{math.NaN(), 200, 100, 100, 4},
-		{100, math.Inf(1), 100, 100, 4},
-		{100, 200, math.Inf(1), 100, 4},
-		{100, 200, 100, 100, math.NaN()},
-	} {
-		if m := NewMinimap(args[0], args[1], args[2], args[3], args[4]); m != (Minimap{}) {
-			t.Errorf("NewMinimap%v = %+v, want zero", args, m)
-		}
-	}
-
-	if m := NewMinimap(400, 200, 100, 100, 4); m.Scale <= 0 || m.Width > 100 {
-		t.Errorf("control: NewMinimap = %+v", m)
 	}
 }
 
