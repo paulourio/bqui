@@ -1170,3 +1170,108 @@ recv('setLock', { doc: 'vim-ro', locked: false });
     sandbox.navigator.clipboard = origClip;
   }
 }
+
+// =========================================================================
+// 24. Underscore (_) motion: Normal, [count]_, Visual, linewise ops, "_d_, multi-cursor
+// =========================================================================
+recv('setText', {
+  doc: 'doc-underscore',
+  path: '/tmp/underscore.sql',
+  text: 'SELECT alpha\n  FROM (tbl_one)\n    WHERE x = 1\n\n  ORDER BY x',
+});
+
+// Normal mode _ (Shift+-) moves to first non-blank on current line and resets sticky $.
+h.ed.setPosition({ lineNumber: 2, column: 1 });
+sendKey('$');
+assert.equal(h.ed.getPosition().column, 16, '$ moves to EOL');
+assert.equal(sendKey('_', { shiftKey: true, code: 'Minus' }).defaultPrevented, true, '_ consumed in Normal mode');
+assert.deepEqual([h.ed.getPosition().lineNumber, h.ed.getPosition().column], [2, 3], '_ moves to first non-blank');
+sendKey('j');
+assert.deepEqual([h.ed.getPosition().lineNumber, h.ed.getPosition().column], [3, 3], '_ resets sticky desiredCols from $');
+
+// On a non-indented line, _ moves to col 1; on a blank line, stays at col 1.
+h.ed.setPosition({ lineNumber: 1, column: 10 });
+sendKey('_');
+assert.deepEqual([h.ed.getPosition().lineNumber, h.ed.getPosition().column], [1, 1], '_ moves to col 1 on unindented line');
+h.ed.setPosition({ lineNumber: 4, column: 1 });
+sendKey('_');
+assert.deepEqual([h.ed.getPosition().lineNumber, h.ed.getPosition().column], [4, 1], '_ on blank line stays at col 1');
+
+// [count]_ moves count-1 lines downward to first non-blank (clamped at EOF).
+h.ed.setPosition({ lineNumber: 1, column: 10 });
+sendKeys('2_');
+assert.deepEqual([h.ed.getPosition().lineNumber, h.ed.getPosition().column], [2, 3], '2_ moves 1 line down to first non-blank');
+sendKeys('99_');
+assert.deepEqual([h.ed.getPosition().lineNumber, h.ed.getPosition().column], [5, 3], '99_ clamps to last line first non-blank');
+
+// Visual mode v_ extends to first non-blank; V2_ extends 1 line down.
+h.ed.setPosition({ lineNumber: 2, column: 6 }); // 'M' in '  FROM (tbl_one)'
+sendKeys('v_');
+assert.equal(h.ed.getModel().getValueInRange(h.ed.getSelection()), 'FROM', 'v_ extends selection to first non-blank');
+sendKey('Escape');
+
+h.ed.setPosition({ lineNumber: 2, column: 10 });
+sendKeys('V2_');
+assert.equal(h.ed.getSelection().startLineNumber, 2);
+assert.equal(h.ed.getSelection().endLineNumber, 3, 'V2_ extends visual-line by 1 line');
+sendKey('Escape');
+
+// Multi-cursor _ moves every cursor to first non-blank of its line.
+h.ed.setSelections([
+  new Selection(2, 12, 2, 12),
+  new Selection(3, 12, 3, 12),
+  new Selection(5, 10, 5, 10),
+], 'vim');
+sendKey('_');
+assert.deepEqual(
+  h.ed.getSelections().map(s => `${s.positionLineNumber}:${s.positionColumn}`),
+  ['2:3', '3:5', '5:3'],
+  'multi-cursor _ moves each cursor to its line first non-blank',
+);
+
+// Linewise operators with _: y_, d_, 2d_, d2_, c_, >_, <_, "_d_, dot-repeat, plus f_ / r_ controls.
+recv('setText', { doc: 'doc-u-ops', path: '/tmp/uops.sql', text: '  line_one\n  line_two\n  line_three\n  line_four' });
+h.ed.setPosition({ lineNumber: 1, column: 5 });
+sendKeys('y_');
+sendKey('p');
+assert.equal(h.ed.getModel().getValue(), '  line_one\n  line_one\n  line_two\n  line_three\n  line_four', 'y_ yanks linewise');
+
+h.ed.setPosition({ lineNumber: 2, column: 5 });
+sendKeys('d_');
+assert.equal(h.ed.getModel().getValue(), '  line_one\n  line_two\n  line_three\n  line_four', 'd_ deletes current line linewise');
+assert.deepEqual([h.ed.getPosition().lineNumber, h.ed.getPosition().column], [2, 3], 'd_ lands on first non-blank');
+
+// Black-hole register "_ combined with _ motion leaves unnamed register intact.
+sendKeys('"_d_');
+assert.equal(h.ed.getModel().getValue(), '  line_one\n  line_three\n  line_four', '"_d_ deletes current line');
+sendKey('p');
+assert.equal(h.ed.getModel().getLineContent(3), '  line_one', '"_d_ did not overwrite unnamed register');
+
+// 2d_ and dot-repeat.
+recv('setText', { doc: 'doc-u-2d', path: '/tmp/u2d.sql', text: 'a\nb\nc\nd\ne' });
+h.ed.setPosition({ lineNumber: 1, column: 1 });
+sendKeys('2d_');
+assert.equal(h.ed.getModel().getValue(), 'c\nd\ne', '2d_ deletes 2 lines');
+sendKey('.');
+assert.equal(h.ed.getModel().getValue(), 'e', 'dot repeats 2d_');
+
+// c_ changes current line preserving indent.
+recv('setText', { doc: 'doc-u-c', path: '/tmp/uc.sql', text: '  SELECT old\nFROM t' });
+h.ed.setPosition({ lineNumber: 1, column: 8 });
+sendKeys('c_');
+typeInInsert('SELECT new');
+sendKey('Escape');
+assert.equal(h.ed.getModel().getValue(), '  SELECT new\nFROM t', 'c_ changes line preserving indent');
+
+// >_ / <_ indent/dedent current line.
+sendKeys('>_');
+assert.equal(h.ed.getModel().getLineContent(1), '    SELECT new', '>_ indents line');
+sendKeys('<_');
+assert.equal(h.ed.getModel().getLineContent(1), '  SELECT new', '<_ dedents line');
+
+// f_ still finds '_' on the line (prefix takes precedence over motion).
+recv('setText', { doc: 'doc-u-f', path: '/tmp/uf.sql', text: 'SELECT tbl_one' });
+h.ed.setPosition({ lineNumber: 1, column: 1 });
+sendKeys('f_');
+assert.equal(h.ed.getPosition().column, 11, 'f_ finds underscore character');
+

@@ -1285,6 +1285,13 @@
           target = makePos(pos.lineNumber, firstNonBlankCol(model.getLineContent(pos.lineNumber)));
           desiredCols[cursorIdx] = target.column;
           break;
+        case '_': {
+          var underLine = clamp(pos.lineNumber + count - 1, 1, lineCount);
+          target = makePos(underLine, firstNonBlankCol(model.getLineContent(underLine)));
+          desiredCols[cursorIdx] = target.column;
+          linewise = true;
+          break;
+        }
         case '$': {
           var endLine = clamp(pos.lineNumber + count - 1, 1, lineCount);
           target = makePos(endLine, maxNormalCol(model, endLine));
@@ -3603,7 +3610,7 @@
       // ---- Motions ----
       if (key === 'h' || key === 'j' || key === 'k' || key === 'l' ||
           key === 'w' || key === 'b' || key === 'e' || key === 'W' || key === 'B' || key === 'E' ||
-          key === '0' || key === '^' || key === '$' || key === 'G' ||
+          key === '0' || key === '^' || key === '_' || key === '$' || key === 'G' ||
           key === '%' || key === '{' || key === '}') {
         var mOp = pend.op;
         var mReg = pend.reg;
