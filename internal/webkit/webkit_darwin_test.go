@@ -3,6 +3,7 @@
 package webkit
 
 import (
+	"fmt"
 	"os"
 	"runtime"
 	"slices"
@@ -15,15 +16,24 @@ import (
 	"github.com/paulourio/bqui/internal/objc"
 )
 
-func TestMain(m *testing.M) {
-	runtime.LockOSThread()
+// init locks the main goroutine to the process's main thread before
+// TestMain runs: AppKit and the main run loop TestMain pumps belong to
+// that thread, and by TestMain the runtime may have moved the goroutine
+// to another. cmd/bqui locks in init for the same reason.
+func init() { runtime.LockOSThread() }
 
+func TestMain(m *testing.M) {
 	// Every purego message of the tests runs the arm64 argument shape
 	// check (objc.SetArgShapeCheck).
 	objc.SetArgShapeCheck(true)
 
 	if err := objc.Load(); err != nil {
 		panic(err)
+	}
+
+	if !objc.IsMainThread() {
+		fmt.Fprintln(os.Stderr, "TestMain is not on the main thread: objc.Main closures would never run")
+		os.Exit(2)
 	}
 
 	done := make(chan int, 1)

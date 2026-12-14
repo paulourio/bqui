@@ -4,6 +4,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"runtime"
 	"strconv"
@@ -22,6 +23,12 @@ import (
 	"github.com/paulourio/bqui/internal/results"
 )
 
+// init locks the main goroutine to the process's main thread before
+// TestMain runs: AppKit and the main run loop TestMain pumps belong to
+// that thread, and by TestMain the runtime may have moved the goroutine
+// to another. cmd/bqui locks in init for the same reason.
+func init() { runtime.LockOSThread() }
+
 func TestMain(m *testing.M) {
 	// The binary doubles as the fake Compose agent and its MCP helper
 	// (compose_codex_darwin_test.go), before AppKit loads.
@@ -33,14 +40,17 @@ func TestMain(m *testing.M) {
 		os.Exit(fakeacp.Run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 	}
 
-	runtime.LockOSThread()
-
 	// Every purego message of the tests runs the arm64 argument shape
 	// check (objc.SetArgShapeCheck).
 	objc.SetArgShapeCheck(true)
 
 	if err := objc.Load(); err != nil {
 		panic(err)
+	}
+
+	if !objc.IsMainThread() {
+		fmt.Fprintln(os.Stderr, "TestMain is not on the main thread: objc.Main closures would never run")
+		os.Exit(2)
 	}
 
 	appkit.SharedApplication()

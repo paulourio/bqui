@@ -195,6 +195,17 @@ func initDispatchOn(rl uintptr) error {
 	return nil
 }
 
+// IsMainThread reports whether the caller runs on the process's main
+// thread (pthread_main_np), the one whose run loop drains Main. It is
+// false before Load.
+func IsMainThread() bool {
+	pendingMu.Lock()
+	f := onMainThread
+	pendingMu.Unlock()
+
+	return f != nil && f()
+}
+
 func signalMain() {
 	pendingMu.Lock()
 	src, rl := mainSource, mainRunLoop
