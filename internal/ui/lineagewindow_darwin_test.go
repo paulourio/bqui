@@ -149,21 +149,10 @@ func TestLineageWindowActsForItsEditorWindow(t *testing.T) {
 			t.Errorf("at actual size: Actual Size enabled %v, Zoom In enabled %v", enabled("bqui.actualSize"), enabled("bqui.zoomIn"))
 		}
 
-		centre := func() appkit.Point {
-			r := objc.Send[appkit.Rect](lw.pane.Scroll, "documentVisibleRect")
-
-			return appkit.Point{X: r.Origin.X + r.Size.Width/2, Y: r.Origin.Y + r.Size.Height/2}
-		}
-		before := centre()
-
 		menu("bqui.zoomIn")
 
 		if m := mag(); m < lineageZoomStep-0.01 || m > lineageZoomStep+0.01 || !enabled("bqui.actualSize") {
 			t.Errorf("after View > Zoom In: magnification %v, want %v", m, lineageZoomStep)
-		}
-
-		if after := centre(); math.Abs(after.X-before.X) > 1 || math.Abs(after.Y-before.Y) > 1 {
-			t.Errorf("Zoom In moved the visible centre from %v to %v; want it kept", before, after)
 		}
 
 		for range 20 {
@@ -178,6 +167,77 @@ func TestLineageWindowActsForItsEditorWindow(t *testing.T) {
 
 		if m := mag(); m < 0.99 || m > 1.01 {
 			t.Errorf("after View > Actual Size: magnification %v, want 1", m)
+		}
+	})
+}
+
+// lineageWideSQL joins enough tables that its graph overflows a small
+// lineage window both ways.
+var lineageWideSQL = []string{
+	"CREATE TABLE p.d.out AS SELECT 1 AS x FROM p.d.t01 JOIN p.d.t02 ON TRUE JOIN p.d.t03 ON TRUE JOIN p.d.t04 ON TRUE " +
+		"JOIN p.d.t05 ON TRUE JOIN p.d.t06 ON TRUE JOIN p.d.t07 ON TRUE JOIN p.d.t08 ON TRUE JOIN p.d.t09 ON TRUE " +
+		"JOIN p.d.t10 ON TRUE JOIN p.d.t11 ON TRUE JOIN p.d.t12 ON TRUE;",
+	"CREATE TABLE p.d.out2 AS SELECT x FROM p.d.out;",
+	"CREATE TABLE p.d.out3 AS SELECT x FROM p.d.out2;",
+}
+
+// Zoom In and Zoom Out in a lineage window keep the centre of what shows
+// where it is, on a graph larger than the window: the canvas magnifies
+// around that centre, not around its origin.
+func TestLineageWindowZoomKeepsVisibleCentre(t *testing.T) {
+	s := newReleaseShell(t)
+
+	var lw *lineageWindow
+
+	onMain(t, func() {
+		s.SelectTab(TabResults)
+		s.OpenLineageWindow()
+		lw = s.lineage.win
+	})
+
+	if lw == nil {
+		t.Fatal("no lineage window")
+	}
+
+	applyLineage(t, s, lineageWideSQL)
+
+	p := lw.pane
+	waitMain(t, "the window's graph", func() bool { return p.Layout() != nil })
+
+	centre := func() appkit.Point {
+		r := objc.Send[appkit.Rect](p.Scroll, "documentVisibleRect")
+
+		return appkit.Point{X: r.Origin.X + r.Size.Width/2, Y: r.Origin.Y + r.Size.Height/2}
+	}
+
+	onMain(t, func() {
+		objc.Msg(lw.window, "setContentSize:", appkit.Size{Width: 240, Height: 160})
+		objc.Msg(objc.Msg(lw.window, "contentView"), "layoutSubtreeIfNeeded")
+		lw.runCommand("bqui.actualSize")
+		lw.runCommand("bqui.zoomIn")
+
+		vis := objc.Send[appkit.Rect](p.Scroll, "documentVisibleRect")
+		doc := objc.Send[appkit.Rect](p.Canvas, "bounds")
+
+		if doc.Size.Width < vis.Size.Width*1.5 || doc.Size.Height < vis.Size.Height*1.5 {
+			t.Errorf("the graph (%v) does not overflow the window (%v): the test checks nothing", doc.Size, vis.Size)
+
+			return
+		}
+
+		// Away from every edge, so a zoom either way has room around it.
+		appkit.ScrollDocumentTo(p.Scroll, appkit.Point{
+			X: doc.Origin.X + (doc.Size.Width-vis.Size.Width)/2,
+			Y: doc.Origin.Y + (doc.Size.Height-vis.Size.Height)/2,
+		})
+
+		for _, id := range []string{"bqui.zoomIn", "bqui.zoomOut"} {
+			before := centre()
+			lw.runCommand(id)
+
+			if after := centre(); math.Abs(after.X-before.X) > 1 || math.Abs(after.Y-before.Y) > 1 {
+				t.Errorf("%s moved the visible centre from %v to %v; want it kept", id, before, after)
+			}
 		}
 	})
 }
