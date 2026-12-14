@@ -156,15 +156,6 @@ func (sp *ScriptPanes) Shown() bool { return sp.on }
 // JSONLines is how many JSON lines the listing shows (smoke checks).
 func (sp *ScriptPanes) JSONLines() int { return len(sp.lines) }
 
-// JSONLine is line i of the listing's JSON (smoke checks).
-func (sp *ScriptPanes) JSONLine(i int) string {
-	if i < 0 || i >= len(sp.lines) {
-		return ""
-	}
-
-	return string(sp.lines[i])
-}
-
 // ChartNote is what Chart says while the script is picked (smoke checks).
 func (sp *ScriptPanes) ChartNote() string { return appkit.StringValue(sp.chartNote) }
 

@@ -252,10 +252,6 @@ func (p *InspectorPane) setStepNames(names bool) {
 	p.redrawSteps()
 }
 
-// StepNames reports whether the steps show in the Names form (smoke
-// checks).
-func (p *InspectorPane) StepNames() bool { return !p.detailsSrc.stepVars }
-
 // StepModeControl is the Names | $n switch (smoke checks).
 func (p *InspectorPane) StepModeControl() *appkit.Segmented { return p.stepMode }
 

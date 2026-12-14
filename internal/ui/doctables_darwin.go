@@ -721,9 +721,6 @@ func (p *WorkbooksPane) SetFilter(q string) {
 	p.show()
 }
 
-// TablesStatus reports the loader's state.
-func (p *WorkbooksPane) TablesStatus() app.DocTablesStatus { return p.tables.loader.Status() }
-
 // TableReloads counts the group reloads so far.
 func (p *WorkbooksPane) TableReloads() int { return p.tables.reloads }
 

@@ -697,15 +697,6 @@ func (s *Shell) UsageLabel() string {
 	return objc.GoString(objc.Msg(s.usageBar.button, "title"))
 }
 
-// UsageButton returns the status bar's usage button view (tests/smoke).
-func (s *Shell) UsageButton() objc.ID {
-	if s.usageBar == nil {
-		return objc.Nil
-	}
-
-	return s.usageBar.button
-}
-
 // ToggleUsagePopover opens or closes the 30-day usage bar chart popover.
 func (s *Shell) ToggleUsagePopover() {
 	if s.usageBar != nil {
