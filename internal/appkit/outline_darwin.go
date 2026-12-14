@@ -2198,3 +2198,264 @@ func (o *Outline) Focus() {
 func SendKey(window objc.ID, code uint16, chars string) {
 	objc.Msg(window, "sendEvent:", NewKeyEvent(EventKeyDown, 0, objc.Send[int64](window, "windowNumber"), chars, code))
 }
+
+func (o *Outline) isGroupItem(item uint64) bool {
+	return item != 0 && o.src != nil && o.src.Cell(item).Group
+}
+
+func (o *Outline) isGroupRow(row int64) bool {
+	item := objc.Uint64(objc.Msg(o.View, "itemAtRow:", row))
+
+	return item == 0 || o.isGroupItem(item)
+}
+
+func (o *Outline) selectRowIndex(row int64) bool {
+	if row < 0 || row >= o.Rows() {
+		return false
+	}
+
+	set := objc.Msg(objc.Cls("NSIndexSet"), "indexSetWithIndex:", uint64(row))
+	objc.Msg(o.View, "selectRowIndexes:byExtendingSelection:", set, false)
+	objc.Msg(o.View, "scrollRowToVisible:", row)
+
+	return true
+}
+
+func (o *Outline) stepSelectableRow(start, n, dir int64, steps int) int64 {
+	last := int64(-1)
+	if start >= 0 && start < n && !o.isGroupRow(start) {
+		last = start
+	}
+
+	remaining := steps
+	for r := start + dir; r >= 0 && r < n && remaining > 0; r += dir {
+		if o.isGroupRow(r) {
+			continue
+		}
+
+		last = r
+		remaining--
+	}
+
+	return last
+}
+
+// StepRow moves the outline selection by delta selectable rows (skipping group
+// headers) and scrolls the destination row into view.
+func (o *Outline) StepRow(delta int) bool {
+	if o == nil || o.View == objc.Nil || delta == 0 {
+		return false
+	}
+
+	checkReentrancy("outline step")
+
+	n := o.Rows()
+	if n <= 0 {
+		return false
+	}
+
+	dir, steps := int64(1), delta
+	if delta < 0 {
+		dir, steps = -1, -delta
+	}
+
+	start := objc.Send[int64](o.View, "selectedRow")
+	if start < 0 {
+		if dir > 0 {
+			start = -1
+		} else {
+			start = n
+		}
+	}
+
+	target := o.stepSelectableRow(start, n, dir, steps)
+	if target < 0 {
+		return false
+	}
+
+	return o.selectRowIndex(target)
+}
+
+// JumpRow selects 0-based row (clamped to 0..Rows()-1), snapping to the
+// nearest selectable (non-group) row when the clamped row is a group header,
+// and scrolls it into view.
+func (o *Outline) JumpRow(row int) bool {
+	if o == nil || o.View == objc.Nil {
+		return false
+	}
+
+	checkReentrancy("outline jump")
+
+	n := o.Rows()
+	if n <= 0 {
+		return false
+	}
+
+	target := min(max(int64(row), 0), n-1)
+	if !o.isGroupRow(target) {
+		return o.selectRowIndex(target)
+	}
+
+	for r := target + 1; r < n; r++ {
+		if !o.isGroupRow(r) {
+			return o.selectRowIndex(r)
+		}
+	}
+
+	for r := target - 1; r >= 0; r-- {
+		if !o.isGroupRow(r) {
+			return o.selectRowIndex(r)
+		}
+	}
+
+	return false
+}
+
+// JumpEdge selects the first (when !end) or last (when end) selectable row and
+// scrolls it into view.
+func (o *Outline) JumpEdge(end bool) bool {
+	if o == nil || o.View == objc.Nil {
+		return false
+	}
+
+	n := o.Rows()
+	if n <= 0 {
+		return false
+	}
+
+	if end {
+		return o.JumpRow(int(n - 1))
+	}
+
+	return o.JumpRow(0)
+}
+
+// PageMove moves the outline selection by halfPages half-viewports (Ctrl+D /
+// Ctrl+U), skipping group rows and keeping the destination visible.
+func (o *Outline) PageMove(halfPages int) bool {
+	if o == nil || o.View == objc.Nil || halfPages == 0 {
+		return false
+	}
+
+	n := o.Rows()
+	if n <= 0 {
+		return false
+	}
+
+	step := max(visibleTableRows(o.View)/2, 1)
+	delta := clampDelta(halfPages, step, int(n))
+
+	return o.StepRow(delta)
+}
+
+// ExpandSelected expands the selected item when it is expandable and
+// collapsed. When it is already expanded and has a visible selectable child,
+// it selects that first child.
+func (o *Outline) ExpandSelected() bool {
+	if o == nil || o.View == objc.Nil {
+		return false
+	}
+
+	checkReentrancy("outline expand")
+
+	item := o.Selected()
+	if item == 0 {
+		return false
+	}
+
+	obj := objc.Number(item)
+	if !objc.Send[bool](o.View, "isExpandable:", obj) {
+		return false
+	}
+
+	if !o.IsExpanded(item) {
+		o.Expand(item, false)
+
+		return true
+	}
+
+	row := objc.Send[int64](o.View, "rowForItem:", obj)
+	if row >= 0 && row+1 < o.Rows() {
+		nextObj := objc.Msg(o.View, "itemAtRow:", row+1)
+		if nextObj != objc.Nil && objc.Uint64(objc.Msg(o.View, "parentForItem:", nextObj)) == item {
+			if !o.isGroupItem(objc.Uint64(nextObj)) {
+				return o.selectRowIndex(row + 1)
+			}
+		}
+	}
+
+	return false
+}
+
+// CollapseOrParent collapses the selected item if it is expanded; otherwise it
+// selects the selected item's non-group parent item, if any.
+func (o *Outline) CollapseOrParent() bool {
+	if o == nil || o.View == objc.Nil {
+		return false
+	}
+
+	checkReentrancy("outline collapse")
+
+	item := o.Selected()
+	if item == 0 {
+		return false
+	}
+
+	if o.IsExpanded(item) {
+		o.Collapse(item, false)
+
+		return true
+	}
+
+	parent := objc.Uint64(objc.Msg(o.View, "parentForItem:", objc.Number(item)))
+	if parent == 0 || o.isGroupItem(parent) {
+		return false
+	}
+
+	return o.Select(parent)
+}
+
+// VisibleItemRects returns flipped window content-view target rectangles for
+// visible selectable outline items (skipping group rows), bounded to limit.
+func (o *Outline) VisibleItemRects(window objc.ID, limit int) []TargetRect {
+	if o == nil || o.View == objc.Nil || window == objc.Nil || limit <= 0 || !IsVisible(o.View) {
+		return nil
+	}
+
+	vis := objc.Send[Rect](o.View, "visibleRect")
+	if vis.Size.Width <= 0 || vis.Size.Height <= 0 {
+		return nil
+	}
+
+	rows := objc.Send[nsRange](o.View, "rowsInRect:", vis)
+	if rows.Length == 0 {
+		return nil
+	}
+
+	total := o.Rows()
+	start := min(int64(rows.Location), total)           //nolint:gosec // bounded by row count
+	end := min(int64(rows.Location+rows.Length), total) //nolint:gosec // bounded by row count
+
+	out := make([]TargetRect, 0, min(int(end-start), limit))
+
+	for r := start; r < end && len(out) < limit; r++ {
+		item := objc.Uint64(objc.Msg(o.View, "itemAtRow:", r))
+		if item == 0 || o.isGroupItem(item) {
+			continue
+		}
+
+		rr := objc.Send[Rect](o.View, "rectOfRow:", r)
+		cr, ok := ViewSubrectInContent(window, o.View, rr)
+		if !ok {
+			continue
+		}
+
+		out = append(out, TargetRect{
+			Rect: cr,
+			Row:  int(r),
+			Item: item,
+		})
+	}
+
+	return out
+}

@@ -3,6 +3,10 @@
 package appkit
 
 import (
+	"unsafe"
+
+	pobjc "github.com/ebitengine/purego/objc"
+
 	"github.com/paulourio/bqui/internal/objc"
 )
 
@@ -74,12 +78,13 @@ func SetWindowCloseHandlers(window objc.ID, h WindowCloseHandlers) {
 	objc.Msg(window, "setDelegate:", objc.Own(window, del))
 }
 
-// KeyEvent is a key-down event offered to a window's key-equivalent
-// handler.
+// KeyEvent is a key-down event offered to a window's key-equivalent or
+// key-down filter handler.
 type KeyEvent struct {
 	Chars     string // charactersIgnoringModifiers (carries Shift: "T", ">")
 	Unshifted string // the same key without Shift; set only with Shift down
 	Flags     uint64 // NSEventModifierFlags
+	KeyCode   uint16 // hardware virtual key code (NSEvent.keyCode)
 	Repeat    bool   // an auto-repeat of a held key
 }
 
@@ -87,6 +92,14 @@ const modifierMaskAll uint64 = 0xffff0000
 
 // keyHandlers maps windows to their key-equivalent handlers.
 var keyHandlers objc.Registry[func(KeyEvent) bool]
+
+// keyDownFilters maps windows to optional sendEvent: key-down filters.
+var keyDownFilters objc.Registry[func(KeyEvent) bool]
+
+var (
+	textInputClientProto        *pobjc.Protocol
+	textInputClientProtoChecked bool
+)
 
 type firstResponderHook struct {
 	allow func(responder objc.ID) bool
@@ -96,12 +109,14 @@ type firstResponderHook struct {
 // firstResponderHooks maps windows to optional makeFirstResponder: guards and observers.
 var firstResponderHooks objc.Registry[firstResponderHook]
 
-// windowClass is NSWindow with Go performKeyEquivalent: and makeFirstResponder:
-// overrides. AppKit calls performKeyEquivalent: for Command, Control and
-// function keys before the first responder (the WKWebView, a text field) and
-// before the main menu. The main window is KVO-observed, which isa-swizzles it
-// to a runtime subclass, so the overrides call NSWindow's implementation by
-// name (objc.SendSuperOf).
+// windowClass is NSWindow with Go performKeyEquivalent:, sendEvent:, and
+// makeFirstResponder: overrides. AppKit calls performKeyEquivalent: for
+// Command, Control and function keys before the first responder (the WKWebView,
+// a text field) and before the main menu. sendEvent: offers key-down events to
+// an optional keyDownFilters handler before AppKit dispatches them. The main
+// window is KVO-observed, which isa-swizzles it to a runtime subclass, so the
+// overrides call NSWindow's implementation by name (objc.SendSuperOf /
+// objc.SendSuperIDs).
 var windowClass = objc.LazyClass("BQUIWindow", "NSWindow", nil, func() []objc.Method {
 	return []objc.Method{
 		{Sel: "performKeyEquivalent:", Fn: func(self objc.ID, cmd objc.SEL, event objc.ID) bool {
@@ -110,6 +125,15 @@ var windowClass = objc.LazyClass("BQUIWindow", "NSWindow", nil, func() []objc.Me
 			}
 
 			return objc.SendSuperOf[bool](self, objc.Cls("NSWindow"), cmd, event)
+		}},
+		{Sel: "sendEvent:", Fn: func(self objc.ID, cmd objc.SEL, event objc.ID) {
+			if event != objc.Nil && objc.Send[uint64](event, "type") == EventKeyDown {
+				if h, ok := keyDownFilters.Get(self); ok && handleKeyDownFilter(self, event, h) {
+					return
+				}
+			}
+
+			objc.SendSuperIDs(self, objc.Cls("NSWindow"), cmd, event)
 		}},
 		{Sel: "makeFirstResponder:", Fn: func(self objc.ID, cmd objc.SEL, responder objc.ID) bool {
 			h, hasHook := firstResponderHooks.Get(self)
@@ -131,23 +155,59 @@ var windowClass = objc.LazyClass("BQUIWindow", "NSWindow", nil, func() []objc.Me
 	}
 })
 
-func handleKeyEquivalent(window, event objc.ID, h func(KeyEvent) bool) bool {
-	if objc.Send[uint64](event, "type") != EventKeyDown || !objc.Send[bool](window, "isKeyWindow") {
-		return false
-	}
-
+func buildKeyEvent(event objc.ID) KeyEvent {
 	flags := objc.Send[uint64](event, "modifierFlags")
 	ev := KeyEvent{
-		Chars:  objc.GoString(objc.Msg(event, "charactersIgnoringModifiers")),
-		Flags:  flags,
-		Repeat: objc.Send[bool](event, "isARepeat"),
+		Chars:   objc.GoString(objc.Msg(event, "charactersIgnoringModifiers")),
+		Flags:   flags,
+		KeyCode: objc.Send[uint16](event, "keyCode"),
+		Repeat:  objc.Send[bool](event, "isARepeat"),
 	}
 
 	if flags&ModShift != 0 {
 		ev.Unshifted = objc.GoString(objc.Msg(event, "charactersByApplyingModifiers:", flags&modifierMaskAll&^ModShift))
 	}
 
-	return h(ev)
+	return ev
+}
+
+func handleKeyEquivalent(window, event objc.ID, h func(KeyEvent) bool) bool {
+	if objc.Send[uint64](event, "type") != EventKeyDown || !objc.Send[bool](window, "isKeyWindow") {
+		return false
+	}
+
+	return h(buildKeyEvent(event))
+}
+
+func hasMarkedText(fr objc.ID) bool {
+	if fr == objc.Nil {
+		return false
+	}
+
+	if !textInputClientProtoChecked {
+		textInputClientProto = pobjc.GetProtocol("NSTextInputClient")
+		textInputClientProtoChecked = true
+	}
+
+	if textInputClientProto != nil {
+		if !objc.Send[bool](fr, "conformsToProtocol:", objc.ID(uintptr(unsafe.Pointer(textInputClientProto)))) {
+			return false
+		}
+	}
+
+	return objc.RespondsTo(fr, "hasMarkedText") && objc.Send[bool](fr, "hasMarkedText")
+}
+
+func handleKeyDownFilter(window, event objc.ID, h func(KeyEvent) bool) bool {
+	if !objc.Send[bool](window, "isKeyWindow") || objc.Msg(window, "attachedSheet") != objc.Nil {
+		return false
+	}
+
+	if hasMarkedText(objc.Msg(window, "firstResponder")) {
+		return false
+	}
+
+	return h(buildKeyEvent(event))
 }
 
 // SetKeyEquivalentHandler has a window made by NewWindow offer key-down
@@ -156,6 +216,20 @@ func handleKeyEquivalent(window, event objc.ID, h func(KeyEvent) bool) bool {
 // view, then the menus). Other windows keep the menus only.
 func SetKeyEquivalentHandler(window objc.ID, h func(KeyEvent) bool) {
 	keyHandlers.Bind(window, h)
+}
+
+// SetKeyDownFilter installs a key-down filter on a window made by NewWindow.
+// While installed, BQUIWindow.sendEvent: offers key-down events to h when the
+// window is key, has no attached sheet, and the first responder is not in an
+// active IME composition (hasMarkedText). Passing nil removes the filter.
+func SetKeyDownFilter(window objc.ID, h func(KeyEvent) bool) {
+	if h == nil {
+		keyDownFilters.Delete(window)
+
+		return
+	}
+
+	keyDownFilters.Bind(window, h)
 }
 
 // SetFirstResponderHook installs optional makeFirstResponder: allow/after
@@ -286,6 +360,7 @@ var (
 // one.
 func DetachContent(window objc.ID) {
 	keyHandlers.Delete(window)
+	keyDownFilters.Delete(window)
 	firstResponderHooks.Delete(window)
 
 	if del := objc.Msg(window, "delegate"); del != objc.Nil {

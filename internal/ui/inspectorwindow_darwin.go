@@ -55,6 +55,7 @@ type InspectorWindow struct {
 	themeColors []objc.ID
 	jsonColors  map[results.JSONKind]objc.ID
 	noticeGen   int
+	vim         *vimController
 }
 
 // InspectorWindows lists the open inspector windows (smoke checks).
@@ -322,6 +323,8 @@ func (w *InspectorWindow) build(title string, jsonCols int) {
 	objc.Msg(w.Window, "setRestorable:", false)
 	appkit.SetKeyEquivalentHandler(w.Window, w.handleKey)
 	appkit.SetWindowCloseHandlers(w.Window, appkit.WindowCloseHandlers{WillClose: w.Close})
+	w.vim = newStandaloneVimController(w.Window, inspectorVimHost{w})
+	w.vim.setEnabled(w.app.vimCfg.Navigation, w.app.vimCfg.HintChars)
 	objc.Msg(objc.Msg(w.split, "view"), "setFrame:", appkit.MakeRect(0, 0, inspectorWindowWidth, inspectorWindowHeight))
 	objc.Msg(w.Window, "setContentViewController:", w.split)
 	objc.Msg(w.Window, "setContentSize:", appkit.Size{Width: inspectorWindowWidth, Height: inspectorWindowHeight})
@@ -460,6 +463,7 @@ func (w *InspectorWindow) Close() {
 	}
 
 	w.closed = true
+	w.vim.close()
 	w.drawer.rows.Close()
 	w.pane.PreviewPane().Reset()
 	w.pane.Close()
@@ -613,6 +617,15 @@ func (w *InspectorWindow) runCommand(id string) {
 		w.pane.SelectSegment(segPartitions)
 	case "bqui.inspectorOpenWindow":
 		w.OpenCopy()
+	case "bqui.vimHints":
+		w.ShowVimHints()
+	}
+}
+
+// ShowVimHints opens or toggles Hint Mode in this inspector window.
+func (w *InspectorWindow) ShowVimHints() {
+	if w != nil && !w.closed && w.vim != nil && w.app.vimCfg.Navigation && windowCanShowHints(w.Window) {
+		w.vim.showHints()
 	}
 }
 
@@ -634,6 +647,8 @@ func (w *InspectorWindow) commandEnabled(id string) bool {
 		return w.pane.TabEnabled(segPartitions)
 	case "bqui.inspectorOpenWindow":
 		return w.pane.CanOpenWindow()
+	case "bqui.vimHints":
+		return w.app.vimCfg.Navigation && windowCanShowHints(w.Window)
 	}
 
 	return false

@@ -56,6 +56,9 @@ func (s *Shell) viewMenu() appkit.Menu {
 		{Title: "Refresh All Table Metadata", Symbol: "arrow.clockwise", ID: "bqui.refreshAllMetadata", Run: s.RefreshAllMetadata},
 		{Title: "Telescope…", Symbol: "magnifyingglass", ID: "bqui.searchEverywhere", Run: s.openPicker},
 		{Title: "Re-index the Catalog", Symbol: "magnifyingglass", ID: "bqui.reindexCatalog", Run: s.ReindexCatalog, Enabled: func() bool { return s.opts.Live }},
+		{Title: "Vim Hints", Symbol: "character.textbox", ID: "bqui.vimHints", Hidden: !s.vimCfg.Navigation, Run: s.ShowVimHints, Enabled: func() bool {
+			return s.vimCfg.Navigation && windowCanShowHints(s.Window)
+		}},
 		{},
 		s.themeMenu(),
 		{},

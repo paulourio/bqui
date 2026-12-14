@@ -41,8 +41,9 @@ const (
 
 // Selection look: the tint over selected cells and the focus outline.
 const (
-	cellSelectionFill  = 0.25
-	cellFocusLineWidth = 2.0
+	cellSelectionFill    = 0.25
+	cellFocusLineWidth   = 2.0
+	tableHorizScrollStep = 60.0
 )
 
 // Reuse identifiers of the row views of cell-selecting tables, without
@@ -190,6 +191,42 @@ func (t *Table) firstSelectable() int {
 	}
 
 	return -1
+}
+
+// lastSelectable is the last selectable display column (-1: none).
+func (t *Table) lastSelectable() int {
+	for i := t.columnCount() - 1; i >= 0; i-- {
+		if t.selectable(i) {
+			return i
+		}
+	}
+
+	return -1
+}
+
+// stepColumnN moves from display column i by delta selectable columns,
+// clamping at the first or last selectable column.
+func (t *Table) stepColumnN(i, delta int) int {
+	if delta == 0 {
+		return i
+	}
+
+	dir, steps := 1, delta
+	if delta < 0 {
+		dir, steps = -1, -delta
+	}
+
+	cur := i
+	for range steps {
+		next := t.stepColumn(cur, dir)
+		if next == cur {
+			break
+		}
+
+		cur = next
+	}
+
+	return cur
 }
 
 // clampColumn keeps a column reached by a drag off the row header.
@@ -356,41 +393,108 @@ func (t *Table) cellKey(event objc.ID) bool {
 		return false
 	}
 
-	code := objc.Send[uint16](event, "keyCode")
-	if code != keyLeft && code != keyRight && code != keyDown && code != keyUp {
+	var dRow, dCol int
+
+	switch objc.Send[uint16](event, "keyCode") {
+	case keyLeft:
+		dCol = -1
+	case keyRight:
+		dCol = 1
+	case keyUp:
+		dRow = -1
+	case keyDown:
+		dRow = 1
+	default:
 		return false
 	}
 
+	if !t.cellSel.active && (dRow != 0 || t.firstSelectable() < 0) {
+		return false
+	}
+
+	return t.StepCell(dRow, dCol, mods&ModShift != 0)
+}
+
+// revealFocus scrolls the focus cell into view.
+func (t *Table) revealFocus() {
+	objc.Msg(t.View, "scrollRowToVisible:", int64(t.cellSel.focusRow))
+	objc.Msg(t.View, "scrollColumnToVisible:", int64(t.cellSel.focus))
+	t.syncVisibleColumns(false)
+}
+
+// StepCell moves the table selection by (dRow, dCol), keeping the destination
+// visible. On cell-selecting tables it moves or extends the cell rectangle;
+// from whole-row mode, dCol != 0 or extend activates cell selection (or
+// scrolls horizontally when no selectable column exists). On row-only tables,
+// dRow moves the selected row and dCol scrolls horizontally.
+func (t *Table) StepCell(dRow, dCol int, extend bool) bool {
+	if t == nil || t.View == objc.Nil || (dRow == 0 && dCol == 0) {
+		return false
+	}
+
+	rows := t.Rows()
+	if rows == 0 {
+		return false
+	}
+
+	if !t.opts.CellSelection {
+		moved := false
+		if dRow != 0 {
+			moved = t.stepWholeRow(dRow, rows) || moved
+		}
+
+		if dCol != 0 {
+			moved = t.scrollHoriz(float64(dCol)*tableHorizScrollStep) || moved
+		}
+
+		return moved
+	}
+
+	if t.cellSel.active {
+		return t.stepActiveCell(dRow, dCol, rows, extend)
+	}
+
+	if dCol == 0 && !extend {
+		return t.stepWholeRow(dRow, rows)
+	}
+
+	return t.activateAndStepCell(dRow, dCol, rows, extend)
+}
+
+// sanitizeActiveCell clamps the active cell range's rows to [0, rows-1] and
+// ensures both focus and anchor point to selectable columns. When no
+// selectable column remains it switches back to whole-row selection and
+// returns false.
+func (t *Table) sanitizeActiveCell(rows int) (cellRange, bool) {
 	r := t.cellSel
-	if !r.active {
-		if code == keyDown || code == keyUp {
-			return false
+	r.focusRow = min(max(r.focusRow, 0), rows-1)
+	r.anchorRow = min(max(r.anchorRow, 0), rows-1)
+
+	if !t.selectable(r.focus) {
+		first := t.firstSelectable()
+		if first < 0 {
+			t.wholeRows()
+
+			return cellRange{}, false
 		}
 
-		col := t.firstSelectable()
-		if col < 0 {
-			return false
-		}
-
-		row := max(int(objc.Send[int64](t.View, "selectedRow")), 0)
-		t.setCellRange(cellRange{anchorRow: row, focusRow: row, anchor: col, focus: col, active: true})
-		t.revealFocus()
-
-		return true
+		r.focus, r.anchor = first, first
+	} else if !t.selectable(r.anchor) {
+		r.anchor = r.focus
 	}
 
-	switch code {
-	case keyLeft:
-		r.focus = t.stepColumn(r.focus, -1)
-	case keyRight:
-		r.focus = t.stepColumn(r.focus, 1)
-	case keyUp:
-		r.focusRow = max(r.focusRow-1, 0)
-	case keyDown:
-		r.focusRow = min(r.focusRow+1, t.Rows()-1)
+	return r, true
+}
+
+func (t *Table) stepActiveCell(dRow, dCol, rows int, extend bool) bool {
+	r, ok := t.sanitizeActiveCell(rows)
+	if !ok {
+		return t.stepWholeRow(dRow, rows)
 	}
 
-	if mods&ModShift == 0 {
+	r.focusRow = min(max(r.focusRow+dRow, 0), rows-1)
+	r.focus = t.stepColumnN(r.focus, dCol)
+	if !extend {
 		r.anchorRow, r.anchor = r.focusRow, r.focus
 	}
 
@@ -400,10 +504,310 @@ func (t *Table) cellKey(event objc.ID) bool {
 	return true
 }
 
-// revealFocus scrolls the focus cell into view.
-func (t *Table) revealFocus() {
-	objc.Msg(t.View, "scrollRowToVisible:", int64(t.cellSel.focusRow))
-	objc.Msg(t.View, "scrollColumnToVisible:", int64(t.cellSel.focus))
+func (t *Table) activateAndStepCell(dRow, dCol, rows int, extend bool) bool {
+	col := t.firstSelectable()
+	if col < 0 {
+		moved := false
+		if dRow != 0 {
+			moved = t.stepWholeRow(dRow, rows) || moved
+		}
+
+		if dCol != 0 {
+			moved = t.scrollHoriz(float64(dCol)*tableHorizScrollStep) || moved
+		}
+
+		return moved
+	}
+
+	curRow := max(int(objc.Send[int64](t.View, "selectedRow")), 0)
+	curRow = min(curRow, rows-1)
+	targetRow := min(max(curRow+dRow, 0), rows-1)
+
+	targetCol := col
+	if dCol > 1 {
+		targetCol = t.stepColumnN(col, dCol-1)
+	}
+
+	anchorRow, anchorCol := targetRow, targetCol
+	if extend {
+		anchorRow, anchorCol = curRow, col
+	}
+
+	t.setCellRange(cellRange{
+		anchorRow: anchorRow,
+		focusRow:  targetRow,
+		anchor:    anchorCol,
+		focus:     targetCol,
+		active:    true,
+	})
+	t.revealFocus()
+
+	return true
+}
+
+func (t *Table) stepWholeRow(dRow, rows int) bool {
+	if dRow == 0 || rows <= 0 {
+		return false
+	}
+
+	cur := int(objc.Send[int64](t.View, "selectedRow"))
+
+	var target int
+	if cur < 0 {
+		if dRow > 0 {
+			target = min(dRow-1, rows-1)
+		} else {
+			target = max(rows+dRow, 0)
+		}
+	} else {
+		target = min(max(cur+dRow, 0), rows-1)
+	}
+
+	t.SelectRows(target, target)
+	objc.Msg(t.View, "scrollRowToVisible:", int64(target))
+
+	return true
+}
+
+func (t *Table) scrollClipToX(x float64) bool {
+	if t.Scroll == objc.Nil {
+		return false
+	}
+
+	clip := objc.Msg(t.Scroll, "contentView")
+	if clip == objc.Nil {
+		return false
+	}
+
+	bounds := objc.Send[Rect](clip, "bounds")
+	want := MakeRect(x, bounds.Origin.Y, bounds.Size.Width, bounds.Size.Height)
+	constrained := objc.Send[Rect](clip, "constrainBoundsRect:", want)
+	if constrained.Origin.X == bounds.Origin.X {
+		return false
+	}
+
+	objc.Msg(clip, "scrollToPoint:", constrained.Origin)
+	objc.Msg(t.Scroll, "reflectScrolledClipView:", clip)
+	t.syncVisibleColumns(false)
+
+	return true
+}
+
+func (t *Table) scrollHoriz(delta float64) bool {
+	if t.Scroll == objc.Nil || delta == 0 {
+		return false
+	}
+
+	clip := objc.Msg(t.Scroll, "contentView")
+	if clip == objc.Nil {
+		return false
+	}
+
+	bounds := objc.Send[Rect](clip, "bounds")
+
+	return t.scrollClipToX(bounds.Origin.X + delta)
+}
+
+func (t *Table) scrollHorizEdge(end bool) bool {
+	if t.Scroll == objc.Nil {
+		return false
+	}
+
+	clip := objc.Msg(t.Scroll, "contentView")
+	if clip == objc.Nil {
+		return false
+	}
+
+	targetX := 0.0
+	if end {
+		cb := objc.Send[Rect](clip, "bounds")
+		doc := objc.Send[Rect](t.View, "bounds")
+		targetX = max(0, doc.Size.Width-cb.Size.Width)
+	}
+
+	return t.scrollClipToX(targetX)
+}
+
+// JumpRow moves the table selection to 0-based row (clamped to 0..Rows()-1),
+// optionally extending the active cell selection while preserving or
+// sanitizing the active column.
+func (t *Table) JumpRow(row int, extend bool) bool {
+	if t == nil || t.View == objc.Nil {
+		return false
+	}
+
+	rows := t.Rows()
+	if rows == 0 {
+		return false
+	}
+
+	return t.jumpToRow(min(max(row, 0), rows-1), extend, rows)
+}
+
+// JumpRowEdge jumps to the first (when !end) or last (when end) row (gg/G),
+// optionally extending the selection rectangle.
+func (t *Table) JumpRowEdge(end, extend bool) bool {
+	if t == nil || t.View == objc.Nil {
+		return false
+	}
+
+	rows := t.Rows()
+	if rows == 0 {
+		return false
+	}
+
+	targetRow := 0
+	if end {
+		targetRow = rows - 1
+	}
+
+	return t.jumpToRow(targetRow, extend, rows)
+}
+
+func (t *Table) jumpToRow(targetRow int, extend bool, rows int) bool {
+	if !t.opts.CellSelection || (!t.cellSel.active && !extend) {
+		t.SelectRows(targetRow, targetRow)
+		objc.Msg(t.View, "scrollRowToVisible:", int64(targetRow))
+
+		return true
+	}
+
+	if !t.cellSel.active {
+		col := t.firstSelectable()
+		if col < 0 {
+			t.SelectRows(targetRow, targetRow)
+			objc.Msg(t.View, "scrollRowToVisible:", int64(targetRow))
+
+			return true
+		}
+
+		curRow := min(max(int(objc.Send[int64](t.View, "selectedRow")), 0), rows-1)
+		t.setCellRange(cellRange{
+			anchorRow: curRow,
+			focusRow:  targetRow,
+			anchor:    col,
+			focus:     col,
+			active:    true,
+		})
+		t.revealFocus()
+
+		return true
+	}
+
+	r, ok := t.sanitizeActiveCell(rows)
+	if !ok {
+		t.SelectRows(targetRow, targetRow)
+		objc.Msg(t.View, "scrollRowToVisible:", int64(targetRow))
+
+		return true
+	}
+
+	r.focusRow = targetRow
+	if !extend {
+		r.anchorRow, r.anchor = r.focusRow, r.focus
+	}
+
+	t.setCellRange(r)
+	t.revealFocus()
+
+	return true
+}
+
+// JumpColEdge jumps to the first (when !end) or last (when end) selectable
+// column (0/$), or scrolls horizontally on row-only tables, optionally
+// extending the selection rectangle.
+func (t *Table) JumpColEdge(end, extend bool) bool {
+	if t == nil || t.View == objc.Nil {
+		return false
+	}
+
+	rows := t.Rows()
+	if rows == 0 {
+		return false
+	}
+
+	if !t.opts.CellSelection {
+		return t.scrollHorizEdge(end)
+	}
+
+	targetCol := t.firstSelectable()
+	if end {
+		targetCol = t.lastSelectable()
+	}
+
+	if targetCol < 0 {
+		return t.scrollHorizEdge(end)
+	}
+
+	if !t.cellSel.active {
+		curRow := min(max(int(objc.Send[int64](t.View, "selectedRow")), 0), rows-1)
+		anchorCol := targetCol
+		if extend {
+			anchorCol = t.firstSelectable()
+		}
+
+		t.setCellRange(cellRange{
+			anchorRow: curRow,
+			focusRow:  curRow,
+			anchor:    anchorCol,
+			focus:     targetCol,
+			active:    true,
+		})
+		t.revealFocus()
+
+		return true
+	}
+
+	r, ok := t.sanitizeActiveCell(rows)
+	if !ok {
+		return t.scrollHorizEdge(end)
+	}
+
+	r.focus = targetCol
+	if !extend {
+		r.anchorRow, r.anchor = r.focusRow, r.focus
+	}
+
+	t.setCellRange(r)
+	t.revealFocus()
+
+	return true
+}
+
+// PageMove moves vertically by halfPages half-viewports (Ctrl+D / Ctrl+U),
+// keeping the target visible and optionally extending the cell selection.
+func (t *Table) PageMove(halfPages int, extend bool) bool {
+	if t == nil || t.View == objc.Nil || halfPages == 0 {
+		return false
+	}
+
+	rows := t.Rows()
+	if rows == 0 {
+		return false
+	}
+
+	step := max(visibleTableRows(t.View)/2, 1)
+	delta := clampDelta(halfPages, step, rows)
+
+	return t.StepCell(delta, 0, extend)
+}
+
+// CollapseCellSelection collapses a multi-cell selection rectangle back to its
+// focus cell. It is a no-op when cell selection is inactive or already a
+// single cell.
+func (t *Table) CollapseCellSelection() {
+	if t == nil || t.View == objc.Nil || !t.opts.CellSelection || !t.cellSel.active {
+		return
+	}
+
+	r := t.cellSel
+	if r.anchorRow == r.focusRow && r.anchor == r.focus {
+		return
+	}
+
+	r.anchorRow, r.anchor = r.focusRow, r.focus
+	t.setCellRange(r)
+	t.revealFocus()
 }
 
 // selectionDidChange follows a change of the selected rows: OnSelect, and

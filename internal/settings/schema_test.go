@@ -112,7 +112,7 @@ func TestRenderDocRequiresEveryTable(t *testing.T) {
 	if _, err := RenderDoc("<!-- generated: ui.appearance -->\n<!-- end generated -->\n" +
 		"<!-- generated: ui.folders -->\n<!-- end generated -->\n" +
 		"<!-- generated: ui.editor -->\n<!-- end generated -->\n"); err == nil ||
-		!strings.Contains(err.Error(), "ui.completion") {
+		!strings.Contains(err.Error(), "ui.vim") {
 		t.Errorf("a missing table: err = %v", err)
 	}
 
@@ -138,6 +138,76 @@ func TestReadUIFolderExtensions(t *testing.T) {
 		if !reflect.DeepEqual(v["extensions"], []string{".sql", ".bql"}) || len(w) != 1 ||
 			!strings.HasPrefix(w[0], "[ui.folders] extensions: ") {
 			t.Errorf("%v: values %v, warnings %q", bad, v, w)
+		}
+	}
+}
+
+func TestVimSettingsSchema(t *testing.T) {
+	// Section ordering: Vim sits right after Editor on the User tab only.
+	userSections := Sections(LevelUser)
+	if !strings.Contains(strings.Join(userSections, ","), "Editor,Vim,Completion") {
+		t.Errorf("user sections = %v, want Editor,Vim,Completion", userSections)
+	}
+
+	if strings.Contains(strings.Join(Sections(LevelWorkbook), ","), "Vim") {
+		t.Errorf("workbook sections must omit Vim: %v", Sections(LevelWorkbook))
+	}
+
+	for _, path := range []string{"ui.vim.editor", "ui.vim.navigation", "ui.vim.hint_chars"} {
+		s, ok := Lookup(path)
+		if !ok || !s.UserOnly || s.Section() != "ui.vim" || SectionTitle(s.Section()) != "Vim" {
+			t.Errorf("Lookup(%q) = %+v, %v", path, s, ok)
+		}
+	}
+
+	// Defaults: both booleans off, home-row hint_chars.
+	v, w := ReadUI(nil, "vim")
+	if v["editor"] != false || v["navigation"] != false || v["hint_chars"] != "asdfghjkl" || len(w) != 0 {
+		t.Fatalf("defaults = %v, warnings %q", v, w)
+	}
+
+	// Valid hint_chars: lower bound (4), Dvorak, uppercase normalization, upper bound (26).
+	for _, tc := range []struct {
+		in, want string
+	}{
+		{"asdf", "asdf"},
+		{"ASDF", "asdf"},
+		{"AoEuIdHtNs", "aoeuidhtns"},
+		{"abcdefghijklmnopqrstuvwxyz", "abcdefghijklmnopqrstuvwxyz"},
+		{"ZYXWVUTSRQPONMLKJIHGFEDCBA", "zyxwvutsrqponmlkjihgfedcba"},
+	} {
+		got, warnings := ReadUI(map[string]any{"vim": map[string]any{"hint_chars": tc.in}}, "vim")
+		if got["hint_chars"] != tc.want || len(warnings) != 0 {
+			t.Errorf("hint_chars %q: got %v, warnings %q; want %q", tc.in, got["hint_chars"], warnings, tc.want)
+		}
+	}
+
+	// Invalid hint_chars: <4, >26, duplicates (same & mixed case), digits, spaces,
+	// controls, punctuation, non-ASCII (including Unicode Kelvin sign U+212A), non-string.
+	invalid := []any{
+		"",
+		"asd",
+		"abcdefghijklmnopqrstuvwxyza",
+		strings.Repeat("a", 1024),
+		"asda",
+		"asdA",
+		"asdf1",
+		"asdf ",
+		" asdf",
+		"asdf\t",
+		"asdf\n",
+		"asdf\x00",
+		"asdf;",
+		"asdfé",
+		"asd\u212a", // Kelvin sign lowercases to ASCII 'k' in Unicode, must be rejected
+		int64(1234),
+		true,
+	}
+
+	for _, bad := range invalid {
+		got, warnings := ReadUI(map[string]any{"vim": map[string]any{"hint_chars": bad}}, "vim")
+		if got["hint_chars"] != "asdfghjkl" || len(warnings) != 1 || !strings.HasPrefix(warnings[0], "[ui.vim] hint_chars: ") {
+			t.Errorf("invalid hint_chars %#v: got %v, warnings %q", bad, got["hint_chars"], warnings)
 		}
 	}
 }

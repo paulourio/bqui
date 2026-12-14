@@ -39,6 +39,8 @@ const (
 // on the trailing side. Main thread only.
 type StatusBar struct {
 	View     objc.ID
+	vimPill  *appkit.TintBox
+	vimLabel objc.ID
 	icon     objc.ID
 	message  objc.ID
 	trailing objc.ID
@@ -79,6 +81,27 @@ func newStatusBar(onBilling func(popup objc.ID), post func(func())) *StatusBar {
 	objc.Msg(sep, "setBoxType:", boxTypeSeparator)
 	appkit.UseAutoLayout(sep)
 
+	b.vimPill = appkit.NewTintBox(4.0)
+	b.vimLabel = appkit.Label("", statusFontSize-1)
+	objc.Msg(b.vimLabel, "setFont:", appkit.UIFont(statusFontSize-1, 0.4, true))
+	objc.Msg(b.vimLabel, "setUsesSingleLineMode:", true)
+	objc.Msg(b.vimLabel, "setMaximumNumberOfLines:", int64(1))
+	appkit.SetCompressionResistance(b.vimLabel, appkit.OrientHorizontal, appkit.PriorityRequired)
+	appkit.SetHuggingPriority(b.vimLabel, appkit.OrientHorizontal, appkit.PriorityRequired)
+	vimBox := objc.Msg(b.vimPill.View, "contentView")
+	appkit.UseAutoLayout(b.vimLabel)
+	objc.Msg(vimBox, "addSubview:", b.vimLabel)
+	appkit.Activate(
+		appkit.Equal(appkit.Anchor(b.vimLabel, "leadingAnchor"), appkit.Anchor(vimBox, "leadingAnchor"), 6),
+		appkit.Equal(appkit.Anchor(b.vimLabel, "trailingAnchor"), appkit.Anchor(vimBox, "trailingAnchor"), -6),
+		appkit.Equal(appkit.Anchor(b.vimLabel, "topAnchor"), appkit.Anchor(vimBox, "topAnchor"), 1.5),
+		appkit.Equal(appkit.Anchor(b.vimLabel, "bottomAnchor"), appkit.Anchor(vimBox, "bottomAnchor"), -1.5),
+	)
+	appkit.SetCompressionResistance(b.vimPill.View, appkit.OrientHorizontal, appkit.PriorityRequired)
+	appkit.SetHuggingPriority(b.vimPill.View, appkit.OrientHorizontal, appkit.PriorityRequired)
+	appkit.SetAccessibilityLabel(b.vimPill.View, "Vim mode")
+	appkit.SetHidden(b.vimPill.View, true)
+
 	b.icon = objc.Msg(objc.Cls("NSImageView"), "imageViewWithImage:", appkit.SymbolImage("exclamationmark.triangle.fill", "Warning"))
 	appkit.SetHidden(b.icon, true)
 
@@ -95,7 +118,8 @@ func newStatusBar(onBilling func(popup objc.ID), post func(func())) *StatusBar {
 	appkit.SetCompressionResistance(b.message, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
 	appkit.SetHuggingPriority(b.message, appkit.OrientHorizontal, appkit.PriorityDefaultLow)
 
-	lead := objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:", objc.Array(b.icon, b.message))
+	lead := objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:", objc.Array(b.vimPill.View, b.icon, b.message))
+	objc.Release(b.vimPill.View) // the stack keeps it
 	objc.Msg(lead, "setSpacing:", 4.0)
 	objc.Msg(lead, "setDetachesHiddenViews:", true)
 	appkit.UseAutoLayout(lead)
@@ -247,6 +271,61 @@ func (b *StatusBar) IconView() objc.ID { return b.icon }
 
 // TrailingView returns the stack holding the trailing segments (checks).
 func (b *StatusBar) TrailingView() objc.ID { return b.trailing }
+
+// VimPillView returns the leading Vim mode pill container (tests).
+func (b *StatusBar) VimPillView() objc.ID {
+	if b == nil || b.vimPill == nil {
+		return objc.Nil
+	}
+
+	return b.vimPill.View
+}
+
+// VimStatusText returns the Vim mode pill's visible text, or "" when hidden.
+func (b *StatusBar) VimStatusText() string {
+	if b == nil || b.vimPill == nil || b.vimPill.View == objc.Nil || objc.Send[bool](b.vimPill.View, "isHidden") {
+		return ""
+	}
+
+	return appkit.StringValue(b.vimLabel)
+}
+
+// SetVimStatus updates the leading Vim mode pill and hides it when mode is "".
+func (b *StatusBar) SetVimStatus(mode, pending string) {
+	if b == nil || b.vimPill == nil || b.vimPill.View == objc.Nil {
+		return
+	}
+
+	if mode == "" {
+		appkit.SetString(b.vimLabel, "")
+		appkit.SetHidden(b.vimPill.View, true)
+
+		return
+	}
+
+	text := mode
+	if pending != "" {
+		text += " " + pending
+	}
+
+	colorName := "systemBlueColor"
+
+	switch mode {
+	case "INSERT":
+		colorName = "systemGreenColor"
+	case "VISUAL", "V-LINE":
+		colorName = "systemPurpleColor"
+	case "HINTS":
+		colorName = "systemOrangeColor"
+	case "REPLACE":
+		colorName = "systemRedColor"
+	}
+
+	b.vimPill.SetColors(appkit.SystemColor(colorName), true, 0.16)
+	objc.Msg(b.vimLabel, "setTextColor:", appkit.SystemColor("labelColor"))
+	appkit.SetString(b.vimLabel, text)
+	appkit.SetHidden(b.vimPill.View, false)
+}
 
 // newBillingPullDown builds the borderless pull-down naming the billing
 // project and location.

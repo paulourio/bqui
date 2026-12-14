@@ -602,6 +602,42 @@ func (u *UnifiedSidebar) onDoubleClick(id uint64) {
 	}
 }
 
+// openVimRow activates a row from Vim navigation: saved queries open in the
+// editor and focus it; other rows follow a double-click.
+func (u *UnifiedSidebar) openVimRow(id uint64) {
+	n, ok := u.nodes[id]
+	if !ok || n.header {
+		return
+	}
+
+	if path, ok := savedQueryPath(n); ok {
+		if path != u.s.Workspace.Tab().File {
+			u.s.OpenLibraryQuery(path)
+		}
+
+		u.s.Editor.Focus()
+
+		return
+	}
+
+	u.onDoubleClick(id)
+}
+
+func (u *UnifiedSidebar) addVimTargets(c *targetCollector, viewport bool) {
+	if u == nil {
+		return
+	}
+
+	if viewport {
+		c.addOutlineTargets(u.Outline)
+
+		return
+	}
+
+	c.addResponder(u.Filter)
+	c.addButton(u.star)
+}
+
 // explorerNode is the explorer handle behind an explorer row.
 func explorerNode(n sidebarNode) (uint64, bool) {
 	if n.header || n.kind.Source != app.SourceExplorer {

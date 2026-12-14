@@ -53,6 +53,7 @@ var sections = []struct{ key, title string }{
 	{"ui.appearance", "Appearance"},
 	{"ui.folders", "Folders"},
 	{"ui.editor", "Editor"},
+	{"ui.vim", "Vim"},
 	{"ui.completion", "Completion"},
 	{"ui.compose", "Compose"},
 	{"ui.results", "Results"},

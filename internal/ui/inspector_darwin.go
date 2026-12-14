@@ -1920,3 +1920,91 @@ func (p *InspectorPane) cachedLoaded() any {
 
 	return nil
 }
+
+func (p *InspectorPane) addVimControlTargets(c *targetCollector) {
+	if c.full() || p == nil {
+		return
+	}
+
+	for _, btn := range []objc.ID{p.copyButton, p.queryButton, p.insertBtn, p.refreshBtn, p.runAgainBtn, p.openJobBtn, p.openWinBtn, p.moreBtn} {
+		c.addButton(btn)
+	}
+
+	if p.stepMode != nil {
+		c.addSegmented(p.stepMode, p.stepMode.Enabled, func(i int) {
+			if p.s != nil {
+				p.stepMode.Select(i)
+				p.s.SetStepNames(i == 0)
+			}
+		})
+	}
+
+	p.addVimSegmentTargets(c)
+	p.addVimTabActionTargets(c)
+}
+
+func (p *InspectorPane) addVimSegmentTargets(c *targetCollector) {
+	if p.seg == nil || !appkit.IsVisible(p.seg.View) {
+		return
+	}
+
+	for i := range p.seg.Len() {
+		if !p.seg.Enabled(i) {
+			continue
+		}
+
+		idx := i
+		if r, ok := appkit.ViewRectInContent(c.win, p.seg.Button(i)); ok {
+			c.add(r, func() {
+				refocus := c.shouldRefocusContainer(p.View)
+				p.SelectSegment(idx)
+				if refocus {
+					if ip, ok := inspectorVimPane(c.win, p); ok && ip.focus != nil {
+						ip.focus()
+					}
+				}
+			})
+		}
+	}
+}
+
+func (p *InspectorPane) addVimTabActionTargets(c *targetCollector) {
+	if p.Segment() == segPreview && p.preview != nil {
+		c.addButton(p.preview.exportButton)
+		if p.prompt != nil {
+			c.addButton(p.prompt.button)
+		}
+	}
+
+	if p.Segment() == segPartitions && p.parts != nil {
+		c.addButton(p.parts.picker)
+		c.addButton(p.parts.refresh)
+	}
+}
+
+func (p *InspectorPane) addVimViewportTargets(c *targetCollector) {
+	if c.full() || p == nil {
+		return
+	}
+
+	if p.rows != nil && p.rows.values != nil && appkit.IsVisible(p.rows.values.View) {
+		c.addOutlineTargets(p.rows.values)
+
+		return
+	}
+
+	switch p.Segment() {
+	case segSchema:
+		c.addOutlineTargets(p.schema)
+	case segDetails:
+		c.addOutlineTargets(p.details)
+	case segPreview:
+		if p.preview != nil {
+			c.addTableTargets(p.preview.Table, true)
+		}
+	case segPartitions:
+		if p.parts != nil && p.parts.pane != nil {
+			c.addTableTargets(p.parts.pane.Table, true)
+		}
+	}
+}

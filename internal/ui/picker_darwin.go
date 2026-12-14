@@ -131,6 +131,8 @@ func (s *Shell) savePickerSources(sources picker.Source) {
 }
 
 func (s *Shell) openPicker() {
+	s.vim.cancelHintsIfActive()
+
 	if w := s.searchWin; w != nil {
 		w.focus()
 		w.selectScope(0)

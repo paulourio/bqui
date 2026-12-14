@@ -57,6 +57,8 @@ type App struct {
 	keys         keyState
 	// lineageOn is [ui.lineage] enabled: the Lineage tab exists.
 	lineageOn bool
+	// vimCfg mirrors [ui.vim] across windows.
+	vimCfg app.VimConfig
 	// lineageDir is the lineage direction every window uses, once a
 	// window restored or chose one (lineageDirSet).
 	lineageDir    dag.Dir
@@ -182,7 +184,8 @@ func NewApp(opts Options) (*App, error) {
 	a.applyFontFamilies() // and its results take the family
 	a.loadThemes()
 	a.lineageOn = a.readLineageOn()
-	a.keys.keymap = app.DefaultKeymap(app.Tabs{Lineage: a.lineageOn})
+	a.vimCfg = a.readVimConfig()
+	a.keys.keymap = app.DefaultKeymap(app.Tabs{Lineage: a.lineageOn, VimNav: a.vimCfg.Navigation})
 	a.gateMenuItems()
 	a.ghost.mode, a.ghost.source = compose.GhostOnRequest, ghostSourceAgent
 	a.newAppCompose()
@@ -597,6 +600,7 @@ func (a *App) ApplyUserSettings() {
 	a.applyAppearance()
 	a.applyFontFamilies()
 	a.applyFolderExtensions()
+	a.applyVimSettings()
 
 	for _, s := range a.windows {
 		s.applyUserSettings()
@@ -605,6 +609,68 @@ func (a *App) ApplyUserSettings() {
 	a.applyLineage()
 	a.applyResultsSettings()
 	a.applyCatalogIndex()
+}
+
+func (a *App) readVimConfig() app.VimConfig {
+	if a.opts.Config == nil {
+		return app.VimConfig{HintChars: app.DefaultHintChars}
+	}
+
+	cfg, err := a.opts.Config.ConfigFor("", true)
+	if err != nil {
+		return app.VimConfig{HintChars: app.DefaultHintChars}
+	}
+
+	vc, _ := app.VimSettings(cfg.UI)
+
+	return vc
+}
+
+func (a *App) applyVimSettings() {
+	vc := a.readVimConfig()
+	a.setVimNav(vc)
+}
+
+func (a *App) setVimNav(vc app.VimConfig) {
+	if vc.HintChars == "" {
+		vc.HintChars = app.DefaultHintChars
+	}
+
+	navChanged := vc.Navigation != a.vimCfg.Navigation
+	a.vimCfg = vc
+
+	for _, s := range a.windows {
+		if s.vim != nil {
+			s.vim.setEnabled(vc.Navigation, vc.HintChars)
+			if vc.Navigation {
+				s.vim.syncStatus()
+			}
+		}
+
+		if s.lineage != nil && s.lineage.win != nil && s.lineage.win.vim != nil {
+			s.lineage.win.vim.setEnabled(vc.Navigation, vc.HintChars)
+		}
+	}
+
+	for _, w := range a.results {
+		if w.vim != nil {
+			w.vim.setEnabled(vc.Navigation, vc.HintChars)
+		}
+	}
+
+	for _, w := range a.inspectors {
+		if w.vim != nil {
+			w.vim.setEnabled(vc.Navigation, vc.HintChars)
+		}
+	}
+
+	if navChanged {
+		a.RebuildMenus()
+
+		if len(a.windows) > 0 {
+			a.windows[0].reloadKeybindings()
+		}
+	}
 }
 
 // userSpillLimit is [ui.results] spill_limit of the user file, for a run

@@ -1,452 +1,80 @@
-import fs from 'node:fs';
-import path from 'node:path';
-import vm from 'node:vm';
 import assert from 'node:assert/strict';
+import { createEditorHarness } from './editor_harness.mjs';
 
-const webDir = process.argv[2] || path.resolve('web');
+const h = await createEditorHarness({
+  scripts: ['bqui-match.js', 'bqui-compose.js', 'bqui-ghost.js', 'bqui-align.js', 'bqui-editor.js'],
+});
 
-function makeDomEl(tag) {
-  return {
-    tagName: tag.toUpperCase(),
-    className: '',
-    textContent: '',
-    value: '',
-    placeholder: '',
-    title: '',
-    style: {},
-    dataset: {},
-    children: [],
-    parentNode: null,
-    offsetHeight: 40,
-    scrollHeight: 20,
-    selectionStart: 0,
-    selectionEnd: 0,
-    selectionDirection: 'none',
-    classList: { contains: () => false },
-    listeners: {},
-    get isConnected() { return true; },
-    setAttribute(k, v) { this[k] = v; },
-    getAttribute(k) { return this[k] || ''; },
-    appendChild(child) {
-      if (child.parentNode) {
-        const idx = child.parentNode.children.indexOf(child);
-        if (idx >= 0) child.parentNode.children.splice(idx, 1);
-      }
-      child.parentNode = this;
-      this.children.push(child);
-      return child;
-    },
-    removeChild(child) {
-      const idx = this.children.indexOf(child);
-      if (idx >= 0) this.children.splice(idx, 1);
-      child.parentNode = null;
-      return child;
-    },
-    remove() { if (this.parentNode) this.parentNode.removeChild(this); },
-    addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
-    dispatchEvent(ev) { (this.listeners[ev.type] || []).forEach(fn => fn(ev)); return true; },
-    focus() {},
-    blur() {},
-    select() {},
-    setSelectionRange(s, e, d) { this.selectionStart = s; this.selectionEnd = e; if (d) this.selectionDirection = d; },
-    contains(other) {
-      for (let cur = other; cur; cur = cur.parentNode) if (cur === this) return true;
-      return false;
-    },
-    closest() { return null; },
-    querySelector(sel) {
-      if (sel === 'button.primary') return this.find(n => n.tagName === 'BUTTON' && n.className.includes('primary'));
-      if (sel === 'button') return this.find(n => n.tagName === 'BUTTON');
-      if (sel === '.view-lines') return makeDomEl('div');
-      return null;
-    },
-    find(pred) {
-      for (const c of this.children) {
-        if (pred(c)) return c;
-        const hit = c.find && c.find(pred);
-        if (hit) return hit;
-      }
-      return null;
-    },
-    getBoundingClientRect() { return { left: 0, top: 0, width: 500, height: 48 }; },
-  };
-}
-
-class Range {
-  constructor(sl, sc, el, ec) {
-    this.startLineNumber = sl; this.startColumn = sc;
-    this.endLineNumber = el; this.endColumn = ec;
-  }
-  getStartPosition() { return { lineNumber: this.startLineNumber, column: this.startColumn, equals: p => p.lineNumber === this.startLineNumber && p.column === this.startColumn }; }
-  getEndPosition() { return { lineNumber: this.endLineNumber, column: this.endColumn, equals: p => p.lineNumber === this.endLineNumber && p.column === this.endColumn }; }
-  isEmpty() { return this.startLineNumber === this.endLineNumber && this.startColumn === this.endColumn; }
-  containsPosition(p) {
-    if (p.lineNumber < this.startLineNumber || p.lineNumber > this.endLineNumber) return false;
-    if (p.lineNumber === this.startLineNumber && p.column < this.startColumn) return false;
-    if (p.lineNumber === this.endLineNumber && p.column > this.endColumn) return false;
-    return true;
-  }
-  static fromPositions(a, b = a) { return new Range(a.lineNumber, a.column, b.lineNumber, b.column); }
-  static areIntersectingOrTouching(a, b) {
-    const cmp = (l1, c1, l2, c2) => l1 !== l2 ? l1 - l2 : c1 - c2;
-    return cmp(a.startLineNumber, a.startColumn, b.endLineNumber, b.endColumn) <= 0 &&
-           cmp(b.startLineNumber, b.startColumn, a.endLineNumber, a.endColumn) <= 0;
-  }
-}
-
-function makeUri(scheme, p) {
-  return {
-    scheme,
-    path: p,
-    toString(skipEncoding) {
-      const encPath = skipEncoding
-        ? p.replace(/#/g, '%23').replace(/\?/g, '%3F')
-        : encodeURI(p).replace(/#/g, '%23').replace(/\?/g, '%3F');
-      return `${scheme}://${encPath}`;
-    },
-  };
-}
-
-let nextDecoId = 1;
-class TextModel {
-  constructor(text, lang, uri) {
-    this.uri = uri;
-    this.lang = lang;
-    this.eol = text.includes('\r\n') ? '\r\n' : '\n';
-    this.text = text.replace(/\r\n|\r|\n/g, this.eol);
-    this.version = 1;
-    this.disposed = false;
-    this.decos = new Map();
-    this.listeners = [];
-    // undoStack holds the inverse of each one-edit change, for undo().
-    this.undoStack = [];
-  }
-  isDisposed() { return this.disposed; }
-  dispose() { this.disposed = true; }
-  getLanguageId() { return this.lang; }
-  getVersionId() { return this.version; }
-  getEOL() { return this.eol; }
-  getValue() { return this.text; }
-  getValueLength() { return this.text.length; }
-  getOptions() { return { tabSize: 2 }; }
-  _lines() { return this.text.split(this.eol); }
-  getLineCount() { return this._lines().length; }
-  getLineContent(ln) { return this._lines()[ln - 1] ?? ''; }
-  getLineMaxColumn(ln) { return this.getLineContent(ln).length + 1; }
-  getFullModelRange() {
-    const last = this.getLineCount();
-    return new Range(1, 1, last, this.getLineMaxColumn(last));
-  }
-  validateRange(r) { return r; }
-  getOffsetAt(pos) {
-    const lines = this._lines();
-    const ln = Math.max(1, Math.min(pos.lineNumber, lines.length));
-    let off = 0;
-    for (let i = 0; i < ln - 1; i++) off += lines[i].length + this.eol.length;
-    const col = Math.max(1, Math.min(pos.column, lines[ln - 1].length + 1));
-    return off + (col - 1);
-  }
-  getPositionAt(off) {
-    off = Math.max(0, Math.min(off, this.text.length));
-    const lines = this._lines();
-    let cur = 0;
-    for (let i = 0; i < lines.length; i++) {
-      const end = cur + lines[i].length;
-      if (off <= end) return { lineNumber: i + 1, column: (off - cur) + 1 };
-      cur = end + this.eol.length;
-    }
-    const last = lines.length;
-    return { lineNumber: last, column: lines[last - 1].length + 1 };
-  }
-  getValueInRange(r) {
-    return this.text.slice(this.getOffsetAt(r.getStartPosition()), this.getOffsetAt(r.getEndPosition()));
-  }
-  setValue(text) {
-    this.eol = text.includes('\r\n') ? '\r\n' : '\n';
-    this.text = text.replace(/\r\n|\r|\n/g, this.eol);
-    this.version++;
-    this.decos.clear();
-    const ev = { versionId: this.version, isFlush: true, isEolChange: false, changes: [] };
-    this.listeners.forEach(fn => fn(ev));
-  }
-  applyEdits(edits) {
-    const normalized = edits.map(e => {
-      const startOff = this.getOffsetAt(e.range.getStartPosition());
-      const endOff = this.getOffsetAt(e.range.getEndPosition());
-      const ins = (e.text || '').replace(/\r\n|\r|\n/g, this.eol);
-      return { range: e.range, startOff, endOff, rangeLength: endOff - startOff, ins };
-    }).sort((a, b) => b.startOff - a.startOff);
-
-    if (!this.undoing && normalized.length === 1) {
-      const op = normalized[0];
-      this.undoStack.push({ off: op.startOff, len: op.ins.length, text: this.text.slice(op.startOff, op.endOff) });
-    }
-    for (const op of normalized) {
-      this.text = this.text.slice(0, op.startOff) + op.ins + this.text.slice(op.endOff);
-      const delta = op.ins.length - (op.endOff - op.startOff);
-      for (const d of this.decos.values()) {
-        // GrowsOnlyWhenTypingBefore: both edges stick to the character
-        // before them, as in Monaco, so text typed at an edge goes after it.
-        if (d.options && d.options.stickiness === 2 && op.startOff === op.endOff && op.startOff >= d.startOff) {
-          if (op.startOff < d.endOff) d.endOff += delta;
-          continue;
-        }
-        if (op.endOff <= d.startOff) {
-          d.startOff += delta;
-          d.endOff += delta;
-        } else if (op.startOff < d.endOff) {
-          d.startOff = Math.min(d.startOff, op.startOff);
-          d.endOff = Math.max(op.startOff + op.ins.length, d.endOff + delta);
-        }
-      }
-    }
-    this.version++;
-    const ev = {
-      versionId: this.version, isFlush: false, isEolChange: false, isUndoing: !!this.undoing, isRedoing: false,
-      changes: normalized.map(op => ({ range: op.range, rangeOffset: op.startOff, rangeLength: op.rangeLength, text: op.ins })),
-    };
-    this.listeners.forEach(fn => fn(ev));
-  }
-  pushEditOperations(_before, edits) { this.applyEdits(edits); }
-  // undo reverts the last one-edit change, as ⌘Z does: an edit through
-  // the same decoration tracking.
-  undo() {
-    const u = this.undoStack.pop();
-    if (!u) return;
-    this.undoing = true;
-    this.applyEdits([{ range: Range.fromPositions(this.getPositionAt(u.off), this.getPositionAt(u.off + u.len)), text: u.text }]);
-    this.undoing = false;
-  }
-  deltaDecorations(oldIds, newDecos) {
-    for (const id of oldIds || []) this.decos.delete(id);
-    return (newDecos || []).map(d => {
-      const id = 'deco-' + (nextDecoId++);
-      this.decos.set(id, {
-        startOff: this.getOffsetAt(d.range.getStartPosition()),
-        endOff: this.getOffsetAt(d.range.getEndPosition()),
-        options: d.options,
-      });
-      return id;
-    });
-  }
-  getDecorationRange(id) {
-    const d = this.decos.get(id);
-    if (!d) return null;
-    return Range.fromPositions(this.getPositionAt(d.startOff), this.getPositionAt(d.endOff));
-  }
-}
-
-const models = new Map();
-const postedEnvs = [];
-let activeEditor = null;
-const editorOpts = {};
-const actionRuns = [];
-
-const monaco = {
-  Range,
-  Selection: Range,
-  Uri: {
-    file: p => makeUri('file', p),
-    parse: s => { const u = new URL(s); return makeUri(u.protocol.replace(':', ''), u.pathname); },
-    from: o => makeUri(o.scheme, o.path),
-  },
-  MarkerSeverity: { Hint: 1, Info: 2, Warning: 4, Error: 8 },
-  KeyCode: { Escape: 9, DownArrow: 18, Backslash: 88, KeyS: 49, Backspace: 1, Tab: 2 },
-  KeyMod: { CtrlCmd: 2048, Alt: 512 },
-  languages: {
-    CompletionItemKind: { Snippet: 27 },
-    CompletionItemInsertTextRule: { InsertAsSnippet: 4 },
-    registerInlineCompletionsProvider: () => ({ dispose() {} }),
-    registerCompletionItemProvider: () => ({ dispose() {} }),
-    registerDefinitionProvider: () => ({ dispose() {} }),
-  },
-  lsp: { MonacoLspClient: class {}, createTransportToWorker: () => ({}) },
-  editor: {
-    TrackedRangeStickiness: { AlwaysGrowsWhenTypingAtEdges: 0, NeverGrowsWhenTypingAtEdges: 1, GrowsOnlyWhenTypingBefore: 2, GrowsOnlyWhenTypingAfter: 3 },
-    EditorOption: { readOnly: 'readOnly', fontInfo: 'fontInfo' },
-    createModel(text, lang, uri) { const m = new TextModel(text, lang, uri); models.set(uri.toString(), m); return m; },
-    getModel(uri) { return models.get(uri.toString()) || null; },
-    create(_dom, opts) {
-      let curModel = opts.model;
-      const contentListeners = [];
-      const modelListeners = [];
-      const hook = m => {
-        if (!m._hooked) { m._hooked = true; m.listeners.push(e => contentListeners.forEach(fn => fn(e))); }
-      };
-      hook(curModel);
-      activeEditor = {
-        getModel: () => curModel,
-        hasModel: () => !!curModel,
-        setModel(m) { curModel = m; hook(m); modelListeners.forEach(fn => fn()); },
-        getPosition: () => ({ lineNumber: 1, column: 1, equals: p => p.lineNumber === 1 && p.column === 1 }),
-        setPosition() {},
-        revealPositionInCenter() {},
-        revealPositionInCenterIfOutsideViewport() {},
-        revealPositionNearTop() {},
-        revealLine() {},
-        getSelection: () => new Range(1, 1, 1, 1),
-        getSelections: () => [new Range(1, 1, 1, 1)],
-        setSelection() {},
-        saveViewState: () => ({ cursor: 1 }),
-        restoreViewState() {},
-        addOverlayWidget() {},
-        removeOverlayWidget() {},
-        changeViewZones(cb) { cb({ addZone: () => 1, removeZone() {}, layoutZone() {} }); },
-        deltaDecorations: (oldIds, newDecos) => curModel.deltaDecorations(oldIds, newDecos),
-        createDecorationsCollection: () => ({ set() {}, clear() {}, getRange: () => null }),
-        createContextKey: (_k, v) => ({ set(nv) { v = nv; }, get: () => v }),
-        getContribution: () => null,
-        onDidLayoutChange: () => ({ dispose() {} }),
-        onDidChangeModelContent: fn => { contentListeners.push(fn); return { dispose() {} }; },
-        onDidChangeModel: fn => { modelListeners.push(fn); return { dispose() {} }; },
-        onDidChangeCursorPosition: () => ({ dispose() {} }),
-        onDidChangeCursorSelection: () => ({ dispose() {} }),
-        onDidBlurEditorText: () => ({ dispose() {} }),
-        onDidScrollChange: () => ({ dispose() {} }),
-        onKeyDown: () => ({ dispose() {} }),
-        addCommand() {},
-        addAction() {},
-        getAction: id => ({ run: async () => { actionRuns.push(id); } }),
-        trigger() {},
-        getLayoutInfo: () => ({ contentLeft: 40, contentWidth: 600, verticalScrollbarWidth: 10, height: 400 }),
-        getBottomForLineNumber: () => 40,
-        getTopForLineNumber: () => 20,
-        getWhitespaces: () => [],
-        getScrollTop: () => 0,
-        getScrollHeight: () => 100,
-        setScrollTop() {},
-        revealRangeInCenterIfOutsideViewport() {},
-        pushUndoStop() {},
-        // Monaco refuses executeEdits under readOnly; the model's own
-        // pushEditOperations does not (that is what the page must guard).
-        executeEdits(_src, edits) { if (editorOpts.readOnly) return false; curModel.applyEdits(edits); return true; },
-        getOption: opt => opt === 'fontInfo' ? { fontFamily: 'mono', fontSize: 13, lineHeight: 18 } : (opt === 'readOnly' ? !!editorOpts.readOnly : false),
-        updateOptions(o) { Object.assign(editorOpts, o); },
-        hasTextFocus: () => true,
-        hasWidgetFocus: () => false,
-        focus() {},
-        getDomNode: () => makeDomEl('div'),
-        getContainerDomNode: () => makeDomEl('div'),
-        _contextKeyService: { getContextKeyValue: () => false },
-      };
-      return activeEditor;
-    },
-    defineTheme() {},
-    setTheme() {},
-    setModelMarkers() {},
-    getModelMarkers: () => [],
-    onDidChangeMarkers: () => ({ dispose() {} }),
-    registerEditorOpener: () => ({ dispose() {} }),
-    remeasureFonts() {},
-  },
-};
-
-const editorDiv = makeDomEl('div');
-const bootErrDiv = makeDomEl('div');
-const sandbox = {
-  monaco,
-  console,
-  navigator: {},
-  performance: { now: () => Date.now() },
-  setTimeout, clearTimeout, setInterval: () => 1, clearInterval() {},
-  queueMicrotask,
-  getComputedStyle: () => ({ fontFamily: 'mono', lineHeight: '18px', paddingTop: '3px', paddingBottom: '3px', borderTopWidth: '1px', borderBottomWidth: '1px' }),
-  require: Object.assign((_deps, cb) => cb(), { config() {} }),
-  webkit: { messageHandlers: { bqui: { postMessage: s => postedEnvs.push(JSON.parse(s)) } } },
-  document: {
-    activeElement: null,
-    body: makeDomEl('body'),
-    fonts: { load: () => Promise.resolve(), ready: Promise.resolve(), check: () => true },
-    createElement: makeDomEl,
-    createTextNode: t => ({ textContent: t }),
-    getElementById: id => id === 'editor' ? editorDiv : bootErrDiv,
-    addEventListener() {},
-    hasFocus: () => true,
-    execCommand: () => true,
-  },
-  matchMedia: () => ({ matches: false, addEventListener() {} }),
-  addEventListener() {},
-  getSelection: () => ({ isCollapsed: true }),
-};
-sandbox.window = sandbox;
-
-for (const f of ['bqui-match.js', 'bqui-compose.js', 'bqui-ghost.js', 'bqui-align.js', 'bqui-editor.js']) {
-  vm.runInNewContext(fs.readFileSync(path.join(webDir, f), 'utf8'), sandbox, { filename: f });
-}
-
-await new Promise(r => setTimeout(r, 20));
+const { Range, postedEnvs, currentOptions: editorOpts, actionRuns, sandbox } = h;
+const activeEditor = h.ed;
 
 // --- P1-02: CRLF query + Compose review + Discard restores exact CRLF SQL ---
 const initialCRLF = "SELECT a\r\nFROM orders\r\nWHERE dt = '2026-01-01';\r\n";
-sandbox.window.bqui.recv([{ t: 'app', m: 'setText', p: { doc: 'doc-crlf', path: '/tmp/orders.sql', text: initialCRLF } }]);
-sandbox.window.bqui.recv([{ t: 'app', m: 'composeProbe', p: { do: 'open', agent: 'kiro' } }]);
-const probe1 = postedEnvs.findLast(e => e.t === 'app' && e.m === 'composeProbe').p;
-sandbox.window.bqui.recv([{
-  t: 'app', m: 'compose', p: {
-    op: 'review',
-    id: probe1.id,
-    label: 'Replacing statement',
-    changes: [{
-      line: 0,
-      oldLines: 3,
-      old: initialCRLF,
-      text: "SELECT\n  a,\n  COUNT(*) AS n\nFROM orders\nWHERE dt = '2026-01-01'\nGROUP BY a;\n",
-    }],
-  },
-}]);
-const duringReview = activeEditor.getModel().getValue();
+h.recv('setText', { doc: 'doc-crlf', path: '/tmp/orders.sql', text: initialCRLF });
+h.recv('composeProbe', { do: 'open', agent: 'kiro' });
+const probe1 = h.lastApp('composeProbe');
+h.recv('compose', {
+  op: 'review',
+  id: probe1.id,
+  label: 'Replacing statement',
+  changes: [{
+    line: 0,
+    oldLines: 3,
+    old: initialCRLF,
+    text: "SELECT\n  a,\n  COUNT(*) AS n\nFROM orders\nWHERE dt = '2026-01-01'\nGROUP BY a;\n",
+  }],
+});
+const duringReview = h.ed.getModel().getValue();
 assert.equal(duringReview, "SELECT\r\n  a,\r\n  COUNT(*) AS n\r\nFROM orders\r\nWHERE dt = '2026-01-01'\r\nGROUP BY a;\r\n");
 
-sandbox.window.bqui.recv([{ t: 'app', m: 'composeProbe', p: { do: 'discard' } }]);
-const afterCRLFDiscard = activeEditor.getModel().getValue();
+h.recv('composeProbe', { do: 'discard' });
+const afterCRLFDiscard = h.ed.getModel().getValue();
 assert.equal(afterCRLFDiscard, initialCRLF, 'P1-02: CRLF Discard must restore exact original SQL');
 
 // --- P1-01: setPath during open Compose review reverts unreviewed SQL before flushReports ---
 const origLF = 'SELECT 1;\n';
-sandbox.window.bqui.recv([{ t: 'app', m: 'setText', p: { doc: 'doc-rename', path: '/tmp/before.sql', text: origLF } }]);
-sandbox.window.bqui.recv([{ t: 'app', m: 'composeProbe', p: { do: 'open', agent: 'kiro' } }]);
-const probe2 = postedEnvs.findLast(e => e.t === 'app' && e.m === 'composeProbe').p;
+h.recv('setText', { doc: 'doc-rename', path: '/tmp/before.sql', text: origLF });
+h.recv('composeProbe', { do: 'open', agent: 'kiro' });
+const probe2 = h.lastApp('composeProbe');
 const unreviewedAISQL = 'DROP TABLE prod.critical_ledger;\n';
-sandbox.window.bqui.recv([{
-  t: 'app', m: 'compose', p: {
-    op: 'review',
-    id: probe2.id,
-    label: 'Replacing statement',
-    changes: [{ line: 0, oldLines: 1, old: origLF, text: unreviewedAISQL }],
-  },
-}]);
-assert.equal(activeEditor.getModel().getValue(), unreviewedAISQL);
+h.recv('compose', {
+  op: 'review',
+  id: probe2.id,
+  label: 'Replacing statement',
+  changes: [{ line: 0, oldLines: 1, old: origLF, text: unreviewedAISQL }],
+});
+assert.equal(h.ed.getModel().getValue(), unreviewedAISQL);
 
-postedEnvs.length = 0;
-sandbox.window.bqui.recv([{ t: 'app', m: 'setPath', p: { path: '/tmp/after.sql' } }]);
+h.postedEnvs.length = 0;
+h.recv('setPath', { path: '/tmp/after.sql' });
 
-const flushedOnSetPath = postedEnvs.filter(e => e.t === 'app' && e.m === 'changed' && e.p && e.p.sync);
+const flushedOnSetPath = h.postedEnvs.filter(e => e.t === 'app' && e.m === 'changed' && e.p && e.p.sync);
 assert.ok(flushedOnSetPath.length > 0, 'P1-01: setPath should flush reverted text');
 for (const env of flushedOnSetPath) {
   assert.equal(env.p.sync.text, origLF, 'P1-01: setPath must never flush unreviewed AI SQL');
 }
-assert.equal(activeEditor.getModel().getValue(), origLF, 'P1-01: model after setPath must hold original SQL');
+assert.equal(h.ed.getModel().getValue(), origLF, 'P1-01: model after setPath must hold original SQL');
 
-sandbox.window.bqui.recv([{ t: 'app', m: 'composeProbe', p: {} }]);
-const probeAfterSetPath = postedEnvs.findLast(e => e.t === 'app' && e.m === 'composeProbe').p;
+h.recv('composeProbe', {});
+const probeAfterSetPath = h.lastApp('composeProbe');
 assert.equal(probeAfterSetPath.open, true);
 assert.equal(probeAfterSetPath.phase, 'stopped');
 assert.equal(probeAfterSetPath.review, 0);
 assert.match(probeAfterSetPath.error?.text || '', /renamed/);
 
-sandbox.window.bqui.recv([{ t: 'app', m: 'composeProbe', p: { do: 'discard' } }]);
-assert.equal(activeEditor.getModel().getValue(), origLF, 'P1-01: discard after setPath keeps original SQL');
+h.recv('composeProbe', { do: 'discard' });
+assert.equal(h.ed.getModel().getValue(), origLF, 'P1-01: discard after setPath keeps original SQL');
 
 // --- P1-04: a change after a last line without a line break ---
 // openReview shows text in a new document and puts changes under review.
 function openReview(doc, text, changes) {
-  sandbox.window.bqui.recv([{ t: 'app', m: 'setText', p: { doc, path: '/tmp/' + doc + '.sql', text } }]);
-  sandbox.window.bqui.recv([{ t: 'app', m: 'composeProbe', p: { do: 'open', agent: 'kiro' } }]);
-  const id = postedEnvs.findLast(e => e.t === 'app' && e.m === 'composeProbe').p.id;
+  h.recv('setText', { doc, path: '/tmp/' + doc + '.sql', text });
+  h.recv('composeProbe', { do: 'open', agent: 'kiro' });
+  const id = h.lastApp('composeProbe').id;
   postedEnvs.length = 0;
-  sandbox.window.bqui.recv([{ t: 'app', m: 'compose', p: { op: 'review', id, label: 'Replacing statement', changes } }]);
+  h.recv('compose', { op: 'review', id, label: 'Replacing statement', changes });
 }
-const discardReview = () => sandbox.window.bqui.recv([{ t: 'app', m: 'composeProbe', p: { do: 'discard' } }]);
+const discardReview = () => h.recv('composeProbe', { do: 'discard' });
 
 // The change compose.Merge gives for base "SELECT 1\nFROM t\n", answer
 // "SELECT 1\nFROM t\nWHERE x = 1\n" and current "SELECT 1\nFROM u"
@@ -475,8 +103,8 @@ assert.equal(activeEditor.getModel().getValue(), 'A\nB\nC\nD\n', 'P1-04 control:
 // Only full reports are read: during and after a review every report is
 // whole, and a delta (the bug) carries no text, so it fails too.
 const syncTexts = () => postedEnvs.filter(e => e.t === 'app' && e.m === 'changed' && e.p && e.p.sync).map(e => e.p.sync.text);
-const accept = () => sandbox.window.bqui.recv([{ t: 'app', m: 'composeProbe', p: { do: 'accept' } }]);
-const flush = id => sandbox.window.bqui.recv([{ t: 'app', m: 'flush', p: { id } }]);
+const accept = () => h.recv('composeProbe', { do: 'accept' });
+const flush = id => h.recv('flush', { id });
 const dropSQL = 'DROP TABLE prod.critical_ledger;\n';
 
 // The debounce during a review reports the text without the change;
@@ -500,7 +128,7 @@ const dropSQL = 'DROP TABLE prod.critical_ledger;\n';
   const orig = 'SELECT 1;\n';
   openReview('held-flush', orig, [{ line: 0, oldLines: 1, old: orig, text: dropSQL }]);
   flush(42);
-  assert.equal(postedEnvs.findLast(e => e.t === 'app' && e.m === 'flushed')?.p?.id, 42);
+  assert.equal(h.lastApp('flushed')?.id, 42);
   const texts = syncTexts();
   assert.ok(texts.length >= 1, 'P1-03: flush sends a report during the review');
   texts.forEach(t => assert.equal(t, orig, 'P1-03: flush must not report the change under review'));
@@ -526,8 +154,8 @@ const dropSQL = 'DROP TABLE prod.critical_ledger;\n';
 
 // --- CC4: an edit that only touches a change keeps it under review ---
 const reviewOpen = () => {
-  sandbox.window.bqui.recv([{ t: 'app', m: 'composeProbe', p: {} }]);
-  return postedEnvs.findLast(e => e.t === 'app' && e.m === 'composeProbe').p.review > 0;
+  h.recv('composeProbe', {});
+  return h.lastApp('composeProbe').review > 0;
 };
 const typeAt = (line, col, text) => activeEditor.getModel().applyEdits([{ range: new Range(line, col, line, col), text }]);
 
@@ -556,7 +184,7 @@ const typeAt = (line, col, text) => activeEditor.getModel().applyEdits([{ range:
 // end of the text.
 {
   openReview('edge-append', 'SELECT 1;\n', [{ line: 1, oldLines: 0, old: '', text: dropSQL }]);
-  sandbox.window.bqui.recv([{ t: 'app', m: 'appendText', p: { text: 'SELECT 2;\n' } }]);
+  h.recv('appendText', { text: 'SELECT 2;\n' });
   flush(52);
   assert.ok(reviewOpen(), 'CC4: an append after a change keeps the review open');
   const texts = syncTexts();
@@ -585,7 +213,7 @@ const typeAt = (line, col, text) => activeEditor.getModel().applyEdits([{ range:
   const paints = () => [...activeEditor.getModel().decos.values()].filter(d => d.options && d.options.className === 'bqui-compose-added').length;
   const undo = () => activeEditor.getModel().undo();
   const reported = id => { postedEnvs.length = 0; flush(id); return syncTexts().at(-1); };
-  const closeBox = () => sandbox.window.bqui.recv([{ t: 'app', m: 'composeProbe', p: { do: 'close' } }]);
+  const closeBox = () => h.recv('composeProbe', { do: 'close' });
 
   // Type inside, then undo.
   openReview('undo-one', 'SELECT 1;\nL2\n', [{ line: 0, oldLines: 1, old: 'SELECT 1;\n', text: dropSQL }]);
@@ -701,8 +329,8 @@ const typeAt = (line, col, text) => activeEditor.getModel().applyEdits([{ range:
 // or without a line break on the last line ---
 {
   const boxLine = () => {
-    sandbox.window.bqui.recv([{ t: 'app', m: 'composeProbe', p: {} }]);
-    return postedEnvs.findLast(e => e.t === 'app' && e.m === 'composeProbe').p.line;
+    h.recv('composeProbe', {});
+    return h.lastApp('composeProbe').line;
   };
   const sel = activeEditor.getSelection;
   activeEditor.getSelection = () => new Range(2, 1, 2, 1);
@@ -732,7 +360,7 @@ const typeAt = (line, col, text) => activeEditor.getModel().applyEdits([{ range:
 
 // --- Read-only lock: a locked document takes no edit from any app path ---
 {
-  const recv = (m, p) => sandbox.window.bqui.recv([{ t: 'app', m, p }]);
+  const recv = (m, p) => h.recv(m, p);
   const text = () => activeEditor.getModel().getValue();
   const posted = m => postedEnvs.filter(e => e.t === 'app' && e.m === m).map(e => e.p);
   const probe = () => { recv('composeProbe', {}); return posted('composeProbe').at(-1); };

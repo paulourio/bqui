@@ -46,6 +46,35 @@ func (p *ResultsPane) copySelected(kind app.CopyKind, line int) {
 	})
 }
 
+// copyRowRange copies grid lines [first..last] (inclusive, clamped to loaded
+// rows) in kind, built off the main thread.
+func (p *ResultsPane) copyRowRange(kind app.CopyKind, first, last int) bool {
+	if p.grid == nil || p.lines <= 0 {
+		return false
+	}
+
+	first = max(first, 0)
+	last = min(last, int(p.lines)-1)
+	if first > last {
+		return false
+	}
+
+	lines := p.gridLines(func(yield func(int64) bool) {
+		for l := int64(first); l <= int64(last); l++ {
+			if !yield(l) {
+				return
+			}
+		}
+	})
+
+	startCopy(p.post, p.Notify, copyJob{
+		run: p.shownRun(), NotifyError: p.notifyError,
+		req: app.CopyRequest{Kind: kind, Grid: p.grid, Lines: lines},
+	})
+
+	return true
+}
+
 // copySelectedCells copies a cell selection and reports whether there was
 // one: a single cell's whole value (as Copy Cell Value), a range as TSV of
 // its cells without the header.

@@ -1373,6 +1373,27 @@ func (t *Table) reclickedRow(before int, event objc.ID) int {
 	return before
 }
 
+// FirstSelectedRow returns the lowest selected row index, or (0, false) when
+// no row is selected. It reads selectedRowIndexes.firstIndex in O(1) without
+// enumerating the index set.
+func (t *Table) FirstSelectedRow() (int, bool) {
+	if t == nil || t.View == objc.Nil {
+		return 0, false
+	}
+
+	set := objc.Msg(t.View, "selectedRowIndexes")
+	if set == objc.Nil {
+		return 0, false
+	}
+
+	idx := objc.Send[uint64](set, "firstIndex")
+	if idx == nsNotFound || idx == ^uint64(0) {
+		return 0, false
+	}
+
+	return int(idx), true //nolint:gosec // row index fits in int
+}
+
 // SelectedRows returns the selected row indexes, ascending.
 func (t *Table) SelectedRows() []int {
 	set := objc.Msg(t.View, "selectedRowIndexes")
@@ -1936,4 +1957,109 @@ func (t *Table) ScrollToEnd() {
 	if n := t.Rows(); n > 0 {
 		objc.Msg(t.View, "scrollRowToVisible:", n-1)
 	}
+}
+
+// VisibleHeaderRects returns flipped window content-view target rectangles for
+// visible, non-hidden, sortable non-gutter column headers, bounded to limit.
+func (t *Table) VisibleHeaderRects(window objc.ID, limit int) []TargetRect {
+	if t == nil || t.View == objc.Nil || window == objc.Nil || limit <= 0 {
+		return nil
+	}
+
+	header := objc.Msg(t.View, "headerView")
+	if header == objc.Nil || !IsVisible(header) {
+		return nil
+	}
+
+	vis := objc.Send[Rect](header, "visibleRect")
+	if vis.Size.Width <= 0 || vis.Size.Height <= 0 {
+		return nil
+	}
+
+	cols := objc.Msg(t.View, "tableColumns")
+	nCols := int(objc.Send[uint64](cols, "count")) //nolint:gosec // bounded by column count
+	if nCols == 0 {
+		return nil
+	}
+
+	start, end := 0, nCols
+	if tblVis := objc.Send[Rect](t.View, "visibleRect"); tblVis.Size.Width > 0 {
+		rng := objc.Send[nsRange](t.View, "columnsInRect:", tblVis)
+		if rng.Length > 0 {
+			start = min(int(rng.Location), nCols)          //nolint:gosec // bounded by column count
+			end = min(int(rng.Location+rng.Length), nCols) //nolint:gosec // bounded by column count
+		}
+	}
+
+	out := make([]TargetRect, 0, min(end-start, limit))
+
+	for i := start; i < end && len(out) < limit; i++ {
+		if t.isRowHeader(i) {
+			continue
+		}
+
+		col := objc.Msg(cols, "objectAtIndex:", uint64(i))
+		if objc.Send[bool](col, "isHidden") {
+			continue
+		}
+
+		id := t.columnID(col)
+		if !t.columnSortable(id) {
+			continue
+		}
+
+		hr := objc.Send[Rect](header, "headerRectOfColumn:", int64(i))
+		cr, ok := ViewSubrectInContent(window, header, hr)
+		if !ok {
+			continue
+		}
+
+		out = append(out, TargetRect{
+			Rect: cr,
+			Row:  -1,
+			Col:  id,
+		})
+	}
+
+	return out
+}
+
+// VisibleRowRects returns flipped window content-view target rectangles for
+// currently visible table rows, bounded to limit. It uses rowsInRect: so
+// off-screen virtual rows are never touched.
+func (t *Table) VisibleRowRects(window objc.ID, limit int) []TargetRect {
+	if t == nil || t.View == objc.Nil || window == objc.Nil || limit <= 0 || !IsVisible(t.View) {
+		return nil
+	}
+
+	vis := objc.Send[Rect](t.View, "visibleRect")
+	if vis.Size.Width <= 0 || vis.Size.Height <= 0 {
+		return nil
+	}
+
+	rows := objc.Send[nsRange](t.View, "rowsInRect:", vis)
+	if rows.Length == 0 {
+		return nil
+	}
+
+	total := t.Rows()
+	start := min(int(rows.Location), total)           //nolint:gosec // bounded by row count
+	end := min(int(rows.Location+rows.Length), total) //nolint:gosec // bounded by row count
+
+	out := make([]TargetRect, 0, min(end-start, limit))
+
+	for r := start; r < end && len(out) < limit; r++ {
+		rr := objc.Send[Rect](t.View, "rectOfRow:", int64(r))
+		cr, ok := ViewSubrectInContent(window, t.View, rr)
+		if !ok {
+			continue
+		}
+
+		out = append(out, TargetRect{
+			Rect: cr,
+			Row:  r,
+		})
+	}
+
+	return out
 }

@@ -16,8 +16,9 @@ type CanvasHandler interface {
 }
 
 var (
-	canvases    objc.Registry[CanvasHandler]
-	canvasClass = objc.LazyClass("BQUICanvasView", "NSView", nil, func() []objc.Method {
+	canvases        objc.Registry[CanvasHandler]
+	canvasFocusable objc.Registry[struct{}]
+	canvasClass     = objc.LazyClass("BQUICanvasView", "NSView", nil, func() []objc.Method {
 		return []objc.Method{
 			// drawRect: receives the dirty rect; drawing the bounds is simpler
 			// and cheap for plan graphs (the rect argument is ignored).
@@ -27,8 +28,19 @@ var (
 				}
 			}},
 			{Sel: "isFlipped", Fn: func(objc.ID, objc.SEL) bool { return true }},
+			{Sel: "acceptsFirstResponder", Fn: func(self objc.ID, _ objc.SEL) bool {
+				_, ok := canvasFocusable.Get(self)
+
+				return ok
+			}},
 			{Sel: "acceptsFirstMouse:", Fn: func(objc.ID, objc.SEL, objc.ID) bool { return true }},
 			{Sel: "mouseDown:", Fn: func(self objc.ID, _ objc.SEL, event objc.ID) {
+				if _, ok := canvasFocusable.Get(self); ok {
+					if win := objc.Msg(self, "window"); win != objc.Nil {
+						objc.Msg(win, "makeFirstResponder:", self)
+					}
+				}
+
 				h, ok := canvases.Get(self)
 				if !ok {
 					return
@@ -164,6 +176,25 @@ func NewCanvas(h CanvasHandler) objc.ID {
 	}
 
 	return objc.Msg(v, "autorelease")
+}
+
+// SetCanvasFocusable enables or disables first-responder focusability on a
+// canvas created by NewCanvas. Focusable canvases return true from
+// acceptsFirstResponder and claim first responder on mouseDown:.
+func SetCanvasFocusable(canvas objc.ID, on bool) {
+	if canvas == objc.Nil {
+		return
+	}
+
+	if !on {
+		canvasFocusable.Delete(canvas)
+
+		return
+	}
+
+	if _, ok := canvasFocusable.Get(canvas); !ok {
+		canvasFocusable.Bind(canvas, struct{}{})
+	}
 }
 
 // SetNeedsDisplay schedules a redraw.

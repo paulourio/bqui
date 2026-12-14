@@ -64,7 +64,7 @@ window.bquiGhost = function (ed, state, postLsp, app, modelURI) {
   }
 
   function available(model, pos) {
-    if (state.quiet || ed.getOption(monaco.editor.EditorOption.readOnly) || !ed.hasTextFocus() || model !== ed.getModel() ||
+    if (state.quiet || (state.vim && !state.vim.inserting()) || ed.getOption(monaco.editor.EditorOption.readOnly) || !ed.hasTextFocus() || model !== ed.getModel() ||
         !pos.equals(ed.getPosition()) || ed.getSelections().length !== 1 || !ed.getSelection().isEmpty()) return false;
     // These editor-scoped keys also guard Monaco's own keybindings.
     var keys = ed._contextKeyService;

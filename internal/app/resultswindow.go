@@ -85,6 +85,7 @@ var resultsWindowRoles = withAppRoles(map[string]CommandRole{
 	"bqui.zoomIn":               RoleResults,
 	"bqui.zoomOut":              RoleResults,
 	"bqui.actualSize":           RoleResults,
+	"bqui.vimHints":             RoleResults,
 	"bqui.resetLayout":          RoleNone,
 	"bqui.newQuery":             RoleNone,
 	"bqui.open":                 RoleNone,

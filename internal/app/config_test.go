@@ -358,3 +358,38 @@ func TestDirectiveOverridesByteLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestEditorOptionsVim(t *testing.T) {
+	defaults, warnings := EditorOptions(nil)
+	if len(warnings) != 0 || defaults["bquiVim"] != (VimConfig{HintChars: DefaultHintChars}) {
+		t.Fatalf("default bquiVim = %#v, warnings %q", defaults["bquiVim"], warnings)
+	}
+
+	opts, warnings := EditorOptions(map[string]any{
+		"vim": map[string]any{
+			"editor":     true,
+			"navigation": true,
+			"hint_chars": "AOEUIDHTNS",
+		},
+	})
+	want := VimConfig{Editor: true, Navigation: true, HintChars: "aoeuidhtns"}
+	if len(warnings) != 0 || opts["bquiVim"] != want {
+		t.Fatalf("bquiVim = %#v, warnings %q; want %#v", opts["bquiVim"], warnings, want)
+	}
+
+	bad, warnings := EditorOptions(map[string]any{
+		"vim": map[string]any{
+			"hint_chars": "1234",
+			"extra":      true,
+		},
+	})
+	if bad["bquiVim"] != (VimConfig{HintChars: DefaultHintChars}) || len(warnings) != 2 {
+		t.Fatalf("invalid bquiVim = %#v, warnings %q", bad["bquiVim"], warnings)
+	}
+
+	for _, w := range warnings {
+		if !strings.HasPrefix(w, "[ui.vim] ") {
+			t.Errorf("warning %q missing [ui.vim] prefix", w)
+		}
+	}
+}

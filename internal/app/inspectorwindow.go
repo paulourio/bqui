@@ -93,6 +93,7 @@ var inspectorWindowRoles = withAppRoles(map[string]CommandRole{
 	"bqui.zoomIn":               RoleInspector,
 	"bqui.zoomOut":              RoleInspector,
 	"bqui.actualSize":           RoleInspector,
+	"bqui.vimHints":             RoleInspector,
 	"bqui.resetLayout":          RoleNone,
 	"bqui.newQuery":             RoleNone,
 	"bqui.open":                 RoleNone,

@@ -66,6 +66,7 @@ type LineagePane struct {
 func newLineagePane(c *lineageCtl, inWindow bool) *LineagePane {
 	p := &LineagePane{ctl: c, inWindow: inWindow}
 	p.Canvas = appkit.NewCanvas(p)
+	appkit.SetCanvasFocusable(p.Canvas, true)
 	p.Scroll = appkit.MagnifyingScroll(p.Canvas, lineageMinZoom, lineageMaxZoom)
 	p.note = appkit.SecondaryLabel(lineageview.Note(lineageview.Shown{}))
 
