@@ -183,17 +183,10 @@ type promptParams struct {
 	Prompt    []ContentBlock `json:"prompt"`
 }
 
+// promptResult is session/prompt's result; the token usage some agents add
+// is not read.
 type promptResult struct {
 	StopReason string `json:"stopReason"`
-	Usage      *Usage `json:"usage"`
-}
-
-// Usage is the token count an agent reports for a turn; Kiro reports none.
-type Usage struct {
-	InputTokens      int `json:"inputTokens"`
-	OutputTokens     int `json:"outputTokens"`
-	CachedReadTokens int `json:"cachedReadTokens"`
-	TotalTokens      int `json:"totalTokens"`
 }
 
 type toolMeta struct {

@@ -29,10 +29,9 @@ type SupervisorConfig struct {
 	// IdleTimeout stops the process after this long with no open session
 	// and no turn; StopWhenIdle stops it at once.
 	IdleTimeout time.Duration
-	// MaxFailures failed starts within FailureWindow make Open fail with
-	// KindUnavailable until Reset.
-	MaxFailures   int
-	FailureWindow time.Duration
+	// MaxFailures failed starts within DefaultFailureWindow make Open fail
+	// with KindUnavailable until Reset.
+	MaxFailures int
 }
 
 // Supervisor keeps at most one warm agent process for one profile.
@@ -61,10 +60,6 @@ func NewSupervisor(cfg SupervisorConfig) *Supervisor {
 
 	if cfg.MaxFailures <= 0 {
 		cfg.MaxFailures = DefaultMaxFailures
-	}
-
-	if cfg.FailureWindow <= 0 {
-		cfg.FailureWindow = DefaultFailureWindow
 	}
 
 	return &Supervisor{cfg: cfg}
@@ -231,7 +226,7 @@ func (s *Supervisor) unavailable() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	cut := time.Now().Add(-s.cfg.FailureWindow)
+	cut := time.Now().Add(-DefaultFailureWindow)
 	recent := s.failures[:0]
 
 	for _, t := range s.failures {

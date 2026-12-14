@@ -438,7 +438,6 @@ const maxQueuedToolEvents = 64
 type Result struct {
 	Text       string // cleaned; never empty
 	StopReason string
-	Usage      *Usage // nil when the agent reports none (Kiro)
 	FirstText  time.Duration
 	Elapsed    time.Duration
 	Tools      int // tool requests refused during the turn
@@ -691,7 +690,7 @@ func (s *Session) finish(t *turn, m *message) (Result, error) {
 		return res, err
 	}
 
-	res.StopReason, res.Usage = pr.StopReason, pr.Usage
+	res.StopReason = pr.StopReason
 
 	if strings.TrimSpace(res.Text) == "" {
 		return res, &Error{Kind: KindEmpty, Agent: s.agent.name, Tools: res.Tools, Message: pr.StopReason}

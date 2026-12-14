@@ -54,9 +54,9 @@ func liveRun(t *testing.T, cmd Command, params SessionParams, model string, conf
 		t.Fatal(err)
 	}
 
-	t.Logf("first text %s, total %s, messages %d, unknown %d, tools %d, usage %+v: %q",
+	t.Logf("first text %s, total %s, messages %d, unknown %d, tools %d: %q",
 		res.FirstText.Round(time.Millisecond), res.Elapsed.Round(time.Millisecond),
-		res.Messages, res.Unknown, res.Tools, res.Usage, res.Text)
+		res.Messages, res.Unknown, res.Tools, res.Text)
 
 	if !strings.Contains(res.Text, "4") || !strings.Contains(res.Text, "[bqui]") {
 		t.Errorf("reply ignored the question or bqui's instructions: %q", res.Text)

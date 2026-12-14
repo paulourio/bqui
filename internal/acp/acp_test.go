@@ -112,7 +112,7 @@ func start(t *testing.T, f fake) *Agent {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 
-	a, err := Start(ctx, f.cmd, Options{ClientName: "bqui-test", ClientVersion: "0"})
+	a, err := Start(ctx, f.cmd, Options{ClientName: "bqui-test"})
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -213,7 +213,7 @@ func TestHappyPathAntigravityStyle(t *testing.T) {
 		t.Errorf("Text = %q, chunks %q", res.Text, chunks)
 	}
 
-	if res.StopReason != "end_turn" || res.Usage == nil || res.Usage.TotalTokens != 12 {
+	if res.StopReason != "end_turn" {
 		t.Errorf("Result = %+v", res)
 	}
 
