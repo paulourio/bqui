@@ -221,6 +221,10 @@ func Open(path string) (*DB, error) {
 		path = absPath
 	}
 
+	if err := privateDBFiles(path); err != nil {
+		return nil, err
+	}
+
 	uri := url.URL{
 		Scheme:   "file",
 		Path:     filepath.ToSlash(path),
@@ -241,6 +245,48 @@ func Open(path string) (*DB, error) {
 	}
 
 	return &DB{db: db}, nil
+}
+
+// dbFilePerm is the mode of bqui.db and its -wal and -shm files: they hold
+// query text and run history, so only the owner reads them.
+const dbFilePerm = 0o600
+
+// privateDBFiles creates the database file with dbFilePerm when it is
+// absent, before SQLite opens it, and tightens an existing database and
+// its -wal and -shm files that grant group or other access (files from an
+// older bqui are 0644). SQLite gives -wal and -shm the database file's
+// mode when it creates them. Open always passes a file path, never
+// ":memory:" or a URI, so the path names a real file.
+func privateDBFiles(path string) error {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, dbFilePerm)
+	if err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("store: %w", err)
+	}
+
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		info, err := os.Stat(p)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+
+		if err != nil {
+			return fmt.Errorf("store: %w", err)
+		}
+
+		if info.Mode().Perm()&0o077 == 0 {
+			continue
+		}
+
+		if err := os.Chmod(p, dbFilePerm); err != nil {
+			return fmt.Errorf("store: %w", err)
+		}
+	}
+
+	return nil
 }
 
 // openBusyWait bounds the retries of a first connection that another
