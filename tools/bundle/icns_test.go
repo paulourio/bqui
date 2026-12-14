@@ -17,7 +17,7 @@ func TestBundleHasAppIcon(t *testing.T) {
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "bqui-bin")
 
-	if err := os.WriteFile(exe, []byte("binary"), 0o755); err != nil {
+	if err := os.WriteFile(exe, []byte(fakeExe), 0o755); err != nil {
 		t.Fatal(err)
 	}
 

@@ -40,6 +40,72 @@ func TestShortVersion(t *testing.T) {
 	}
 }
 
+// Build refuses a binary that is not Mach-O before it touches the output
+// folder, which keeps an earlier bundle; a Mach-O binary is copied whole
+// with the executable mode.
+func TestBuildRefusesNonMachO(t *testing.T) {
+	dir := t.TempDir()
+	out := filepath.Join(dir, "bqui.app")
+	marker := filepath.Join(out, "Contents", "earlier")
+
+	if err := os.MkdirAll(filepath.Dir(marker), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(marker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	info := Info{Name: "bqui", Exe: "bqui", ID: "x.y", Version: "1.0.0", MinOS: "26.0"}
+
+	for _, body := range [][]byte{[]byte("#!/bin/sh\n"), fakeMachO[:3], nil} {
+		bin := filepath.Join(dir, "bin")
+		if err := os.WriteFile(bin, body, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := Build(bin, out, "", info); err == nil || !strings.Contains(err.Error(), "not a Mach-O") {
+			t.Errorf("Build(%q) = %v, want a refusal", body, err)
+		}
+
+		if _, err := os.Stat(marker); err != nil {
+			t.Fatalf("Build(%q) touched the output folder: %v", body, err)
+		}
+	}
+
+	// Control: a Mach-O binary.
+	bin := filepath.Join(dir, "bin")
+	payload := append(slices.Clone(fakeMachO), bytes.Repeat([]byte("bqui"), 1024)...)
+
+	if err := os.WriteFile(bin, payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Build(bin, out, "", info); err != nil {
+		t.Fatal(err)
+	}
+
+	exe := filepath.Join(out, "Contents", "MacOS", "bqui")
+
+	got, err := os.ReadFile(exe)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("bundled exe = %d bytes, %v; want the %d bytes of bin", len(got), err, len(payload))
+	}
+
+	st, err := os.Stat(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if st.Mode().Perm() != exePerm {
+		t.Errorf("bundled exe mode = %v, want %v", st.Mode().Perm(), os.FileMode(exePerm))
+	}
+
+	if _, err := os.Stat(marker); err == nil {
+		t.Error("the earlier bundle's files survived a successful Build")
+	}
+}
+
 func TestRenderPlistEscapesXML(t *testing.T) {
 	t.Parallel()
 

@@ -176,10 +176,10 @@ func RenderPlist(info Info) ([]byte, error) {
 
 // Build assembles a fresh .app bundle at out from bin, replacing any
 // previous directory at out. notices, when non-empty, is copied into
-// Contents/Resources.
+// Contents/Resources. A bin that is not a Mach-O executable is refused
+// before anything is written or removed.
 func Build(bin, out, notices string, info Info) error {
-	exe, err := os.ReadFile(bin)
-	if err != nil {
+	if err := checkMachO(bin); err != nil {
 		return err
 	}
 
@@ -210,8 +210,7 @@ func Build(bin, out, notices string, info Info) error {
 		}
 	}
 
-	//nolint:gosec // G703: bundle executable is written to caller-chosen output directory.
-	return os.WriteFile(filepath.Join(contents, "MacOS", info.Exe), exe, exePerm)
+	return cloneOrCopyAtomic(bin, filepath.Join(contents, "MacOS", info.Exe))
 }
 
 // InstallSource records the go-installed binary that populated a self-installed
