@@ -627,7 +627,7 @@ func (s historySource) FitText(i int, column string) appkit.CellText {
 	case "state":
 		return stateCell(r.State, r.Error)
 	case "created":
-		return appkit.CellText{Text: r.Created.Local().Format(time.DateTime)}
+		return createdCell(r.Created)
 	case "duration":
 		if r.Duration == 0 {
 			return appkit.CellText{}
@@ -683,4 +683,15 @@ func stateCell(state, tip string) appkit.CellText {
 	}
 
 	return appkit.CellText{Symbol: sym, Secondary: state != "error", ToolTip: tip}
+}
+
+// createdCell is History's created column for a job created at t. A job
+// BigQuery listed without a creation time has a zero Created (app.JobRow):
+// it shows nothing rather than year 0001.
+func createdCell(t time.Time) appkit.CellText {
+	if t.IsZero() {
+		return appkit.CellText{}
+	}
+
+	return appkit.CellText{Text: t.Local().Format(time.DateTime)}
 }
