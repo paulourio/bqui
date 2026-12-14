@@ -450,3 +450,84 @@ func TestNewQuerySkipsOrphanPreExtSidecar(t *testing.T) {
 		}
 	})
 }
+
+// giveID writes a header ID into the query file at path and returns it.
+func giveID(t *testing.T, path string) string {
+	t.Helper()
+
+	meta, body, err := ReadQuery(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	meta.ID = NewID()
+	if err = WriteQuery(meta, body); err != nil {
+		t.Fatal(err)
+	}
+
+	return meta.ID
+}
+
+// A query file without a title in its header gets the name the tree shows
+// as its default title, cut by the library's query extensions (a.bq.sql is
+// "a" under [".bq.sql"]), and saving that title does not write it into the
+// header. The control is a .sql library, where both rules agree.
+func TestQueryHeaderDefaultTitleUsesQueryExts(t *testing.T) {
+	for _, c := range []struct {
+		name, ext, title string
+		exts             []string
+	}{
+		{"bq.sql", ".bq.sql", "a", []string{".bq.sql"}},
+		{"sql", ".sql", "a", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+
+			l, err := OpenFolder(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if c.exts != nil {
+				if _, err = l.SetQueryExts(c.exts); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			q, err := l.CreateNamedQuery("", "a", "SELECT 1\n")
+			if err != nil || filepath.Base(q.Path) != "a"+c.ext {
+				t.Fatalf("CreateNamedQuery = %s, %v; want a%s", q.Path, err, c.ext)
+			}
+
+			meta, body, err := l.ReadQuery(q.Path)
+			if err != nil || meta.Title != c.title || meta.Title != q.DisplayTitle() {
+				t.Fatalf("ReadQuery title %q (tree %q), %v; want %q", meta.Title, q.DisplayTitle(), err, c.title)
+			}
+
+			// The tab saves the title it shows, the tree's name.
+			meta.Project = "p"
+			if err = l.WriteQuery(meta, body); err != nil {
+				t.Fatal(err)
+			}
+
+			raw, err := os.ReadFile(q.Path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if strings.Contains(string(raw), "title") || !strings.Contains(string(raw), `project = "p"`) {
+				t.Errorf("saved file:\n%s\nwant a header with the project and no title", raw)
+			}
+
+			// A real title is kept.
+			meta.Title = "Revenue"
+			if err = l.WriteQuery(meta, body); err != nil {
+				t.Fatal(err)
+			}
+
+			if got, _, err := l.ReadQuery(q.Path); err != nil || got.Title != "Revenue" {
+				t.Errorf("custom title read back as %q, %v", got.Title, err)
+			}
+		})
+	}
+}

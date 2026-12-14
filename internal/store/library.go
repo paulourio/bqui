@@ -627,7 +627,7 @@ func (l *Library) CreateQuery(workbook, text string) (Query, error) {
 
 	q := Query{Name: name, Path: filepath.Join(dir, name+exts[0]), Workbook: relDir}
 
-	b, err := encodeQuery(SavedQuery{Path: q.Path}, text)
+	b, err := encodeQuery(SavedQuery{Path: q.Path}, text, l.queryExts())
 	if err != nil {
 		return Query{}, err
 	}
@@ -647,7 +647,7 @@ func (l *Library) CreateQuery(workbook, text string) (Query, error) {
 // query's file (an optional ID header, the SQL and a closing newline) then
 // stays within MaxQueryBytes, so the query can always be opened.
 var MaxNewQueryTextBytes = func() int {
-	b, err := encodeQuery(SavedQuery{ID: NewID()}, "")
+	b, err := encodeQuery(SavedQuery{ID: NewID()}, "", nil)
 	if err != nil {
 		panic(err) // a fixed header always encodes
 	}
@@ -706,7 +706,7 @@ func (l *Library) createNamedQuery(workbook, rawTitle, id, text string, exact bo
 		q.Title = title
 	}
 
-	b, err := encodeQuery(SavedQuery{Path: q.Path, ID: id}, text)
+	b, err := encodeQuery(SavedQuery{Path: q.Path, ID: id}, text, l.queryExts())
 	if err != nil {
 		return Query{}, err
 	}
@@ -1090,7 +1090,7 @@ func (l *Library) DuplicateQuery(q Query) (Query, error) {
 		return Query{}, err
 	}
 
-	meta, body, err := ReadQuery(q.Path)
+	meta, body, err := l.ReadQuery(q.Path)
 	if err != nil {
 		return Query{}, err
 	}
@@ -1442,25 +1442,6 @@ func (l *Library) FolderHasNonQueryFiles(dirPath string) (hasOther, truncated bo
 	}
 
 	return hasOther, truncated, err
-}
-
-// EnsureID gives a query file a stable ID (header) and returns it.
-func EnsureID(path string) (string, error) {
-	meta, body, err := ReadQuery(path)
-	if err != nil {
-		return "", err
-	}
-
-	if meta.ID != "" {
-		return meta.ID, nil
-	}
-
-	meta.ID = NewID()
-	if meta.Title == queryStem(filepath.Base(path)) {
-		meta.Title = "" // the default title is the file name; don't freeze it
-	}
-
-	return meta.ID, WriteQuery(meta, body)
 }
 
 // NewID returns a random UUID.

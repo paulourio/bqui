@@ -379,8 +379,8 @@ func TestWriteQueryFollowsLinksAndKeepsPermissions(t *testing.T) {
 	}
 }
 
-// A bqui header written with CRLF line ends is read, so EnsureID keeps its
-// ID instead of minting a new one and writing a second header.
+// A bqui header written with CRLF line ends is read, so its ID and project
+// are kept.
 func TestReadQueryCRLFHeader(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "q.sql")
@@ -394,15 +394,8 @@ func TestReadQueryCRLFHeader(t *testing.T) {
 		t.Fatalf("ReadQuery: %v", err)
 	}
 
-	if meta.ID != "11111111-2222-4333-8444-555555555555" || meta.Project != "analytics-prod" {
-		gotID, eerr := EnsureID(p)
-		if eerr != nil {
-			t.Fatalf("EnsureID: %v", eerr)
-		}
-
-		rawAfter, _ := os.ReadFile(p)
-		t.Errorf("CRLF header not read (ID %q, project %q, body %q); EnsureID minted %q and wrote:\n%s",
-			meta.ID, meta.Project, body, gotID, string(rawAfter))
+	if meta.ID != "11111111-2222-4333-8444-555555555555" || meta.Project != "analytics-prod" || body != "SELECT 1;\r\n" {
+		t.Errorf("CRLF header not read: ID %q, project %q, body %q", meta.ID, meta.Project, body)
 	}
 }
 

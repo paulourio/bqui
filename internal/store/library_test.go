@@ -50,10 +50,7 @@ func TestLibraryWorkbooksAndQueries(t *testing.T) {
 	}
 
 	// Renames keep the file ID; .sql typed by the user is dropped.
-	id, err := EnsureID(first.Path)
-	if err != nil || id == "" {
-		t.Fatal(err)
-	}
+	id := giveID(t, first.Path)
 
 	renamed, err := l.MoveQuery(first, first.Workbook, "top words.sql")
 	if err != nil || renamed.Name != "top words" {
@@ -65,7 +62,7 @@ func TestLibraryWorkbooksAndQueries(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got, _ := EnsureID(moved.Path); got != id {
+	if got, _ := QueryID(moved.Path); got != id {
 		t.Errorf("id after rename+move = %q, want %q", got, id)
 	}
 
@@ -84,7 +81,7 @@ func TestLibraryWorkbooksAndQueries(t *testing.T) {
 	}
 
 	dup, _ := l.DuplicateQuery(moved)
-	if dupID, _ := EnsureID(dup.Path); dup.Name != "top words copy" || dupID == id {
+	if dupID, _ := QueryID(dup.Path); dup.Name != "top words copy" || dupID == id {
 		t.Errorf("duplicate = %+v id %s", dup, dupID)
 	}
 
