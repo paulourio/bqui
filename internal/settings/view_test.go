@@ -602,3 +602,50 @@ func TestProblemsErrorText(t *testing.T) {
 		})
 	}
 }
+
+// TestResetOfTheOnlyFolderKeyRestoresInheritance: resetting the only key a
+// workbook file set leaves no file behind that hides the user file's
+// values.
+func TestResetOfTheOnlyFolderKeyRestoresInheritance(t *testing.T) {
+	tr := newTree(t, "[format]\nkeyword_style = \"LOWER_CASE\"\nsoft_max_cols = 120\n")
+
+	// Before any workbook edit, the workbook inherits soft_max_cols = 120 from User.
+	vWb := Load(tr.env, tr.wb)
+	r0 := rowOf(t, vWb, "format.soft_max_cols")
+	if r0.Effective != int64(120) {
+		t.Fatalf("initial workbook effective soft_max_cols = %v (marker=%v), want 120", r0.Effective, r0.Marker)
+	}
+
+	// Set format.indentation on the workbook, then reset it.
+	if _, err := Set(vWb, "format.indentation", int64(4)); err != nil {
+		t.Fatalf("Set wb indentation: %v", err)
+	}
+	vWb = Load(tr.env, tr.wb)
+	if _, err := Reset(vWb, "format.indentation"); err != nil {
+		t.Fatalf("Reset wb indentation: %v", err)
+	}
+
+	// The workbook again inherits the user file's value.
+	vWbAfter := Load(tr.env, tr.wb)
+	modified := Filter(vWbAfter.Rows, ModifiedToken)
+	rAfter := rowOf(t, vWbAfter, "format.soft_max_cols")
+	if rAfter.Effective != int64(120) {
+		t.Errorf("after Reset of the only workbook setting (@modified=%d), format.soft_max_cols Effective = %v (Marker=%v), want inherited 120 from User",
+			len(modified), rAfter.Effective, rAfter.Marker)
+	}
+}
+
+// TestResetOfAnEmptyLabelKeyCreatesNoFile: Reset of "labels." on a
+// workbook without a file creates none, so the workbook keeps inheriting.
+func TestResetOfAnEmptyLabelKeyCreatesNoFile(t *testing.T) {
+	tr := newTree(t, "[format]\nsoft_max_cols = 120\n")
+	v := Load(tr.env, tr.wb)
+
+	stamp, err := Reset(v, "labels.")
+	if err == nil && stamp.Exists {
+		vAfter := Load(tr.env, tr.wb)
+		rAfter := rowOf(t, vAfter, "format.soft_max_cols")
+		t.Errorf("Reset(v, \"labels.\") created a workbook file, hiding the inherited soft_max_cols (Effective=%v, want 120)",
+			rAfter.Effective)
+	}
+}

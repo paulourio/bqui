@@ -399,3 +399,24 @@ func TestSetupMakesTheLogFolderPrivate(t *testing.T) {
 		})
 	}
 }
+
+// TestHandlerLogsATypedNilError: an attribute holding a typed nil error
+// pointer is written like any other record, without a panic.
+func TestHandlerLogsATypedNilError(t *testing.T) {
+	var buf bytes.Buffer
+	h := newHandler(sink{out: &buf, level: slog.LevelDebug, blocks: true})
+	logger := slog.New(h)
+
+	var pathErr *os.PathError // typed-nil error pointer
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("logger panicked on typed-nil error attr: %v", r)
+		}
+	}()
+
+	logger.Info("operation finished", "err", pathErr)
+
+	if !strings.Contains(buf.String(), "operation finished") {
+		t.Errorf("record missing: %q", buf.String())
+	}
+}
