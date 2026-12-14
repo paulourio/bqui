@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/paulourio/bqlang/bqconfig"
+
 	"github.com/paulourio/bqui/internal/editor"
 )
 
