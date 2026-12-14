@@ -492,3 +492,28 @@ func paths(rows []Row) []string {
 
 	return out
 }
+
+// TestProblemsErrorText: the message names the first error, else the
+// first warning, else says the file has problems; it never panics.
+func TestProblemsErrorText(t *testing.T) {
+	warn := bqconfig.Problem{Line: 2, Message: "unknown key", Warning: true}
+	bad := bqconfig.Problem{Line: 5, Message: "not a number"}
+
+	cases := []struct {
+		name     string
+		problems []bqconfig.Problem
+		want     string
+	}{
+		{"error after a warning", []bqconfig.Problem{warn, bad}, "line 5: not a number"},
+		{"warnings only", []bqconfig.Problem{warn}, "line 2: unknown key"},
+		{"none", nil, "settings: the file has problems"},
+	}
+
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := (&ProblemsError{Problems: c.problems}).Error(); got != c.want {
+				t.Errorf("Error() = %q, want %q", got, c.want)
+			}
+		})
+	}
+}

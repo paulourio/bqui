@@ -27,8 +27,18 @@ type ProblemsError struct {
 	Problems []bqconfig.Problem
 }
 
+// Error names the first error, else the first warning; write builds the
+// value only with an error, but a caller may build one with warnings
+// alone or none.
 func (e *ProblemsError) Error() string {
 	p := firstError(e.Problems)
+	if p == nil && len(e.Problems) > 0 {
+		p = &e.Problems[0]
+	}
+
+	if p == nil {
+		return "settings: the file has problems"
+	}
 
 	return fmt.Sprintf("line %d: %s", p.Line, p.Message)
 }
