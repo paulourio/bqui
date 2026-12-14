@@ -23,6 +23,12 @@ func (c *Chart) NearestX(x float64) (float64, bool) {
 
 	consider := func(v float64) {
 		d, bd := math.Abs(v-x), math.Abs(best-x)
+		if math.IsInf(d, 0) || math.IsInf(bd, 0) {
+			// A distance overflows (points near ±MaxFloat64): compare
+			// halves, which are exact at that magnitude.
+			d, bd = math.Abs(v/2-x/2), math.Abs(best/2-x/2)
+		}
+
 		if !found || d < bd || d == bd && v < best {
 			best, found = v, true
 		}

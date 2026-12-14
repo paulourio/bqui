@@ -41,6 +41,16 @@ func TestNearestX(t *testing.T) {
 		t.Error("NearestX on a band chart")
 	}
 
+	// Distances that overflow float64 still pick the nearer point.
+	far := lineChart([]chart.Point{{X: -1.7e308, Y: 1}}, []chart.Point{{X: -1.5e308, Y: 2}})
+	if got, ok := far.NearestX(0.5e308); !ok || got != -1.5e308 {
+		t.Errorf("NearestX(0.5e308) over {-1.7e308, -1.5e308} = %v, %v; want -1.5e308", got, ok)
+	}
+
+	if got, ok := far.NearestX(-1.65e308); !ok || got != -1.7e308 {
+		t.Errorf("NearestX(-1.65e308) = %v, %v; want -1.7e308", got, ok)
+	}
+
 	if _, ok := lineChart(nil).NearestX(1); ok {
 		t.Error("NearestX without points")
 	}
