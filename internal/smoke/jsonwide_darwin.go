@@ -19,13 +19,9 @@ import (
 	"github.com/paulourio/bqui/internal/ui"
 )
 
-// jsonLineCap is the JSON view's cut: it shows this many characters of a
-// row, then "… N more characters".
-const jsonLineCap = 4096
-
 // smokeLongLineBackend returns four rows for the JSON view's long lines:
 // a short one, a 10,000-character ASCII payload, 1,500 CJK characters
-// (not ASCII, under the cut) and a line of exactly jsonLineCap runes.
+// (not ASCII, under the cut) and a line of exactly app.JSONLineRunes runes.
 type smokeLongLineBackend struct{}
 
 // longLineRows are the payloads of smokeLongLineBackend's rows.
@@ -36,7 +32,7 @@ func longLineRows() []string {
 		"short",
 		strings.Repeat("0123456789", 1000),
 		strings.Repeat("日本語", 500),
-		strings.Repeat("x", jsonLineCap-frame),
+		strings.Repeat("x", app.JSONLineRunes-frame),
 	}
 }
 
@@ -71,7 +67,7 @@ func (*smokeLongLineBackend) ResultPage(context.Context, bq.JobRef, string, int6
 type jsonLinesResult struct {
 	Err          string
 	Line1, Want1 string // the 10,000-character row as shown, and as expected
-	Line3, Want3 string // the row of exactly jsonLineCap runes
+	Line3, Want3 string // the row of exactly app.JSONLineRunes runes
 
 	// Scrolled to the right end at Actual Size, and at the largest zoom.
 	Base, Zoomed longLineView
@@ -199,7 +195,7 @@ func cutLine(g *results.Grid, i int64) string {
 	n := 0
 
 	for at := range full {
-		if n == jsonLineCap {
+		if n == app.JSONLineRunes {
 			return full[:at] + app.LineCutNote(int64(utf8.RuneCountInString(full[at:])))
 		}
 
@@ -263,7 +259,7 @@ func jsonLinesChecks(rep *Report, r jsonLinesResult) {
 
 	rep.check("json-long-line-cut", r.Err == "" && r.Want1 != "" && r.Line1 == r.Want1 &&
 		strings.Contains(r.Want1, " more characters") && r.Line3 == r.Want3 &&
-		utf8.RuneCountInString(r.Line3) == jsonLineCap && !strings.Contains(r.Line3, "…"),
+		utf8.RuneCountInString(r.Line3) == app.JSONLineRunes && !strings.Contains(r.Line3, "…"),
 		"%s; row 1: %d runes ending %q, want ending %q; row 3: %d runes ending %q",
 		r.Err, utf8.RuneCountInString(r.Line1), tail(r.Line1), tail(r.Want1),
 		utf8.RuneCountInString(r.Line3), tail(r.Line3))
