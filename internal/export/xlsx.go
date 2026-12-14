@@ -103,10 +103,10 @@ func newXLSXWith(w io.Writer, fields []results.Field, opts Options, lim xlsxLimi
 
 	// A table needs a header; a sheet with no columns gets neither.
 	x.table = opts.Table && len(cols) > 0
-	x.header = (x.table || !opts.NoHeader) && len(cols) > 0
+	x.header = len(cols) > 0
 	x.names = headerNamesLimit(cols, x.table, x.lim.cellChars)
 
-	workbook := append([]byte(xlsxWorkbookHead), appendXMLAttr(nil, sheetName(opts.SheetName))...)
+	workbook := append([]byte(xlsxWorkbookHead), appendXMLAttr(nil, sheetName)...)
 	workbook = append(workbook, xlsxWorkbookTail...)
 
 	for _, p := range []struct {

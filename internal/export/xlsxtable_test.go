@@ -100,7 +100,7 @@ func styleCodes(t *testing.T, styles []byte) map[string]string {
 }
 
 func TestXLSXTablePackage(t *testing.T) {
-	b := []byte(write(t, XLSX, Options{Table: true, NoHeader: true})) // a table always has its header
+	b := []byte(write(t, XLSX, Options{Table: true}))
 	parts := unzipParts(t, b)
 
 	for name, data := range parts {

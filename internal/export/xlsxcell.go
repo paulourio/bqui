@@ -469,44 +469,8 @@ func columnName(i int) string {
 	return string(b[n:])
 }
 
-// Sheet name rules: at most 31 characters, none of : \ / ? * [ ], no
-// leading or trailing apostrophe, and "History" is reserved.
-const (
-	maxSheetNameUnits = 31
-	defaultSheetName  = "Results"
-)
-
-// sheetName makes s a valid sheet name (unescaped), or "Results".
-func sheetName(s string) string {
-	var b strings.Builder
-
-	units := 0
-
-	for i := 0; i < len(s); {
-		r, size := nextRune(s, i)
-		i += size
-
-		switch {
-		case strings.ContainsRune(`:\/?*[]`, r):
-			r = '_'
-		case r < 0x20 || r == invalidXMLChar:
-			continue
-		}
-
-		if units += utf16Units(r); units > maxSheetNameUnits {
-			break
-		}
-
-		b.WriteRune(r)
-	}
-
-	name := strings.Trim(b.String(), "'")
-	if name == "" || strings.EqualFold(name, "History") {
-		return defaultSheetName
-	}
-
-	return name
-}
+// sheetName names the one sheet of an XLSX export.
+const sheetName = "Results"
 
 // appendXMLAttr appends s escaped for a double-quoted attribute.
 func appendXMLAttr(dst []byte, s string) []byte {

@@ -54,9 +54,6 @@ func (f Format) Ext() string { return formatInfo[f].ext }
 // Columnar formats need Arrow records (Storage Read API sources).
 func (f Format) Columnar() bool { return formatInfo[f].columnar }
 
-// Formats lists every format.
-func Formats() []Format { return []Format{CSV, NDJSON, Parquet, XLSX} }
-
 // CSVNesting chooses how CSV represents nested and repeated data.
 type CSVNesting int
 
@@ -75,10 +72,6 @@ type Options struct {
 	// CSVNesting applies to CSV only. XLSX always flattens into lines like
 	// the grid, which never shows JSON in a cell.
 	CSVNesting CSVNesting
-	NoHeader   bool
-	// SheetName names the XLSX sheet tab; it is made valid for Excel, and
-	// an empty or reserved name becomes "Results".
-	SheetName string
 	// Table makes the XLSX sheet an Excel Table named "Results": a styled
 	// header with filter buttons, banded rows, numbers with thousands
 	// separators, and columns sized to the header and the first rows.
@@ -188,10 +181,6 @@ func newCSV(w io.Writer, fields []results.Field, opts Options) (*csvWriter, erro
 		mode:   opts.CSVNesting,
 		sr:     newSparseRow(fields, cols),
 		rec:    make([]string, recLen),
-	}
-
-	if opts.NoHeader {
-		return c, nil
 	}
 
 	var header []string
