@@ -131,3 +131,24 @@ func TestTarget(t *testing.T) {
 		}
 	}
 }
+
+// TestPipeCreateTempAndSessionTable: |> CREATE TEMP TABLE and CREATE TABLE _SESSION.x are temp
+// tables for Find and Target.
+func TestPipeCreateTempAndSessionTable(t *testing.T) {
+	sql := "FROM src |> CREATE TEMP TABLE tmp_pipe;\nCREATE TABLE _SESSION.tmp_sess AS SELECT 1;"
+	got, err := Find(sql)
+	if err != nil {
+		t.Fatalf("Find unexpected err: %v", err)
+	}
+	if len(got) != 2 {
+		t.Errorf("Find(%q) = %+v, want 2 temp tables (tmp_pipe and tmp_sess)", sql, got)
+	}
+
+	if name, ok := Target("FROM src |> CREATE TEMP TABLE tmp_pipe"); !ok || name != "tmp_pipe" {
+		t.Errorf("Target(pipe CREATE TEMP TABLE) = (%q, %v), want (\"tmp_pipe\", true)", name, ok)
+	}
+
+	if name, ok := Target("CREATE TABLE _SESSION.tmp_sess AS SELECT 1"); !ok || name != "tmp_sess" {
+		t.Fatalf("Target(CREATE TABLE _SESSION.tmp_sess) = (%q, %v), want (\"tmp_sess\", true)", name, ok)
+	}
+}

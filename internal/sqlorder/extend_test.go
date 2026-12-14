@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestValidateWindowSize(t *testing.T) {
@@ -389,4 +390,88 @@ func FuzzPlanExtend(f *testing.F) {
 			}
 		}
 	})
+}
+
+// TestJoinedTableKeyIsNotProjectedColumn: ORDER BY o2.id, on a joined table's column that is not projected, is
+// not the projected o1.id: Analyze and InferOrderBy do not read it as
+// id, and PlanExtend ordered by id keeps the query's ORDER BY o2.id.
+func TestJoinedTableKeyIsNotProjectedColumn(t *testing.T) {
+	sql := "SELECT o1.id, o2.name FROM orders AS o1 LEFT JOIN users AS o2 ON o1.parent_id = o2.id ORDER BY o2.id"
+
+	// Analyze does not read ORDER BY o2.id as the projected o1.id.
+	ord := Analyze(sql)
+	if len(ord.Keys) > 0 && len(ord.Keys[0].Path) == 1 && strings.EqualFold(ord.Keys[0].Path[0], "id") {
+		t.Errorf("Analyze(%q) falsely attributed ORDER BY o2.id to projected column o1.id: got Keys=%+v", sql, ord.Keys)
+	}
+
+	// InferOrderBy infers nothing for the unprojected o2.id.
+	if inferred := InferOrderBy(sql, []string{"id", "name"}); inferred != "" {
+		t.Errorf("InferOrderBy(%q) = %q, want \"\"", sql, inferred)
+	}
+
+	// PlanExtend ordered by id (o1.id) keeps ORDER BY o2.id.
+	items, err := ParseOrderBy("id", []string{"id", "name"})
+	if err != nil {
+		t.Fatalf("ParseOrderBy(\"id\") unexpected err: %v", err)
+	}
+	spec := ExtendSpec{
+		Kind:    ExtendRollingMean,
+		ColPath: []string{"id"},
+		Alias:   "avg_id",
+		OrderBy: items,
+	}
+	edits, err := PlanExtend(sql, spec)
+	if err != nil {
+		t.Fatalf("PlanExtend unexpected err: %v", err)
+	}
+	rewritten := Apply(sql, edits)
+	if !strings.Contains(rewritten, "ORDER BY o2.id") {
+		t.Fatalf("PlanExtend deleted ORDER BY o2.id and silently replaced window/output order with o1.id:\n%s", rewritten)
+	}
+}
+
+// TestExpressionKeysAndUnnamedUnionColumn: InferOrderBy over a pipe AGGREGATE with an expression group
+// key writes no empty key, and Plan refuses a set operation's unnamed
+// column (f0_) instead of ordering by a name it does not have.
+func TestExpressionKeysAndUnnamedUnionColumn(t *testing.T) {
+	sqlAgg := "FROM orders |> AGGREGATE COUNT(*) AS cnt GROUP BY EXTRACT(YEAR FROM ts) ASC, status ASC"
+	inferred := InferOrderBy(sqlAgg, []string{"cnt", "status"})
+	if strings.HasPrefix(strings.TrimSpace(inferred), ",") {
+		t.Errorf("InferOrderBy(%q) returned syntactically invalid ORDER BY %q", sqlAgg, inferred)
+	}
+
+	sqlUnion := "SELECT a + 1, b FROM t1 UNION ALL SELECT c, d FROM t2"
+	edits, err := Plan(sqlUnion, []string{"f0_"}, false)
+	if err == nil {
+		t.Fatalf("Plan(%q, [\"f0_\"]) should refuse unnamed expression column, but produced invalid SQL:\n  %s",
+			sqlUnion, Apply(sqlUnion, edits))
+	}
+}
+
+// TestPlanExtendCollateAfterMultibyteText: a key whose text before COLLATE changes length when upper-cased
+// ('ı' is 2 bytes, "I" is 1) still splits at COLLATE: PlanExtend writes
+// valid UTF-8 and drops the redundant trailing ORDER BY.
+func TestPlanExtendCollateAfterMultibyteText(t *testing.T) {
+	sql := "SELECT a, b FROM t ORDER BY CONCAT(a, 'ııııı') COLLATE 'und:ci'"
+	items, err := ParseOrderBy("CONCAT(a, 'ııııı') COLLATE 'und:ci'", []string{"a", "b"})
+	if err != nil {
+		t.Fatalf("ParseOrderBy unexpected err: %v", err)
+	}
+	spec := ExtendSpec{
+		Kind:    ExtendRollingMean,
+		ColPath: []string{"a"},
+		Alias:   "avg_a",
+		OrderBy: items,
+	}
+	edits, err := PlanExtend(sql, spec)
+	if err != nil {
+		t.Fatalf("PlanExtend unexpected err: %v", err)
+	}
+	got := Apply(sql, edits)
+	if !utf8.ValidString(got) {
+		t.Fatalf("PlanExtend produced invalid UTF-8:\n  got: %q", got)
+	}
+	if strings.Count(got, "ORDER BY CONCAT(a, 'ııııı') COLLATE 'und:ci'") > 2 {
+		t.Fatalf("keyExprText UTF-8 byte-offset shift prevented PlanExtend from dropping redundant trailing ORDER BY:\n  got: %s", got)
+	}
 }

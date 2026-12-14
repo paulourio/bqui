@@ -199,3 +199,23 @@ func FuzzExpr(f *testing.F) {
 		_, _, _ = ParseJoin(s)
 	})
 }
+
+// TestLeadingZeroDecimalAndMaxTimestamp: 010 is decimal 10 in GoogleSQL, so a filter on 8 does not box
+// it; epochOf handles the largest TIMESTAMP.
+func TestLeadingZeroDecimalAndMaxTimestamp(t *testing.T) {
+	sql := "SELECT word FROM `" + shk + "` WHERE word_count = 010"
+	got := mapLines(t, sql, stagesPlan([]string{"S00: Filter8"}, []steps{{
+		{"READ", "$1:word, $2:word_count", "FROM " + shk},
+		{"FILTER", "equal($2, 8)"},
+		{"WRITE", "$1", "TO __stage00_output"},
+	}}))
+	for _, line := range got {
+		if strings.Contains(line, `"word_count = 010"`) {
+			t.Errorf("FILTER equal($2, 8) drew false-positive box on decimal literal 010 (10):\n  %v", got)
+		}
+	}
+
+	if ep := epochOf("9999-12-31 23:59:59"); ep != "253402300799" {
+		t.Fatalf("epochOf(\"9999-12-31 23:59:59\") overflowed int64 UnixNano: got %q, want \"253402300799\"", ep)
+	}
+}

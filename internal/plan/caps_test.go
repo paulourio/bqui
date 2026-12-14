@@ -95,3 +95,13 @@ func TestCutText(t *testing.T) {
 		}
 	}
 }
+
+// TestCutTextNegativeLimit: CutText of empty text with a negative limit does not panic.
+func TestCutTextNegativeLimit(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("CutText(\"\", -1) panicked: %v", r)
+		}
+	}()
+	_ = CutText("", -1)
+}

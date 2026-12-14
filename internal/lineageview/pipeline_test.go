@@ -343,3 +343,76 @@ func BenchmarkPipeline(b *testing.B) {
 		})
 	})
 }
+
+// TestWorkerKeepsJobSubmittedAfterBump: a job submitted after Bump, while another goroutine
+// submits concurrently and a job runs, is applied, in every trial.
+func TestWorkerKeepsJobSubmittedAfterBump(t *testing.T) {
+	w := NewWorker(func(fn func()) { fn() })
+
+	lost := 0
+	const trials = 100
+	for range trials {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		holderDone := make(chan struct{})
+		w.Submit(func() func() {
+			close(started)
+			<-release
+			close(holderDone)
+			return nil
+		})
+		<-started
+
+		var postBumpApplied atomic.Bool
+		postDone := make(chan struct{})
+		var closeOnce sync.Once
+		markApplied := func() {
+			postBumpApplied.Store(true)
+			closeOnce.Do(func() { close(postDone) })
+		}
+		var wg sync.WaitGroup
+		wg.Add(2)
+		ready := make(chan struct{})
+
+		go func() {
+			defer wg.Done()
+			<-ready
+			w.Submit(func() func() {
+				return markApplied
+			})
+		}()
+
+		go func() {
+			defer wg.Done()
+			<-ready
+			w.Bump()
+			w.Submit(func() func() {
+				return markApplied
+			})
+		}()
+
+		close(ready)
+		wg.Wait()
+		close(release)
+		<-holderDone
+
+		// A sentinel job after the others marks the queue drained.
+		drained := make(chan struct{})
+		select {
+		case <-postDone:
+		case <-time.After(10 * time.Millisecond):
+		}
+		w.Submit(func() func() {
+			return func() { close(drained) }
+		})
+		<-drained
+
+		if !postBumpApplied.Load() {
+			lost++
+		}
+	}
+
+	if lost > 0 {
+		t.Fatalf("Worker lost %d/%d jobs submitted AFTER Bump() due to unlocked epoch load in Submit()", lost, trials)
+	}
+}

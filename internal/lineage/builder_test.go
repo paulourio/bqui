@@ -330,3 +330,15 @@ func TestKeysAcrossEdits(t *testing.T) {
 		t.Error("an edit outside the WHILE changed its frame key")
 	}
 }
+
+// TestDropTableEndsTempTable: after DROP TABLE stage, a read of stage is the permanent table,
+// not the dropped temp table.
+func TestDropTableEndsTempTable(t *testing.T) {
+	g := buildSQL(t, "CREATE TEMP TABLE stage AS SELECT id FROM raw_input;\n"+
+		"DROP TABLE stage;\n"+
+		"SELECT id FROM stage;")
+	d := dump(&g)
+	if strings.Contains(d, "temp stage -> 3 · SELECT") {
+		t.Fatalf("DROP TABLE stage did not expire temp stage; post-DROP SELECT linked to dropped temp table instead of permanent table stage:\n%s", d)
+	}
+}

@@ -247,3 +247,23 @@ func TestPipeRecursiveUnionBranches(t *testing.T) {
 		t.Errorf("control: the base's own CROSS JOIN = %q", alpha)
 	}
 }
+
+// TestFilterEscapedStringOtherBranch: a filter on 'a\nb' boxes the branch that has that literal,
+// not the branch with 'anb'.
+func TestFilterEscapedStringOtherBranch(t *testing.T) {
+	sql := "SELECT word FROM `" + shk + "` WHERE corpus = 'anb'\n" +
+		"UNION ALL\n" +
+		"SELECT word FROM `" + shk + "` WHERE corpus = 'a\\nb'"
+
+	// S01 runs branch 2 ('a\nb').
+	got := mapLines(t, sql, stagesPlan([]string{"S01: Branch2"}, []steps{{
+		{"READ", "$1:word, $2:corpus", "FROM " + shk, "WHERE equal($2, 'a\\nb')"},
+		{"WRITE", "$1", "TO __stage01_output"},
+	}}))
+
+	for _, line := range got {
+		if strings.Contains(line, `"corpus = 'anb'"`) || strings.Contains(line, "@7") || strings.Contains(line, "@17") {
+			t.Fatalf("Stage S01 (executing WHERE corpus = 'a\\nb' in branch 2) drew false-positive boxes on branch 1 ('anb'):\n  %v", got)
+		}
+	}
+}
