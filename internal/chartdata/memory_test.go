@@ -80,23 +80,44 @@ func (p *pane) setIdle(idle bool) {
 }
 
 // waitIdle waits until every pane's catch-up loop waits for freed memory
-// or has ended, failing after five seconds.
+// or has ended, with no catch-up run between two consecutive polls, so a
+// loop that is still gaining is never taken for settled. It fails after
+// five seconds.
 func waitIdle(t *testing.T, ps []*pane) {
 	t.Helper()
 
+	// snapshot is the catch-up counts, or nil while a loop is busy.
+	snapshot := func() []int {
+		counts := make([]int, len(ps))
+
+		for i, p := range ps {
+			p.mu.Lock()
+			idle, n := p.idle, p.catchUps
+			p.mu.Unlock()
+
+			if !idle {
+				return nil
+			}
+
+			counts[i] = n
+		}
+
+		return counts
+	}
+
 	deadline := time.Now().Add(5 * time.Second)
 
-	for time.Now().Before(deadline) {
-		if !slices.ContainsFunc(ps, func(p *pane) bool {
-			p.mu.Lock()
-			defer p.mu.Unlock()
+	var last []int
 
-			return !p.idle
-		}) {
+	for time.Now().Before(deadline) {
+		cur := snapshot()
+		if cur != nil && last != nil && slices.Equal(cur, last) {
 			return
 		}
 
-		time.Sleep(5 * time.Millisecond)
+		last = cur
+
+		time.Sleep(20 * time.Millisecond)
 	}
 
 	t.Fatal("the catch-up loops did not settle in 5 s")
