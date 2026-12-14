@@ -325,12 +325,18 @@ func WriteSidecar(queryPath string, s Sidecar) error {
 	return nil
 }
 
-// nameTaken reports whether a query named stem+.sql in dir would clash with an
-// existing .sql file or an orphaned sidecar.
+// nameTaken reports whether a query named stem plus one of exts in dir would
+// clash with an existing query file or an orphaned sidecar, including the
+// pre-extension sidecar a non-.sql query would adopt (report.bql reads an
+// orphaned report.bqui.json; see preExtSidecarPaths).
 func nameTaken(dir, stem string, exts []string) bool {
 	for _, ext := range exts {
 		q := filepath.Join(dir, stem+ext)
 		if pathExists(q) || pathExists(SidecarPath(q)) || pathExists(LegacySidecarPath(q)) {
+			return true
+		}
+
+		if primary, legacy, ok := preExtSidecarPaths(q); ok && (pathExists(primary) || pathExists(legacy)) {
 			return true
 		}
 	}
@@ -347,6 +353,13 @@ func nameTakenExcept(dir, stem string, exts []string, sameAsQueryPath string) bo
 			!SameFileOrAbsent(SidecarPath(sameAsQueryPath), SidecarPath(q)) ||
 			!SameFileOrAbsent(LegacySidecarPath(sameAsQueryPath), LegacySidecarPath(q)) {
 			return true
+		}
+
+		if primary, legacy, ok := preExtSidecarPaths(q); ok {
+			ownPrimary, ownLegacy, _ := preExtSidecarPaths(sameAsQueryPath)
+			if !SameFileOrAbsent(ownPrimary, primary) || !SameFileOrAbsent(ownLegacy, legacy) {
+				return true
+			}
 		}
 	}
 
