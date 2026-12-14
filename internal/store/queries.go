@@ -116,11 +116,31 @@ func ReadQuery(path string) (SavedQuery, string, error) {
 	return readQuery(path, nil)
 }
 
-// ReadQuery is store.ReadQuery with the default title cut by l's query
-// extensions, as the tree names the file (a.bq.sql is "a" under
-// [".bq.sql"]).
+// ReadQuery is store.ReadQuery with the default title of a query l holds
+// cut by l's query extensions, as the tree names the file (a.bq.sql is "a"
+// under [".bq.sql"]). A file outside l keeps store.ReadQuery's rule.
 func (l *Library) ReadQuery(path string) (SavedQuery, string, error) {
-	return readQuery(path, l.queryExts())
+	return readQuery(path, l.titleExts(path))
+}
+
+// DefaultQueryTitle is the title a query file at path has without one in
+// its header: its name less filepath.Ext.
+func DefaultQueryTitle(path string) string { return defaultQueryTitle(path, nil) }
+
+// DefaultQueryTitle is store.DefaultQueryTitle with l's rule for a query l
+// holds: its name less the longest of l's query extensions.
+func (l *Library) DefaultQueryTitle(path string) string {
+	return defaultQueryTitle(path, l.titleExts(path))
+}
+
+// titleExts is l's query extensions when path is a query l holds (Find,
+// which needs no file yet), nil for any other path.
+func (l *Library) titleExts(path string) []string {
+	if _, ok := l.Find(path); ok {
+		return l.queryExts()
+	}
+
+	return nil
 }
 
 func readQuery(path string, exts []string) (SavedQuery, string, error) {
@@ -248,10 +268,10 @@ func WriteQuery(q SavedQuery, sqlText string) error {
 	return writeQuery(q, sqlText, nil)
 }
 
-// WriteQuery is store.WriteQuery leaving out a title equal to the file name
-// less one of l's query extensions.
+// WriteQuery is store.WriteQuery leaving out the title l.DefaultQueryTitle
+// gives (a query outside l keeps store.WriteQuery's rule).
 func (l *Library) WriteQuery(q SavedQuery, sqlText string) error {
-	return writeQuery(q, sqlText, l.queryExts())
+	return writeQuery(q, sqlText, l.titleExts(q.Path))
 }
 
 func writeQuery(q SavedQuery, sqlText string, exts []string) error {

@@ -494,9 +494,9 @@ func (w *Workspace) adoptManaged(l *store.Library, q store.Query) error {
 // Library returns the workbook library (nil without one).
 func (w *Workspace) Library() *store.Library { return w.opts.Library }
 
-// readQuery and writeQuery read and write a query file with the library's
-// query extensions naming its default title, as the tree does (store's
-// own rule without a library).
+// readQuery and writeQuery read and write a query file; the library names
+// the default title of a query it holds by its query extensions, as the
+// tree does, and any other file keeps store's filepath.Ext rule.
 func (w *Workspace) readQuery(path string) (store.SavedQuery, string, error) {
 	if lib := w.Library(); lib != nil {
 		return lib.ReadQuery(path)
@@ -1276,7 +1276,10 @@ func (w *Workspace) saveTab(t store.Tab) error {
 // one from the file name.
 func (w *Workspace) SaveAs(path, title, project string) error {
 	if title == "" {
-		title = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+		title = store.DefaultQueryTitle(path)
+		if lib := w.Library(); lib != nil {
+			title = lib.DefaultQueryTitle(path)
+		}
 	}
 
 	t := w.Tab()
