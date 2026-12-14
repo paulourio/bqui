@@ -185,6 +185,25 @@ func TestJobErrorReason(t *testing.T) {
 	}
 }
 
+// An error list of null entries is no error; a null beside a real entry
+// keeps the real entry's reason and message.
+func TestQueryErrorFromProtosSkipsNull(t *testing.T) {
+	if err := queryErrorFromProtos([]*bigquery.ErrorProto{nil}); err != nil {
+		t.Fatalf("[nil] = %#v, want nil", err)
+	}
+
+	if err := queryErrorFromProtos([]*bigquery.ErrorProto{nil, nil}); err != nil {
+		t.Fatalf("[nil, nil] = %#v, want nil", err)
+	}
+
+	err := queryErrorFromProtos([]*bigquery.ErrorProto{nil, {Reason: "x", Message: "m"}})
+
+	var qe *QueryError
+	if !errors.As(err, &qe) || qe.Reason != "x" || qe.Message != "m" {
+		t.Fatalf("[nil, x] = %#v, want reason x, message m", err)
+	}
+}
+
 // Transport failures stay wrapped as "bq: query:" errors, not QueryErrors.
 func TestQueryTransportErrorIsNotQueryError(t *testing.T) {
 	c, err := New(context.Background(), Options{

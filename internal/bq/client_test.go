@@ -484,6 +484,69 @@ func TestListMetadataCap(t *testing.T) {
 	}
 }
 
+// A malformed list reply's null routines and models are dropped, and the
+// cap counts only the entries kept.
+func TestListRoutinesModelsSkipNull(t *testing.T) {
+	old := maxListedObjects
+	maxListedObjects = 2
+
+	t.Cleanup(func() { maxListedObjects = old })
+
+	var pageCalls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pageCalls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+
+		switch strings.TrimPrefix(r.URL.Path, "/bigquery/v2") {
+		case "/projects/p/datasets/d/routines":
+			_, _ = w.Write([]byte(`{"routines":[null,{"routineReference":{"projectId":"p","datasetId":"d","routineId":"r1"}}],"nextPageToken":"more"}`))
+		case "/projects/p/datasets/d/models":
+			_, _ = w.Write([]byte(`{"models":[null,{"modelReference":{"projectId":"p","datasetId":"d","modelId":"m1"}}],"nextPageToken":"more"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := New(context.Background(), Options{
+		Project:       "p",
+		TokenProvider: func(context.Context) (string, error) { return "tok", nil },
+		ClientOptions: []option.ClientOption{option.WithEndpoint(srv.URL + "/bigquery/v2/"), option.WithHTTPClient(srv.Client())},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ds := DatasetRef{Project: "p", Dataset: "d"}
+
+	pageCalls.Store(0)
+
+	routines, err := c.ListRoutines(t.Context(), ds)
+	if err != nil || len(routines) != 2 || pageCalls.Load() != 2 {
+		t.Fatalf("ListRoutines: len=%d calls=%d err=%v", len(routines), pageCalls.Load(), err)
+	}
+
+	for i, r := range routines {
+		if r == nil {
+			t.Fatalf("ListRoutines[%d] is nil", i)
+		}
+	}
+
+	pageCalls.Store(0)
+
+	models, err := c.ListModels(t.Context(), ds)
+	if err != nil || len(models) != 2 || pageCalls.Load() != 2 {
+		t.Fatalf("ListModels: len=%d calls=%d err=%v", len(models), pageCalls.Load(), err)
+	}
+
+	for i, m := range models {
+		if m == nil {
+			t.Fatalf("ListModels[%d] is nil", i)
+		}
+	}
+}
+
 func TestWaitForResultsMinPollFloor(t *testing.T) {
 	var polls atomic.Int32
 
