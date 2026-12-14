@@ -26,11 +26,12 @@ const (
 // PastRuns keeps, of a query file's runs (newest first, at most
 // PastRunScan, as RecentFileRuns reads them), those the job tree lists:
 // with a job, started less than PastRunWindow before now, not a re-sort
-// or derived-column job; at most MaxPastRuns. cut reports runs left out
-// (more than MaxPastRuns kept, or the scan was full).
+// or derived-column job; at most MaxPastRuns. cut reports runs left out:
+// more than MaxPastRuns kept, or a full scan whose oldest run is still in
+// the window, so runs of the window may be left unread.
 func PastRuns(runs []store.Run, now time.Time) (past []store.Run, cut bool) {
-	cut = len(runs) >= PastRunScan
 	since := now.Add(-PastRunWindow)
+	cut = len(runs) >= PastRunScan && runs[len(runs)-1].Started.After(since)
 
 	for _, r := range runs {
 		// A start after now (the clock moved back) is inside the window.

@@ -66,4 +66,16 @@ func TestPastRuns(t *testing.T) {
 	if past, cut := PastRuns(full, now); len(past) != 1 || !cut {
 		t.Errorf("full scan: %d runs, cut %v", len(past), cut)
 	}
+
+	// A full scan whose oldest run is already outside the window read
+	// every run of the window: no cut.
+	full[PastRunScan-1].Started = now.Add(-PastRunWindow - time.Minute)
+	if past, cut := PastRuns(full, now); len(past) != 0 || cut {
+		t.Errorf("full scan ending outside the window: %d runs, cut %v", len(past), cut)
+	}
+
+	full[PastRunScan-2].JobID = "in"
+	if past, cut := PastRuns(full, now); len(past) != 1 || cut {
+		t.Errorf("full scan ending outside the window, one kept: %d runs, cut %v", len(past), cut)
+	}
 }
