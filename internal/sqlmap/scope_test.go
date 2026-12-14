@@ -197,6 +197,10 @@ func TestPipeSetOperationBranches(t *testing.T) {
 			t.Errorf("%s: the input's own CROSS JOIN = %q", op, alpha)
 		}
 
+		if !slices.Contains(alpha, `S00 Limit "LIMIT 10" @70 weak`) {
+			t.Errorf("%s: the input's own LIMIT = %q", op, alpha)
+		}
+
 		beta := stage("proj.ds.beta1", "proj.ds.beta2")
 		noBoxIn(t, beta, "S00", "Join")
 		noBoxIn(t, beta, "S00", "Limit")
@@ -206,10 +210,22 @@ func TestPipeSetOperationBranches(t *testing.T) {
 			t.Errorf("%s: the operand's own CROSS JOIN = %q", op, gamma)
 		}
 
+		limits := 0
+
 		for _, l := range gamma {
-			if strings.Contains(l, " Limit ") {
+			if !strings.Contains(l, " Limit ") {
+				continue
+			}
+
+			limits++
+
+			if strings.Contains(l, "@70") {
 				t.Errorf("%s: an operand's stage boxes the input's LIMIT: %s", op, l)
 			}
+		}
+
+		if limits != 1 {
+			t.Errorf("%s: the operand's own |> LIMIT = %q", op, gamma)
 		}
 	}
 }

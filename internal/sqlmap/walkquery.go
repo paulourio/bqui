@@ -497,11 +497,16 @@ func (w *walker) pipeOther(c node, b int32) {
 	defer w.leave()
 
 	for _, k := range sqlast.Children(c) {
-		switch k.(type) {
+		switch x := k.(type) {
 		case *googlesql.ASTJoin, *googlesql.ASTTablePathExpression, *googlesql.ASTTableSubquery, *googlesql.ASTTVF:
 			w.tableExpr(k, b)
 		case *googlesql.ASTOnClause:
 			w.clausePreds(k, b, InOn)
+		case *googlesql.ASTPipeLimitOffset:
+			// a |> LIMIT inside a pipe set operation's operand
+			if lo, ok := firstKid(x).(*googlesql.ASTLimitOffset); ok {
+				w.limit(lo, false)
+			}
 		default:
 			if isExpr(k) {
 				w.expr(k, b, InOther)
