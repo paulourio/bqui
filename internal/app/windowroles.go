@@ -1,5 +1,7 @@
 package app
 
+import "maps"
+
 // appWindowRoles are the commands that act on the app whichever window is
 // key: a results, inspector or editor window. Each secondary window's
 // role table adds its own commands to these (withAppRoles).
@@ -21,9 +23,7 @@ var appWindowRoles = map[string]CommandRole{
 // programming error.
 func withAppRoles(own map[string]CommandRole) map[string]CommandRole {
 	out := make(map[string]CommandRole, len(own)+len(appWindowRoles))
-	for id, role := range appWindowRoles {
-		out[id] = role
-	}
+	maps.Copy(out, appWindowRoles)
 
 	for id, role := range own {
 		if _, ok := appWindowRoles[id]; ok {
