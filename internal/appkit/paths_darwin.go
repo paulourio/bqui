@@ -118,9 +118,17 @@ func DrawTextAligned(s string, r Rect, font, color objc.ID, align CellAlign) {
 	case AlignAuto, AlignLeft: // the paragraph style's default
 	}
 
+	// A nil font or color is left out (the text system's default):
+	// setObject:forKey: raises on nil.
 	attrs := objc.Msg(objc.Cls("NSMutableDictionary"), "dictionary")
-	objc.Msg(attrs, "setObject:forKey:", font, constant("NSFontAttributeName", "NSFont"))
-	objc.Msg(attrs, "setObject:forKey:", color, constant("NSForegroundColorAttributeName", "NSColor"))
+	if font != objc.Nil {
+		objc.Msg(attrs, "setObject:forKey:", font, constant("NSFontAttributeName", "NSFont"))
+	}
+
+	if color != objc.Nil {
+		objc.Msg(attrs, "setObject:forKey:", color, constant("NSForegroundColorAttributeName", "NSColor"))
+	}
+
 	objc.Msg(attrs, "setObject:forKey:", style, constant("NSParagraphStyleAttributeName", "NSParagraphStyle"))
 	objc.Msg(nsString(s), "drawInRect:withAttributes:", r, attrs)
 }

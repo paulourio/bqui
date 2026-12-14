@@ -167,3 +167,25 @@ func TestTextSizeAndAlignment(t *testing.T) {
 		}
 	})
 }
+
+// DrawTextAligned with a nil font or color leaves that attribute out and
+// draws with the text system's default (black) instead of raising on a
+// nil dictionary value.
+func TestDrawTextAlignedNilFontAndColor(t *testing.T) {
+	onMain(t, func() {
+		inked := false
+		rep := drawBitmap(t, func() {
+			DrawTextAligned("88", MakeRect(0, 30, bitmapSide, 30), objc.Nil, objc.Nil, AlignLeft)
+		})
+
+		for x := range bitmapSide {
+			for y := range bitmapSide {
+				inked = inked || dark(rep, x, y)
+			}
+		}
+
+		if !inked {
+			t.Error("text drawn with a nil font and color left no ink")
+		}
+	})
+}
