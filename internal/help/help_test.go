@@ -130,6 +130,8 @@ func TestVimModePageSync(t *testing.T) {
 		"<leader>?",
 		"which-key",
 		"V-LINE",
+		"V-BLOCK",
+		"⌃V",
 		"Query Partition",
 		"gra",
 		"grn",

@@ -1517,4 +1517,184 @@ assert.equal(h.ed.getPosition().column, 11, 'f_ finds underscore character');
   assert.equal(sandbox.document.activeElement, domAfter, 'q restores focus to editor');
 }
 
+// =========================================================================
+// 27. Visual Block mode (Ctrl+V / V-BLOCK): selection, I/A/c/C/d/D/r/y/p/P/o/O/.
+// =========================================================================
+{
+  // 26a. Enter V-BLOCK with Ctrl+V, toggle off with Ctrl+V, switch v <-> V <-> Ctrl+V.
+  recv('setText', {
+    doc: 'vb-modes',
+    path: '/tmp/vb-modes.sql',
+    text: 'SELECT col_a,\n       col_b,\n       col_c\nFROM tbl',
+  });
+  h.ed.setPosition({ lineNumber: 1, column: 8 }); // on 'c' of col_a
+  assert.equal(sendKey('v', { ctrlKey: true }).defaultPrevented, true, 'Ctrl+V consumed in Normal mode');
+  assert.equal(sandbox.window.bqui.vimState().mode, 'V-BLOCK');
+  assert.deepEqual(lastApp('vimMode'), { mode: 'V-BLOCK', pending: '' });
+
+  // Ctrl+V again exits V-BLOCK to single-cursor NORMAL.
+  sendKey('v', { ctrlKey: true });
+  assert.equal(sandbox.window.bqui.vimState().mode, 'NORMAL');
+  assert.equal(h.ed.getSelections().length, 1);
+
+  // Switch v -> Ctrl+V -> V -> Ctrl+V -> Esc.
+  sendKeys('v2j2l');
+  assert.equal(sandbox.window.bqui.vimState().mode, 'VISUAL');
+  sendKey('v', { ctrlKey: true });
+  assert.equal(sandbox.window.bqui.vimState().mode, 'V-BLOCK');
+  assert.equal(h.ed.getSelections().length, 3, 'V-BLOCK materializes 1 selection per row');
+  sendKey('V');
+  assert.equal(sandbox.window.bqui.vimState().mode, 'V-LINE');
+  sendKey('v', { ctrlKey: true });
+  assert.equal(sandbox.window.bqui.vimState().mode, 'V-BLOCK');
+  sendKey('Escape');
+  assert.equal(sandbox.window.bqui.vimState().mode, 'NORMAL');
+  assert.equal(h.ed.getSelections().length, 1);
+
+  // 26b. Block I (insert before block) with short/empty middle line + virtual column preservation + 1-step undo + dot repeat.
+  recv('setText', {
+    doc: 'vb-insert',
+    path: '/tmp/vb-insert.sql',
+    text: '  col_a INT64,\n\n  col_b STRING,\n  x\n  col_c DATE',
+  });
+  h.ed.setPosition({ lineNumber: 1, column: 3 }); // col 3 ('c')
+  sendKey('v', { ctrlKey: true });
+  sendKeys('4j'); // crosses empty line 2 and short line 4 ('  x' has length 3, so col 3 exists on line 4!)
+  sendKey('I');
+  assert.equal(sandbox.window.bqui.vimState().mode, 'INSERT');
+  typeInInsert('src_');
+  sendKey('Escape');
+  assert.equal(sandbox.window.bqui.vimState().mode, 'NORMAL');
+  assert.equal(h.ed.getSelections().length, 1, 'Esc after V-BLOCK I collapses back to 1 Normal cursor');
+  assert.equal(
+    h.ed.getModel().getValue(),
+    '  src_col_a INT64,\n\n  src_col_b STRING,\n  src_x\n  src_col_c DATE',
+    'V-BLOCK I inserts at col 3 across non-short lines while skipping empty line 2',
+  );
+  sendKey('u');
+  assert.equal(
+    h.ed.getModel().getValue(),
+    '  col_a INT64,\n\n  col_b STRING,\n  x\n  col_c DATE',
+    'V-BLOCK I undoes in ONE step',
+  );
+
+  // At column 1, V-BLOCK I ALSO inserts on empty lines (Vim :help v_b_I).
+  h.ed.setPosition({ lineNumber: 1, column: 1 });
+  sendKey('v', { ctrlKey: true });
+  sendKeys('2jI');
+  typeInInsert('-- ');
+  sendKey('Escape');
+  assert.equal(
+    h.ed.getModel().getValue(),
+    '--   col_a INT64,\n-- \n--   col_b STRING,\n  x\n  col_c DATE',
+    'V-BLOCK I at column 1 inserts on empty line too',
+  );
+  // Dot-repeat '.' at line 4 col 1 repeats the 3-row block insert (clamped to EOF lines 4..5).
+  h.ed.setPosition({ lineNumber: 4, column: 1 });
+  sendKey('.');
+  assert.equal(
+    h.ed.getModel().getValue(),
+    '--   col_a INT64,\n-- \n--   col_b STRING,\n--   x\n--   col_c DATE',
+    'dot-repeat replays V-BLOCK I',
+  );
+
+  // 26c. Block A (append after rectangular block pads short lines; $ + A appends at each line's own EOL without padding).
+  recv('setText', {
+    doc: 'vb-append',
+    path: '/tmp/vb-append.sql',
+    text: 'SELECT a\nFROM t\nWHERE x = 1',
+  });
+  h.ed.setPosition({ lineNumber: 1, column: 8 }); // col 8 ('a'); line 2 'FROM t' is only 6 chars!
+  sendKey('v', { ctrlKey: true });
+  sendKeys('2jA');
+  typeInInsert(' -- note');
+  sendKey('Escape');
+  assert.equal(h.ed.getSelections().length, 1);
+  assert.equal(
+    h.ed.getModel().getValue(),
+    'SELECT a -- note\nFROM t   -- note\nWHERE x  -- note= 1',
+    'rectangular V-BLOCK A pads short line 2 to column 8 and inserts after column 8 on all rows',
+  );
+  sendKey('u');
+  assert.equal(
+    h.ed.getModel().getValue(),
+    'SELECT a\nFROM t\nWHERE x = 1',
+    'u undoes both typed text and rectangular padding in ONE step',
+  );
+
+  // Ctrl+V + 2j + $ + A appends at each line's own EOL without padding.
+  h.ed.setPosition({ lineNumber: 1, column: 1 });
+  sendKey('v', { ctrlKey: true });
+  sendKeys('2j$A');
+  typeInInsert(',');
+  sendKey('Escape');
+  assert.equal(
+    h.ed.getModel().getValue(),
+    'SELECT a,\nFROM t,\nWHERE x = 1,',
+    'V-BLOCK $ + A appends to each row EOL without padding',
+  );
+
+  // 26d. Block c (change), C (change to EOL), d (delete), D (delete to EOL), r (fill char), ~ / U / u, o / O corners.
+  recv('setText', {
+    doc: 'vb-ops',
+    path: '/tmp/vb-ops.sql',
+    text: 'aa_11_xx\nbb_22_yy\ncc_33_zz',
+  });
+  h.ed.setPosition({ lineNumber: 1, column: 4 }); // '1'
+  sendKey('v', { ctrlKey: true });
+  sendKeys('2jlc'); // select '11'/'22'/'33' and change
+  typeInInsert('99');
+  sendKey('Escape');
+  assert.equal(h.ed.getSelections().length, 1);
+  assert.equal(h.ed.getModel().getValue(), 'aa_99_xx\nbb_99_yy\ncc_99_zz', 'V-BLOCK c replaces rectangle across all rows');
+
+  // r0 on middle block fills every cell with '0'.
+  h.ed.setPosition({ lineNumber: 1, column: 4 });
+  sendKey('v', { ctrlKey: true });
+  sendKeys('2jlr0');
+  assert.equal(h.ed.getModel().getValue(), 'aa_00_xx\nbb_00_yy\ncc_00_zz', 'V-BLOCK r0 fills rectangle with 0');
+
+  // Corner swap o & O + U (uppercase block).
+  h.ed.setPosition({ lineNumber: 1, column: 1 });
+  sendKey('v', { ctrlKey: true });
+  sendKeys('2jlo'); // anchor=(3,2), head=(1,1)
+  sendKey('O');     // swap horizontal corners: anchor=(3,1), head=(1,2)
+  sendKey('U');
+  assert.equal(h.ed.getModel().getValue(), 'AA_00_xx\nBB_00_yy\nCC_00_zz', 'V-BLOCK o/O corner swap + U uppercases cols 1..2');
+
+  // V-BLOCK D deletes from block left column to EOL on every row.
+  h.ed.setPosition({ lineNumber: 1, column: 6 }); // '_xx'
+  sendKey('v', { ctrlKey: true });
+  sendKeys('2jD');
+  assert.equal(h.ed.getModel().getValue(), 'AA_00\nBB_00\nCC_00', 'V-BLOCK D deletes from block column to EOL on each row');
+
+  // V-BLOCK C changes from block left column to EOL on every row.
+  h.ed.setPosition({ lineNumber: 1, column: 4 }); // '00'
+  sendKey('v', { ctrlKey: true });
+  sendKeys('2jC');
+  typeInInsert('id');
+  sendKey('Escape');
+  assert.equal(h.ed.getModel().getValue(), 'AA_id\nBB_id\nCC_id', 'V-BLOCK C changes from block column to EOL on each row');
+
+  // 26e. Blockwise yank (y) + vertical paste (p / P), including short-line padding and past-EOF rows.
+  recv('setText', {
+    doc: 'vb-paste',
+    path: '/tmp/vb-paste.sql',
+    text: 'c1  | val\nc2  |\nc3  | end',
+  });
+  h.ed.setPosition({ lineNumber: 1, column: 1 });
+  sendKey('v', { ctrlKey: true });
+  sendKeys('2jly'); // blockwise yank ['c1', 'c2', 'c3']
+  assert.equal(sandbox.window.bqui.vimState().mode, 'NORMAL');
+  h.ed.setPosition({ lineNumber: 2, column: 5 }); // on '|' of line 2 ('c2  |' is short, and pasting 3 rows from line 2 extends to line 4 past EOF!)
+  sendKey('p'); // paste blockwise AFTER column 5 -> column 6 across lines 2, 3, and new line 4!
+  assert.equal(
+    h.ed.getModel().getValue(),
+    'c1  | val\nc2  |c1\nc3  |c2 end\n     c3',
+    'blockwise p pastes rectangle vertically across existing lines and past EOF',
+  );
+  sendKey('u');
+  assert.equal(h.ed.getModel().getValue(), 'c1  | val\nc2  |\nc3  | end', 'blockwise paste undoes in ONE step');
+}
+
 

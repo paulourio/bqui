@@ -16,14 +16,14 @@ hint_chars = "asdfghjkl"
 
 | Key | Default | Effect |
 |---|---|---|
-| `editor` | `false` | Modal Vim editing in the SQL editor (`NORMAL`, `INSERT`, `VISUAL`, `V-LINE`, `REPLACE`, `HOP`). |
+| `editor` | `false` | Modal Vim editing in the SQL editor (`NORMAL`, `INSERT`, `VISUAL`, `V-LINE`, `V-BLOCK`, `REPLACE`, `HOP`). |
 | `navigation` | `false` | Keyboard navigation across the sidebar, bottom tabs, grids, outlines, canvases, and inspector, plus spatial pane switching and link hints. |
 | `leader` | `" "` | Single printable non-digit ASCII leader key (`" "` or `"space"` for Space, shown as `␣` in the status bar). |
 | `hint_chars` | `"asdfghjkl"` | 4 to 26 unique ASCII letters (`a`–`z`) used to generate prefix-free labels for GUI link hints and editor Hop badges. |
 
 Saving `config.toml` applies `[ui.vim]` changes immediately without restarting bqui. See [Settings Reference](settings.md) for validation rules and defaults.
 
-When either switch is enabled, the right side of the status bar shows the active mode pill (`NORMAL`, `INSERT`, `VISUAL`, `V-LINE`, `HOP`, `NAV · SIDEBAR`, `NAV · RESULTS`, `NAV · INSPECTOR`, `WINDOW`, or `HINTS`) alongside any pending count, register, operator, or prefix (`2d`, `"a`, `␣s`, `gr`).
+When either switch is enabled, the right side of the status bar shows the active mode pill (`NORMAL`, `INSERT`, `VISUAL`, `V-LINE`, `V-BLOCK`, `HOP`, `NAV · SIDEBAR`, `NAV · RESULTS`, `NAV · INSPECTOR`, `WINDOW`, or `HINTS`) alongside any pending count, register, operator, or prefix (`2d`, `"a`, `␣s`, `gr`).
 
 ## Discovering keymaps
 
@@ -74,7 +74,8 @@ Enabling `[ui.vim] editor = true` runs a synchronous multi-cursor Vim engine ins
 - **Modes and cursor styles:** Normal and Visual modes use a block cursor, Replace (`r`) uses an underline cursor, and Insert (`i`, `I`, `a`, `A`, `o`, `O`, `c`, `s`, `C`, `S`) restores your configured `cursorStyle`. `Esc`, `⌃[`, or `⌃C` exits active popups first (completion, signature help, code actions, hover, Compose, inline search), then returns to `NORMAL`, and on a clean `NORMAL` press collapses secondary cursors and clears search highlights.
 - **Motions and counts:** `h`, `j`, `k`, `l`, `w`, `W`, `b`, `B`, `e`, `E`, `0`, `^`, `_` (first non-blank character on the line, or `[count]_` downward), `$`, `%` (matching parenthesis/bracket), `{`, `}`, `gg`, `G`, `[count]G`, `f`/`F`/`t`/`T` with `;` and `,`, viewport scrolling `⌃D`, `⌃U`, `⌃F`, `⌃B`, and alignment `zz`, `zt`, `zb`. Numeric counts clamp at `10,000`.
 - **Operators and SQL text objects:** `d`, `c`, `y`, `>`, `<`, `gU`, `gu`, `g~` (`~`), `J`, `x`, `X`, `D`, `C`, `Y`, `p`, `P`, `.` (dot-repeat), `u` (undo), and `⌃R` (redo). Text objects cover words (`iw`/`aw`, `iW`/`aW`), backtick-quoted BigQuery identifiers (`` ci` ``, `` da` ``, `` yi` ``), single and double quotes (`i'`, `i"`), and nested delimiters (`i(`/`a(`, `ib`, `i[`/`a[`, `i{`/`a{`, `iB`).
-- **Comments:** `gcc` (or `[count]gcc`) toggles `--` SQL line comments on the cursor line(s); `gc` in `VISUAL` or `V-LINE` toggles comments across selected lines.
+- **Comments:** `gcc` (or `[count]gcc`) toggles `--` SQL line comments on the cursor line(s); `gc` in `VISUAL`, `V-LINE`, or `V-BLOCK` toggles comments across selected lines.
+- **Visual Block (`⌃V`):** `⌃V` enters rectangular `V-BLOCK` mode (`v`, `V`, and `⌃V` switch freely between character, line, and block selection; `o` swaps diagonal corners and `O` swaps horizontal corners; `$` extends every row to its own end-of-line). `I` inserts before the block and `A` appends after the block (padding short lines on rectangular selections) with live multi-line preview in a single undo step; `c`/`s` changes the block, `d`/`x` deletes it, `C`/`D` changes or deletes from the block's left column to end-of-line on each row, `r<char>` fills every selected cell, `~`/`u`/`U` and `>`/`<` transform case or indentation, and `y` + `p`/`P` yank and paste rectangular blocks vertically.
 - **Multi-cursor editing:** `⌘D` (add next case-insensitive match) and `⇧⌘L` (select all occurrences) transition cleanly into `VISUAL` mode while keeping every cursor. Motions, operators (`c`, `dw`, `ciw`, `>`, `J`, `r`), Insert typing, `.` dot-repeat, and `u` undo execute across all cursors in a single atomic undo step.
 - **Registers, system clipboard, and black-hole delete:** named registers `"a`–`"z` (`"A`–`"Z` append), yank register `"0`, numbered delete history `"1`–`"9`, system clipboard `"+` / `"*`, and black-hole `"_` (capped at 16 MiB). Press `<leader>y` or `<leader>Y` to yank to the macOS clipboard, `<leader>p` or `<leader>P` to paste after or before from it, and `<leader>D` to delete into `"_` without overwriting your yank register (`<leader>Dw`, `<leader>Dd`, or Visual `<leader>D`).
 - **Hop viewport jumps (`<leader>h`):** `<leader>hh` / `<leader>hw` (any visible word), `<leader>hj` / `<leader>hk` (words below or above cursor), `<leader>hl` (visible line starts), `<leader>hf` / `<leader>hF` and `<leader>ht` / `<leader>hT` (character on current line), and `<leader>ha` (character anywhere in view). Works in Normal, Visual, and operator-pending modes (`d<leader>hw`).

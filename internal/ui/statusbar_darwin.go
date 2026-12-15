@@ -314,7 +314,7 @@ func (b *StatusBar) SetVimStatus(mode, pending string) {
 	switch {
 	case mode == "INSERT":
 		colorName = "systemGreenColor"
-	case mode == "VISUAL" || mode == "V-LINE" || strings.HasPrefix(mode, "VISUAL "):
+	case mode == "VISUAL" || mode == "V-LINE" || mode == "V-BLOCK" || strings.HasPrefix(mode, "VISUAL "):
 		colorName = "systemPurpleColor"
 	case mode == "HINTS" || mode == "HOP":
 		colorName = "systemOrangeColor"

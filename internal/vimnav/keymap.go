@@ -169,6 +169,10 @@ var canonicalEntries = []KeyEntry{
 	{Keys: "gO", Prefix: PrefixG, NextKey: "O", Group: "LSP", Context: CtxEditorNormal, Desc: "Document Symbols", EditorAction: "editor.action.quickOutline"},
 	{Keys: "gcc", Prefix: PrefixG, NextKey: "c", Group: "Code", Context: CtxEditorNormal, Desc: "Toggle SQL line comment", EditorAction: "editor.action.commentLine"},
 	{Keys: "_", Group: "Navigation", Context: CtxEditorNormal, Desc: "First non-blank character on line"},
+	{Keys: "⌃V", Group: "Yank & Visual", Context: CtxEditorNormal, Desc: "Enter rectangular Visual Block mode (V-BLOCK)"},
+	{Keys: "I / A", Group: "Yank & Visual", Context: CtxEditorVisual, Desc: "Insert before / append after selection or V-BLOCK"},
+	{Keys: "c / d / r", Group: "Yank & Visual", Context: CtxEditorVisual, Desc: "Change, delete, or replace selection or V-BLOCK"},
+	{Keys: "o / O", Group: "Yank & Visual", Context: CtxEditorVisual, Desc: "Swap visual anchor and cursor (or V-BLOCK horizontal corners)"},
 
 	// --- Sidebar · Queries ---
 	{Keys: "j / k", Group: "Navigation", Context: CtxSidebarQueries, Desc: "Move down / up"},
