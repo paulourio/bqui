@@ -641,6 +641,7 @@ func (a *App) setVimNav(vc app.VimConfig) {
 
 	for _, s := range a.windows {
 		if s.vim != nil {
+			s.vim.setLeader(vc.Leader)
 			s.vim.setEnabled(vc.Navigation, vc.HintChars)
 			if vc.Navigation {
 				s.vim.syncStatus()
@@ -648,18 +649,21 @@ func (a *App) setVimNav(vc app.VimConfig) {
 		}
 
 		if s.lineage != nil && s.lineage.win != nil && s.lineage.win.vim != nil {
+			s.lineage.win.vim.setLeader(vc.Leader)
 			s.lineage.win.vim.setEnabled(vc.Navigation, vc.HintChars)
 		}
 	}
 
 	for _, w := range a.results {
 		if w.vim != nil {
+			w.vim.setLeader(vc.Leader)
 			w.vim.setEnabled(vc.Navigation, vc.HintChars)
 		}
 	}
 
 	for _, w := range a.inspectors {
 		if w.vim != nil {
+			w.vim.setLeader(vc.Leader)
 			w.vim.setEnabled(vc.Navigation, vc.HintChars)
 		}
 	}

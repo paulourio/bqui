@@ -26,12 +26,16 @@ type vimHost interface {
 	collectTargets(limit int) []vimHintItem
 	setStatus(mode, pending string)
 	syncEditorStatus()
+	runLeader(cmd vimnav.LeaderCmd)
+	post(fn func())
 }
 
 // vimPane describes one focusable, navigable pane inside a window.
 type vimPane struct {
 	id         string
-	label      string  // short uppercase pane name shown in the status bar pill
+	label      string // short uppercase pane name shown in the status bar pill
+	ctx        vimnav.PaneContext
+	ctxFn      func() vimnav.PaneContext
 	view       objc.ID // container view used for spatial layout bounds
 	filterView objc.ID // optional search/filter field owned by this pane
 	table      *appkit.Table
@@ -39,6 +43,37 @@ type vimPane struct {
 	focus      func() bool
 	isFocused  func(fr objc.ID) bool
 	act        func(act vimnav.Action) bool
+}
+
+func (p *vimPane) paneContext() vimnav.PaneContext {
+	if p == nil {
+		return vimnav.CtxGlobal
+	}
+
+	if p.ctxFn != nil {
+		if c := p.ctxFn(); c != "" {
+			return c
+		}
+	}
+
+	if p.ctx != "" {
+		return p.ctx
+	}
+
+	switch p.kind {
+	case vimnav.FocusVimEditor, vimnav.FocusEditor:
+		return vimnav.CtxEditorNormal
+	case vimnav.FocusGrid:
+		return vimnav.CtxResultsGrid
+	case vimnav.FocusTable:
+		return vimnav.CtxTable
+	case vimnav.FocusOutline:
+		return vimnav.CtxOutline
+	case vimnav.FocusCanvas:
+		return vimnav.CtxCanvas
+	default:
+		return vimnav.CtxGlobal
+	}
 }
 
 // vimController drives Vimium-style navigation, spatial pane switching, and
@@ -49,8 +84,10 @@ type vimController struct {
 	enabled           bool
 	ownsResponderHook bool
 	alphabet          string
+	leader            string
 	state             vimnav.State
 	overlay           *hintOverlay
+	whichKey          *whichKeyOverlay
 	targets           []vimHintItem
 	lastResponder     objc.ID
 	visualTable       *appkit.Table
@@ -58,11 +95,30 @@ type vimController struct {
 }
 
 func newVimController(win objc.ID, host vimHost) *vimController {
-	return &vimController{
+	vc := &vimController{
 		win:      win,
 		host:     host,
 		alphabet: app.DefaultHintChars,
+		leader:   " ",
 		overlay:  newHintOverlay(win),
+	}
+	var post func(func())
+	if host != nil {
+		post = host.post
+	}
+
+	vc.whichKey = newWhichKeyOverlay(win, post, func() {
+		if !vc.enabled && vc.win != objc.Nil {
+			appkit.SetKeyDownFilter(vc.win, nil)
+		}
+	})
+
+	return vc
+}
+
+func (vc *vimController) setLeader(leader string) {
+	if vc != nil {
+		vc.leader = vimnav.NormalizeLeader(leader)
 	}
 }
 
@@ -100,11 +156,15 @@ func (vc *vimController) setEnabled(on bool, alphabet string) {
 		}
 
 		vc.overlay.teardown()
+		vc.whichKey.hide()
 		vc.host.syncEditorStatus()
 
 		return
 	}
 
+	if vc.whichKey != nil {
+		vc.whichKey.standaloneFilter = false
+	}
 	vc.lastResponder = objc.Msg(vc.win, "firstResponder")
 	appkit.SetKeyDownFilter(vc.win, vc.handleKeyDown)
 	if vc.ownsResponderHook {
@@ -135,6 +195,7 @@ func (vc *vimController) close() {
 	}
 
 	vc.overlay.teardown()
+	vc.whichKey.teardown()
 }
 
 func (vc *vimController) installResignObserver() {
@@ -146,6 +207,9 @@ func (vc *vimController) installResignObserver() {
 	obs := objc.NewTarget(func(objc.ID) {
 		if vc.state.Mode() == vimnav.ModeHints {
 			vc.cancelHints()
+		}
+		if vc.whichKey != nil {
+			vc.whichKey.hide()
 		}
 	})
 	objc.Msg(center, "addObserver:selector:name:object:", obs, objc.Sel(objc.ActionSelector), objc.String("NSWindowDidResignKeyNotification"), vc.win)
@@ -169,7 +233,81 @@ func (vc *vimController) collapseVisualTable() {
 	}
 
 	vc.visualTable.CollapseCellSelection()
+	vc.visualTable.CollapseRowVisual()
 	vc.visualTable = nil
+}
+
+func (vc *vimController) activePaneContext() vimnav.PaneContext {
+	if vc == nil {
+		return ""
+	}
+
+	_, pane := vc.currentFocus()
+	if pane == nil {
+		return ""
+	}
+
+	return pane.paneContext()
+}
+
+func (vc *vimController) showLocalWhichKey(ctx vimnav.PaneContext) {
+	if vc == nil || vc.whichKey == nil {
+		return
+	}
+
+	if !vc.whichKey.showLocalSheet(ctx, vc.leader) {
+		return
+	}
+
+	if !vc.enabled && vc.win != objc.Nil {
+		vc.whichKey.standaloneFilter = true
+		appkit.SetKeyDownFilter(vc.win, vc.handleStandaloneWhichKey)
+	}
+}
+
+func (vc *vimController) handleStandaloneWhichKey(appkit.KeyEvent) bool {
+	if vc == nil || vc.whichKey == nil || !vc.whichKey.sheetActive() {
+		return false
+	}
+
+	vc.whichKey.hide()
+
+	return true
+}
+
+func (vc *vimController) syncEditorPending(mode, pending string, editorVimOn bool) {
+	if vc == nil || vc.whichKey == nil {
+		return
+	}
+
+	if !editorVimOn {
+		vc.whichKey.hide()
+
+		return
+	}
+
+	kind := vc.currentFocusKind()
+	if vc.enabled && kind != vimnav.FocusVimEditor && kind != vimnav.FocusEditor {
+		return
+	}
+
+	ctx := vimnav.CtxEditorNormal
+	if mode == "VISUAL" || mode == "V-LINE" {
+		ctx = vimnav.CtxEditorVisual
+	}
+
+	prefix := vimnav.EditorPendingPrefix(mode, pending, vc.leader)
+	vc.whichKey.schedulePrefix(prefix, ctx, vc.leader)
+}
+
+func (vc *vimController) cycleTab(delta, index int) {
+	if vc == nil || !vc.enabled {
+		return
+	}
+
+	vc.collapseVisualTable()
+	vc.host.switchTab(delta, index)
+	vc.syncStatus()
 }
 
 func windowCanShowHints(win objc.ID) bool {
@@ -240,15 +378,24 @@ func (vc *vimController) handleKeyDown(ev appkit.KeyEvent) bool {
 		return false
 	}
 
+	if vc.whichKey != nil && vc.whichKey.sheetActive() {
+		vc.whichKey.hide()
+
+		return true
+	}
+
 	focus, pane := vc.currentFocus()
 	in := toVimKeyInput(ev)
-	next, act := vimnav.Step(vc.state, in, focus)
+	next, act := vimnav.StepWithLeader(vc.state, in, focus, vc.leader)
 
 	if act.Kind == vimnav.ActionNone {
 		return false
 	}
 
 	vc.state = next
+	if vc.whichKey != nil && act.Kind != vimnav.ActionShowWhichKey {
+		vc.whichKey.schedulePrefix(vc.state.Prefix(), pane.paneContext(), vc.leader)
+	}
 
 	switch act.Kind {
 	case vimnav.ActionConsume:
@@ -292,9 +439,21 @@ func (vc *vimController) handleKeyDown(ev appkit.KeyEvent) bool {
 	case vimnav.ActionFocusEditor:
 		return vc.focusEditor()
 	case vimnav.ActionSwitchTab:
-		vc.collapseVisualTable()
-		vc.host.switchTab(act.TabDelta, act.TabIndex)
+		vc.cycleTab(act.TabDelta, act.TabIndex)
+
+		return true
+	case vimnav.ActionShowWhichKey:
+		if vc.whichKey != nil {
+			vc.whichKey.showLocalSheet(pane.paneContext(), vc.leader)
+		}
+
 		vc.syncStatus()
+
+		return true
+	case vimnav.ActionLeader:
+		vc.collapseVisualTable()
+		vc.syncStatus()
+		vc.host.runLeader(act.Leader)
 
 		return true
 	default:
@@ -305,46 +464,54 @@ func (vc *vimController) handleKeyDown(ev appkit.KeyEvent) bool {
 func (vc *vimController) dispatchPaneAction(pane *vimPane, act vimnav.Action) bool {
 	switch act.Kind {
 	case vimnav.ActionToggleVisual:
-		if pane != nil && pane.act != nil {
-			pane.act(act)
-		}
-
-		if vc.state.Mode() == vimnav.ModeVisualGrid && pane != nil {
-			vc.visualTable = pane.table
-		} else {
-			vc.visualTable = nil
-		}
-
+		vc.runPaneAct(pane, act)
+		vc.syncVisualTable(pane)
 		vc.syncStatus()
 
 		return true
 	case vimnav.ActionCopy:
-		if pane != nil && pane.act != nil {
-			pane.act(act)
-		}
+		vc.runPaneAct(pane, act)
+		vc.syncVisualTable(pane)
+		vc.syncStatus()
 
-		if vc.state.Mode() != vimnav.ModeVisualGrid {
-			vc.visualTable = nil
+		return true
+	case vimnav.ActionContextMenu, vimnav.ActionColumnMenu, vimnav.ActionTablePicker:
+		if pane != nil && pane.act != nil && vc.host != nil {
+			pAct := pane.act
+			vc.host.post(func() { pAct(act) })
 		}
 
 		vc.syncStatus()
 
 		return true
-	case vimnav.ActionMove, vimnav.ActionEdge, vimnav.ActionPage,
+	case vimnav.ActionMove, vimnav.ActionEdge, vimnav.ActionPage, vimnav.ActionSectionJump,
 		vimnav.ActionExpand, vimnav.ActionCollapseOrParent,
-		vimnav.ActionFocusFilter, vimnav.ActionOpen,
-		vimnav.ActionInsertRef, vimnav.ActionNewQuery,
-		vimnav.ActionNewFolder, vimnav.ActionRename,
-		vimnav.ActionDelete, vimnav.ActionZoom:
-		if pane != nil && pane.act != nil {
-			pane.act(act)
-		}
-
+		vimnav.ActionFocusFilter, vimnav.ActionOpen, vimnav.ActionGoToSource,
+		vimnav.ActionInsertRef, vimnav.ActionQuery, vimnav.ActionPreview,
+		vimnav.ActionFormatOrFit, vimnav.ActionRefresh, vimnav.ActionOpenWindow,
+		vimnav.ActionBack, vimnav.ActionNewQuery, vimnav.ActionNewFolder,
+		vimnav.ActionRename, vimnav.ActionDelete, vimnav.ActionZoom:
+		vc.runPaneAct(pane, act)
+		vc.syncVisualTable(pane)
 		vc.syncStatus()
 
 		return true
 	default:
 		return false
+	}
+}
+
+func (vc *vimController) runPaneAct(pane *vimPane, act vimnav.Action) {
+	if pane != nil && pane.act != nil {
+		pane.act(act)
+	}
+}
+
+func (vc *vimController) syncVisualTable(pane *vimPane) {
+	if (vc.state.Mode() == vimnav.ModeVisualGrid || vc.state.Mode() == vimnav.ModeVisualLine) && pane != nil {
+		vc.visualTable = pane.table
+	} else {
+		vc.visualTable = nil
 	}
 }
 
@@ -485,6 +652,10 @@ func (vc *vimController) onResponderChanged() {
 		vc.state = vc.state.Reset()
 	}
 
+	if vc.whichKey != nil {
+		vc.whichKey.hide()
+	}
+
 	vc.syncStatus()
 }
 
@@ -519,15 +690,19 @@ func (vc *vimController) syncStatus() {
 	}
 
 	mode := "NAV"
-	if vc.state.Mode() == vimnav.ModeVisualGrid {
+	switch vc.state.Mode() {
+	case vimnav.ModeVisualGrid:
 		mode = vimnav.ModeVisualGrid.Label()
+	case vimnav.ModeVisualLine:
+		mode = vimnav.ModeVisualLine.Label()
+	case vimnav.ModeNormal, vimnav.ModeHints:
 	}
 
 	if pane != nil && pane.label != "" {
 		mode += " · " + pane.label
 	}
 
-	vc.host.setStatus(mode, vc.state.Pending())
+	vc.host.setStatus(mode, vimnav.FormatPending(vc.state.Pending(), vc.leader))
 }
 
 func toVimKeyInput(ev appkit.KeyEvent) vimnav.KeyInput {

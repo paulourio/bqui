@@ -270,6 +270,7 @@ func (w *ResultsWindow) build(title string, initialTab int) {
 	appkit.SetKeyEquivalentHandler(w.Window, w.handleKey)
 	appkit.SetWindowCloseHandlers(w.Window, appkit.WindowCloseHandlers{WillClose: w.Close})
 	w.vim = newStandaloneVimController(w.Window, resultsVimHost{w})
+	w.vim.setLeader(w.app.vimCfg.Leader)
 	w.vim.setEnabled(w.app.vimCfg.Navigation, w.app.vimCfg.HintChars)
 	objc.Msg(objc.Msg(w.split, "view"), "setFrame:", appkit.MakeRect(0, 0, resultsWindowWidth, resultsWindowHeight))
 	objc.Msg(w.Window, "setContentViewController:", w.split)
@@ -1104,6 +1105,12 @@ func (d *rowDrawer) open() bool {
 func (d *rowDrawer) reveal() {
 	if it := d.item(); it != objc.Nil && objc.Send[bool](it, "isCollapsed") {
 		objc.Msg(it, "setCollapsed:", false)
+	}
+}
+
+func (d *rowDrawer) collapse() {
+	if it := d.item(); it != objc.Nil && !objc.Send[bool](it, "isCollapsed") {
+		objc.Msg(it, "setCollapsed:", true)
 	}
 }
 

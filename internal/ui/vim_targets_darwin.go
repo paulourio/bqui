@@ -4,11 +4,14 @@ package ui
 
 import (
 	"math"
+	"slices"
+	"strings"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/dag"
 	"github.com/paulourio/bqui/internal/objc"
+	"github.com/paulourio/bqui/internal/plan"
 	"github.com/paulourio/bqui/internal/vimnav"
 )
 
@@ -19,9 +22,28 @@ const (
 
 // --- Shared pane adapters ---------------------------------------------------
 
+type resultsHandlers struct {
+	ctx          vimnav.PaneContext
+	onOpen       func(row int)
+	onQuery      func(row int, newQuery bool) bool
+	onPicker     func() bool
+	onRefresh    func() bool
+	onOpenWindow func() bool
+}
+
 func resultsPaneAdapter(id string, win objc.ID, p *ResultsPane) vimPane {
+	return resultsPaneAdapterWith(id, win, p, resultsHandlers{ctx: vimnav.CtxResultsGrid})
+}
+
+func resultsPaneAdapterWith(id string, win objc.ID, p *ResultsPane, h resultsHandlers) vimPane {
+	ctx := h.ctx
+	if ctx == "" {
+		ctx = vimnav.CtxResultsGrid
+	}
+
 	return vimPane{
 		id:    id,
+		ctx:   ctx,
 		view:  p.View,
 		table: p.Table,
 		kind:  vimnav.FocusGrid,
@@ -33,11 +55,11 @@ func resultsPaneAdapter(id string, win objc.ID, p *ResultsPane) vimPane {
 			return objc.Send[bool](win, "makeFirstResponder:", p.Table.View)
 		},
 		isFocused: func(fr objc.ID) bool { return fr == p.Table.View },
-		act:       func(act vimnav.Action) bool { return handleResultsAction(p, act) },
+		act:       func(act vimnav.Action) bool { return handleResultsAction(p, act, h) },
 	}
 }
 
-func handleResultsAction(p *ResultsPane, act vimnav.Action) bool {
+func handleResultsAction(p *ResultsPane, act vimnav.Action, h resultsHandlers) bool {
 	if p == nil || p.Table == nil {
 		return false
 	}
@@ -46,54 +68,171 @@ func handleResultsAction(p *ResultsPane, act vimnav.Action) bool {
 
 	switch act.Kind {
 	case vimnav.ActionMove:
-		return t.StepCell(act.DRow, act.DCol, act.Extend)
+		return stepResultsGrid(t, act)
 	case vimnav.ActionEdge:
-		if act.Horizontal {
-			return t.JumpColEdge(act.End, act.Extend)
-		}
-
-		if act.Count > 0 {
-			return t.JumpRow(act.Count-1, act.Extend)
-		}
-
-		return t.JumpRowEdge(act.End, act.Extend)
+		return handleResultsEdge(t, act)
 	case vimnav.ActionPage:
-		return t.PageMove(act.DRow, act.Extend)
+		return pageResultsGrid(t, act)
 	case vimnav.ActionToggleVisual:
-		return toggleResultsVisual(t, act.Extend)
+		return toggleResultsVisual(t, act.Extend, act.WholeRow)
 	case vimnav.ActionCopy:
 		return copyResultsSelection(p, t, act)
 	case vimnav.ActionOpen:
-		if row, ok := t.FirstSelectedRow(); ok {
-			p.inspectLine(row)
+		return openResultsRow(p, t, h)
+	case vimnav.ActionQuery:
+		return queryResultsRow(t, act.NewQuery, h)
+	case vimnav.ActionContextMenu:
+		return t.PopUpContextMenu()
+	case vimnav.ActionColumnMenu:
+		return t.PopUpColumnHeaderMenu()
+	case vimnav.ActionTablePicker:
+		return h.onPicker != nil && h.onPicker()
+	case vimnav.ActionFormatOrFit:
+		p.AutoFit()
 
-			return true
-		}
+		return true
+	case vimnav.ActionRefresh:
+		return h.onRefresh != nil && h.onRefresh()
+	case vimnav.ActionOpenWindow:
+		return openResultsWindow(p, h)
 	default:
+		return false
+	}
+}
+
+func stepResultsGrid(t *appkit.Table, act vimnav.Action) bool {
+	if t.RowVisualActive() {
+		return t.StepRowVisual(act.DRow)
+	}
+
+	return t.StepCell(act.DRow, act.DCol, act.Extend)
+}
+
+func pageResultsGrid(t *appkit.Table, act vimnav.Action) bool {
+	if t.RowVisualActive() {
+		return t.PageMoveRowVisual(act.DRow)
+	}
+
+	return t.PageMove(act.DRow, act.Extend)
+}
+
+func queryResultsRow(t *appkit.Table, newQuery bool, h resultsHandlers) bool {
+	if h.onQuery == nil {
+		return false
+	}
+
+	row, _ := t.ActiveCell()
+	if row < 0 {
+		return false
+	}
+
+	ok := h.onQuery(row, newQuery)
+	t.CollapseRowVisual()
+
+	return ok
+}
+
+func openResultsWindow(p *ResultsPane, h resultsHandlers) bool {
+	if h.onOpenWindow != nil {
+		return h.onOpenWindow()
+	}
+
+	if p.OpenWindow != nil && p.run != nil && app.CanOpenResultsWindow(p.snap) {
+		p.OpenWindow()
+
+		return true
 	}
 
 	return false
 }
 
-func toggleResultsVisual(t *appkit.Table, extend bool) bool {
-	if !extend {
-		t.CollapseCellSelection()
+func handleResultsEdge(t *appkit.Table, act vimnav.Action) bool {
+	if act.Horizontal {
+		if t.RowVisualActive() {
+			return false
+		}
 
-		return true
+		return t.JumpColEdge(act.End, act.Extend)
 	}
 
-	if len(t.SelectedColumns()) > 0 {
-		return true
+	if t.RowVisualActive() {
+		if act.Count > 0 {
+			return t.JumpRowVisual(act.Count - 1)
+		}
+
+		return t.JumpRowEdgeVisual(act.End)
 	}
 
-	if t.Rows() == 0 {
+	if act.Count > 0 {
+		return t.JumpRow(act.Count-1, act.Extend)
+	}
+
+	return t.JumpRowEdge(act.End, act.Extend)
+}
+
+func openResultsRow(p *ResultsPane, t *appkit.Table, h resultsHandlers) bool {
+	row, colID := t.ActiveCell()
+	if row < 0 {
 		return false
 	}
 
-	return t.StepCell(0, 1, false)
+	if h.onOpen != nil {
+		h.onOpen(row)
+		t.CollapseRowVisual()
+
+		return true
+	}
+
+	if colIdx, ok := columnIndex(colID); ok {
+		p.InspectCell(row, colIdx)
+	} else {
+		p.inspectLine(row)
+	}
+
+	return true
+}
+
+func toggleResultsVisual(t *appkit.Table, extend, wholeRow bool) bool {
+	if !extend {
+		t.CollapseCellSelection()
+		t.CollapseRowVisual()
+
+		return true
+	}
+
+	if wholeRow {
+		return t.StartRowVisual()
+	}
+
+	return t.EnsureActiveCell()
 }
 
 func copyResultsSelection(p *ResultsPane, t *appkit.Table, act vimnav.Action) bool {
+	rows := t.Rows()
+	if rows <= 0 {
+		return false
+	}
+
+	switch act.CopyKind {
+	case vimnav.CopyJSON:
+		return copyResultsJSON(p, t, act, rows)
+	case vimnav.CopySecondary:
+		return copyResultsCellOrBlock(p, t)
+	case vimnav.CopyPrimary:
+	}
+
+	if t.RowVisualActive() {
+		row, _ := t.ActiveCell()
+		if row < 0 {
+			return false
+		}
+
+		p.copySelected(app.CopyTSV, row)
+		t.CollapseRowVisual()
+
+		return true
+	}
+
 	if !act.WholeRow {
 		p.copySelected(app.CopyTSV, -1)
 		t.CollapseCellSelection()
@@ -106,14 +245,72 @@ func copyResultsSelection(p *ResultsPane, t *appkit.Table, act vimnav.Action) bo
 		return false
 	}
 
-	rows := t.Rows()
-	if rows <= 0 {
-		return false
-	}
-
 	last := min(row+max(act.Count, 1)-1, rows-1)
 
 	return p.copyRowRange(app.CopyTSV, row, last)
+}
+
+func copyResultsCellOrBlock(p *ResultsPane, t *appkit.Table) bool {
+	if t.RowVisualActive() {
+		row, _ := t.ActiveCell()
+		if row < 0 {
+			return false
+		}
+
+		p.copySelected(app.CopyTSV, row)
+		t.CollapseRowVisual()
+
+		return true
+	}
+
+	if len(t.SelectedColumns()) > 1 || objc.Send[int64](t.View, "numberOfSelectedRows") > 1 {
+		p.copySelected(app.CopyTSV, -1)
+		t.CollapseCellSelection()
+
+		return true
+	}
+
+	row, colID := t.ActiveCell()
+	if row < 0 {
+		return false
+	}
+
+	if colIdx, ok := columnIndex(colID); ok && colIdx < len(p.cols) {
+		p.copyCell(row, colIdx)
+		t.CollapseCellSelection()
+
+		return true
+	}
+
+	return p.copyRowRange(app.CopyTSV, row, row)
+}
+
+func copyResultsJSON(p *ResultsPane, t *appkit.Table, act vimnav.Action, rows int) bool {
+	if t.RowVisualActive() || objc.Send[int64](t.View, "numberOfSelectedRows") > 1 {
+		row, _ := t.ActiveCell()
+		if row < 0 {
+			return false
+		}
+
+		p.copySelected(app.CopyNDJSON, row)
+		t.CollapseCellSelection()
+		t.CollapseRowVisual()
+
+		return true
+	}
+
+	row, ok := t.FirstSelectedRow()
+	if !ok {
+		return false
+	}
+
+	if act.Count > 1 {
+		return p.copyRowRange(app.CopyNDJSON, row, min(row+act.Count-1, rows-1))
+	}
+
+	p.copyRow(app.CopyRowJSON, row)
+
+	return true
 }
 
 func tablePaneAdapter(id string, win objc.ID, t *appkit.Table, view, filter objc.ID, onOpen func(int), onCopy func()) vimPane {
@@ -172,6 +369,10 @@ func handleTableAction(win objc.ID, t *appkit.Table, filter objc.ID, act vimnav.
 
 			return true
 		}
+	case vimnav.ActionContextMenu:
+		return t.PopUpContextMenu()
+	case vimnav.ActionColumnMenu:
+		return t.PopUpColumnHeaderMenu()
 	default:
 	}
 
@@ -179,15 +380,26 @@ func handleTableAction(win objc.ID, t *appkit.Table, filter objc.ID, act vimnav.
 }
 
 type outlineHandlers struct {
-	open   func(uint64)
-	insert func(uint64)
-	copy   func(uint64)
-	tree   func(uint64, vimnav.ActionKind) bool
+	ctx        vimnav.PaneContext
+	ctxFn      func() vimnav.PaneContext
+	open       func(uint64)
+	insert     func(uint64)
+	copy       func(uint64)
+	copyKind   func(uint64, vimnav.CopyKind) bool
+	query      func(uint64, bool) bool
+	preview    func(uint64) bool
+	format     func(uint64) bool
+	refresh    func(uint64) bool
+	openWindow func(uint64) bool
+	back       func() bool
+	tree       func(uint64, vimnav.ActionKind) bool
 }
 
 func outlinePaneAdapter(id string, win objc.ID, o *appkit.Outline, view, filter objc.ID, h outlineHandlers) vimPane {
 	return vimPane{
 		id:         id,
+		ctx:        h.ctx,
+		ctxFn:      h.ctxFn,
 		view:       view,
 		filterView: filter,
 		kind:       vimnav.FocusOutline,
@@ -217,6 +429,8 @@ func handleOutlineAction(win objc.ID, o *appkit.Outline, filter objc.ID, act vim
 		return o.JumpEdge(act.End)
 	case vimnav.ActionPage:
 		return o.PageMove(act.DRow)
+	case vimnav.ActionSectionJump:
+		return o.StepSection(act.DRow)
 	case vimnav.ActionExpand:
 		return o.ExpandSelected()
 	case vimnav.ActionCollapseOrParent:
@@ -230,17 +444,39 @@ func handleOutlineAction(win objc.ID, o *appkit.Outline, filter objc.ID, act vim
 	case vimnav.ActionInsertRef:
 		return runOutlineItemAction(o, h.insert)
 	case vimnav.ActionCopy:
-		return runOutlineItemAction(o, h.copy)
-	case vimnav.ActionNewQuery, vimnav.ActionNewFolder, vimnav.ActionRename, vimnav.ActionDelete:
-		if h.tree == nil {
-			return false
+		if h.copyKind != nil {
+			return h.copyKind(o.Selected(), act.CopyKind)
 		}
 
-		return h.tree(o.Selected(), act.Kind)
+		return runOutlineItemAction(o, h.copy)
+	case vimnav.ActionContextMenu:
+		return o.PopUpContextMenu()
 	default:
+		return handleOutlineDomainAction(o.Selected(), act, h)
 	}
 
 	return false
+}
+
+func handleOutlineDomainAction(sel uint64, act vimnav.Action, h outlineHandlers) bool {
+	switch act.Kind {
+	case vimnav.ActionQuery:
+		return h.query != nil && h.query(sel, act.NewQuery)
+	case vimnav.ActionPreview:
+		return h.preview != nil && h.preview(sel)
+	case vimnav.ActionFormatOrFit:
+		return h.format != nil && h.format(sel)
+	case vimnav.ActionRefresh:
+		return h.refresh != nil && h.refresh(sel)
+	case vimnav.ActionOpenWindow:
+		return h.openWindow != nil && h.openWindow(sel)
+	case vimnav.ActionBack:
+		return h.back != nil && h.back()
+	case vimnav.ActionNewQuery, vimnav.ActionNewFolder, vimnav.ActionRename, vimnav.ActionDelete:
+		return h.tree != nil && h.tree(sel, act.Kind)
+	default:
+		return false
+	}
 }
 
 func runOutlineItemAction(o *appkit.Outline, fn func(uint64)) bool {
@@ -258,9 +494,10 @@ func runOutlineItemAction(o *appkit.Outline, fn func(uint64)) bool {
 	return true
 }
 
-func canvasPaneAdapter(id string, win, view, canvas, scroll objc.ID, allowWindowFocus bool, onZoomChange, onResetZoom func()) vimPane {
+func canvasPaneAdapterWithMenu(id string, win, view, canvas, scroll objc.ID, allowWindowFocus bool, onZoomChange, onResetZoom func(), onMenu func() bool) vimPane {
 	return vimPane{
 		id:   id,
+		ctx:  vimnav.CtxCanvas,
 		view: view,
 		kind: vimnav.FocusCanvas,
 		focus: func() bool {
@@ -274,6 +511,10 @@ func canvasPaneAdapter(id string, win, view, canvas, scroll objc.ID, allowWindow
 			return allowWindowFocus && (fr == win || fr == objc.Nil)
 		},
 		act: func(act vimnav.Action) bool {
+			if act.Kind == vimnav.ActionContextMenu && onMenu != nil {
+				return onMenu()
+			}
+
 			return handleCanvasAction(scroll, act, onZoomChange, onResetZoom)
 		},
 	}
@@ -362,7 +603,16 @@ func runPanesVimPane(id string, win objc.ID, rp *runPanes, tab int) (vimPane, bo
 		return vp, ok
 	case TabChart:
 		if rp.Chart != nil && appkit.IsVisible(rp.Chart.Canvas) {
-			vp := canvasPaneAdapter(id, win, rp.Chart.View, rp.Chart.Canvas, objc.Nil, false, nil, nil)
+			ch := rp.Chart
+			vp := canvasPaneAdapterWithMenu(id, win, ch.View, ch.Canvas, objc.Nil, false, nil, nil, func() bool {
+				if ch.tb != nil && ch.tb.More != objc.Nil && appkit.IsVisible(ch.tb.More) {
+					objc.Msg(ch.tb.More, "performClick:", objc.Nil)
+
+					return true
+				}
+
+				return false
+			})
 			vp.label = "CHART"
 
 			return vp, true
@@ -375,17 +625,27 @@ func runPanesVimPane(id string, win objc.ID, rp *runPanes, tab int) (vimPane, bo
 	case TabGraph:
 		if rp.Graph != nil && appkit.IsVisible(rp.Graph.Canvas) {
 			g := rp.Graph
-			vp := canvasPaneAdapter(id, win, g.View, g.Canvas, g.Scroll, false, func() {
+			vp := canvasPaneAdapterWithMenu(id, win, g.View, g.Canvas, g.Scroll, false, func() {
 				g.fit()
 				g.minimap.update()
-			}, g.resetZoom)
+			}, g.resetZoom, func() bool {
+				items := g.Menu(appkit.Point{X: 16, Y: 16})
+				if len(items) == 0 {
+					return false
+				}
+
+				appkit.PopUpMenuAt(g.Canvas, appkit.Point{X: 24, Y: 24}, items)
+
+				return true
+			})
 			vp.label = "GRAPH"
 
 			return vp, true
 		}
 	case TabJob:
 		if rp.Job != nil && appkit.IsVisible(rp.Job.Outline.View) {
-			vp := outlinePaneAdapter(id, win, rp.Job.Outline, rp.Job.View, objc.Nil, outlineHandlers{})
+			vp := outlinePaneAdapter(id, win, rp.Job.Outline, rp.Job.View, objc.Nil,
+				detailsOutlineHandlers(rp.Job.src, rp.Job.Outline, rp.Job.fit, rp.Job.shell, nil, nil, nil))
 			vp.label = "JOB"
 
 			return vp, true
@@ -462,14 +722,19 @@ func (s *Shell) sidebarVimPane() (vimPane, bool) {
 	u := s.unified
 
 	vp := outlinePaneAdapter("sidebar", s.Window, u.Outline, u.View, u.Filter, outlineHandlers{
-		open: u.openVimRow,
+		ctxFn: u.activePaneContext,
+		open:  u.openVimRow,
 		insert: func(uint64) {
 			if s.insertEnabled() {
 				s.InsertReference()
 			}
 		},
-		copy: func(id uint64) { copyStringIfNonEmpty(u.copyText(id)) },
-		tree: u.vimTreeAction,
+		copyKind:   u.vimCopy,
+		query:      u.vimQuery,
+		preview:    u.vimPreview,
+		refresh:    u.vimRefresh,
+		openWindow: u.vimOpenWindow,
+		tree:       u.vimTreeAction,
 	})
 	vp.label = "SIDEBAR"
 
@@ -529,10 +794,12 @@ func (s *Shell) bottomVimPane() (vimPane, bool) {
 	case TabLineage:
 		if s.lineage != nil && s.lineage.tab != nil && appkit.IsVisible(s.lineage.tab.Canvas) {
 			lp := s.lineage.tab
-			vp := canvasPaneAdapter("bottom", s.Window, lp.View, lp.Canvas, lp.Scroll, false, func() {
+			vp := canvasPaneAdapterWithMenu("bottom", s.Window, lp.View, lp.Canvas, lp.Scroll, false, func() {
 				lp.fit()
 				lp.minimap.update()
-			}, lp.zoomToFit)
+			}, lp.zoomToFit, func() bool {
+				return popUpLineageMenu(lp)
+			})
 			vp.label = "LINEAGE"
 
 			return vp, true
@@ -583,13 +850,29 @@ func (s *Shell) historyVimPane() (vimPane, bool) {
 	return vimPane{}, false
 }
 
+func popUpLineageMenu(lp *LineagePane) bool {
+	if lp == nil || lp.Canvas == objc.Nil {
+		return false
+	}
+
+	items := lp.Menu(appkit.Point{X: 8, Y: 8})
+	if len(items) == 0 {
+		return false
+	}
+
+	appkit.PopUpMenuAt(lp.Canvas, appkit.Point{X: 24, Y: 24}, items)
+
+	return true
+}
+
 func inspectorVimPane(win objc.ID, p *InspectorPane) (vimPane, bool) {
 	if p == nil {
 		return vimPane{}, false
 	}
 
-	if p.rows != nil && p.rows.values != nil && appkit.IsVisible(p.rows.values.View) {
-		vp := outlinePaneAdapter("inspector", win, p.rows.values, p.View, objc.Nil, outlineHandlers{})
+	if vp, ok := rowInspectorVimPane("inspector", win, p.View, p.rows, p.editorShell(), func() bool {
+		return p.LeaveRow(win)
+	}); ok {
 		vp.label = "INSPECTOR"
 
 		return vp, true
@@ -598,35 +881,473 @@ func inspectorVimPane(win objc.ID, p *InspectorPane) (vimPane, bool) {
 	switch p.Segment() {
 	case segSchema:
 		if p.schema != nil && appkit.IsVisible(p.schema.View) {
-			vp := outlinePaneAdapter("inspector", win, p.schema, p.View, objc.Nil, outlineHandlers{})
+			vp := outlinePaneAdapter("inspector", win, p.schema, p.View, objc.Nil, schemaOutlineHandlers(p))
 			vp.label = "INSPECTOR"
 
 			return vp, true
 		}
 	case segDetails:
 		if p.details != nil && appkit.IsVisible(p.details.View) {
-			vp := outlinePaneAdapter("inspector", win, p.details, p.View, objc.Nil, outlineHandlers{})
+			vp := outlinePaneAdapter("inspector", win, p.details, p.View, objc.Nil, detailsOutlineHandlers(
+				p.detailsSrc, p.details, p.detailsFit, p.editorShell(),
+				p.QueryObject,
+				func() bool { p.Refresh(); return true },
+				p.PopOutWindow,
+			))
 			vp.label = "INSPECTOR"
 
 			return vp, true
 		}
 	case segPreview:
-		if p.preview != nil && appkit.IsVisible(p.preview.Table.View) {
-			vp := resultsPaneAdapter("inspector", win, p.preview)
-			vp.label = "INSPECTOR"
-
-			return vp, true
-		}
+		return inspectorPreviewVimPane(win, p)
 	case segPartitions:
-		if p.parts != nil && p.parts.pane != nil && appkit.IsVisible(p.parts.pane.Table.View) {
-			vp := resultsPaneAdapter("inspector", win, p.parts.pane)
-			vp.label = "INSPECTOR"
-
-			return vp, true
-		}
+		return inspectorPartitionsVimPane(win, p)
 	}
 
 	return vimPane{}, false
+}
+
+func inspectorPreviewVimPane(win objc.ID, p *InspectorPane) (vimPane, bool) {
+	if p.preview != nil && appkit.IsVisible(p.preview.Table.View) {
+		vp := resultsPaneAdapterWith("inspector", win, p.preview, resultsHandlers{
+			ctx:          vimnav.CtxInspectorPreview,
+			onQuery:      func(_ int, newQuery bool) bool { return p.QueryObject(newQuery) },
+			onRefresh:    func() bool { p.Refresh(); return true },
+			onOpenWindow: p.PopOutWindow,
+		})
+		vp.label = "INSPECTOR"
+
+		return vp, true
+	}
+
+	if p.ViewPromptVisible() && appkit.IsVisible(p.previewHolder) {
+		return vimPane{
+			id:        "inspector",
+			label:     "INSPECTOR",
+			ctx:       vimnav.CtxInspectorPreview,
+			view:      p.View,
+			kind:      vimnav.FocusTable,
+			focus:     func() bool { return objc.Send[bool](win, "makeFirstResponder:", p.previewHolder) },
+			isFocused: func(fr objc.ID) bool { return isResponderInView(fr, p.previewHolder) },
+			act: func(act vimnav.Action) bool {
+				switch act.Kind {
+				case vimnav.ActionOpen, vimnav.ActionRename, vimnav.ActionRefresh:
+					p.LoadViewPreview()
+
+					return true
+				case vimnav.ActionQuery:
+					return p.QueryObject(act.NewQuery)
+				case vimnav.ActionOpenWindow:
+					return p.PopOutWindow()
+				default:
+					return false
+				}
+			},
+		}, true
+	}
+
+	return vimPane{}, false
+}
+
+func inspectorPartitionsVimPane(win objc.ID, p *InspectorPane) (vimPane, bool) {
+	if p.parts == nil {
+		return vimPane{}, false
+	}
+
+	if p.parts.pane != nil && appkit.IsVisible(p.parts.pane.Table.View) {
+		vp := resultsPaneAdapterWith("inspector", win, p.parts.pane, resultsHandlers{
+			ctx:    vimnav.CtxInspectorPartitions,
+			onOpen: p.QueryPartitions,
+			onQuery: func(row int, newQuery bool) bool {
+				if newQuery {
+					p.QueryPartitionsInNewQuery(row)
+				} else {
+					p.QueryPartitions(row)
+				}
+
+				return true
+			},
+			onPicker:     p.PopUpPartitionsPicker,
+			onRefresh:    func() bool { p.RefreshPartitions(); return true },
+			onOpenWindow: p.PopOutWindow,
+		})
+		vp.label = "INSPECTOR"
+
+		return vp, true
+	}
+
+	if appkit.IsVisible(p.parts.holder) && !objc.Send[bool](p.parts.message, "isHidden") {
+		return vimPane{
+			id:        "inspector",
+			label:     "INSPECTOR",
+			ctx:       vimnav.CtxInspectorPartitions,
+			view:      p.View,
+			kind:      vimnav.FocusTable,
+			focus:     func() bool { return objc.Send[bool](win, "makeFirstResponder:", p.parts.holder) },
+			isFocused: func(fr objc.ID) bool { return isResponderInView(fr, p.parts.holder) },
+			act: func(act vimnav.Action) bool {
+				switch act.Kind {
+				case vimnav.ActionRefresh:
+					p.RefreshPartitions()
+
+					return true
+				case vimnav.ActionTablePicker:
+					return p.PopUpPartitionsPicker()
+				case vimnav.ActionOpenWindow:
+					return p.PopOutWindow()
+				default:
+					return false
+				}
+			},
+		}, true
+	}
+
+	return vimPane{}, false
+}
+
+func schemaOutlineHandlers(p *InspectorPane) outlineHandlers {
+	return outlineHandlers{
+		ctx:    vimnav.CtxInspectorSchema,
+		open:   func(item uint64) { openSchemaField(p, item) },
+		insert: func(item uint64) { insertSchemaField(p, item) },
+		copyKind: func(item uint64, kind vimnav.CopyKind) bool {
+			return copySchemaField(p, item, kind)
+		},
+		query:      func(_ uint64, newQuery bool) bool { return p.QueryObject(newQuery) },
+		refresh:    func(uint64) bool { p.Refresh(); return true },
+		openWindow: func(uint64) bool { return p.PopOutWindow() },
+	}
+}
+
+func openSchemaField(p *InspectorPane, item uint64) {
+	f, ok := p.schemaSrc.fields[item]
+	if !ok {
+		return
+	}
+
+	if f.Group {
+		if p.schema.IsExpanded(item) {
+			p.schema.Collapse(item, false)
+		} else {
+			p.schema.Expand(item, false)
+		}
+
+		return
+	}
+
+	if sh := p.editorShell(); sh != nil {
+		sh.Editor.InsertText(p.schemaSrc.path(item))
+		objc.Msg(sh.Window, "makeKeyAndOrderFront:", objc.Nil)
+		sh.Editor.Focus()
+	}
+}
+
+func insertSchemaField(p *InspectorPane, item uint64) {
+	f, ok := p.schemaSrc.fields[item]
+	if !ok || f.Group {
+		return
+	}
+
+	if sh := p.editorShell(); sh != nil {
+		sh.Editor.InsertText(p.schemaSrc.path(item))
+	}
+}
+
+func copySchemaField(p *InspectorPane, item uint64, kind vimnav.CopyKind) bool {
+	if kind == vimnav.CopyJSON {
+		return p.copySchemaJSON(item)
+	}
+
+	f, ok := p.schemaSrc.fields[item]
+	if !ok || f.Group {
+		return false
+	}
+
+	if kind == vimnav.CopySecondary {
+		appkit.CopyToPasteboard(p.schemaSrc.path(item))
+	} else {
+		appkit.CopyToPasteboard(f.Name)
+	}
+
+	return true
+}
+
+func detailsOutlineHandlers(src *detailsSource, o *appkit.Outline, fit *columnFit, sh *Shell, onQuery func(bool) bool, onRefresh, onOpenWin func() bool) outlineHandlers {
+	return outlineHandlers{
+		ctx: vimnav.CtxInspectorDetails,
+		open: func(item uint64) {
+			openDetailRow(src, o, item, sh)
+		},
+		copyKind: func(item uint64, kind vimnav.CopyKind) bool {
+			return copyDetailRow(src, item, kind, sh)
+		},
+		preview: func(item uint64) bool {
+			r, ok := src.rows[item]
+			if !ok || r.Table == nil || sh == nil {
+				return false
+			}
+
+			sh.Preview(sh.tableObject(*r.Table))
+
+			return true
+		},
+		format: func(item uint64) bool {
+			r, ok := src.rows[item]
+			if !ok || r.Body == nil {
+				return false
+			}
+
+			it := src.formatItem(item, r, src.sqlRows[item], sh, redrawDetails(o, fit))
+			if it.Run == nil || (it.Enabled != nil && !it.Enabled()) {
+				return false
+			}
+
+			it.Run()
+
+			return true
+		},
+		query: func(_ uint64, newQuery bool) bool {
+			return onQuery != nil && onQuery(newQuery)
+		},
+		refresh: func(uint64) bool {
+			return onRefresh != nil && onRefresh()
+		},
+		openWindow: func(uint64) bool {
+			return onOpenWin != nil && onOpenWin()
+		},
+	}
+}
+
+func openDetailRow(src *detailsSource, o *appkit.Outline, item uint64, sh *Shell) {
+	r, ok := src.rows[item]
+	if !ok {
+		return
+	}
+
+	switch {
+	case r.Body != nil && sh != nil:
+		sh.OpenSQLInNewQuery(r.Body.Owner, src.wholeSQL(item))
+		objc.Msg(sh.Window, "makeKeyAndOrderFront:", objc.Nil)
+		sh.Editor.Focus()
+	case r.Table != nil && sh != nil:
+		sh.Inspect(sh.tableObject(*r.Table))
+	case r.Step != nil:
+		cycleDetailStepVar(src, o, r.Step)
+	}
+}
+
+func cycleDetailStepVar(src *detailsSource, o *appkit.Outline, step *app.StepBody) {
+	if step == nil {
+		return
+	}
+
+	var vars []int
+	for _, line := range step.Lines(false) {
+		for _, seg := range line {
+			if seg.Var != plan.NoVar && !slices.Contains(vars, seg.Var) {
+				vars = append(vars, seg.Var)
+			}
+		}
+	}
+
+	if len(vars) == 0 {
+		return
+	}
+
+	next := vars[0]
+	for i, v := range vars {
+		if v == src.selVar {
+			if i+1 < len(vars) {
+				next = vars[i+1]
+			} else {
+				next = plan.NoVar
+			}
+
+			break
+		}
+	}
+
+	src.selVar = next
+	o.RedrawVisible()
+}
+
+func copyDetailRow(src *detailsSource, item uint64, kind vimnav.CopyKind, sh *Shell) bool {
+	r, ok := src.shownRow(item)
+	if !ok {
+		return false
+	}
+
+	if kind == vimnav.CopySecondary {
+		appkit.CopyToPasteboard(r.Key + ": " + r.Value)
+
+		return true
+	}
+
+	switch {
+	case r.Body != nil:
+		src.copySQL(item, sh)
+	case r.Table != nil:
+		appkit.CopyToPasteboard(r.Table.String())
+	case r.Step != nil:
+		appkit.CopyToPasteboard(app.FormatStepText(strings.TrimSuffix(r.Key, " ⓘ"), r.Value))
+	default:
+		appkit.CopyToPasteboard(r.Value)
+	}
+
+	return true
+}
+
+func rowInspectorVimPane(id string, win, view objc.ID, r *rowInspector, sh *Shell, onBack func() bool) (vimPane, bool) {
+	if r == nil {
+		return vimPane{}, false
+	}
+
+	if r.values != nil && appkit.IsVisible(r.values.View) {
+		return outlinePaneAdapter(id, win, r.values, view, objc.Nil, outlineHandlers{
+			ctx: vimnav.CtxInspectorRow,
+			open: func(item uint64) {
+				openRowInspectorItem(r, item, sh)
+			},
+			insert: func(item uint64) {
+				if n, ok := r.valueSrc.nodes[item]; ok && r.o.InsertPath != nil {
+					r.o.InsertPath(n.Path)
+				}
+			},
+			copyKind: func(item uint64, kind vimnav.CopyKind) bool {
+				return copyRowInspectorItem(r, item, kind)
+			},
+			back: onBack,
+		}), true
+	}
+
+	if r.ShowsJSON() && r.rj.text != nil && appkit.IsVisible(r.rj.text.View) {
+		return rowJSONTextVimPane(id, win, view, r, onBack), true
+	}
+
+	return vimPane{}, false
+}
+
+func openRowInspectorItem(r *rowInspector, item uint64, sh *Shell) {
+	if r.valueSrc.Expandable(item) {
+		if r.values.IsExpanded(item) {
+			r.values.Collapse(item, false)
+		} else {
+			r.values.Expand(item, false)
+		}
+
+		return
+	}
+
+	if n, ok := r.valueSrc.nodes[item]; ok && r.o.InsertPath != nil {
+		r.o.InsertPath(n.Path)
+		if sh != nil {
+			objc.Msg(sh.Window, "makeKeyAndOrderFront:", objc.Nil)
+			sh.Editor.Focus()
+		}
+	}
+}
+
+func copyRowInspectorItem(r *rowInspector, item uint64, kind vimnav.CopyKind) bool {
+	if kind == vimnav.CopyJSON {
+		r.Copy()
+
+		return true
+	}
+
+	n, ok := r.valueSrc.nodes[item]
+	if !ok {
+		return false
+	}
+
+	if kind == vimnav.CopySecondary {
+		appkit.CopyToPasteboard(n.Path)
+	} else {
+		r.copyValue(n.Value())
+	}
+
+	return true
+}
+
+func rowJSONTextVimPane(id string, win, view objc.ID, r *rowInspector, onBack func() bool) vimPane {
+	tv := r.rj.text
+
+	return vimPane{
+		id:        id,
+		ctx:       vimnav.CtxInspectorRow,
+		view:      view,
+		kind:      vimnav.FocusTable,
+		focus:     func() bool { return objc.Send[bool](win, "makeFirstResponder:", tv.View) },
+		isFocused: func(fr objc.ID) bool { return isResponderInView(fr, tv.Scroll) },
+		act: func(act vimnav.Action) bool {
+			return handleTextScrollAction(tv.Scroll, tv.View, act, r.Copy, onBack)
+		},
+	}
+}
+
+func handleTextScrollAction(scroll, docView objc.ID, act vimnav.Action, onCopy func(), onBack func() bool) bool {
+	if scroll == objc.Nil {
+		return false
+	}
+
+	vis := objc.Send[appkit.Rect](scroll, "documentVisibleRect")
+	doc := objc.Send[appkit.Rect](docView, "bounds")
+
+	switch act.Kind {
+	case vimnav.ActionMove:
+		dx := float64(act.DCol) * 24.0
+		dy := float64(act.DRow) * 18.0
+		appkit.ScrollDocumentTo(scroll, appkit.Point{
+			X: max(0, min(vis.Origin.X+dx, max(0, doc.Size.Width-vis.Size.Width))),
+			Y: max(0, min(vis.Origin.Y+dy, max(0, doc.Size.Height-vis.Size.Height))),
+		})
+
+		return true
+	case vimnav.ActionPage:
+		step := max(vis.Size.Height/2, 36.0)
+		dy := float64(act.DRow) * step
+		appkit.ScrollDocumentTo(scroll, appkit.Point{
+			X: vis.Origin.X,
+			Y: max(0, min(vis.Origin.Y+dy, max(0, doc.Size.Height-vis.Size.Height))),
+		})
+
+		return true
+	case vimnav.ActionEdge:
+		appkit.ScrollDocumentTo(scroll, textEdgePoint(vis, doc, act.Horizontal, act.End))
+
+		return true
+	case vimnav.ActionCopy:
+		if onCopy != nil {
+			onCopy()
+
+			return true
+		}
+	case vimnav.ActionBack:
+		return onBack != nil && onBack()
+	default:
+	}
+
+	return false
+}
+
+func textEdgePoint(vis, doc appkit.Rect, horizontal, end bool) appkit.Point {
+	pt := vis.Origin
+	if horizontal {
+		if end {
+			pt.X = max(0, doc.Size.Width-vis.Size.Width)
+		} else {
+			pt.X = 0
+		}
+
+		return pt
+	}
+
+	if end {
+		pt.Y = max(0, doc.Size.Height-vis.Size.Height)
+	} else {
+		pt.Y = 0
+	}
+
+	return pt
 }
 
 func (s *Shell) switchBottomTabKeepingFocus(tabID int, refocus bool) {
@@ -728,6 +1449,18 @@ func (h shellVimHost) setStatus(mode, pending string) {
 func (h shellVimHost) syncEditorStatus() {
 	if h.s != nil && h.s.Bar != nil {
 		h.s.Bar.SetVimStatus(h.s.editorVimMode, h.s.editorVimPending)
+	}
+}
+
+func (h shellVimHost) runLeader(cmd vimnav.LeaderCmd) {
+	if h.s != nil {
+		h.s.runVimLeader(cmd, "")
+	}
+}
+
+func (h shellVimHost) post(fn func()) {
+	if h.s != nil {
+		h.s.main(fn)
 	}
 }
 
@@ -911,8 +1644,21 @@ func (h resultsVimHost) panes() []vimPane {
 		out = append(out, vp)
 	}
 
-	if w.drawer != nil && w.drawer.open() && w.drawer.rows != nil && appkit.IsVisible(w.drawer.rows.values.View) {
-		out = append(out, outlinePaneAdapter("drawer", w.Window, w.drawer.rows.values, w.drawer.view, objc.Nil, outlineHandlers{}))
+	if w.drawer != nil && w.drawer.open() {
+		var sh *Shell
+		if w.app != nil {
+			sh = w.app.Main()
+		}
+		if dp, ok := rowInspectorVimPane("drawer", w.Window, w.drawer.view, w.drawer.rows, sh, func() bool {
+			w.drawer.collapse()
+			if vp, ok := runPanesVimPane("main", w.Window, &w.panes, w.tabs.Selected()); ok && vp.focus != nil {
+				vp.focus()
+			}
+
+			return true
+		}); ok {
+			out = append(out, dp)
+		}
 	}
 
 	return out
@@ -976,6 +1722,19 @@ func (h resultsVimHost) collectTargets(limit int) []vimHintItem {
 
 func (h resultsVimHost) setStatus(string, string) {}
 func (h resultsVimHost) syncEditorStatus()        {}
+func (h resultsVimHost) runLeader(cmd vimnav.LeaderCmd) {
+	if h.w != nil && h.w.app != nil {
+		if sh := h.w.app.Main(); sh != nil {
+			sh.runVimLeader(cmd, "")
+		}
+	}
+}
+
+func (h resultsVimHost) post(fn func()) {
+	if h.w != nil {
+		h.w.main(fn)
+	}
+}
 
 // --- InspectorWindow vimHost ------------------------------------------------
 
@@ -995,8 +1754,21 @@ func (h inspectorVimHost) panes() []vimPane {
 		out = append(out, ip)
 	}
 
-	if w.drawer != nil && w.drawer.open() && w.drawer.rows != nil && appkit.IsVisible(w.drawer.rows.values.View) {
-		out = append(out, outlinePaneAdapter("drawer", w.Window, w.drawer.rows.values, w.drawer.view, objc.Nil, outlineHandlers{}))
+	if w.drawer != nil && w.drawer.open() {
+		var sh *Shell
+		if w.app != nil {
+			sh = w.app.Main()
+		}
+		if dp, ok := rowInspectorVimPane("drawer", w.Window, w.drawer.view, w.drawer.rows, sh, func() bool {
+			w.drawer.collapse()
+			if ip, ok := inspectorVimPane(w.Window, w.pane); ok && ip.focus != nil {
+				ip.focus()
+			}
+
+			return true
+		}); ok {
+			out = append(out, dp)
+		}
 	}
 
 	return out
@@ -1040,6 +1812,19 @@ func (h inspectorVimHost) collectTargets(limit int) []vimHintItem {
 
 func (h inspectorVimHost) setStatus(string, string) {}
 func (h inspectorVimHost) syncEditorStatus()        {}
+func (h inspectorVimHost) runLeader(cmd vimnav.LeaderCmd) {
+	if h.w != nil && h.w.app != nil {
+		if sh := h.w.app.Main(); sh != nil {
+			sh.runVimLeader(cmd, "")
+		}
+	}
+}
+
+func (h inspectorVimHost) post(fn func()) {
+	if h.w != nil {
+		h.w.main(fn)
+	}
+}
 
 // --- lineageWindow vimHost --------------------------------------------------
 
@@ -1056,10 +1841,12 @@ func (h lineageVimHost) panes() []vimPane {
 	lp := w.pane
 
 	return []vimPane{
-		canvasPaneAdapter("lineage", w.window, lp.View, lp.Canvas, lp.Scroll, true, func() {
+		canvasPaneAdapterWithMenu("lineage", w.window, lp.View, lp.Canvas, lp.Scroll, true, func() {
 			lp.fit()
 			lp.minimap.update()
-		}, lp.zoomToFit),
+		}, lp.zoomToFit, func() bool {
+			return popUpLineageMenu(lp)
+		}),
 	}
 }
 
@@ -1080,6 +1867,22 @@ func (h lineageVimHost) collectTargets(limit int) []vimHintItem {
 
 func (h lineageVimHost) setStatus(string, string) {}
 func (h lineageVimHost) syncEditorStatus()        {}
+func (h lineageVimHost) runLeader(cmd vimnav.LeaderCmd) {
+	if h.w != nil && h.w.ctl != nil && h.w.ctl.s != nil {
+		h.w.ctl.s.runVimLeader(cmd, "")
+	}
+}
+
+func (h lineageVimHost) post(fn func()) {
+	w := h.w
+	if w != nil && w.ctl != nil && w.ctl.s != nil {
+		w.ctl.s.main(func() {
+			if w.window != objc.Nil {
+				fn()
+			}
+		})
+	}
+}
 
 // --- Target Collector -------------------------------------------------------
 

@@ -180,8 +180,8 @@ type EditorOptions struct {
 	OnComposeWindow func(m compose.Message)
 	// OnVimMode receives editor Vim mode and pending key sequence updates (main thread).
 	OnVimMode func(mode, pending string)
-	// OnVimNav receives Vimium pane-focus or hint-mode requests from Monaco (main thread).
-	OnVimNav func(action, dir string)
+	// OnVimNav receives Vim commands or pane/tab handoff requests from Monaco (main thread).
+	OnVimNav func(VimNavEvent)
 	// OnVimSave runs when :w is executed in editor Vim mode (main thread).
 	OnVimSave func()
 	// Post runs deferred work on the main thread (Shell.main; nil:
@@ -1297,6 +1297,15 @@ func (p *EditorPane) onApp(method string, params json.RawMessage) {
 	}
 }
 
+// VimNavEvent carries a Vim command or pane/tab handoff emitted by the SQL editor.
+type VimNavEvent struct {
+	Action string `json:"action"`
+	Dir    string `json:"dir"`
+	Leader string `json:"leader"`
+	Word   string `json:"word"`
+	Count  int    `json:"count"`
+}
+
 func (p *EditorPane) onVimApp(method string, params json.RawMessage) {
 	switch method {
 	case "vimMode":
@@ -1309,13 +1318,10 @@ func (p *EditorPane) onVimApp(method string, params json.RawMessage) {
 			p.opts.OnVimMode(v.Mode, v.Pending)
 		}
 	case "vimNav":
-		var v struct {
-			Action string `json:"action"`
-			Dir    string `json:"dir"`
-		}
+		var v VimNavEvent
 
 		if json.Unmarshal(params, &v) == nil && p.opts.OnVimNav != nil {
-			p.opts.OnVimNav(v.Action, v.Dir)
+			p.opts.OnVimNav(v)
 		}
 	case "vimSave":
 		if p.opts.OnVimSave != nil {

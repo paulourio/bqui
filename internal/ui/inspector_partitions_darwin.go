@@ -102,7 +102,8 @@ func (p *InspectorPane) newPartitions() objc.ID {
 	t.bar = appkit.HStack(6, t.picker, t.source, t.refresh)
 
 	t.message = appkit.SecondaryLabel("")
-	t.holder = appkit.NewView()
+	t.holder = appkit.NewCanvas(nil)
+	appkit.SetCanvasFocusable(t.holder, true)
 
 	for _, v := range []objc.ID{t.bar, t.pane.View} {
 		appkit.UseAutoLayout(v)
@@ -292,6 +293,13 @@ func partitionsErrorText(err error) string {
 // chosen one's listing.
 func (p *InspectorPane) showPartitionPlan(plan *partitionPlan) {
 	t := p.parts
+	items := p.partitionPickerItems(plan)
+
+	appkit.SetPopUpMenu(t.picker, items, plan.chosen)
+	p.showPartitionsOf(plan.targets[plan.chosen])
+}
+
+func (p *InspectorPane) partitionPickerItems(plan *partitionPlan) []appkit.MenuItem {
 	items := make([]appkit.MenuItem, len(plan.targets))
 
 	for i, tg := range plan.targets {
@@ -300,16 +308,38 @@ func (p *InspectorPane) showPartitionPlan(plan *partitionPlan) {
 			title += " · " + tg.Column
 		}
 
-		items[i] = appkit.MenuItem{Title: title, Run: func() {
-			if p.parts.plans.peek(p.current.FullID()) == plan && plan.chosen != i {
-				plan.chosen = i
-				p.showPartitionsOf(plan.targets[i])
-			}
-		}}
+		idx := i
+		items[i] = appkit.MenuItem{
+			Title:   title,
+			Checked: func() bool { return idx == plan.chosen },
+			Run: func() {
+				if p.parts.plans.peek(p.current.FullID()) == plan && plan.chosen != idx {
+					plan.chosen = idx
+					appkit.SetPopUpMenu(p.parts.picker, p.partitionPickerItems(plan), plan.chosen)
+					p.showPartitionsOf(plan.targets[idx])
+				}
+			},
+		}
 	}
 
-	appkit.SetPopUpMenu(t.picker, items, plan.chosen)
-	p.showPartitionsOf(plan.targets[plan.chosen])
+	return items
+}
+
+// PopUpPartitionsPicker opens the base-table picker menu for a View over
+// multiple partitioned tables.
+func (p *InspectorPane) PopUpPartitionsPicker() bool {
+	if p == nil || p.parts == nil || p.parts.picker == objc.Nil {
+		return false
+	}
+
+	plan := p.parts.plans.peek(p.parts.forID)
+	if plan == nil || len(plan.targets) <= 1 {
+		return false
+	}
+
+	appkit.PopUpMenu(p.parts.picker, p.partitionPickerItems(plan))
+
+	return true
 }
 
 // showPartitionsOf shows target's listing: the one kept, unless it
@@ -455,6 +485,17 @@ func (p *InspectorPane) partitionsMenu(row int) []appkit.MenuItem {
 // from the copy of INFORMATION_SCHEMA.PARTITIONS, off the main thread. A
 // selection it cannot filter is refused in the status bar.
 func (p *InspectorPane) QueryPartitions(row int) {
+	p.queryPartitions(row, false)
+}
+
+// QueryPartitionsInNewQuery writes a query of the selected partitions (or of
+// line row's when outside the selection) into a brand-new query and focuses
+// the editor.
+func (p *InspectorPane) QueryPartitionsInNewQuery(row int) {
+	p.queryPartitions(row, true)
+}
+
+func (p *InspectorPane) queryPartitions(row int, newQuery bool) {
 	t := p.parts
 	sh := p.editorShell()
 	plan := t.plans.peek(t.forID)
@@ -477,7 +518,7 @@ func (p *InspectorPane) QueryPartitions(row int) {
 	snap := p.host.app.partitionSnapshot()
 
 	if target.Column != "" || known || snap.ID == "" {
-		p.queryPartitionsOf(sh, plan, i, picks, listed)
+		p.queryPartitionsOf(sh, plan, i, picks, listed, newQuery)
 
 		return
 	}
@@ -517,7 +558,7 @@ func (p *InspectorPane) QueryPartitions(row int) {
 			}
 
 			plan.columns[i] = col
-			p.queryPartitionsOf(sh, plan, i, picks, col)
+			p.queryPartitionsOf(sh, plan, i, picks, col, newQuery)
 		})
 	}()
 }
@@ -525,7 +566,7 @@ func (p *InspectorPane) QueryPartitions(row int) {
 // queryPartitionsOf writes the query of picks in plan's table i, whose
 // partition column a copy names as listed (zero: none or not needed).
 func (p *InspectorPane) queryPartitionsOf(sh *Shell, plan *partitionPlan, i int, picks []app.PartitionPick,
-	listed app.PartitionColumn,
+	listed app.PartitionColumn, newQuery bool,
 ) {
 	table, col, err := app.PartitionQuerySource(p.current.ObjectRef(), p.table, plan.targets[i], listed)
 
@@ -536,6 +577,15 @@ func (p *InspectorPane) queryPartitionsOf(sh *Shell, plan *partitionPlan, i int,
 
 	if err != nil {
 		p.notifyPartitionQuery(err)
+
+		return
+	}
+
+	if newQuery {
+		query := app.PartitionQuerySQL(table, where, sh.printOptions())
+		sh.OpenSQLInNewQuery(table.Table, query)
+		objc.Msg(sh.Window, "makeKeyAndOrderFront:", objc.Nil)
+		sh.Editor.Focus()
 
 		return
 	}

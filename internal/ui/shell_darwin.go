@@ -20,6 +20,7 @@ import (
 	"github.com/paulourio/bqlang/formatter"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/app/picker"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/editor"
@@ -165,8 +166,10 @@ type Shell struct {
 	healthBar   *healthSegment
 	// composeWin is the Compose window, while an agent asks (nil
 	// otherwise).
-	composeWin *composeWindow
-	searchWin  *pickerWindow
+	composeWin    *composeWindow
+	searchWin     *pickerWindow
+	keymapsWin    *keymapsWindow
+	lastPickerReq *picker.Request
 	// searchHelps are the window's "?" buttons beside search fields
 	// (History, sidebar); their popovers go with the window.
 	searchHelps []*searchHelp
@@ -519,6 +522,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.Window = appkit.NewWindow(AppName, appkit.MakeRect(0, 0, defaultWidth, defaultHeight))
 	s.vim = newVimController(s.Window, shellVimHost{s})
 	s.Editor.onResponderChange = func() { s.vim.onResponderChanged() }
+	s.vim.setLeader(a.vimCfg.Leader)
 	s.vim.setEnabled(a.vimCfg.Navigation, a.vimCfg.HintChars)
 	s.Editor.WatchFocus(s.Window)
 	// An autosave (on the timer goroutine) clears the edited dot.
@@ -1580,6 +1584,9 @@ func (s *Shell) CostText() string { return appkit.StringValue(s.Cost) }
 func (s *Shell) syncEditorVimOff(opts map[string]any) {
 	if vc, ok := opts["bquiVim"].(app.VimConfig); ok && !vc.Editor {
 		s.editorVimMode, s.editorVimPending = "", ""
+		if s.vim != nil && s.vim.whichKey != nil {
+			s.vim.whichKey.hide()
+		}
 		if !s.vimCfg.Navigation && s.Bar != nil {
 			s.Bar.SetVimStatus("", "")
 		}
@@ -1595,6 +1602,9 @@ func (s *Shell) ShowVimHints() {
 
 func (s *Shell) onVimMode(mode, pending string) {
 	s.editorVimMode, s.editorVimPending = mode, pending
+	if s.vim != nil {
+		s.vim.syncEditorPending(mode, pending, s.vimCfg.Editor)
+	}
 	if s.Bar == nil {
 		return
 	}
@@ -1617,18 +1627,34 @@ func (s *Shell) onVimMode(mode, pending string) {
 	}
 }
 
-func (s *Shell) onVimNav(action, dir string) {
-	if s == nil || s.closed || !s.vimCfg.Navigation || s.vim == nil {
+func (s *Shell) onVimNav(ev VimNavEvent) {
+	if s == nil || s.closed || (!s.vimCfg.Editor && !s.vimCfg.Navigation) {
 		return
 	}
 
-	switch action {
+	switch ev.Action {
 	case "hints":
-		s.ShowVimHints()
-	case "pane":
-		if d, ok := vimnav.ParsePaneDir(dir); ok {
-			s.vim.focusPane(d, 1)
+		if s.vimCfg.Navigation {
+			s.ShowVimHints()
 		}
+	case "pane":
+		if s.vimCfg.Navigation && s.vim != nil {
+			if d, ok := vimnav.ParsePaneDir(ev.Dir); ok {
+				s.vim.focusPane(d, 1)
+			}
+		}
+	case "tab":
+		if s.vimCfg.Navigation && s.vim != nil {
+			dir := 1
+			if ev.Dir == "prev" {
+				dir = -1
+			}
+			s.vim.cycleTab(dir, ev.Count)
+		}
+	case "whichkey":
+		s.showLocalWhichKey()
+	case "leader":
+		s.runVimLeader(vimnav.LeaderCmd(ev.Leader), ev.Word)
 	}
 }
 

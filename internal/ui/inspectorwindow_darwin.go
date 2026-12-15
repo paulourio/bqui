@@ -324,6 +324,7 @@ func (w *InspectorWindow) build(title string, jsonCols int) {
 	appkit.SetKeyEquivalentHandler(w.Window, w.handleKey)
 	appkit.SetWindowCloseHandlers(w.Window, appkit.WindowCloseHandlers{WillClose: w.Close})
 	w.vim = newStandaloneVimController(w.Window, inspectorVimHost{w})
+	w.vim.setLeader(w.app.vimCfg.Leader)
 	w.vim.setEnabled(w.app.vimCfg.Navigation, w.app.vimCfg.HintChars)
 	objc.Msg(objc.Msg(w.split, "view"), "setFrame:", appkit.MakeRect(0, 0, inspectorWindowWidth, inspectorWindowHeight))
 	objc.Msg(w.Window, "setContentViewController:", w.split)

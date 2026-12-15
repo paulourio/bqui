@@ -58,6 +58,7 @@ func (c *lineageCtl) openWindow() {
 	appkit.AddFilling(content, w.pane.View, 0)
 	appkit.SetWindowCloseHandlers(w.window, appkit.WindowCloseHandlers{WillClose: w.closed})
 	w.vim = newStandaloneVimController(w.window, lineageVimHost{w})
+	w.vim.setLeader(c.s.vimCfg.Leader)
 	w.vim.setEnabled(c.s.vimCfg.Navigation, c.s.vimCfg.HintChars)
 	appkit.SetKeyEquivalentHandler(w.window, w.handleKey)
 

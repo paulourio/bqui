@@ -326,7 +326,7 @@ func TestVimLiveToggleAndNavigation(t *testing.T) {
 		}
 
 		// Ctrl+W h from Editor goes left to Sidebar (via onVimNav / direct pane focus).
-		s.onVimNav("pane", "h")
+		s.onVimNav(VimNavEvent{Action: "pane", Dir: "h"})
 		if !s.unified.Outline.Focused() {
 			t.Error("Ctrl+W h from Editor did not focus Sidebar")
 		}
@@ -650,7 +650,7 @@ func TestVimDualModeEditorAndNavigation(t *testing.T) {
 	}
 
 	onMain(t, func() {
-		s.onVimNav("pane", "W")
+		s.onVimNav(VimNavEvent{Action: "pane", Dir: "W"})
 		if s.Editor.isViewOrDescendant(objc.Msg(s.Window, "firstResponder")) {
 			t.Error("onVimNav(pane, W) did not move focus out of Editor")
 		}

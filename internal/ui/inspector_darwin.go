@@ -135,10 +135,11 @@ type InspectorPane struct {
 	// shown stage's columns (nil: none runs).
 	typesCancel context.CancelFunc
 
-	gen     uint64
-	rows    *rowInspector // a result row, as a tree or JSON (inspector_rows_darwin.go)
-	current app.ObjectInfo
-	table   *bigquery.Table // current table/view metadata (nil otherwise)
+	gen       uint64
+	rows      *rowInspector // a result row, as a tree or JSON (inspector_rows_darwin.go)
+	beforeRow *app.ObjectInfo
+	current   app.ObjectInfo
+	table     *bigquery.Table // current table/view metadata (nil otherwise)
 
 	schemaEmpty   objc.ID // "This table has no columns." (Schema tab, no fields)
 	detailsEmpty  objc.ID // "No details to show." (Details tab, no rows)
@@ -526,6 +527,7 @@ func (p *InspectorPane) ShowSections(title, subtitle string, sections []app.Sect
 	p.stopStageTypes() // a stage's own load starts after this
 	p.gen++
 	p.rows.Leave()
+	p.beforeRow = nil
 	p.current = app.ObjectInfo{Kind: app.KindPlaceholder, Name: title}
 
 	p.setTitle(title)
@@ -563,6 +565,11 @@ func (p *InspectorPane) ShowRow(fields []results.Field, row []any, index int64, 
 // showRowHeading heads the row p.rows just started showing: title,
 // subtitle and the copy button, and shows the row view.
 func (p *InspectorPane) showRowHeading() {
+	if p.current.Kind != app.KindPlaceholder && p.current.Name != "" {
+		prev := p.current
+		p.beforeRow = &prev
+	}
+
 	title, subtitle := p.rows.Heading()
 	p.current = app.ObjectInfo{Kind: app.KindPlaceholder, Name: title}
 
@@ -572,6 +579,45 @@ func (p *InspectorPane) showRowHeading() {
 	appkit.SetIconTip(p.copyButton, copyIcon, p.rows.CopyTip())
 	appkit.SetHidden(p.copyButton, false)
 	p.setState(stateRow)
+}
+
+// LeaveRow closes the transient Row Inspector view and restores the previously
+// inspected catalog object or job (or the empty state when none preceded it).
+func (p *InspectorPane) LeaveRow(win objc.ID) bool {
+	if p == nil || objc.Send[bool](p.rows.View(), "isHidden") {
+		return false
+	}
+
+	switch {
+	case p.beforeRow != nil:
+		prev := *p.beforeRow
+		p.beforeRow = nil
+		if p.table != nil && p.table.TableReference != nil && p.table.TableReference.TableId == prev.Name {
+			p.ShowTable(prev, p.table)
+		} else {
+			p.Show(prev)
+		}
+	case p.job != nil:
+		p.ShowJob(p.job.ref)
+	default:
+		p.rows.Leave()
+		p.setTitle("")
+		p.setSubtitle("")
+		p.setActions(app.ObjectInfo{}, "")
+		p.setState(stateEmpty)
+	}
+
+	if ip, ok := inspectorVimPane(win, p); ok && ip.focus != nil {
+		ip.focus()
+	} else if sh := p.editorShell(); sh != nil && sh.Window == win {
+		if bp, ok := sh.bottomVimPane(); ok && bp.focus != nil {
+			bp.focus()
+		} else {
+			sh.Editor.Focus()
+		}
+	}
+
+	return true
 }
 
 // ValueRows reports visible value-tree rows and the selected path (smoke).
@@ -863,6 +909,7 @@ func (p *InspectorPane) ShowTable(info app.ObjectInfo, tbl *bigquery.Table) {
 	p.cancelFetches()
 	p.gen++
 	p.rows.Leave()
+	p.beforeRow = nil
 	if info.FullID() != p.current.FullID() {
 		p.leaveObject()
 	}
@@ -963,6 +1010,7 @@ func (p *InspectorPane) beginJob(ref bq.JobRef) (uint64, app.ObjectInfo) {
 	p.resetPartitions() // a view's plan in flight must not list into the job
 	p.gen++
 	p.rows.Leave()
+	p.beforeRow = nil
 
 	info := app.ObjectInfo{Kind: app.KindPlaceholder, Project: ref.Project, Name: ref.JobID}
 	p.current = info
@@ -1034,6 +1082,7 @@ func (p *InspectorPane) Show(info app.ObjectInfo) {
 	p.cancelFetches()
 	p.gen++
 	p.rows.Leave()
+	p.beforeRow = nil
 	gen := p.gen
 
 	// Re-selecting the same object keeps its preview (and running query).
@@ -1142,6 +1191,75 @@ func (p *InspectorPane) layoutActions(query, insert bool) {
 	}
 
 	objc.Msg(p.copyToActions, "setConstant:", -gap)
+}
+
+// QueryObject queries the currently inspected table/view in the current query
+// (when !newQuery) or in a new query (when newQuery).
+func (p *InspectorPane) QueryObject(newQuery bool) bool {
+	if p == nil || !p.current.HasTableSchema() {
+		return false
+	}
+
+	sh := p.editorShell()
+	if sh == nil {
+		return false
+	}
+
+	if newQuery {
+		sh.QueryInNewQuery(p.current)
+	} else {
+		sh.Editor.AppendText(selectStar(p.current))
+		objc.Msg(sh.Window, "makeKeyAndOrderFront:", objc.Nil)
+		sh.Editor.Focus()
+	}
+
+	return true
+}
+
+// PopOutWindow opens the currently inspected object or job in a detached
+// InspectorWindow when supported.
+func (p *InspectorPane) PopOutWindow() bool {
+	if p == nil || !p.CanOpenWindow() {
+		return false
+	}
+
+	if p.host.onPopOut != nil {
+		p.host.onPopOut()
+
+		return true
+	}
+
+	if sh := p.editorShell(); sh != nil {
+		if p.job != nil {
+			sh.OpenJobInspectorWindow(p.job.ref)
+		} else {
+			sh.OpenObjectInspectorWindow(p.current)
+		}
+
+		return true
+	}
+
+	return false
+}
+
+// copySchemaJSON copies the selected field's schema JSON (or the whole table's
+// schema JSON when item is a group heading or 0).
+func (p *InspectorPane) copySchemaJSON(item uint64) bool {
+	if p == nil || p.table == nil || !p.current.HasTableSchema() {
+		return false
+	}
+
+	name := p.current.FullID()
+	load := app.TableLoaded(p.table)
+	if f, ok := p.schemaSrc.fields[item]; ok && !f.Group {
+		p.copySchema(&app.SchemaCopy{Name: name, Load: load, Path: p.schemaSrc.pathParts(item)})
+
+		return true
+	}
+
+	p.copySchema(&app.SchemaCopy{Name: name, Load: load})
+
+	return true
 }
 
 // QueryCurrent appends a SELECT of the shown object to the editor and
@@ -1708,7 +1826,8 @@ func (p *InspectorPane) newPreview() objc.ID {
 	p.prompt = newPreviewPrompt(func() { p.LoadViewPreview() })
 	p.viewPrompt = p.prompt.stack
 
-	p.previewHolder = appkit.NewView()
+	p.previewHolder = appkit.NewCanvas(nil)
+	appkit.SetCanvasFocusable(p.previewHolder, true)
 	appkit.AddFilling(p.previewHolder, p.preview.View, 0)
 	appkit.UseAutoLayout(p.viewPrompt)
 	objc.Msg(p.previewHolder, "addSubview:", p.viewPrompt)

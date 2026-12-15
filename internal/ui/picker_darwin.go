@@ -138,7 +138,28 @@ func (s *Shell) openPicker() {
 		w.selectScope(0)
 		return
 	}
-	w := &pickerWindow{s: s, index: -1, dark: s.Dark(), request: picker.Request{Mode: picker.All, Sources: s.pickerSources()}, previewQueue: make(chan pickerPreview, 1)}
+	s.openPickerWith(picker.Request{Mode: picker.All, Sources: s.pickerSources()})
+}
+
+func (s *Shell) openPickerWith(req picker.Request) {
+	s.vim.cancelHintsIfActive()
+	if s.vim != nil && s.vim.whichKey != nil {
+		s.vim.whichKey.hide()
+	}
+
+	if req.Sources == 0 {
+		req.Sources = s.pickerSources()
+	}
+
+	if w := s.searchWin; w != nil {
+		w.request = req
+		appkit.SetString(w.field, req.Prompt)
+		appkit.SetChecked(w.regex, req.Regex)
+		w.applyFilter(req.Mode, req.Sources, req.TableObjectsOnly)
+		w.focus()
+		return
+	}
+	w := &pickerWindow{s: s, index: -1, dark: s.Dark(), request: req, previewQueue: make(chan pickerPreview, 1)}
 	w.ctx, w.cancel = context.WithCancel(context.Background())
 	s.searchWin = w
 	parent := objc.Send[appkit.Rect](s.Window, "frame")
@@ -171,9 +192,12 @@ func (s *Shell) openPicker() {
 		w.request.Mode = picker.Mode(i)
 		w.customFilters()
 	})
-	w.modes.Select(int(picker.All))
-	w.regex = appkit.Checkbox("Regex", false, func(on bool) { w.request.Regex = on; w.search() })
+	w.modes.Select(int(req.Mode))
+	w.regex = appkit.Checkbox("Regex", req.Regex, func(on bool) { w.request.Regex = on; w.search() })
 	w.showRegex()
+	if req.Prompt != "" {
+		appkit.SetString(w.field, req.Prompt)
+	}
 	w.sourceChecks = make(map[picker.Source]objc.ID, len(picker.SourceList))
 	sources := make([]objc.ID, 0, len(picker.SourceList))
 	for _, item := range picker.SourceList {
@@ -660,6 +684,8 @@ func (w *pickerWindow) releaseThemeColors() {
 }
 
 func (w *pickerWindow) closed() {
+	lastReq := w.request
+	w.s.lastPickerReq = &lastReq
 	w.cancel()
 	w.help.release()
 	w.session.Close()
@@ -690,4 +716,5 @@ func (s *Shell) closePicker() {
 	if s.searchWin != nil {
 		objc.Msg(s.searchWin.window, "close")
 	}
+	s.closeKeymapsPicker()
 }

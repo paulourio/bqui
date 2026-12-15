@@ -604,7 +604,8 @@ func (u *UnifiedSidebar) onDoubleClick(id uint64) {
 }
 
 // openVimRow activates a row from Vim navigation: saved queries open in the
-// editor and focus it; other rows follow a double-click.
+// editor and focus it; catalog leaf objects open and focus the Inspector;
+// containers toggle expansion.
 func (u *UnifiedSidebar) openVimRow(id uint64) {
 	n, ok := u.nodes[id]
 	if !ok || n.header {
@@ -621,7 +622,182 @@ func (u *UnifiedSidebar) openVimRow(id uint64) {
 		return
 	}
 
+	if !expandsInPlace(n) {
+		if info, ok := u.objectInfo(n); ok && app.CanOpenInspectorWindow(info, false) {
+			u.s.Inspect(info)
+			if ip, ok := inspectorVimPane(u.s.Window, u.s.Inspector); ok && ip.focus != nil {
+				ip.focus()
+			}
+
+			return
+		}
+	}
+
 	u.onDoubleClick(id)
+}
+
+func (u *UnifiedSidebar) activePaneContext() vimnav.PaneContext {
+	if u == nil {
+		return vimnav.CtxSidebarQueries
+	}
+
+	sel := u.Outline.Selected()
+	if n, ok := u.nodes[sel]; ok {
+		if n.header {
+			if n.key == sectionPrefix+"queries" {
+				return vimnav.CtxSidebarQueries
+			}
+
+			return vimnav.CtxSidebarExplorer
+		}
+
+		if n.kind.Source == app.SourceQueries {
+			return vimnav.CtxSidebarQueries
+		}
+
+		return vimnav.CtxSidebarExplorer
+	}
+
+	return vimnav.CtxSidebarQueries
+}
+
+func (u *UnifiedSidebar) objectInfo(n sidebarNode) (app.ObjectInfo, bool) {
+	if node, ok := explorerNode(n); ok {
+		return u.s.Explorer.Model.Info(node)
+	}
+
+	if tid, ok := u.tableID(n); ok {
+		if tn, ok := u.s.Workbooks.tables.byID[tid]; ok && tn.Temp == nil {
+			return tn.Object, tn.Object.Name != ""
+		}
+	}
+
+	return app.ObjectInfo{}, false
+}
+
+func (u *UnifiedSidebar) vimCopy(id uint64, kind vimnav.CopyKind) bool {
+	n, ok := u.nodes[id]
+	if !ok || n.header {
+		return false
+	}
+
+	if n.kind.Source == app.SourceQueries {
+		lib := u.s.Workspace.Library()
+		if lib == nil {
+			return false
+		}
+
+		if path, ok := savedQueryPath(n); ok {
+			appkit.CopyToPasteboard(filepath.Join(lib.Root, path))
+
+			return true
+		}
+
+		if n.kind.Query == app.QueryFolder {
+			if rel, ok := strings.CutPrefix(n.key, "dir:"); ok && rel != "" {
+				appkit.CopyToPasteboard(filepath.Join(lib.Root, rel))
+
+				return true
+			}
+		}
+
+		return false
+	}
+
+	if kind == vimnav.CopySecondary {
+		if info, ok := u.objectInfo(n); ok && info.FullID() != "" {
+			appkit.CopyToPasteboard(info.FullID())
+
+			return true
+		}
+	}
+
+	if txt := u.copyText(id); txt != "" {
+		appkit.CopyToPasteboard(txt)
+
+		return true
+	}
+
+	return false
+}
+
+func (u *UnifiedSidebar) vimQuery(id uint64, newQuery bool) bool {
+	n, ok := u.nodes[id]
+	if !ok || n.header {
+		return false
+	}
+
+	info, ok := u.objectInfo(n)
+	if !ok || !info.HasTableSchema() {
+		return false
+	}
+
+	if newQuery {
+		u.s.QueryInNewQuery(info)
+	} else {
+		u.s.Editor.AppendText(selectStar(info))
+		u.s.Editor.Focus()
+	}
+
+	return true
+}
+
+func (u *UnifiedSidebar) vimPreview(id uint64) bool {
+	n, ok := u.nodes[id]
+	if !ok || n.header {
+		return false
+	}
+
+	info, ok := u.objectInfo(n)
+	if !ok || !info.HasTableSchema() {
+		return false
+	}
+
+	u.s.Preview(info)
+
+	return true
+}
+
+func (u *UnifiedSidebar) vimRefresh(id uint64) bool {
+	n, ok := u.nodes[id]
+	if !ok {
+		return false
+	}
+
+	if n.header && n.key == sectionPrefix+"queries" || n.kind.Source == app.SourceQueries {
+		u.s.Workbooks.Reload()
+
+		return true
+	}
+
+	if node, ok := explorerNode(n); ok {
+		u.s.Explorer.Refresh(node)
+
+		return true
+	}
+
+	if info, ok := u.objectInfo(n); ok && app.CanOpenInspectorWindow(info, false) {
+		u.s.forgetMetadata(info.FullID())
+		u.s.Inspect(info)
+
+		return true
+	}
+
+	return false
+}
+
+func (u *UnifiedSidebar) vimOpenWindow(id uint64) bool {
+	n, ok := u.nodes[id]
+	if !ok || n.header {
+		return false
+	}
+
+	info, ok := u.objectInfo(n)
+	if !ok || !app.CanOpenInspectorWindow(info, false) {
+		return false
+	}
+
+	return u.s.OpenObjectInspectorWindow(info) != nil
 }
 
 // vimTreeAction runs file-tree Vim commands (%, A, r, dd) on the Queries
