@@ -802,6 +802,7 @@
     var hopLayer = null; // overlay <div> attached only while hopState is in 'label' phase
     var lastHoverPos = null; // position where K opened hover (for K-K focus)
     var hoverTimer = null;
+    var leaderPTimer = null; // disambiguates <leader>p paste vs <leader>pv/po/pe when navigation=true
 
     // Pending command parser state grouped into one record.
     var pend = { count1: '', op: '', count2: '', prefix: '', reg: '', len: 0 };
@@ -852,8 +853,7 @@
       if (pend.op) s += pend.op;
       if (pend.count2) s += pend.count2;
       if (pend.prefix) {
-        if (pend.prefix === '<leader>') s += leaderGlyph();
-        else if (pend.prefix === '<leader>h') s += leaderGlyph() + 'h';
+        if (pend.prefix.indexOf('<leader>') === 0) s += leaderGlyph() + pend.prefix.slice(8);
         else if (pend.prefix === '^W') s += '⌃W (hjklw)';
         else s += pend.prefix === ' ' ? '␣' : pend.prefix;
       }
@@ -881,6 +881,7 @@
     }
 
     function clearPending() {
+      if (leaderPTimer) { clearTimeout(leaderPTimer); leaderPTimer = null; }
       pend.count1 = '';
       pend.op = '';
       pend.count2 = '';
@@ -2461,6 +2462,74 @@
       return { matches: scan.matches.length, idx: idx, capped: scan.capped };
     }
 
+    function currentWordOrSelection() {
+      var model = ed.getModel();
+      if (!model) return '';
+      var sel = currentSelections()[0];
+      if ((curMode === 'VISUAL' || curMode === 'V-LINE') && sel && !sel.isEmpty() &&
+          sel.startLineNumber === sel.endLineNumber) {
+        var raw = model.getValueInRange(sel).trim();
+        if (raw) return raw.length > 256 ? raw.slice(0, 256) : raw;
+      }
+      var pos = clampNormalPos(model, selCursorPos(sel));
+      var r = wordObjectRange(monaco, model, pos, true, false, 1);
+      if (!r) return '';
+      var w = model.getValueInRange(r).trim();
+      if (!w || !/[A-Za-z0-9_]/.test(w)) return '';
+      return w.length > 256 ? w.slice(0, 256) : w;
+    }
+
+    function exitVisualToNormal() {
+      if (curMode !== 'VISUAL' && curMode !== 'V-LINE') return;
+      var model = ed.getModel();
+      desiredCols = [];
+      if (model) {
+        var vSels = currentSelections().map(function (s) {
+          var p = curMode === 'V-LINE'
+            ? makePos(selCursorPos(s).lineNumber, firstNonBlankCol(model.getLineContent(selCursorPos(s).lineNumber)))
+            : visualCellsFromSelection(model, s).head;
+          return new monaco.Selection(p.lineNumber, p.column, p.lineNumber, p.column);
+        });
+        setSelectionsVim(vSels);
+      }
+      setMode('NORMAL');
+    }
+
+    function toggleLineComments(count) {
+      if (isReadOnly()) return;
+      var model = ed.getModel();
+      if (!model) return;
+      if (count > 1) {
+        var maxL = model.getLineCount();
+        var expanded = currentSelections().map(function (s) {
+          var l1 = selCursorPos(s).lineNumber;
+          var l2 = clamp(l1 + count - 1, 1, maxL);
+          return selectionFromVisualLines(monaco, model, l1, l2);
+        });
+        setSelectionsVim(expanded);
+        runEditorAction('editor.action.commentLine');
+        setSelectionsVim(expanded.map(function (s) {
+          var ln = s.startLineNumber;
+          var col = firstNonBlankCol(model.getLineContent(ln));
+          return new monaco.Selection(ln, col, ln, col);
+        }));
+        return;
+      }
+      runEditorAction('editor.action.commentLine');
+      clampCurrentSelectionsNormal(model);
+    }
+
+    function armLeaderPTimer() {
+      if (leaderPTimer) clearTimeout(leaderPTimer);
+      leaderPTimer = setTimeout(function () {
+        leaderPTimer = null;
+        if (!enabled || pend.prefix !== '<leader>p') return;
+        clearPending();
+        emitMode();
+        runPaste(false, 1, '+', false);
+      }, 200);
+    }
+
     function searchWordUnderCursor(dir, count) {
       var model = ed.getModel();
       if (!model) return;
@@ -3447,8 +3516,8 @@
 
       if (pend.prefix === '<leader>') {
         var lOp = pend.op;
-        var lReg = pend.reg;
         var lCount = effectiveCount(1);
+        var lHasCount = hasExplicitCount();
         if (key === 'h') {
           pend.prefix = '<leader>h';
           if (!bumpPending()) return;
@@ -3491,21 +3560,129 @@
           runOpLinewise('y', lCount, '+', false);
           return;
         }
-        if (key === 'p' || key === 'P') {
+        if (key === 'D') {
+          if (curMode === 'VISUAL' || curMode === 'V-LINE') {
+            clearPending();
+            emitMode();
+            runVisualOperator('d', '_');
+            return;
+          }
+          pend.reg = '_';
+          pend.op = 'd';
+          pend.prefix = '';
+          if (!bumpPending()) return;
+          emitMode();
+          return;
+        }
+        if (key === 'P') {
           clearPending();
           emitMode();
-          runPaste(key === 'P', lCount, '+', false);
+          runPaste(true, lCount, '+', false);
+          return;
+        }
+        if (key === 'p') {
+          if (!cfg.navigation || curMode === 'VISUAL' || curMode === 'V-LINE' || lHasCount) {
+            clearPending();
+            emitMode();
+            runPaste(false, lCount, '+', false);
+            return;
+          }
+          pend.prefix = '<leader>p';
+          if (!bumpPending()) return;
+          armLeaderPTimer();
+          emitMode();
+          return;
+        }
+        if (key === 's' || key === 'c' || key === 'l') {
+          pend.prefix = '<leader>' + key;
+          if (!bumpPending()) return;
+          emitMode();
           return;
         }
         clearPending();
+        if (key === '?') {
+          emitMode();
+          app('vimNav', { action: 'whichkey' });
+          return;
+        }
+        if (key === cfg.leader) {
+          if (curMode === 'VISUAL' || curMode === 'V-LINE') exitVisualToNormal();
+          else emitMode();
+          app('vimNav', { action: 'leader', leader: 'search.all' });
+          return;
+        }
         emitMode();
         if (key === 'f' && cfg.navigation && curMode === 'NORMAL') {
           app('vimNav', { action: 'hints' });
           return;
         }
-        if (key === cfg.leader && cfg.leader === ' ') {
-          applyMotion({ kind: 'l' }, lCount);
+        return;
+      }
+
+      if (pend.prefix === '<leader>p') {
+        clearPending();
+        emitMode();
+        if (key === 'v' || key === 'o') {
+          app('vimNav', { action: 'leader', leader: 'pane.queries' });
           return;
+        }
+        if (key === 'e') {
+          app('vimNav', { action: 'leader', leader: 'pane.explorer' });
+          return;
+        }
+        runPaste(false, 1, '+', false);
+        return;
+      }
+
+      if (pend.prefix === '<leader>s') {
+        var sMap = {
+          k: 'search.keymaps',
+          f: 'search.files',
+          g: 'search.grep',
+          w: 'search.word',
+          '.': 'search.recent',
+          r: 'search.resume',
+          d: 'view.diagnostics',
+          h: 'view.help',
+        };
+        var sCmd = sMap[key];
+        var sWord = key === 'w' ? currentWordOrSelection() : '';
+        clearPending();
+        if (!sCmd) {
+          emitMode();
+          return;
+        }
+        if (curMode === 'VISUAL' || curMode === 'V-LINE') exitVisualToNormal();
+        else emitMode();
+        var sPayload = { action: 'leader', leader: sCmd };
+        if (sWord) sPayload.word = sWord;
+        app('vimNav', sPayload);
+        return;
+      }
+
+      if (pend.prefix === '<leader>c') {
+        clearPending();
+        if (key === 'f') {
+          if (curMode === 'VISUAL' || curMode === 'V-LINE') exitVisualToNormal();
+          else emitMode();
+          app('vimNav', { action: 'leader', leader: 'code.format' });
+          return;
+        }
+        emitMode();
+        return;
+      }
+
+      if (pend.prefix === '<leader>l') {
+        clearPending();
+        if (key === 't' || key === 'T') {
+          if (curMode === 'VISUAL' || curMode === 'V-LINE') exitVisualToNormal();
+          else emitMode();
+          app('vimNav', { action: 'leader', leader: 'view.diagnostics' });
+          return;
+        }
+        emitMode();
+        if (key === 'd' && curMode === 'NORMAL') {
+          showOrFocusHover();
         }
         return;
       }
@@ -3578,6 +3755,39 @@
           runEditorAction('editor.action.revealDefinition');
           return;
         }
+        if (key === 'O' && !pend.op && curMode === 'NORMAL') {
+          clearPending();
+          emitMode();
+          runEditorAction('editor.action.quickOutline');
+          return;
+        }
+        if ((key === 't' || key === 'T') && !pend.op && cfg.navigation && curMode === 'NORMAL') {
+          var tabCnt = hasExplicitCount() ? effectiveCount(1) : 0;
+          clearPending();
+          emitMode();
+          app('vimNav', { action: 'tab', dir: key === 't' ? 'next' : 'prev', count: tabCnt });
+          return;
+        }
+        if (key === 'r' && !pend.op) {
+          pend.prefix = 'gr';
+          if (!bumpPending()) return;
+          emitMode();
+          return;
+        }
+        if (key === 'c' && !pend.op) {
+          if (curMode === 'VISUAL' || curMode === 'V-LINE') {
+            clearPending();
+            if (!isReadOnly()) {
+              runEditorAction('editor.action.commentLine');
+            }
+            exitVisualToNormal();
+            return;
+          }
+          pend.prefix = 'gc';
+          if (!bumpPending()) return;
+          emitMode();
+          return;
+        }
         if (key === 'g') {
           var ggOp = pend.op;
           var ggReg = pend.reg;
@@ -3607,6 +3817,29 @@
         }
         clearPending();
         emitMode();
+        return;
+      }
+
+      if (pend.prefix === 'gr') {
+        clearPending();
+        emitMode();
+        if (key === 'a') {
+          runEditorAction('editor.action.quickFix');
+        } else if (curMode === 'NORMAL') {
+          if (key === 'n') runEditorAction('editor.action.rename');
+          else if (key === 'r') runEditorAction('editor.action.goToReferences');
+          else if (key === 'd') runEditorAction('editor.action.revealDefinition');
+        }
+        return;
+      }
+
+      if (pend.prefix === 'gc') {
+        var gcCount = effectiveCount(1);
+        clearPending();
+        emitMode();
+        if (key === 'c' && curMode === 'NORMAL') {
+          toggleLineComments(gcCount);
+        }
         return;
       }
 

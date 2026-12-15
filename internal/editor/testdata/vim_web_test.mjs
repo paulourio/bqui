@@ -1038,7 +1038,7 @@ recv('setLock', { doc: 'vim-ro', locked: false });
     sendKeys(' yy');
     assert.equal(sysClip, 'FROM beta', '<leader>yy yanks line to system clipboard');
     sendKeys(' p');
-    await new Promise(r => setTimeout(r, 15));
+    await new Promise(r => setTimeout(r, 230));
     assert.equal(h.ed.getModel().getValue(), 'SELECT alpha\nFROM beta\nFROM beta\nWHERE gamma = 1',
       '<leader>p preserves linewise paste for matching + register');
 
@@ -1286,4 +1286,137 @@ recv('setText', { doc: 'doc-u-f', path: '/tmp/uf.sql', text: 'SELECT tbl_one' })
 h.ed.setPosition({ lineNumber: 1, column: 1 });
 sendKeys('f_');
 assert.equal(h.ed.getPosition().column, 11, 'f_ finds underscore character');
+
+// =========================================================================
+// 25. Unified <leader> chords, <leader>D black-hole, gr* LSP, gO, gcc, gt/gT
+// =========================================================================
+{
+  recv('setOptions', { bquiVim: { editor: true, navigation: true, hintChars: 'asdfghjkl', leader: ' ' } });
+  recv('setText', {
+    doc: 'doc-phase1',
+    path: '/tmp/p1.sql',
+    text: 'SELECT customer_id, order_date\nFROM orders\nWHERE total > 10',
+  });
+  h.ed.setPosition({ lineNumber: 1, column: 10 }); // inside 'customer_id'
+
+  // <leader>s emits pending '␣s', then k dispatches search.keymaps.
+  postedEnvs.length = 0;
+  sendKeys(' s');
+  assert.deepEqual(lastApp('vimMode'), { mode: 'NORMAL', pending: '␣s' }, '<leader>s emits ␣s pending prefix');
+  sendKey('k');
+  assert.deepEqual(lastApp('vimNav'), { action: 'leader', leader: 'search.keymaps' }, '<leader>sk emits search.keymaps');
+  assert.deepEqual(lastApp('vimMode'), { mode: 'NORMAL', pending: '' });
+
+  // <leader>sw sends word under cursor.
+  postedEnvs.length = 0;
+  sendKeys(' sw');
+  assert.deepEqual(
+    lastApp('vimNav'),
+    { action: 'leader', leader: 'search.word', word: 'customer_id' },
+    '<leader>sw extracts identifier under cursor',
+  );
+
+  // Visual <leader>sw sends selected text and returns to NORMAL.
+  h.ed.setPosition({ lineNumber: 2, column: 6 }); // 'orders'
+  postedEnvs.length = 0;
+  sendKeys('ve sw');
+  assert.deepEqual(
+    lastApp('vimNav'),
+    { action: 'leader', leader: 'search.word', word: 'orders' },
+    'Visual <leader>sw extracts visual selection',
+  );
+  assert.equal(sandbox.window.bqui.vimState().mode, 'NORMAL', 'Visual <leader>sw exits to NORMAL');
+
+  // Other <leader>s*, <leader><leader>, <leader>?, <leader>cf, <leader>lt/lT, <leader>pv/po/pe.
+  const leaderCases = [
+    [' sf', { action: 'leader', leader: 'search.files' }],
+    [' sg', { action: 'leader', leader: 'search.grep' }],
+    [' s.', { action: 'leader', leader: 'search.recent' }],
+    [' sr', { action: 'leader', leader: 'search.resume' }],
+    [' sd', { action: 'leader', leader: 'view.diagnostics' }],
+    [' sh', { action: 'leader', leader: 'view.help' }],
+    ['  ', { action: 'leader', leader: 'search.all' }],
+    [' ?', { action: 'whichkey' }],
+    [' cf', { action: 'leader', leader: 'code.format' }],
+    [' lt', { action: 'leader', leader: 'view.diagnostics' }],
+    [' lT', { action: 'leader', leader: 'view.diagnostics' }],
+    [' pv', { action: 'leader', leader: 'pane.queries' }],
+    [' po', { action: 'leader', leader: 'pane.queries' }],
+    [' pe', { action: 'leader', leader: 'pane.explorer' }],
+  ];
+  for (const [keys, expected] of leaderCases) {
+    postedEnvs.length = 0;
+    sendKeys(keys);
+    assert.deepEqual(lastApp('vimNav'), expected, `keys ${JSON.stringify(keys)} -> ${JSON.stringify(expected)}`);
+  }
+
+  // <leader>ld triggers showHover.
+  h.actionRuns.length = 0;
+  sendKeys(' ld');
+  await new Promise(r => setTimeout(r, 10));
+  assert.ok(h.actionRuns.includes('editor.action.showHover'), '<leader>ld triggers showHover');
+
+  // <leader>D black-hole delete in Normal and Visual leaves unnamed register intact.
+  recv('setText', { doc: 'doc-bh', path: '/tmp/bh.sql', text: 'keep_me\ndelete_one delete_two\ndelete_line' });
+  h.ed.setPosition({ lineNumber: 1, column: 1 });
+  sendKeys('yiw'); // unnamed register = 'keep_me'
+  h.ed.setPosition({ lineNumber: 2, column: 1 });
+  sendKeys(' Dw');
+  assert.equal(h.ed.getModel().getLineContent(2), 'delete_two', '<leader>Dw deletes word');
+  sendKeys('ve D');
+  assert.equal(h.ed.getModel().getLineContent(2), '', 'Visual <leader>D deletes selection');
+  h.ed.setPosition({ lineNumber: 3, column: 1 });
+  sendKeys(' Dd');
+  assert.equal(h.ed.getModel().getValue(), 'keep_me\n', '<leader>Dd deletes line');
+  h.ed.setPosition({ lineNumber: 2, column: 1 });
+  sendKey('P');
+  assert.equal(h.ed.getModel().getLineContent(2), 'keep_me', '<leader>D never overwrote unnamed register');
+
+  // gr* LSP actions (gra, grn, grr, grd), gO, and gcc / gc comment toggle.
+  postedEnvs.length = 0;
+  h.actionRuns.length = 0;
+  sendKeys('gr');
+  assert.deepEqual(lastApp('vimMode'), { mode: 'NORMAL', pending: 'gr' }, 'gr emits gr pending prefix');
+  sendKey('a');
+  sendKeys('grn');
+  sendKeys('grr');
+  sendKeys('grd');
+  sendKeys('gO');
+  sendKeys('gcc');
+  assert.deepEqual(h.actionRuns, [
+    'editor.action.quickFix',
+    'editor.action.rename',
+    'editor.action.goToReferences',
+    'editor.action.revealDefinition',
+    'editor.action.quickOutline',
+    'editor.action.commentLine',
+  ], 'gr*, gO, and gcc run matching Monaco editor actions');
+
+  // Visual gc toggles line comments and exits to NORMAL.
+  h.actionRuns.length = 0;
+  sendKeys('Vgc');
+  assert.deepEqual(h.actionRuns, ['editor.action.commentLine'], 'Visual gc triggers commentLine');
+  assert.equal(sandbox.window.bqui.vimState().mode, 'NORMAL', 'Visual gc exits to NORMAL');
+
+  // gt, 2gt, gT emit tab navigation when navigation=true, and not when navigation=false.
+  postedEnvs.length = 0;
+  sendKeys('gt');
+  assert.deepEqual(lastApp('vimNav'), { action: 'tab', dir: 'next', count: 0 }, 'gt emits next tab');
+  postedEnvs.length = 0;
+  sendKeys('2gt');
+  assert.deepEqual(lastApp('vimNav'), { action: 'tab', dir: 'next', count: 2 }, '2gt emits tab count 2');
+  postedEnvs.length = 0;
+  sendKeys('gT');
+  assert.deepEqual(lastApp('vimNav'), { action: 'tab', dir: 'prev', count: 0 }, 'gT emits prev tab');
+
+  recv('setOptions', { bquiVim: { editor: true, navigation: false, hintChars: 'asdfghjkl', leader: ' ' } });
+  postedEnvs.length = 0;
+  sendKeys('gt');
+  assert.equal(lastApp('vimNav'), undefined, 'gt does not emit vimNav when navigation=false');
+  // Global editor <leader>sk still works when navigation=false!
+  sendKeys(' sk');
+  assert.deepEqual(lastApp('vimNav'), { action: 'leader', leader: 'search.keymaps' }, '<leader>sk works with editor=true, navigation=false');
+  recv('setOptions', { bquiVim: { editor: true, navigation: true, hintChars: 'asdfghjkl', leader: ' ' } });
+}
+
 
