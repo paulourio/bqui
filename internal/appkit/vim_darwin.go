@@ -437,3 +437,128 @@ func visibleTableRows(view objc.ID) int {
 
 	return fallbackRows
 }
+
+// WhichKeyRow is one keybinding entry rendered inside a which-key overlay card.
+type WhichKeyRow struct {
+	Key     string
+	Label   string
+	IsGroup bool
+}
+
+const (
+	maxWhichKeyDrawnRows = 64
+	whichKeySideMargin   = 14.0
+	whichKeyBottomMargin = 32.0
+	whichKeyPadX         = 14.0
+	whichKeyPadY         = 10.0
+	whichKeyHeaderH      = 24.0
+	whichKeyRowH         = 20.0
+	whichKeyColGap       = 16.0
+	whichKeyMinColW      = 230.0
+	whichKeyKeyW         = 72.0
+	whichKeyArrowW       = 16.0
+	whichKeyRadius       = 8.0
+)
+
+// DrawWhichKeyCard renders a bottom-anchored, multi-column which-key card
+// inside flipped overlay bounds.
+func DrawWhichKeyCard(bounds Rect, title, footer string, rows []WhichKeyRow) {
+	if len(rows) == 0 || bounds.Size.Width < 160 || bounds.Size.Height < 90 {
+		return
+	}
+
+	if len(rows) > maxWhichKeyDrawnRows {
+		rows = rows[:maxWhichKeyDrawnRows]
+	}
+
+	cardW := max(160.0, bounds.Size.Width-2*whichKeySideMargin)
+	availW := max(120.0, cardW-2*whichKeyPadX)
+	cols := min(max(int((availW+whichKeyColGap)/(whichKeyMinColW+whichKeyColGap)), 1), 4)
+	if len(rows) < cols {
+		cols = max(len(rows), 1)
+	}
+
+	maxAvailH := max(60.0, bounds.Size.Height-whichKeyBottomMargin-whichKeySideMargin)
+	maxRowLines := max(int((maxAvailH-2*whichKeyPadY-whichKeyHeaderH)/whichKeyRowH), 1)
+	rowsPerCol := min((len(rows)+cols-1)/cols, maxRowLines)
+	visibleCount := min(len(rows), rowsPerCol*cols)
+	rows = rows[:visibleCount]
+
+	cardH := 2*whichKeyPadY + whichKeyHeaderH + float64(rowsPerCol)*whichKeyRowH
+	cardX := bounds.Origin.X + (bounds.Size.Width-cardW)/2
+	cardY := max(bounds.Origin.Y+whichKeySideMargin, bounds.Origin.Y+bounds.Size.Height-whichKeyBottomMargin-cardH)
+	card := MakeRect(math.Floor(cardX), math.Floor(cardY), math.Floor(cardW), math.Ceil(cardH))
+
+	objc.WithPool(func() {
+		bg := objc.Msg(SystemColor("windowBackgroundColor"), "colorWithAlphaComponent:", 0.97)
+		border := SystemColor("separatorColor")
+		FillRoundedRect(card, whichKeyRadius, bg)
+		StrokeRoundedRect(MakeRect(card.Origin.X+0.5, card.Origin.Y+0.5, card.Size.Width-1, card.Size.Height-1),
+			whichKeyRadius, 1.0, border)
+
+		drawWhichKeyHeader(card, title, footer, border)
+
+		colW := (availW - float64(cols-1)*whichKeyColGap) / float64(cols)
+		bodyTop := card.Origin.Y + whichKeyPadY + whichKeyHeaderH + 4
+		for i, r := range rows {
+			c := i / rowsPerCol
+			line := i % rowsPerCol
+			x := card.Origin.X + whichKeyPadX + float64(c)*(colW+whichKeyColGap)
+			y := bodyTop + float64(line)*whichKeyRowH
+			drawWhichKeyCell(MakeRect(x, y, colW, whichKeyRowH), r)
+		}
+	})
+}
+
+func drawWhichKeyHeader(card Rect, title, footer string, sepColor objc.ID) {
+	x := card.Origin.X + whichKeyPadX
+	y := card.Origin.Y + whichKeyPadY
+	w := card.Size.Width - 2*whichKeyPadX
+
+	drawClippedString(title, MakeRect(x, y, w*0.68, 18), UIFont(12, 0.3, false), SystemColor("labelColor"), false)
+	if footer != "" {
+		drawClippedString(footer, MakeRect(x+w*0.68, y+1, w*0.32, 16), UIFont(11, 0, false), SystemColor("tertiaryLabelColor"), true)
+	}
+
+	sepY := y + whichKeyHeaderH - 3
+	FillRoundedRect(MakeRect(x, sepY, w, 1), 0, sepColor)
+}
+
+func drawWhichKeyCell(rect Rect, row WhichKeyRow) {
+	keyW := min(whichKeyKeyW, rect.Size.Width*0.36)
+	drawClippedString(row.Key, MakeRect(rect.Origin.X, rect.Origin.Y+1, keyW, rect.Size.Height-2),
+		UIFont(11.5, 0.35, true), SystemColor("controlAccentColor"), true)
+
+	arrowX := rect.Origin.X + keyW + 5
+	drawClippedString("➜", MakeRect(arrowX, rect.Origin.Y+1, whichKeyArrowW, rect.Size.Height-2),
+		UIFont(11, 0, false), SystemColor("tertiaryLabelColor"), false)
+
+	lblX := arrowX + whichKeyArrowW
+	lblW := max(0, rect.Origin.X+rect.Size.Width-lblX)
+	lblColor := SystemColor("labelColor")
+	weight := 0.0
+	if row.IsGroup {
+		lblColor = SystemColor("systemBlueColor")
+		weight = 0.25
+	}
+	drawClippedString(row.Label, MakeRect(lblX, rect.Origin.Y+1, lblW, rect.Size.Height-2),
+		UIFont(11.5, weight, false), lblColor, false)
+}
+
+func drawClippedString(text string, rect Rect, font, color objc.ID, alignRight bool) {
+	if text == "" || rect.Size.Width <= 2 || rect.Size.Height <= 2 {
+		return
+	}
+
+	fontKey, colorKey := attributeKeys()
+	style := objc.Msg(objc.New("NSMutableParagraphStyle"), "autorelease")
+	objc.Msg(style, "setLineBreakMode:", uint64(4)) // NSLineBreakByTruncatingTail
+	if alignRight {
+		objc.Msg(style, "setAlignment:", uint64(2)) // NSTextAlignmentRight
+	}
+
+	attrs := objc.Msg(objc.Cls("NSDictionary"), "dictionaryWithObjects:forKeys:",
+		objc.Array(font, color, style),
+		objc.Array(fontKey, colorKey, objc.StaticString("NSParagraphStyle")))
+	objc.Msg(nsString(text), "drawInRect:withAttributes:", rect, attrs)
+}

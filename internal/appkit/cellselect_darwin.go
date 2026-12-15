@@ -22,6 +22,12 @@ type cellRange struct {
 	active              bool
 }
 
+// rowRange tracks whole-row visual selection (V / ModeVisualLine).
+type rowRange struct {
+	anchor, focus int
+	active        bool
+}
+
 // colSpan is the selected display columns, ascending.
 func (r cellRange) colSpan() (lo, hi int) { return min(r.anchor, r.focus), max(r.anchor, r.focus) }
 
@@ -245,6 +251,7 @@ func (t *Table) clampColumn(i, from int) int {
 // setCellRange selects r: its rows in the NSTableView, its columns here,
 // and redraws the selected rows.
 func (t *Table) setCellRange(r cellRange) {
+	t.rowSel = rowRange{}
 	t.cellSel = r
 	lo, hi := min(r.anchorRow, r.focusRow), max(r.anchorRow, r.focusRow)
 
@@ -808,6 +815,294 @@ func (t *Table) CollapseCellSelection() {
 	r.anchorRow, r.anchor = r.focusRow, r.focus
 	t.setCellRange(r)
 	t.revealFocus()
+}
+
+// EnsureActiveCell ensures a 1x1 active cell selection at the current focus
+// cell (or the current row and first selectable column when whole rows were
+// selected) without advancing to the next column.
+func (t *Table) EnsureActiveCell() bool {
+	if t == nil || t.View == objc.Nil || !t.opts.CellSelection {
+		return false
+	}
+
+	rows := t.Rows()
+	if rows == 0 {
+		return false
+	}
+
+	if t.cellSel.active {
+		if r, ok := t.sanitizeActiveCell(rows); ok {
+			r.anchorRow, r.anchor = r.focusRow, r.focus
+			t.setCellRange(r)
+			t.revealFocus()
+
+			return true
+		}
+	}
+
+	col := t.firstSelectable()
+	if col < 0 {
+		return false
+	}
+
+	curRow := min(max(int(objc.Send[int64](t.View, "selectedRow")), 0), rows-1)
+	if t.rowSel.active {
+		curRow = min(max(t.rowSel.focus, 0), rows-1)
+	}
+
+	t.setCellRange(cellRange{
+		anchorRow: curRow,
+		focusRow:  curRow,
+		anchor:    col,
+		focus:     col,
+		active:    true,
+	})
+	t.revealFocus()
+
+	return true
+}
+
+// StartRowVisual enters whole-row visual selection (V) anchored at the current
+// focus row.
+func (t *Table) StartRowVisual() bool {
+	if t == nil || t.View == objc.Nil {
+		return false
+	}
+
+	rows := t.Rows()
+	if rows == 0 {
+		return false
+	}
+
+	curRow := min(max(int(objc.Send[int64](t.View, "selectedRow")), 0), rows-1)
+	if t.cellSel.active {
+		curRow = min(max(t.cellSel.focusRow, 0), rows-1)
+	} else if t.rowSel.active {
+		curRow = min(max(t.rowSel.focus, 0), rows-1)
+	}
+
+	t.wholeRows()
+	t.rowSel = rowRange{anchor: curRow, focus: curRow, active: true}
+	t.SelectRows(curRow, curRow)
+	objc.Msg(t.View, "scrollRowToVisible:", int64(curRow))
+
+	return true
+}
+
+// StepRowVisual moves the focus end of a whole-row visual selection by dRow.
+func (t *Table) StepRowVisual(dRow int) bool {
+	if t == nil || t.View == objc.Nil {
+		return false
+	}
+
+	rows := t.Rows()
+	if rows == 0 {
+		return false
+	}
+
+	if !t.rowSel.active && !t.StartRowVisual() {
+		return false
+	}
+
+	anchor := min(max(t.rowSel.anchor, 0), rows-1)
+	focus := min(max(t.rowSel.focus+dRow, 0), rows-1)
+	t.rowSel = rowRange{anchor: anchor, focus: focus, active: true}
+	t.wholeRows()
+	t.SelectRows(min(anchor, focus), max(anchor, focus))
+	objc.Msg(t.View, "scrollRowToVisible:", int64(focus))
+
+	return true
+}
+
+// JumpRowVisual jumps the focus end of a whole-row visual selection to row.
+func (t *Table) JumpRowVisual(row int) bool {
+	if t == nil || t.View == objc.Nil {
+		return false
+	}
+
+	rows := t.Rows()
+	if rows == 0 {
+		return false
+	}
+
+	if !t.rowSel.active && !t.StartRowVisual() {
+		return false
+	}
+
+	anchor := min(max(t.rowSel.anchor, 0), rows-1)
+	focus := min(max(row, 0), rows-1)
+	t.rowSel = rowRange{anchor: anchor, focus: focus, active: true}
+	t.wholeRows()
+	t.SelectRows(min(anchor, focus), max(anchor, focus))
+	objc.Msg(t.View, "scrollRowToVisible:", int64(focus))
+
+	return true
+}
+
+// JumpRowEdgeVisual jumps the focus end of a whole-row visual selection to the
+// first (!end) or last (end) row.
+func (t *Table) JumpRowEdgeVisual(end bool) bool {
+	if t == nil || t.View == objc.Nil {
+		return false
+	}
+
+	rows := t.Rows()
+	if rows == 0 {
+		return false
+	}
+
+	if end {
+		return t.JumpRowVisual(rows - 1)
+	}
+
+	return t.JumpRowVisual(0)
+}
+
+// PageMoveRowVisual steps the focus end of a whole-row visual selection by
+// halfPages half-viewports.
+func (t *Table) PageMoveRowVisual(halfPages int) bool {
+	if t == nil || t.View == objc.Nil || halfPages == 0 {
+		return false
+	}
+
+	rows := t.Rows()
+	if rows == 0 {
+		return false
+	}
+
+	step := max(visibleTableRows(t.View)/2, 1)
+	delta := clampDelta(halfPages, step, rows)
+
+	return t.StepRowVisual(delta)
+}
+
+// RowVisualActive reports whether whole-row visual selection (V) is active.
+func (t *Table) RowVisualActive() bool {
+	return t != nil && t.rowSel.active
+}
+
+// CollapseRowVisual exits whole-row visual selection back to its focus row.
+func (t *Table) CollapseRowVisual() {
+	if t == nil || t.View == objc.Nil || !t.rowSel.active {
+		return
+	}
+
+	focus := t.rowSel.focus
+	t.rowSel = rowRange{}
+
+	if rows := t.Rows(); rows > 0 {
+		focus = min(max(focus, 0), rows-1)
+		t.SelectRows(focus, focus)
+		objc.Msg(t.View, "scrollRowToVisible:", int64(focus))
+	}
+}
+
+// ActiveCell returns the focused 0-based row (-1 if none) and selectable column
+// ID ("" if none) for keyboard actions and context menus.
+func (t *Table) ActiveCell() (row int, colID string) {
+	if t == nil || t.View == objc.Nil {
+		return -1, ""
+	}
+
+	rows := t.Rows()
+	if rows == 0 {
+		return -1, ""
+	}
+
+	if t.opts.CellSelection && t.cellSel.active {
+		row = min(max(t.cellSel.focusRow, 0), rows-1)
+		if t.selectable(t.cellSel.focus) {
+			colID = t.displayColumnID(t.cellSel.focus)
+		}
+
+		return row, colID
+	}
+
+	if t.rowSel.active {
+		row = min(max(t.rowSel.focus, 0), rows-1)
+	} else {
+		row = int(objc.Send[int64](t.View, "selectedRow"))
+	}
+
+	if col := t.firstSelectable(); col >= 0 {
+		colID = t.displayColumnID(col)
+	}
+
+	return row, colID
+}
+
+// PopUpContextMenu opens opts.Menu for the active row and column anchored at
+// that cell in the table view.
+func (t *Table) PopUpContextMenu() bool {
+	if t == nil || t.View == objc.Nil || t.opts.Menu == nil {
+		return false
+	}
+
+	row, colID := t.ActiveCell()
+	items := t.opts.Menu(row, colID)
+	if len(items) == 0 {
+		return false
+	}
+
+	pt := Point{X: 16, Y: 16}
+	if row >= 0 && row < t.Rows() {
+		objc.Msg(t.View, "scrollRowToVisible:", int64(row))
+		rr := objc.Send[Rect](t.View, "rectOfRow:", int64(row))
+		x := rr.Origin.X + 24
+		if colID != "" {
+			if ci := int(objc.Send[int64](t.View, "columnWithIdentifier:", objc.String(colID))); ci >= 0 {
+				objc.Msg(t.View, "scrollColumnToVisible:", int64(ci))
+				cr := objc.Send[Rect](t.View, "rectOfColumn:", int64(ci))
+				x = cr.Origin.X + 8
+			}
+		}
+
+		pt = Point{X: x, Y: rr.Origin.Y + rr.Size.Height}
+	}
+
+	PopUpMenuAt(t.View, pt, items)
+
+	return true
+}
+
+// PopUpColumnHeaderMenu opens opts.HeaderMenu for the active column anchored at
+// its column header cell.
+func (t *Table) PopUpColumnHeaderMenu() bool {
+	if t == nil || t.View == objc.Nil || t.opts.HeaderMenu == nil {
+		return false
+	}
+
+	colIdx := t.firstSelectable()
+	if t.opts.CellSelection && t.cellSel.active && t.selectable(t.cellSel.focus) {
+		colIdx = t.cellSel.focus
+	}
+
+	if colIdx < 0 {
+		return false
+	}
+
+	colID := t.displayColumnID(colIdx)
+	if colID == "" {
+		return false
+	}
+
+	items := t.opts.HeaderMenu(colID)
+	if len(items) == 0 {
+		return false
+	}
+
+	objc.Msg(t.View, "scrollColumnToVisible:", int64(colIdx))
+	if header := objc.Msg(t.View, "headerView"); header != objc.Nil {
+		hr := objc.Send[Rect](header, "headerRectOfColumn:", int64(colIdx))
+		PopUpMenuAt(header, Point{X: hr.Origin.X + 4, Y: hr.Origin.Y + hr.Size.Height}, items)
+
+		return true
+	}
+
+	cr := objc.Send[Rect](t.View, "rectOfColumn:", int64(colIdx))
+	PopUpMenuAt(t.View, Point{X: cr.Origin.X + 4, Y: 4}, items)
+
+	return true
 }
 
 // selectionDidChange follows a change of the selected rows: OnSelect, and

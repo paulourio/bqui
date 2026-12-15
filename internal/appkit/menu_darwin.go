@@ -187,15 +187,38 @@ func releaseTargets(menu objc.ID) {
 	}
 }
 
+var popUpMenuHook func(items []MenuItem) bool
+
+// SetPopUpMenuHook installs a test interceptor for PopUpMenu and PopUpMenuAt.
+// When fn returns true, AppKit's modal NSMenu tracking loop is skipped; pass
+// nil to restore native menu display.
+func SetPopUpMenuHook(fn func(items []MenuItem) bool) {
+	popUpMenuHook = fn
+}
+
+// PopUpMenuAt opens items as a native popup menu at pt in view's coordinate
+// system, with full icon, separator, tooltip and validation support.
+func PopUpMenuAt(view objc.ID, pt Point, items []MenuItem) {
+	if view == objc.Nil || len(items) == 0 {
+		return
+	}
+
+	if popUpMenuHook != nil && popUpMenuHook(items) {
+		return
+	}
+
+	menu := buildMenu(&Menu{Items: items})
+	defer objc.Release(menu)
+
+	objc.Msg(menu, "popUpMenuPositioningItem:atLocation:inView:", objc.Nil, pt, view)
+}
+
 // PopUpMenu opens items as a native dropdown menu just below view (such as
 // an IconButton), with full icon, separator, tooltip and validation support.
 func PopUpMenu(view objc.ID, items []MenuItem) {
 	if view == objc.Nil || len(items) == 0 {
 		return
 	}
-
-	menu := buildMenu(&Menu{Items: items})
-	defer objc.Release(menu)
 
 	b := objc.Send[Rect](view, "bounds")
 	pt := Point{X: 0, Y: 0}
@@ -205,7 +228,7 @@ func PopUpMenu(view objc.ID, items []MenuItem) {
 		pt.Y = -2
 	}
 
-	objc.Msg(menu, "popUpMenuPositioningItem:atLocation:inView:", objc.Nil, pt, view)
+	PopUpMenuAt(view, pt, items)
 }
 
 // newMenu returns a menu the caller owns.

@@ -2415,6 +2415,100 @@ func (o *Outline) CollapseOrParent() bool {
 	return o.Select(parent)
 }
 
+func (o *Outline) hasGroupRows(n int64) bool {
+	for r := range n {
+		if o.isGroupRow(r) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (o *Outline) isSectionStartRow(r int64, hasGroups bool) bool {
+	if o.isGroupRow(r) {
+		return false
+	}
+
+	if hasGroups {
+		return r == 0 || o.isGroupRow(r-1)
+	}
+
+	return objc.Send[int64](o.View, "levelForRow:", r) == 0
+}
+
+// StepSection moves the outline selection by delta sections ({ / }): between
+// group-headed sections when the outline contains group rows, or between
+// top-level rows otherwise.
+func (o *Outline) StepSection(delta int) bool {
+	if o == nil || o.View == objc.Nil || delta == 0 {
+		return false
+	}
+
+	checkReentrancy("outline section")
+
+	n := o.Rows()
+	if n <= 0 {
+		return false
+	}
+
+	hasGroups := o.hasGroupRows(n)
+
+	dir, steps := int64(1), delta
+	if delta < 0 {
+		dir, steps = -1, -delta
+	}
+
+	cur := objc.Send[int64](o.View, "selectedRow")
+	if cur < 0 && dir < 0 {
+		cur = n
+	}
+
+	target := int64(-1)
+	for r := cur + dir; r >= 0 && r < n && steps > 0; r += dir {
+		if o.isSectionStartRow(r, hasGroups) {
+			target = r
+			steps--
+		}
+	}
+
+	if target < 0 || !o.selectRowIndex(target) {
+		return false
+	}
+
+	if hasGroups && target > 0 && o.isGroupRow(target-1) {
+		objc.Msg(o.View, "scrollRowToVisible:", target-1)
+		objc.Msg(o.View, "scrollRowToVisible:", target)
+	}
+
+	return true
+}
+
+// PopUpContextMenu opens opts.Menu for the currently selected item anchored at
+// its row in the outline view.
+func (o *Outline) PopUpContextMenu() bool {
+	if o == nil || o.View == objc.Nil || o.opts.Menu == nil {
+		return false
+	}
+
+	items := o.opts.Menu(o.Selected())
+	if len(items) == 0 {
+		return false
+	}
+
+	pt := Point{X: 16, Y: 16}
+	if row := objc.Send[int64](o.View, "selectedRow"); row >= 0 && row < o.Rows() {
+		objc.Msg(o.View, "scrollRowToVisible:", row)
+		r := objc.Send[Rect](o.View, "rectOfRow:", row)
+		indent := float64(max(objc.Send[int64](o.View, "levelForRow:", row), 0))*14 + 16
+		pt = Point{X: r.Origin.X + indent, Y: r.Origin.Y + r.Size.Height}
+	}
+
+	PopUpMenuAt(o.View, pt, items)
+
+	return true
+}
+
 // VisibleItemRects returns flipped window content-view target rectangles for
 // visible selectable outline items (skipping group rows), bounded to limit.
 func (o *Outline) VisibleItemRects(window objc.ID, limit int) []TargetRect {

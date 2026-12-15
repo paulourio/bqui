@@ -157,9 +157,11 @@ type Table struct {
 	// family is the table's cell font family ("": the system's).
 	family string
 
-	// cellSel is the cell selection (CellSelection); cellTracking is set
-	// while the table changes the row selection for it.
+	// cellSel is the cell selection (CellSelection); rowSel tracks whole-row
+	// visual selection (V); cellTracking is set while the table changes the
+	// row selection for cellSel.
 	cellSel      cellRange
+	rowSel       rowRange
 	cellTracking bool
 
 	// headerMenu is the column-title menu (HeaderMenu; owned by View).
