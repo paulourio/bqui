@@ -89,14 +89,22 @@ func (rn *Runner) createdRows(ctx context.Context, r *Run, ref bq.TableRef) erro
 	r.update(func(s *RunSnapshot) { s.ResultTable = &ref })
 
 	fields := results.FieldsFromREST(t.Schema.Fields)
+	window := rn.PreviewRows()
+	r.pager.setWindow(window, rn.opts.PreviewWindowBytes)
 
 	lister, canList := rn.opts.Metadata.(tableLister)
+	opener := rn.opts.PreviewStorage
 
 	switch {
-	case rn.opts.Storage != nil:
-		err = rn.storageResult(ctx, r, fields, ref, 0)
+	case canList && previewOverREST(t):
+		err = rn.listedRows(ctx, r, fields, t.Schema.Fields, lister, ref, window)
+	case opener != nil && (!canList || !rn.storageCoolingDown()):
+		err = rn.storageResultWith(ctx, r, fields, opener, ref, window)
+		if err != nil && r.Snapshot().Grid == nil && ctx.Err() == nil && canList && rn.noteStorageFailure(err, ref) {
+			err = rn.listedRows(ctx, r, fields, t.Schema.Fields, lister, ref, window)
+		}
 	case canList:
-		err = rn.listedRows(ctx, r, fields, t.Schema.Fields, lister, ref)
+		err = rn.listedRows(ctx, r, fields, t.Schema.Fields, lister, ref, window)
 	default:
 		r.update(func(s *RunSnapshot) { s.ResultTable = nil })
 
@@ -110,12 +118,23 @@ func (rn *Runner) createdRows(ctx context.Context, r *Run, ref bq.TableRef) erro
 	return err
 }
 
-// listedRows reads a whole table over tabledata.list, paged as the grid
-// asks for rows, as a query's result pages (not capped like a preview).
+// ctasFirstPage bounds the synchronous first tabledata.list request for
+// Load Rows so wide rows never wait for 10,000 rows before showing a grid;
+// matching DefaultPreviewRows lets the default initial window finish in one
+// request.
+const ctasFirstPage = results.DefaultPreviewRows
+
+// listedRows reads a created table over tabledata.list, starting with a
+// small first page and paging further windows as the grid scrolls.
 func (rn *Runner) listedRows(ctx context.Context, r *Run, fields []results.Field, schema []*bigquery.TableFieldSchema,
-	lister tableLister, ref bq.TableRef,
+	lister tableLister, ref bq.TableRef, window int64,
 ) error {
-	page, err := lister.ListRowsRaw(ctx, ref, "", restPageRows)
+	first := min(window, ctasFirstPage)
+	if first <= 0 {
+		first = ctasFirstPage
+	}
+
+	page, err := lister.ListRowsRaw(ctx, ref, "", first)
 	if err != nil {
 		return err
 	}

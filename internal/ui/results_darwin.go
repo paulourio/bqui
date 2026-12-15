@@ -621,17 +621,21 @@ func (p *ResultsPane) setStatus() {
 
 	switch s.State {
 	case app.RunRunning:
-		text = "Running… " + seconds(s.Elapsed)
-		if s.Stages > 0 {
-			text += fmt.Sprintf(" · %d/%d stages", s.StagesDone, s.Stages)
-		}
+		if s.LoadsRows {
+			text = "Loading rows… " + seconds(s.Elapsed)
+		} else {
+			text = "Running… " + seconds(s.Elapsed)
+			if s.Stages > 0 {
+				text += fmt.Sprintf(" · %d/%d stages", s.StagesDone, s.Stages)
+			}
 
-		if s.SlotMs > 0 {
-			text += " · " + p.slotText(s.SlotMs)
-		}
+			if s.SlotMs > 0 {
+				text += " · " + p.slotText(s.SlotMs)
+			}
 
-		if s.Job != nil {
-			text += " · " + s.Job.JobID
+			if s.Job != nil {
+				text += " · " + s.Job.JobID
+			}
 		}
 	case app.RunFetching:
 		rows, _, _ := p.grid.Size()

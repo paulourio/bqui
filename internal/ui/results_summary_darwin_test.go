@@ -399,3 +399,31 @@ func TestResultsCTASUnreadableLongErrorKeepsWindowSize(t *testing.T) {
 		}
 	})
 }
+
+// While a Load Rows run is waiting for its first rows, Results says
+// "Loading rows…" rather than "Running…" with the completed CTAS's stages.
+func TestResultsLoadRowsStatusText(t *testing.T) {
+	onMain(t, func() {
+		p := newResultsPane(func(fn func()) { fn() })
+		p.snap = app.RunSnapshot{
+			State:      app.RunRunning,
+			LoadsRows:  true,
+			Stages:     3,
+			StagesDone: 3,
+			SlotMs:     1200,
+		}
+		p.setStatus()
+
+		if got := p.StatusText(); !strings.HasPrefix(got, "Loading rows…") || strings.Contains(got, "stages") {
+			t.Errorf("Load Rows status = %q, want prefix %q without stages", got, "Loading rows…")
+		}
+
+		// Control: a regular running query keeps "Running…" and its stage count.
+		p.snap.LoadsRows = false
+		p.setStatus()
+
+		if got := p.StatusText(); !strings.HasPrefix(got, "Running…") || !strings.Contains(got, "3/3 stages") {
+			t.Errorf("query status = %q, want prefix %q with stages", got, "Running…")
+		}
+	})
+}

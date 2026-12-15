@@ -4,8 +4,13 @@ import (
 	"context"
 	"strconv"
 	"testing"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/results"
 )
 
 // Which statements show the rows of a table they created: CTAS in its
@@ -43,65 +48,306 @@ func TestShowsCreatedRowsDecision(t *testing.T) {
 }
 
 // A CTAS run shows its summary alone, and so does reopening its job,
-// until Load Rows (LoadCreatedRows) reads the created table over the
-// Storage Read API or tabledata.list. After that, reopening the job reads
-// them too; a Runner that never loaded them does not. A created table
-// that is gone leaves the summary with the reason.
+// until Load Rows (LoadCreatedRows) reads the created table: narrow
+// tables read free tabledata.list without opening a Storage session,
+// while wide tables read through PreviewStorage (single stream). After
+// Load Rows, reopening the job reads them too; a Runner that never
+// loaded them does not. A created table that is gone leaves the summary
+// with the reason.
 func TestRunnerCTASLoadsRowsOnDemand(t *testing.T) {
-	for _, storage := range []bool{false, true} {
-		rn, be := newCTASRunner(t, storage)
-		be.noteCTAS(ctasTable, ctasSQL)
+	for _, tc := range []struct {
+		name    string
+		storage bool
+		wide    bool
+		want    int64
+		source  string
+	}{
+		{"rest only", false, false, fakeCTASRows, "rest"},
+		{"narrow with storage prefers tabledata.list", true, false, fakeCTASRows, "rest"},
+		{"wide with storage uses PreviewStorage", true, true, 10, "storage"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rn, be := newCTASRunner(t, tc.storage)
+			be.wide = tc.wide
+			be.noteCTAS(ctasTable, ctasSQL)
+
+			started := rn.Start(bq.QueryRequest{SQL: ctasSQL})
+			run := wait(t, started)
+			before := wait(t, rn.OpenJob(*run.Job))
+
+			for name, s := range map[string]RunSnapshot{"run": run, "reopened": before} {
+				if s.State != RunDone || s.Grid != nil || s.ResultTable != nil || !CanLoadRows(s) ||
+					s.Summary.Rows == nil || *s.Summary.Rows != ctasTable {
+					t.Fatalf("%s before Load Rows: state %v, grid %v, result table %v, summary %+v (%v)",
+						name, s.State, s.Grid != nil, s.ResultTable, s.Summary, s.Err)
+				}
+			}
+
+			loaded := wait(t, rn.LoadCreatedRows(started))
+			after := wait(t, rn.OpenJob(*run.Job))
+
+			for name, s := range map[string]RunSnapshot{"loaded": loaded, "reopened after": after} {
+				if s.State != RunDone || s.Grid == nil || s.ResultTable == nil || *s.ResultTable != ctasTable || CanLoadRows(s) {
+					t.Fatalf("%s: state %v, grid %v, result table %v (%v)", name, s.State, s.Grid != nil, s.ResultTable, s.Err)
+				}
+
+				if rows, _, _ := s.Grid.Size(); rows != tc.want || s.Source != tc.source ||
+					s.Summary == nil || s.Summary.Line != "Created table" || s.Summary.RowsNote != "" {
+					t.Errorf("%s: %d rows (want %d), source %q (want %q), summary %+v",
+						name, rows, tc.want, s.Source, tc.source, s.Summary)
+				}
+			}
+
+			if loaded.Job == nil || *loaded.Job != *run.Job || loaded.SQL != run.SQL || loaded.Kind != run.Kind {
+				t.Errorf("the loaded run is not a copy of the run: job %v, kind %q", loaded.Job, loaded.Kind)
+			}
+
+			// Control: another Runner (another window) never asked for them.
+			other, _ := newCTASRunner(t, tc.storage)
+			other.opts.Backend, other.opts.Metadata, other.opts.Jobs = be, be, be
+
+			if s := wait(t, other.OpenJob(*run.Job)); s.Grid != nil || !CanLoadRows(s) {
+				t.Errorf("a Runner that never loaded the rows read them (grid %v)", s.Grid != nil)
+			}
+
+			// The created table dropped since: Load Rows says why.
+			be.dropCTAS(ctasTable)
+
+			gone := wait(t, rn.LoadCreatedRows(started))
+			if gone.Grid != nil || gone.ResultTable != nil || gone.Summary == nil || gone.Summary.RowsNote == "" {
+				t.Errorf("dropped table: grid %v, result table %v, summary %+v", gone.Grid != nil, gone.ResultTable, gone.Summary)
+			}
+		})
+	}
+}
+
+// TestCTASLoadRowsSmallWindowAndScroll checks that Load Rows on a large
+// created table fetches a small initial window (DefaultPreviewRows) in one
+// free tabledata.list request without touching Storage Read, and still pages
+// further rows on scroll. For wide tables it uses PreviewStorage (1 stream),
+// not the multi-stream query Storage opener.
+func TestCTASLoadRowsSmallWindowAndScroll(t *testing.T) {
+	t.Run("narrow table reads one small REST page and scrolls", func(t *testing.T) {
+		meta := &previewMeta{rows: 5000, rowBytes: 200}
+		storage := &countingOpener{rows: 5000, perBlob: 50}
+		preview := &countingOpener{rows: 5000, perBlob: 50}
+
+		be := &ctasBackend{}
+		rn := NewRunner(RunnerOptions{
+			Backend: be, Metadata: meta, Jobs: be,
+			Storage: storage.open, PreviewStorage: preview.open,
+			Post: func(fn func()) { fn() }, SpillDir: t.TempDir(),
+		})
 
 		started := rn.Start(bq.QueryRequest{SQL: ctasSQL})
-		run := wait(t, started)
-		before := wait(t, rn.OpenJob(*run.Job))
+		wait(t, started)
 
-		for name, s := range map[string]RunSnapshot{"run": run, "reopened": before} {
-			if s.State != RunDone || s.Grid != nil || s.ResultTable != nil || !CanLoadRows(s) ||
-				s.Summary.Rows == nil || *s.Summary.Rows != ctasTable {
-				t.Fatalf("storage %v, %s before Load Rows: state %v, grid %v, result table %v, summary %+v (%v)",
-					storage, name, s.State, s.Grid != nil, s.ResultTable, s.Summary, s.Err)
-			}
+		r := rn.LoadCreatedRows(started)
+		t.Cleanup(r.Close)
+
+		s := wait(t, r)
+		if s.State != RunDone || s.Source != "rest" || s.FetchErr != nil {
+			t.Fatalf("Load Rows: state %v, source %q, err %v, fetchErr %v", s.State, s.Source, s.Err, s.FetchErr)
 		}
 
-		loaded := wait(t, rn.LoadCreatedRows(started))
-		after := wait(t, rn.OpenJob(*run.Job))
-
-		want := int64(fakeCTASRows)
-		if storage {
-			want = 10 // fakeStorage's rows
+		rows, _, _ := s.Grid.Size()
+		if rows != results.DefaultPreviewRows || !s.More || s.TotalRows != 5000 {
+			t.Fatalf("first load: rows %d (want %d), More %v, TotalRows %d", rows, results.DefaultPreviewRows, s.More, s.TotalRows)
 		}
 
-		for name, s := range map[string]RunSnapshot{"loaded": loaded, "reopened after": after} {
-			if s.State != RunDone || s.Grid == nil || s.ResultTable == nil || *s.ResultTable != ctasTable || CanLoadRows(s) {
-				t.Fatalf("storage %v, %s: state %v, grid %v, result table %v (%v)", storage, name, s.State, s.Grid != nil, s.ResultTable, s.Err)
-			}
-
-			if rows, _, _ := s.Grid.Size(); rows != want || s.Summary == nil || s.Summary.Line != "Created table" || s.Summary.RowsNote != "" {
-				t.Errorf("storage %v, %s: %d rows (want %d), summary %+v", storage, name, rows, want, s.Summary)
-			}
+		if storage.opens.Load() != 0 || preview.opens.Load() != 0 {
+			t.Errorf("narrow CTAS opened Storage sessions: query %d, preview %d", storage.opens.Load(), preview.opens.Load())
 		}
 
-		if loaded.Job == nil || *loaded.Job != *run.Job || loaded.SQL != run.SQL || loaded.Kind != run.Kind {
-			t.Errorf("storage %v: the loaded run is not a copy of the run: job %v, kind %q", storage, loaded.Job, loaded.Kind)
+		meta.mu.Lock()
+		pages := append([]int64(nil), meta.pages...)
+		meta.mu.Unlock()
+
+		if len(pages) != 1 || pages[0] != results.DefaultPreviewRows {
+			t.Errorf("initial tabledata.list pages = %v, want [%d]", pages, results.DefaultPreviewRows)
 		}
 
-		// Control: another Runner (another window) never asked for them.
-		other, _ := newCTASRunner(t, storage)
-		other.opts.Backend, other.opts.Metadata, other.opts.Jobs = be, be, be
+		r.FetchMore(200)
+		waitFor(t, func() bool {
+			n, _, _ := s.Grid.Size()
+			return n >= results.DefaultPreviewRows+200
+		})
+	})
 
-		if s := wait(t, other.OpenJob(*run.Job)); s.Grid != nil || !CanLoadRows(s) {
-			t.Errorf("storage %v: a Runner that never loaded the rows read them (grid %v)", storage, s.Grid != nil)
+	t.Run("wide table uses PreviewStorage and small window", func(t *testing.T) {
+		meta := &previewMeta{rows: 5000, rowBytes: 64 << 10}
+		storage := &countingOpener{rows: 5000, perBlob: 50}
+		preview := &countingOpener{rows: 5000, perBlob: 50}
+
+		be := &ctasBackend{}
+		rn := NewRunner(RunnerOptions{
+			Backend: be, Metadata: meta, Jobs: be,
+			Storage: storage.open, PreviewStorage: preview.open,
+			Post: func(fn func()) { fn() }, SpillDir: t.TempDir(),
+		})
+
+		started := rn.Start(bq.QueryRequest{SQL: ctasSQL})
+		wait(t, started)
+
+		r := rn.LoadCreatedRows(started)
+		t.Cleanup(r.Close)
+
+		s := wait(t, r)
+		if s.State != RunDone || s.Source != "storage" || s.FetchErr != nil {
+			t.Fatalf("Load Rows: state %v, source %q, err %v, fetchErr %v", s.State, s.Source, s.Err, s.FetchErr)
 		}
 
-		// The created table dropped since: Load Rows says why.
-		be.dropCTAS(ctasTable)
-
-		gone := wait(t, rn.LoadCreatedRows(started))
-		if !storage && (gone.Grid != nil || gone.ResultTable != nil || gone.Summary == nil || gone.Summary.RowsNote == "") {
-			t.Errorf("dropped table: grid %v, result table %v, summary %+v", gone.Grid != nil, gone.ResultTable, gone.Summary)
+		rows, _, _ := s.Grid.Size()
+		if rows < results.DefaultPreviewRows || rows >= DefaultFetchWindow || !s.More {
+			t.Fatalf("wide first load: rows %d (want ~%d, < %d), More %v", rows, results.DefaultPreviewRows, DefaultFetchWindow, s.More)
 		}
+
+		if preview.opens.Load() != 1 || storage.opens.Load() != 0 {
+			t.Errorf("wide CTAS openers: preview %d (want 1), query %d (want 0)", preview.opens.Load(), storage.opens.Load())
+		}
+	})
+}
+
+// TestCTASLoadRowsFallsBackWhenStorageStallsOrFails checks that Load Rows on
+// a wide created table does not hang indefinitely when Storage Read stalls
+// (opening a session or waiting for its first batch) or fails with a
+// fallback-eligible error, instead falling back to tabledata.list.
+func TestCTASLoadRowsFallsBackWhenStorageStallsOrFails(t *testing.T) {
+	cases := []struct {
+		name         string
+		opener       func(opens *int) StorageOpener
+		wantCooldown bool
+	}{
+		{
+			name: "open stalls",
+			opener: func(opens *int) StorageOpener {
+				return func(ctx context.Context, _ bq.TableRef) (StorageSession, error) {
+					*opens++
+					<-ctx.Done()
+
+					return nil, ctx.Err()
+				}
+			},
+			wantCooldown: true,
+		},
+		{
+			name: "first batch stalls",
+			opener: func(opens *int) StorageOpener {
+				return func(context.Context, bq.TableRef) (StorageSession, error) {
+					*opens++
+
+					return stallingStorage{}, nil
+				}
+			},
+			wantCooldown: true,
+		},
+		{
+			name: "unavailable gRPC",
+			opener: func(opens *int) StorageOpener {
+				return func(context.Context, bq.TableRef) (StorageSession, error) {
+					*opens++
+
+					return nil, status.Error(codes.Unavailable, "proxy tunnel closed")
+				}
+			},
+			wantCooldown: true,
+		},
+		{
+			name: "required partition filter",
+			opener: func(opens *int) StorageOpener {
+				return func(context.Context, bq.TableRef) (StorageSession, error) {
+					*opens++
+
+					return nil, status.Error(codes.InvalidArgument,
+						"Cannot query over table 'p.d.t' without a filter over column(s) 'dt' that can be used for partition elimination")
+				}
+			},
+			wantCooldown: false,
+		},
 	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			meta := &previewMeta{rows: 500, rowBytes: 64 << 10}
+			be := &ctasBackend{}
+			opens := 0
+
+			rn := NewRunner(RunnerOptions{
+				Backend: be, Metadata: meta, Jobs: be,
+				PreviewStorage:      tc.opener(&opens),
+				StorageStartTimeout: 40 * time.Millisecond,
+				StorageCooldown:     time.Minute,
+				Post:                func(fn func()) { fn() }, SpillDir: t.TempDir(),
+			})
+
+			started := rn.Start(bq.QueryRequest{SQL: ctasSQL})
+			wait(t, started)
+
+			s := wait(t, rn.LoadCreatedRows(started))
+			if s.State != RunDone || s.Source != "rest" || s.Grid == nil || s.FetchErr != nil {
+				t.Fatalf("first Load Rows: state %v, source %q, grid %v, err %v, fetchErr %v",
+					s.State, s.Source, s.Grid != nil, s.Err, s.FetchErr)
+			}
+
+			if rows, _, _ := s.Grid.Size(); rows != results.DefaultPreviewRows || !s.More {
+				t.Fatalf("first Load Rows: %d rows (more %v), want %d", rows, s.More, results.DefaultPreviewRows)
+			}
+
+			// A second Load Rows skips Storage during cool-down, or tries again when not cooled down.
+			s2 := wait(t, rn.LoadCreatedRows(started))
+			if s2.State != RunDone || s2.Source != "rest" || s2.Grid == nil {
+				t.Fatalf("second Load Rows: state %v, source %q, err %v", s2.State, s2.Source, s2.Err)
+			}
+
+			wantOpens := 2
+			if tc.wantCooldown {
+				wantOpens = 1
+			}
+
+			if opens != wantOpens {
+				t.Errorf("Storage opens = %d, want %d (cooldown %v)", opens, wantOpens, tc.wantCooldown)
+			}
+		})
+	}
+
+	t.Run("caller cancel does not fall back or cool down", func(t *testing.T) {
+		meta := &previewMeta{rows: 500, rowBytes: 64 << 10}
+		be := &ctasBackend{}
+		entered := make(chan struct{}, 1)
+
+		rn := NewRunner(RunnerOptions{
+			Backend: be, Metadata: meta, Jobs: be,
+			PreviewStorage: func(ctx context.Context, _ bq.TableRef) (StorageSession, error) {
+				entered <- struct{}{}
+				<-ctx.Done()
+
+				return nil, ctx.Err()
+			},
+			StorageStartTimeout: 5 * time.Second,
+			StorageCooldown:     time.Minute,
+			Post:                func(fn func()) { fn() }, SpillDir: t.TempDir(),
+		})
+
+		started := rn.Start(bq.QueryRequest{SQL: ctasSQL})
+		wait(t, started)
+
+		r := rn.LoadCreatedRows(started)
+		<-entered
+		r.Cancel()
+
+		s := wait(t, r)
+		if s.State != RunCancelled || s.Grid != nil {
+			t.Fatalf("cancelled Load Rows: state %v, grid %v, err %v", s.State, s.Grid != nil, s.Err)
+		}
+
+		meta.mu.Lock()
+		pages := len(meta.pages)
+		meta.mu.Unlock()
+
+		if pages != 0 || rn.storageCoolingDown() {
+			t.Errorf("cancelled run fell back (%d pages) or cooled down (%v)", pages, rn.storageCoolingDown())
+		}
+	})
 }
 
 // CREATE TABLE IF NOT EXISTS on a table that exists did nothing: the

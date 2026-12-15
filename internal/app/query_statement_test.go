@@ -17,6 +17,7 @@ import (
 type ctasBackend struct {
 	FakeBackend
 
+	wide       bool // when true, GetTable reports wide rows so Load Rows takes Storage
 	tableReads atomic.Int64
 }
 
@@ -64,7 +65,15 @@ func (c *ctasBackend) GetTable(ctx context.Context, ref bq.TableRef) (*bigquery.
 		c.tableReads.Add(1)
 	}
 
-	return c.FakeBackend.GetTable(ctx, ref)
+	t, err := c.FakeBackend.GetTable(ctx, ref)
+	if err != nil || !c.wide || ref != ctasTable {
+		return t, err
+	}
+
+	cp := *t
+	cp.NumBytes = int64(max(cp.NumRows, 1)) * (64 << 10)
+
+	return &cp, nil
 }
 
 func newCTASRunner(t *testing.T, storage bool) (*Runner, *ctasBackend) {
