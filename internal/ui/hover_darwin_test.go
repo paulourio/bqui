@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -264,6 +265,157 @@ func TestVimKHoverAndDismiss(t *testing.T) {
 	waitHoverVisible("K with hover=false", "INT64")
 	eval(`key('Escape', 'Escape', 27);`)
 	waitHoverHidden("Esc with hover=false")
+
+	if errs, boot := s.Editor.Diagnostics(); len(errs) != 0 || boot != "" {
+		t.Fatalf("editor diagnostics: %v, %s", errs, boot)
+	}
+}
+
+func TestVimKHoverScroll(t *testing.T) {
+	var cols []string
+	for i := 1; i <= 45; i++ {
+		cols = append(cols, "1 AS column_number_"+string(rune('a'+i/26))+string(rune('a'+i%26)))
+	}
+	sql := "WITH wide_schema_table AS (SELECT " + strings.Join(cols, ", ") + ")\nSELECT column_number_ab FROM wide_schema_table"
+
+	cfgPath := t.TempDir() + "/config.toml"
+	writeVimTestConfig(t, cfgPath, true, true)
+	t.Setenv(bqconfig.UserConfigEnv, cfgPath)
+
+	s, _, _ := newLibraryShell(t, sql)
+	defer onMain(t, func() { objc.Msg(s.Window, "close") })
+
+	if !s.Editor.WaitReady(20 * time.Second) {
+		t.Fatal("editor not ready")
+	}
+
+	onMain(t, func() {
+		objc.Msg(s.NSApp, "activateIgnoringOtherApps:", true)
+		objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)
+		s.Editor.Focus()
+	})
+
+	if !waitFor(5*time.Second, func() bool { return editorTextFocus(t, s) }) {
+		t.Fatal("Monaco has no focus")
+	}
+
+	eval := ghostPage(t, s)
+
+	// Position cursor on wide_schema_table (line 2, col 32).
+	if got := eval(`
+		ed.setPosition({ lineNumber: 2, column: 32 });
+		return JSON.stringify(window.bqui.vimState());
+	`); !strings.Contains(got, `"active":true`) {
+		t.Fatalf("vimState not active: %s", got)
+	}
+
+	// Send REAL AppKit Shift+K #1 -> opens hover!
+	onMain(t, func() {
+		winNum := objc.Send[int64](s.Window, "windowNumber")
+		objc.Msg(s.Window, "sendEvent:", appkit.NewKeyEvent(appkit.EventKeyDown, appkit.ModShift, winNum, "K", 40))
+	})
+	if got := eval(`
+		await waitFor(() => {
+			const h = document.querySelector('.monaco-hover');
+			const hc = ed.getContribution('editor.contrib.contentHover');
+			return !!(hc && hc.isHoverVisible && h && !h.classList.contains('hidden') && h.textContent.includes('column_number_'));
+		});
+		return 'visible';
+	`); got != "visible" {
+		t.Fatalf("AppKit Shift+K #1 failed: %s", got)
+	}
+
+	// Send REAL AppKit Shift+K #2 -> focuses hover!
+	onMain(t, func() {
+		winNum := objc.Send[int64](s.Window, "windowNumber")
+		objc.Msg(s.Window, "sendEvent:", appkit.NewKeyEvent(appkit.EventKeyDown, appkit.ModShift, winNum, "K", 40))
+	})
+	if got := eval(`
+		await waitFor(() => !!(document.activeElement && document.activeElement.closest('.monaco-hover')));
+		return 'focused';
+	`); got != "focused" {
+		t.Fatalf("AppKit Shift+K #2 did not focus hover: %s", got)
+	}
+
+	// Verify end-to-end real AppKit key events inside focused hover:
+	// j / k line scroll, Ctrl+D / Ctrl+U half-page scroll, G / gg bottom & top,
+	// and q closing the hover while returning focus to the editor.
+	scrollTop := func() float64 {
+		t.Helper()
+		raw := eval(`
+			const hc = ed.getContribution('editor.contrib.contentHover');
+			const chw = hc._contentWidget._contentHoverWidget;
+			return String(chw._hover.scrollbar.getScrollPosition().scrollTop);
+		`)
+		v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+		if err != nil {
+			t.Fatalf("parse scrollTop %q: %v", raw, err)
+		}
+
+		return v
+	}
+
+	if got := scrollTop(); got != 0 {
+		t.Fatalf("initial hover scrollTop = %v, want 0", got)
+	}
+
+	// 'j' scrolls down 1 line; 'k' scrolls back up to 0.
+	onMain(t, func() { sendVimKey(s.Window, "j", 0) })
+	if !waitFor(2*time.Second, func() bool { return scrollTop() > 0 }) {
+		t.Fatalf("j did not scroll focused hover down (scrollTop=%v)", scrollTop())
+	}
+	lineStep := scrollTop()
+
+	onMain(t, func() { sendVimKey(s.Window, "k", 0) })
+	if !waitFor(2*time.Second, func() bool { return scrollTop() == 0 }) {
+		t.Fatalf("k did not scroll focused hover back to 0 (scrollTop=%v)", scrollTop())
+	}
+
+	// Ctrl+D scrolls down half a page (> lineStep); Ctrl+U returns to 0.
+	// Exercise both CoreGraphics layout-translated key events (characters="\x04",
+	// charactersIgnoringModifiers="d") and synthetic control-char NSEvents.
+	onMain(t, func() {
+		codeD := layoutKey(t, "d")
+		objc.Msg(s.Window, "sendEvent:", systemKey(t, codeD, appkit.ModControl, true))
+		objc.Msg(s.Window, "sendEvent:", systemKey(t, codeD, appkit.ModControl, false))
+	})
+	if !waitFor(2*time.Second, func() bool { return scrollTop() > lineStep*2 }) {
+		t.Fatalf("Ctrl+D (systemKey) did not half-page scroll focused hover (scrollTop=%v, lineStep=%v)", scrollTop(), lineStep)
+	}
+
+	onMain(t, func() {
+		winNum := objc.Send[int64](s.Window, "windowNumber")
+		objc.Msg(s.Window, "sendEvent:", appkit.NewKeyEvent(appkit.EventKeyDown, appkit.ModControl, winNum, "\x15", 32))
+	})
+	if !waitFor(2*time.Second, func() bool { return scrollTop() == 0 }) {
+		t.Fatalf("Ctrl+U (control-char NSEvent) did not scroll focused hover back to 0 (scrollTop=%v)", scrollTop())
+	}
+
+	// 'G' jumps to bottom; 'gg' jumps back to top.
+	onMain(t, func() { sendVimKey(s.Window, "G", appkit.ModShift) })
+	if !waitFor(2*time.Second, func() bool { return scrollTop() > 500 }) {
+		t.Fatalf("G did not jump to bottom of focused hover (scrollTop=%v)", scrollTop())
+	}
+
+	onMain(t, func() {
+		sendVimKey(s.Window, "g", 0)
+		sendVimKey(s.Window, "g", 0)
+	})
+	if !waitFor(2*time.Second, func() bool { return scrollTop() == 0 }) {
+		t.Fatalf("gg did not jump back to top of focused hover (scrollTop=%v)", scrollTop())
+	}
+
+	// 'q' closes the focused hover and returns text focus to the editor.
+	onMain(t, func() { sendVimKey(s.Window, "q", 0) })
+	if got := eval(`
+		await waitFor(() => {
+			const hc = ed.getContribution('editor.contrib.contentHover');
+			return !(hc && hc.isHoverVisible) && ed.hasTextFocus();
+		});
+		return 'closed-and-focused';
+	`); got != "closed-and-focused" {
+		t.Fatalf("q did not close focused hover and return focus to editor: %s", got)
+	}
 
 	if errs, boot := s.Editor.Diagnostics(); len(errs) != 0 || boot != "" {
 		t.Fatalf("editor diagnostics: %v, %s", errs, boot)

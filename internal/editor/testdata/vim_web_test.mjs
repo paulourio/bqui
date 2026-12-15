@@ -1419,4 +1419,102 @@ assert.equal(h.ed.getPosition().column, 11, 'f_ finds underscore character');
   recv('setOptions', { bquiVim: { editor: true, navigation: true, hintChars: 'asdfghjkl', leader: ' ' } });
 }
 
+// =========================================================================
+// 26. Focused hover scrolling across setModel() View DOM replacement
+// =========================================================================
+{
+  // Switch file paths AFTER Vim was enabled so ed.setModel() replaces
+  // ed.getDomNode() just as CodeEditorWidget does in Monaco.
+  const domBefore = h.ed.getDomNode();
+  recv('setText', { doc: 'doc-hover-scroll', path: '/tmp/hover_scroll.sql', text: 'SELECT * FROM wide_table\n' });
+  const domAfter = h.ed.getDomNode();
+  assert.notEqual(domAfter, domBefore, 'setModel replaces ed.getDomNode()');
+
+  let scrollTop = 0;
+  let scrollLeft = 0;
+  let visible = true;
+  const dims = { width: 240, scrollWidth: 600, height: 250, scrollHeight: 1200 };
+  const scrollbar = {
+    getScrollPosition: () => ({ scrollTop, scrollLeft }),
+    getScrollDimensions: () => dims,
+    setScrollPosition(p) {
+      if (typeof p.scrollTop === 'number') scrollTop = Math.max(0, Math.min(p.scrollTop, dims.scrollHeight - dims.height));
+      if (typeof p.scrollLeft === 'number') scrollLeft = Math.max(0, Math.min(p.scrollLeft, dims.scrollWidth - dims.width));
+    },
+  };
+  const hoverEl = sandbox.document.createElement('div');
+  hoverEl.className = 'monaco-hover';
+  hoverEl.closest = sel => (sel === '.monaco-hover' ? hoverEl : null);
+  domAfter.appendChild(hoverEl);
+  domAfter.contains = node => node === hoverEl || domAfter.children.includes(node);
+
+  h.ed.setContribution('editor.contrib.contentHover', {
+    get isHoverVisible() { return visible; },
+    _contentWidget: {
+      containsNode: node => node === hoverEl,
+      _contentHoverWidget: { _hover: { scrollbar } },
+    },
+    hideContentHover() { visible = false; },
+    scrollDown() { scrollbar.setScrollPosition({ scrollTop: scrollTop + 20 }); },
+    scrollUp() { scrollbar.setScrollPosition({ scrollTop: scrollTop - 20 }); },
+    scrollRight() { scrollbar.setScrollPosition({ scrollLeft: scrollLeft + 30 }); },
+    scrollLeft() { scrollbar.setScrollPosition({ scrollLeft: scrollLeft - 30 }); },
+    pageDown() { scrollbar.setScrollPosition({ scrollTop: scrollTop + dims.height }); },
+    pageUp() { scrollbar.setScrollPosition({ scrollTop: scrollTop - dims.height }); },
+    goToTop() { scrollbar.setScrollPosition({ scrollTop: 0 }); },
+    goToBottom() { scrollbar.setScrollPosition({ scrollTop: dims.scrollHeight }); },
+  });
+
+  sandbox.document.activeElement = hoverEl;
+
+  // j / k line scroll
+  assert.equal(h.dispatchWindowKey('j').defaultPrevented, true, 'j handled on focused hover after setModel');
+  assert.equal(scrollTop, 20, 'j scrolls down 1 line');
+  h.dispatchWindowKey('k');
+  assert.equal(scrollTop, 0, 'k scrolls up 1 line');
+
+  // Ctrl+D / Ctrl+U half-page scroll (250 / 2 = 125), both standard e.key and
+  // WebKit/AppKit control-character e.key ('\x04' / '\x15').
+  h.dispatchWindowKey('d', { ctrlKey: true });
+  assert.equal(scrollTop, 125, 'Ctrl+D scrolls down half page');
+  h.dispatchWindowKey('u', { ctrlKey: true });
+  assert.equal(scrollTop, 0, 'Ctrl+U scrolls up half page');
+  h.dispatchWindowKey('\x04', { ctrlKey: true, code: 'KeyD', keyCode: 68 });
+  assert.equal(scrollTop, 125, 'Ctrl+D control char \\x04 scrolls down half page');
+  h.dispatchWindowKey('\x15', { ctrlKey: true, code: 'KeyU', keyCode: 85 });
+  assert.equal(scrollTop, 0, 'Ctrl+U control char \\x15 scrolls up half page');
+
+  // Ctrl+F / Ctrl+B full-page scroll (250)
+  h.dispatchWindowKey('f', { ctrlKey: true });
+  assert.equal(scrollTop, 250, 'Ctrl+F scrolls down full page');
+  h.dispatchWindowKey('b', { ctrlKey: true });
+  assert.equal(scrollTop, 0, 'Ctrl+B scrolls up full page');
+
+  // G / gg bottom and top jump
+  h.dispatchWindowKey('G', { shiftKey: true });
+  assert.equal(scrollTop, 950, 'G jumps to bottom of hover');
+  h.dispatchWindowKey('g');
+  assert.equal(scrollTop, 950, 'single g waits for second g');
+  h.dispatchWindowKey('g');
+  assert.equal(scrollTop, 0, 'gg jumps to top of hover');
+
+  // l / h / $ / 0 horizontal scroll
+  h.dispatchWindowKey('l');
+  assert.equal(scrollLeft, 30, 'l scrolls hover right');
+  h.dispatchWindowKey('h');
+  assert.equal(scrollLeft, 0, 'h scrolls hover left');
+  h.dispatchWindowKey('$', { shiftKey: true });
+  assert.equal(scrollLeft, 360, '$ scrolls hover to right edge');
+  h.dispatchWindowKey('0');
+  assert.equal(scrollLeft, 0, '0 scrolls hover to left edge');
+
+  // Cmd+C passes through untouched for copying selected hover text.
+  assert.equal(h.dispatchWindowKey('c', { metaKey: true }).defaultPrevented, false, 'Cmd+C passes through');
+
+  // q closes focused hover and restores focus to editor.
+  assert.equal(h.dispatchWindowKey('q').defaultPrevented, true, 'q closes focused hover');
+  assert.equal(visible, false, 'q hides hover');
+  assert.equal(sandbox.document.activeElement, domAfter, 'q restores focus to editor');
+}
+
 

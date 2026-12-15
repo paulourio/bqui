@@ -802,6 +802,7 @@
     var hopLayer = null; // overlay <div> attached only while hopState is in 'label' phase
     var lastHoverPos = null; // position where K opened hover (for K-K focus)
     var hoverTimer = null;
+    var hoverPendingG = false; // tracks first 'g' of 'gg' inside focused hover
     var leaderPTimer = null; // disambiguates <leader>p paste vs <leader>pv/po/pe when navigation=true
 
     // Pending command parser state grouped into one record.
@@ -2792,6 +2793,7 @@
     function hideHover() {
       if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
       lastHoverPos = null;
+      hoverPendingG = false;
       var hc = getHoverController();
       if (hc && typeof hc.hideContentHover === 'function') {
         hc.hideContentHover();
@@ -2802,6 +2804,7 @@
 
     function showOrFocusHover() {
       if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
+      hoverPendingG = false;
       var pos = ed.getPosition();
       var samePos = !!(pos && lastHoverPos &&
         pos.lineNumber === lastHoverPos.lineNumber &&
@@ -2828,29 +2831,147 @@
       }, 0);
     }
 
+    function hoverScrollbar(hc) {
+      var cw = hc && hc._contentWidget;
+      var chw = cw && cw._contentHoverWidget;
+      var hv = chw && chw._hover;
+      return hv && hv.scrollbar ? hv.scrollbar : null;
+    }
+
+    function scrollHoverHalfPage(hc, dir) {
+      var sb = hoverScrollbar(hc);
+      if (sb && typeof sb.getScrollPosition === 'function' &&
+          typeof sb.getScrollDimensions === 'function' &&
+          typeof sb.setScrollPosition === 'function') {
+        var pos = sb.getScrollPosition();
+        var dims = sb.getScrollDimensions();
+        var step = Math.max(20, Math.round(((dims && dims.height) || 200) / 2));
+        sb.setScrollPosition({ scrollTop: ((pos && pos.scrollTop) || 0) + dir * step });
+        return true;
+      }
+      if (dir > 0 && hc && typeof hc.pageDown === 'function') { hc.pageDown(); return true; }
+      if (dir < 0 && hc && typeof hc.pageUp === 'function') { hc.pageUp(); return true; }
+      return false;
+    }
+
+    function hoverBelongsToEditor(hoverEl, hc) {
+      if (!hoverEl) return false;
+      var curDom = typeof ed.getDomNode === 'function' ? ed.getDomNode() : null;
+      if (curDom && typeof curDom.contains === 'function' && curDom.contains(hoverEl)) {
+        return true;
+      }
+      var cw = hc && hc._contentWidget;
+      if (cw && typeof cw.containsNode === 'function' && cw.containsNode(hoverEl)) {
+        return true;
+      }
+      return false;
+    }
+
+    function normalizeCtrlKey(k, code, keyCode) {
+      if (k === '[' || k === '\x1b' || code === 'BracketLeft' || keyCode === 219) return '[';
+      if (typeof k === 'string' && k.length === 1) {
+        if ((k >= 'a' && k <= 'z') || (k >= 'A' && k <= 'Z')) return k.toLowerCase();
+        var cc = k.charCodeAt(0);
+        if (cc >= 1 && cc <= 26) return String.fromCharCode(96 + cc);
+      }
+      if (typeof code === 'string' && /^Key[A-Z]$/.test(code)) return code.charAt(3).toLowerCase();
+      if (typeof keyCode === 'number' && keyCode >= 65 && keyCode <= 90) return String.fromCharCode(keyCode + 32);
+      return typeof k === 'string' ? k.toLowerCase() : '';
+    }
+
     function onHoverContainerKeyDown(e) {
       if (!enabled) return;
       var active = typeof document !== 'undefined' ? document.activeElement : null;
-      if (!active || typeof active.closest !== 'function' || !active.closest('.monaco-hover')) return;
+      var hoverEl = active && typeof active.closest === 'function' ? active.closest('.monaco-hover') : null;
+      if (!hoverEl) return;
+      var hc = getHoverController();
+      if (!hoverBelongsToEditor(hoverEl, hc)) return;
+
       var k = e.key || '';
+      if (MODIFIER_KEYS[k]) return;
       var ctrl = !!e.ctrlKey;
-      if (k === 'Escape' || k === 'q' || (ctrl && (k === '[' || k === 'c' || k === 'C'))) {
+      var meta = !!e.metaKey;
+      var alt = !!e.altKey;
+      var ck = ctrl ? normalizeCtrlKey(k, e.code, e.keyCode) : '';
+
+      if (k === 'Escape' || e.keyCode === 27 || (!ctrl && !meta && !alt && k === 'q') ||
+          (ctrl && !meta && !alt && (ck === '[' || ck === 'c'))) {
+        hoverPendingG = false;
         e.preventDefault();
         e.stopPropagation();
         hideHover();
         ed.focus();
         return;
       }
-      if (!ctrl && !e.metaKey && !e.altKey) {
-        var hc = getHoverController();
-        if (k === 'j' && hc && typeof hc.scrollDown === 'function') {
-          e.preventDefault();
-          e.stopPropagation();
-          hc.scrollDown();
-        } else if (k === 'k' && hc && typeof hc.scrollUp === 'function') {
-          e.preventDefault();
-          e.stopPropagation();
-          hc.scrollUp();
+
+      if (ctrl && !meta && !alt) {
+        hoverPendingG = false;
+        if (ck === 'd') {
+          if (scrollHoverHalfPage(hc, 1)) { e.preventDefault(); e.stopPropagation(); }
+        } else if (ck === 'u') {
+          if (scrollHoverHalfPage(hc, -1)) { e.preventDefault(); e.stopPropagation(); }
+        } else if (ck === 'f' && hc && typeof hc.pageDown === 'function') {
+          e.preventDefault(); e.stopPropagation(); hc.pageDown();
+        } else if (ck === 'b' && hc && typeof hc.pageUp === 'function') {
+          e.preventDefault(); e.stopPropagation(); hc.pageUp();
+        } else if ((ck === 'e' || ck === 'n') && hc && typeof hc.scrollDown === 'function') {
+          e.preventDefault(); e.stopPropagation(); hc.scrollDown();
+        } else if ((ck === 'y' || ck === 'p') && hc && typeof hc.scrollUp === 'function') {
+          e.preventDefault(); e.stopPropagation(); hc.scrollUp();
+        }
+        return;
+      }
+
+      if (meta || alt) {
+        hoverPendingG = false;
+        return;
+      }
+
+      if (k === 'g') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (hoverPendingG) {
+          hoverPendingG = false;
+          if (hc && typeof hc.goToTop === 'function') hc.goToTop();
+        } else {
+          hoverPendingG = true;
+        }
+        return;
+      }
+      hoverPendingG = false;
+
+      if (!hc) return;
+      if ((k === 'j' || k === 'ArrowDown') && typeof hc.scrollDown === 'function') {
+        e.preventDefault(); e.stopPropagation(); hc.scrollDown();
+      } else if ((k === 'k' || k === 'ArrowUp') && typeof hc.scrollUp === 'function') {
+        e.preventDefault(); e.stopPropagation(); hc.scrollUp();
+      } else if ((k === 'h' || k === 'ArrowLeft') && typeof hc.scrollLeft === 'function') {
+        e.preventDefault(); e.stopPropagation(); hc.scrollLeft();
+      } else if ((k === 'l' || k === 'ArrowRight') && typeof hc.scrollRight === 'function') {
+        e.preventDefault(); e.stopPropagation(); hc.scrollRight();
+      } else if ((k === 'G' || k === 'End') && typeof hc.goToBottom === 'function') {
+        e.preventDefault(); e.stopPropagation(); hc.goToBottom();
+      } else if (k === 'Home' && typeof hc.goToTop === 'function') {
+        e.preventDefault(); e.stopPropagation(); hc.goToTop();
+      } else if (k === 'PageDown' && typeof hc.pageDown === 'function') {
+        e.preventDefault(); e.stopPropagation(); hc.pageDown();
+      } else if (k === 'PageUp' && typeof hc.pageUp === 'function') {
+        e.preventDefault(); e.stopPropagation(); hc.pageUp();
+      } else if (k === ' ' && typeof hc.pageDown === 'function') {
+        e.preventDefault(); e.stopPropagation();
+        if (e.shiftKey && typeof hc.pageUp === 'function') hc.pageUp();
+        else hc.pageDown();
+      } else if (k === '0') {
+        var sb0 = hoverScrollbar(hc);
+        if (sb0 && typeof sb0.setScrollPosition === 'function') {
+          e.preventDefault(); e.stopPropagation(); sb0.setScrollPosition({ scrollLeft: 0 });
+        }
+      } else if (k === '$') {
+        var sbEnd = hoverScrollbar(hc);
+        if (sbEnd && typeof sbEnd.getScrollDimensions === 'function' && typeof sbEnd.setScrollPosition === 'function') {
+          var dEnd = sbEnd.getScrollDimensions();
+          e.preventDefault(); e.stopPropagation();
+          sbEnd.setScrollPosition({ scrollLeft: (dEnd && dEnd.scrollWidth) || 0 });
         }
       }
     }
@@ -3149,10 +3270,10 @@
       beginHopTargets(kind, '', op, reg, prevMode);
     }
 
-    function handleHopKey(e, key, ctrl) {
+    function handleHopKey(e, key, ctrl, ctrlKey) {
       consume(e);
       if (key === 'Escape' || e.keyCode === monaco.KeyCode.Escape ||
-          (ctrl && (key === '[' || key === 'c' || key === 'C'))) {
+          (ctrl && (ctrlKey === '[' || ctrlKey === 'c'))) {
         cancelHop();
         return;
       }
@@ -3346,17 +3467,19 @@
         else if (e.keyCode === monaco.KeyCode.Enter) key = 'Enter';
         else if (e.keyCode === monaco.KeyCode.Tab) key = 'Tab';
       }
-      if (!key || MODIFIER_KEYS[key]) return;
+      if (MODIFIER_KEYS[key]) return;
+      var ctrlKey = ctrl ? normalizeCtrlKey(key, be.code, be.keyCode) : '';
+      if (!key && !ctrlKey) return;
 
       // Active Hop session consumes keys directly until match or cancel.
       if (hopState) {
-        handleHopKey(e, key, ctrl);
+        handleHopKey(e, key, ctrl, ctrlKey);
         return;
       }
 
       // Escape, Ctrl+[, or Ctrl+C
       if (key === 'Escape' || e.keyCode === monaco.KeyCode.Escape ||
-          (ctrl && (key === '[' || key === 'c' || key === 'C'))) {
+          (ctrl && (ctrlKey === '[' || ctrlKey === 'c'))) {
         if (handleEscape() || (ctrl && curMode !== 'INSERT')) consume(e);
         return;
       }
@@ -3391,7 +3514,7 @@
 
       // Ctrl chords in Normal / Visual.
       if (ctrl) {
-        var lk = key.toLowerCase();
+        var lk = ctrlKey;
         if (cfg.navigation) {
           if (lk === 'w') {
             consume(e);
@@ -3455,7 +3578,7 @@
         }
         // Consume unhandled Ctrl+<letter> chords in Normal/Visual so macOS Emacs
         // bindings (Ctrl+O, Ctrl+T, Ctrl+H, Ctrl+K, ...) cannot mutate the SQL buffer.
-        if (/^[a-z]$/i.test(key)) {
+        if (/^[a-z]$/.test(lk)) {
           consume(e);
           clearPending();
           emitMode();
@@ -4300,13 +4423,19 @@
       if (typeof ed.onDidScrollChange === 'function') {
         disposables.push(ed.onDidScrollChange(onDidScrollChange));
       }
-      var dom = typeof ed.getDomNode === 'function' ? ed.getDomNode() : null;
-      if (dom && typeof dom.addEventListener === 'function') {
-        dom.addEventListener('keydown', onHoverContainerKeyDown, true);
+      // Attach to window rather than ed.getDomNode(): Monaco's setModel()
+      // destroys and recreates the editor View and its div.monaco-editor DOM
+      // node whenever switching query files, which would orphan a listener
+      // attached to the startup getDomNode().
+      var hoverTarget = typeof window !== 'undefined' && typeof window.addEventListener === 'function'
+        ? window
+        : (typeof ed.getDomNode === 'function' ? ed.getDomNode() : null);
+      if (hoverTarget && typeof hoverTarget.addEventListener === 'function') {
+        hoverTarget.addEventListener('keydown', onHoverContainerKeyDown, true);
         disposables.push({
           dispose: function () {
-            if (typeof dom.removeEventListener === 'function') {
-              dom.removeEventListener('keydown', onHoverContainerKeyDown, true);
+            if (typeof hoverTarget.removeEventListener === 'function') {
+              hoverTarget.removeEventListener('keydown', onHoverContainerKeyDown, true);
             }
           },
         });
