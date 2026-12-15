@@ -35,9 +35,10 @@ import (
 type SharedStores struct {
 	coordMu sync.Mutex // serializes coordinator transitions
 
-	mu      sync.Mutex
-	entries []*sharedStore // the last one is current
-	log     *slog.Logger
+	mu        sync.Mutex
+	entries   []*sharedStore // the last one is current
+	log       *slog.Logger
+	storeOpts []catalog.StoreOption
 	// idle is set when the last bridge closes: the current store then
 	// closes as soon as no handle holds it. The next acquire clears it.
 	idle bool
@@ -58,14 +59,14 @@ type sharedStore struct {
 	holds int // AcquireCurrent handles and the wrappers' calls in flight
 }
 
-// NewSharedStores returns an empty set; log (nil: discarded) goes to the
-// stores it makes.
-func NewSharedStores(log *slog.Logger) *SharedStores {
+// NewSharedStores returns an empty set; log (nil: discarded) and opts go to
+// the stores it makes.
+func NewSharedStores(log *slog.Logger, opts ...catalog.StoreOption) *SharedStores {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
 
-	return &SharedStores{log: log}
+	return &SharedStores{log: log, storeOpts: slices.Clone(opts)}
 }
 
 // acquire returns the store for opts, making it if no store has those
@@ -100,7 +101,11 @@ func (ss *SharedStores) use(opts *bqconfig.LSPOptions) (*sharedStore, error) {
 		e = ss.entries[i]
 		ss.entries = append(slices.Delete(ss.entries, i, i+1), e)
 	} else {
-		st, err := catalog.NewStore(opts, catalog.WithLogger(ss.log), stores.option(), catalog.WithIndexConfig(passive(ss.index)))
+		storeOpts := make([]catalog.StoreOption, 0, 3+len(ss.storeOpts))
+		storeOpts = append(storeOpts, catalog.WithLogger(ss.log), stores.option(), catalog.WithIndexConfig(passive(ss.index)))
+		storeOpts = append(storeOpts, ss.storeOpts...)
+
+		st, err := catalog.NewStore(opts, storeOpts...)
 		if err != nil {
 			ss.mu.Unlock()
 

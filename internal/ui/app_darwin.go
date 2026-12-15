@@ -154,11 +154,16 @@ func NewApp(opts Options) (*App, error) {
 		opts.Config = loader
 	}
 
+	var storeOpts []catalog.StoreOption
+	if opts.TokenProvider != nil {
+		storeOpts = append(storeOpts, catalog.WithRestOptions(catalog.WithTokenProvider(opts.TokenProvider)))
+	}
+
 	a := &App{
 		NSApp: appkit.SharedApplication(), opts: opts, settings: opts.Settings, State: opts.State,
 		// The catalog stores log to bqui.log: index failures and skipped
 		// scopes are the only record of what the Catalog health row sums up.
-		stores: editor.NewSharedStores(slog.Default().With("component", "catalog")),
+		stores: editor.NewSharedStores(slog.Default().With("component", "catalog"), storeOpts...),
 		usage:  opts.Usage, queryStatus: app.NewQueryStatus(),
 		libraries: map[string]*openLibrary{},
 	}

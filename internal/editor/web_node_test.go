@@ -43,3 +43,7 @@ func TestVimWebJS(t *testing.T) {
 func TestTrimWebJS(t *testing.T) {
 	runNodeWebTest(t, "trim_web_test.mjs")
 }
+
+func TestCompletionWebJS(t *testing.T) {
+	runNodeWebTest(t, "completion_web_test.mjs")
+}

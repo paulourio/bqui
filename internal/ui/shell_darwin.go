@@ -136,6 +136,9 @@ type Options struct {
 	// ChildPath returns the resolved login PATH for child subprocesses (gcloud,
 	// ACP CLIs) without mutating process-wide C environ after startup.
 	ChildPath func() string
+	// TokenProvider, when set, supplies OAuth2 tokens for embedded bqls and
+	// shared catalog stores (inheriting ChildPath for gcloud subprocesses).
+	TokenProvider catalog.TokenProvider
 	// RestoreWindows reopens additional windows saved in State.LaunchWindows().
 	RestoreWindows bool
 	// DefaultLibrary opens the default library for a restored window saved
@@ -373,6 +376,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	ed, err := NewEditorPane(EditorOptions{
 		LSP:           s.lspOptions(),
 		Config:        opts.Config,
+		TokenProvider: opts.TokenProvider,
 		Inspectable:   opts.Inspectable,
 		Post:          s.main,
 		Stores:        a.stores,

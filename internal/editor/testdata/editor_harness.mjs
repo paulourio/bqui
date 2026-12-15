@@ -273,6 +273,7 @@ export async function createEditorHarness(opts = {}) {
   const actionRuns = [];
   const contextKeys = Object.create(null);
   let inlineProvider = null;
+  const completionProviders = [];
   let activeEditor = null;
   const keyDownListeners = [];
   const cursorSelListeners = [];
@@ -508,8 +509,9 @@ export async function createEditorHarness(opts = {}) {
     languages: {
       CompletionItemKind: { Snippet: 27 },
       CompletionItemInsertTextRule: { InsertAsSnippet: 4 },
+      CompletionTriggerKind: { Invoke: 0, TriggerCharacter: 1, TriggerForIncompleteCompletions: 2 },
       registerInlineCompletionsProvider: (_lang, prov) => { inlineProvider = prov; return { dispose() {} }; },
-      registerCompletionItemProvider: () => ({ dispose() {} }),
+      registerCompletionItemProvider: (_lang, prov) => { completionProviders.push(prov); return { dispose() {} }; },
       registerDefinitionProvider: () => ({ dispose() {} }),
     },
     lsp: { MonacoLspClient: class {}, createTransportToWorker: () => ({}) },
@@ -824,6 +826,7 @@ export async function createEditorHarness(opts = {}) {
     cursorPosListeners,
     windowListeners,
     get inlineProvider() { return inlineProvider; },
+    completionProviders,
     get ed() { return activeEditor; },
     get decos() { return currentDecos; },
     recv,

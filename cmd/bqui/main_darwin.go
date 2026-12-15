@@ -222,6 +222,7 @@ func main() {
 			ColumnStyles:   columnStyles,
 			Usage:          usage,
 			ChildPath:      childPath,
+			TokenProvider:  backends.tokens,
 			RestoreWindows: *smokeDir == "" || keepState,
 			DefaultLibrary: func() *store.Library {
 				return openLibrary(librariesDir, store.DefaultLibrary, queriesDir, false)
@@ -470,6 +471,7 @@ type backends struct {
 	storage  app.StorageOpener
 	preview  app.StorageOpener // table previews: one stream
 	jobs     app.JobsBackend
+	tokens   catalog.TokenProvider
 }
 
 // newBackends wires BigQuery (REST + Storage Read API) or the fixture fake.
@@ -503,7 +505,7 @@ func newBackends(fake, verbose bool, billing, getPath func() string) (backends, 
 
 	return backends{
 		metadata: client, queries: client, jobs: client, storage: app.NewStorageOpener(sc, billing),
-		preview: app.NewStorageOpenerStreams(sc, billing, 1),
+		preview: app.NewStorageOpenerStreams(sc, billing, 1), tokens: tp,
 	}, nil
 }
 

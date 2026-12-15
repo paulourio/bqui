@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/paulourio/bqlang/bqconfig"
+	"github.com/paulourio/bqlang/catalog"
 	"github.com/paulourio/bqlang/formatter"
 	"github.com/paulourio/bqlang/lsp"
 
@@ -120,11 +121,12 @@ type EditorOptions struct {
 	LSP *bqconfig.LSPOptions
 	// Config is shared with the in-process bqpls, so the editor and runs
 	// resolve .bqlang/config.toml from one cache.
-	Config      *bqconfig.Loader
-	Inspectable bool
-	OnRun       func(RunRequest)            // main thread
-	OnCost      func(cost app.DocCost)      // main thread
-	OnConsole   func(level, message string) // main thread
+	Config        *bqconfig.Loader
+	TokenProvider catalog.TokenProvider
+	Inspectable   bool
+	OnRun         func(RunRequest)            // main thread
+	OnCost        func(cost app.DocCost)      // main thread
+	OnConsole     func(level, message string) // main thread
 	// OnNote shows a short status note from the pane (main thread).
 	OnNote func(text string)
 	// OnChange receives edits and cursor moves (debounced; main thread).
@@ -301,7 +303,7 @@ func NewEditorPane(opts EditorOptions) (*EditorPane, error) {
 	p.configured = *lspOpts
 
 	bridge, err := editor.New(editor.Options{
-		LSP:      lsp.ServerOptions{DefaultLSPOptions: lspOpts, Loader: opts.Config, Logger: opts.Logger},
+		LSP:      lsp.ServerOptions{DefaultLSPOptions: lspOpts, Loader: opts.Config, TokenProvider: opts.TokenProvider, Logger: opts.Logger},
 		Eval:     web.Eval,
 		Schedule: opts.Schedule,
 		Stores:   opts.Stores,
@@ -724,6 +726,10 @@ func (p *EditorPane) ConfigureLSP(o *bqconfig.LSPOptions) {
 		"default_dataset":                               o.DefaultDataset,
 		"external_information_schema_columns_id":        o.ExternalInfoSchemaColumnsID,
 		"external_information_schema_columns_partition": o.ExternalInfoSchemaColumnsPartition,
+	}
+
+	if o.CacheDir != "" {
+		settings["cache_dir"] = o.CacheDir
 	}
 
 	if o.CostWarningThresholdUSD > 0 {

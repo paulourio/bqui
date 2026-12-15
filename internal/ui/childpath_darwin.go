@@ -208,6 +208,8 @@ func (a *App) RefreshChildPath() {
 		return
 	}
 
+	a.applyCatalogIndex()
+
 	lspo := a.lspOptions()
 	for _, s := range a.windows {
 		if s.Editor != nil && s.Editor.Configured().GcloudPath != lspo.GcloudPath {
