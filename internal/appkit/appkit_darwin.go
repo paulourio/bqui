@@ -222,10 +222,25 @@ func redrawnImage(src objc.ID, description string, mirror bool) objc.ID {
 	return img
 }
 
+var focusableViewClass = objc.LazyClass("BQUIFocusableView", "NSView", nil, func() []objc.Method {
+	return []objc.Method{
+		{Sel: "acceptsFirstResponder", Fn: func(objc.ID, objc.SEL) bool { return true }},
+	}
+})
+
 // NewView returns an empty, autoreleased NSView that uses Auto Layout
 // (see the package doc on ownership).
 func NewView() objc.ID {
 	v := objc.New("NSView")
+	UseAutoLayout(v)
+
+	return objc.Msg(v, "autorelease")
+}
+
+// NewFocusableView returns an empty, autoreleased NSView that uses Auto Layout
+// and accepts first responder when its child table is hidden.
+func NewFocusableView() objc.ID {
+	v := objc.Msg(objc.Msg(focusableViewClass(), "alloc"), "init")
 	UseAutoLayout(v)
 
 	return objc.Msg(v, "autorelease")

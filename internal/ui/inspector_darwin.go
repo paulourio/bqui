@@ -1826,8 +1826,7 @@ func (p *InspectorPane) newPreview() objc.ID {
 	p.prompt = newPreviewPrompt(func() { p.LoadViewPreview() })
 	p.viewPrompt = p.prompt.stack
 
-	p.previewHolder = appkit.NewCanvas(nil)
-	appkit.SetCanvasFocusable(p.previewHolder, true)
+	p.previewHolder = appkit.NewFocusableView()
 	appkit.AddFilling(p.previewHolder, p.preview.View, 0)
 	appkit.UseAutoLayout(p.viewPrompt)
 	objc.Msg(p.previewHolder, "addSubview:", p.viewPrompt)

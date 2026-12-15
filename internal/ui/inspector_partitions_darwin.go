@@ -102,8 +102,7 @@ func (p *InspectorPane) newPartitions() objc.ID {
 	t.bar = appkit.HStack(6, t.picker, t.source, t.refresh)
 
 	t.message = appkit.SecondaryLabel("")
-	t.holder = appkit.NewCanvas(nil)
-	appkit.SetCanvasFocusable(t.holder, true)
+	t.holder = appkit.NewFocusableView()
 
 	for _, v := range []objc.ID{t.bar, t.pane.View} {
 		appkit.UseAutoLayout(v)

@@ -23,7 +23,7 @@ var (
 			// drawRect: receives the dirty rect; drawing the bounds is simpler
 			// and cheap for plan graphs (the rect argument is ignored).
 			{Sel: "drawRect:", Fn: func(self objc.ID, _ objc.SEL) {
-				if h, ok := canvases.Get(self); ok {
+				if h, ok := canvases.Get(self); ok && h != nil {
 					h.Draw(objc.Send[Rect](self, "bounds"))
 				}
 			}},
@@ -42,7 +42,7 @@ var (
 				}
 
 				h, ok := canvases.Get(self)
-				if !ok {
+				if !ok || h == nil {
 					return
 				}
 
@@ -166,7 +166,9 @@ func eventPoint(view, event objc.ID) Point {
 // exited events over the canvas's visible rect while the app is active.
 func NewCanvas(h CanvasHandler) objc.ID {
 	v := objc.Msg(objc.Msg(canvasClass(), "alloc"), "initWithFrame:", MakeRect(0, 0, 100, 100))
-	canvases.Bind(v, h)
+	if h != nil {
+		canvases.Bind(v, h)
+	}
 
 	if _, ok := h.(CanvasHoverHandler); ok {
 		area := objc.Msg(objc.Msg(objc.Cls("NSTrackingArea"), "alloc"), "initWithRect:options:owner:userInfo:",
