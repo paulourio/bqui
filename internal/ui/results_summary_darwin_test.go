@@ -3,11 +3,17 @@
 package ui
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 
+	bigquery "google.golang.org/api/bigquery/v2"
+
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
+	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/objc"
 )
 
 // summaryDDL creates a table without rows: its summary stands where the
@@ -254,6 +260,142 @@ func TestResultsSummaryRevealShardAndTabs(t *testing.T) {
 	onMain(t, func() {
 		if s.Inspector.wantSeg != want {
 			t.Errorf("remembered tab %d after Preview, want %d", s.Inspector.wantSeg, want)
+		}
+	})
+}
+
+type unreadableTableBackend struct {
+	*app.FakeBackend
+	table string
+	err   error
+}
+
+func (b *unreadableTableBackend) GetTable(ctx context.Context, ref bq.TableRef) (*bigquery.Table, error) {
+	if ref.Table == b.table && b.err != nil {
+		return nil, b.err
+	}
+
+	return b.FakeBackend.GetTable(ctx, ref)
+}
+
+// A long "The created table's rows can't be read: …" error wraps and scrolls
+// inside the Results pane instead of widening or heightening the window.
+func TestResultsCTASUnreadableLongErrorKeepsWindowSize(t *testing.T) {
+	readErr := errors.New("rpc error: code = PermissionDenied desc = " +
+		strings.Repeat("BigQuery Storage API access denied for created table ", 80) +
+		"https://console.developers.google.com/apis/api/bigquerystorage.googleapis.com/overview?project=" +
+		strings.Repeat("a", 240))
+	be := &unreadableTableBackend{FakeBackend: &app.FakeBackend{}, table: "orders_2026", err: readErr}
+	s, _, _ := newLibraryShellWith(t, func(o *Options) {
+		o.Backend = be
+		o.Queries = be.FakeBackend
+		o.Jobs = be.FakeBackend
+	}, summaryCTAS)
+
+	runToEnd(t, s, summaryCTAS)
+
+	var before, paneBefore appkit.Size
+
+	onMain(t, func() {
+		appkit.WindowResize(s.Window, 1000, 700)
+		cv := objc.Msg(s.Window, "contentView")
+		objc.Msg(objc.Msg(cv, "superview"), "layoutSubtreeIfNeeded")
+		before = objc.Send[appkit.Rect](s.Window, "frame").Size
+		paneBefore = appkit.ViewBounds(s.Results.View).Size
+
+		if !s.Results.ClickSummary(summaryLoadTitle) {
+			t.Fatal("Load Rows not clickable")
+		}
+	})
+
+	waitMain(t, "the unreadable table note", func() bool { return s.Results.Summary().Note != "" })
+
+	wantNote := "The created table's rows can't be read: " + readErr.Error()
+
+	onMain(t, func() {
+		objc.Msg(s.Window, "layoutIfNeeded")
+
+		sum := s.Results.Summary()
+		if !sum.Visible || sum.Load || !sum.Preview || !sum.Reveal || sum.Note != wantNote {
+			t.Fatalf("summary = %+v, want visible with Preview/Reveal and full note", sum)
+		}
+
+		if got := objc.Send[appkit.Rect](s.Window, "frame").Size; got != before {
+			t.Errorf("showing unreadable table note resized window from %+v to %+v", before, got)
+		}
+
+		if got := appkit.ViewBounds(s.Results.View).Size; got != paneBefore {
+			t.Errorf("showing unreadable table note resized Results pane from %+v to %+v", paneBefore, got)
+		}
+
+		note := s.Results.summary.note
+		if objc.Send[bool](note, "usesSingleLineMode") || !objc.Send[bool](note, "isSelectable") {
+			t.Errorf("summary note usesSingleLineMode=%v selectable=%v, want false/true",
+				objc.Send[bool](note, "usesSingleLineMode"), objc.Send[bool](note, "isSelectable"))
+		}
+
+		scroll := s.Results.summary.noteScroll
+		if viewHidden(scroll) || !objc.Send[bool](scroll, "isKindOfClass:", objc.Cls("NSScrollView")) {
+			t.Fatal("summary note must be visible inside an NSScrollView")
+		}
+
+		sf := appkit.ViewFrameIn(scroll, s.Results.View)
+		if sf.Origin.X < summaryInset-1 || sf.Origin.X+sf.Size.Width > paneBefore.Width-summaryInset+1 ||
+			sf.Origin.Y < 0 || sf.Origin.Y+sf.Size.Height > paneBefore.Height+1 {
+			t.Errorf("noteScroll frame %+v outside Results pane %+v", sf, paneBefore)
+		}
+
+		visible := objc.Send[appkit.Rect](scroll, "documentVisibleRect")
+		doc := objc.Msg(scroll, "documentView")
+		size := appkit.ViewBounds(doc).Size
+		if visible.Size.Width+1 < size.Width || visible.Size.Height < 30 || visible.Size.Height >= size.Height {
+			t.Errorf("long note document %+v in viewport %+v, want vertical scrolling only", size, visible)
+		}
+
+		top := appkit.MakeRect(0, size.Height-1, 1, 1)
+		end := appkit.MakeRect(0, 0, 1, 1)
+		if objc.Send[bool](doc, "isFlipped") {
+			top, end = end, top
+		}
+
+		if top.Origin.Y < visible.Origin.Y-1 || top.Origin.Y > visible.Origin.Y+visible.Size.Height {
+			t.Errorf("note opens scrolled past its top: document %+v, visible %+v", size, visible)
+		}
+
+		objc.Msg(doc, "scrollRectToVisible:", end)
+		if after := objc.Send[appkit.Rect](scroll, "documentVisibleRect"); after.Origin.Y == visible.Origin.Y {
+			t.Error("could not scroll to the end of the unreadable table note")
+		}
+	})
+
+	// Hiding the summary via a SELECT hides the note scroll view too; a short
+	// note afterwards resets to top and uses its natural height.
+	runToEnd(t, s, "SELECT order_id FROM orders LIMIT 2")
+	onMain(t, func() {
+		if !viewHidden(s.Results.summary.noteScroll) || s.Results.Summary().Note != "" {
+			t.Errorf("note still visible after SELECT: hidden=%v summary=%+v",
+				viewHidden(s.Results.summary.noteScroll), s.Results.Summary())
+		}
+	})
+
+	be.err = app.ErrFakeNotFound
+	runToEnd(t, s, summaryCTAS)
+	onMain(t, func() {
+		if !s.Results.ClickSummary(summaryLoadTitle) {
+			t.Fatal("Load Rows not clickable for dropped table")
+		}
+	})
+	waitMain(t, "the dropped table note", func() bool { return strings.Contains(s.Results.Summary().Note, "gone") })
+
+	onMain(t, func() {
+		objc.Msg(s.Window, "layoutIfNeeded")
+		scroll := s.Results.summary.noteScroll
+		doc := objc.Msg(scroll, "documentView")
+		if view, box := appkit.ViewBounds(scroll), appkit.ViewBounds(doc); view.Size.Height < box.Size.Height-1 || view.Size.Height > box.Size.Height+1 {
+			t.Errorf("short note uses %.0f pt for a %.0f pt label", view.Size.Height, box.Size.Height)
+		}
+		if after := objc.Send[appkit.Rect](scroll, "documentVisibleRect"); after.Origin.Y > 1 {
+			t.Errorf("short note stayed scrolled at Y=%.1f, want top", after.Origin.Y)
 		}
 	})
 }

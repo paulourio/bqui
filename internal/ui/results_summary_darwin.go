@@ -35,7 +35,9 @@ const (
 type summaryView struct {
 	View            objc.ID
 	line, object    objc.ID // labels
-	note            objc.ID // why a CTAS's created table shows no rows
+	note            objc.ID // why a CTAS's created table shows no rows (nil in compact)
+	noteScroll      objc.ID // scroll wrapper keeping long notes inside the pane
+	noteBottom      objc.ID // active while noteScroll is shown (+1 retained)
 	load            objc.ID // Load Rows (nil in the compact line)
 	preview, reveal objc.ID // buttons
 	buttons         objc.ID // their row
@@ -82,15 +84,14 @@ func newSummaryView(onPreview, onReveal func(app.StatementTarget), onLoad func()
 	// every button as the pane's minimum.
 	v.buttons = appkit.HStack(8, buttons...)
 	appkit.SetHidden(v.buttons, true)
-	v.note = appkit.SecondaryLabel("")
-	appkit.SetHidden(v.note, true)
 
 	if compact {
 		objc.Msg(v.preview, "setControlSize:", controlSizeSmall)
 		objc.Msg(v.reveal, "setControlSize:", controlSizeSmall)
-		v.View = appkit.HStack(6, v.line, v.object, v.buttons, v.note) // the note stays hidden; the stack keeps it alive
+		v.View = appkit.HStack(6, v.line, v.object, v.buttons)
 	} else {
-		v.View = objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:", objc.Array(appkit.HStack(6, v.line, v.object), v.buttons, v.note))
+		v.note, v.noteScroll = newSummaryNote()
+		v.View = objc.Msg(objc.Cls("NSStackView"), "stackViewWithViews:", objc.Array(appkit.HStack(6, v.line, v.object), v.buttons))
 		objc.Msg(v.View, "setOrientation:", stackVertical)
 		objc.Msg(v.View, "setAlignment:", stackAlignCenterX)
 		objc.Msg(v.View, "setSpacing:", summarySpacing)
@@ -103,15 +104,96 @@ func newSummaryView(onPreview, onReveal func(app.StatementTarget), onLoad func()
 	return v
 }
 
-// place adds the view to pane, centred below above (the status stack).
+const scrollerStyleOverlay = int64(1)
+
+var summaryNoteScrollClass = objc.LazyClass("BQUISummaryNoteScroll", "NSScrollView", nil, func() []objc.Method {
+	return []objc.Method{
+		{Sel: "setScrollerStyle:", Fn: func(self objc.ID, cmd objc.SEL, _ int64) {
+			objc.SendSuperOf[objc.ID](self, objc.Cls("NSScrollView"), cmd, scrollerStyleOverlay)
+		}},
+	}
+})
+
+var summaryNoteDocClass = objc.LazyClass("BQUISummaryNoteDoc", "NSView", nil, func() []objc.Method {
+	return []objc.Method{
+		{Sel: "isFlipped", Fn: func(objc.ID, objc.SEL) bool { return true }},
+	}
+})
+
+// newSummaryNote builds a wrapping, selectable secondary label in an overlay
+// scroll view that uses its natural height for short notes and scrolls inside
+// the pane when a read error exceeds the available space.
+func newSummaryNote() (note, scroll objc.ID) {
+	note = appkit.WrappingLabel("", 0)
+	objc.Msg(note, "setSelectable:", true)
+	objc.Msg(note, "setTextColor:", appkit.SystemColor("secondaryLabelColor"))
+	objc.Msg(note, "setAlignment:", appkit.TextAlignmentCenter)
+	appkit.UseAutoLayout(note)
+
+	doc := objc.Msg(objc.Msg(objc.Msg(summaryNoteDocClass(), "alloc"), "init"), "autorelease")
+	appkit.UseAutoLayout(doc)
+	objc.Msg(doc, "addSubview:", note)
+
+	scroll = objc.Msg(objc.Msg(objc.Msg(summaryNoteScrollClass(), "alloc"), "init"), "autorelease")
+	appkit.UseAutoLayout(scroll)
+	objc.Msg(scroll, "setBorderType:", uint64(0))
+	objc.Msg(scroll, "setDrawsBackground:", false)
+	objc.Msg(scroll, "setHasVerticalScroller:", true)
+	objc.Msg(scroll, "setAutohidesScrollers:", true)
+	objc.Msg(scroll, "setScrollerStyle:", scrollerStyleOverlay)
+	objc.Msg(scroll, "setDocumentView:", doc)
+
+	clip := objc.Msg(scroll, "contentView")
+
+	const noteSidePad = 2.0 // borderless NSTextField horizontal alignment-rect inset
+
+	fit := appkit.Equal(appkit.Anchor(scroll, "heightAnchor"), appkit.Anchor(doc, "heightAnchor"), 0)
+	// Give the note its full height without imposing it on the pane or window.
+	objc.Msg(fit, "setPriority:", appkit.HScrollFitPrio)
+	appkit.Activate(
+		appkit.Equal(appkit.Anchor(note, "leadingAnchor"), appkit.Anchor(doc, "leadingAnchor"), noteSidePad),
+		appkit.Equal(appkit.Anchor(note, "trailingAnchor"), appkit.Anchor(doc, "trailingAnchor"), -noteSidePad),
+		appkit.Equal(appkit.Anchor(note, "topAnchor"), appkit.Anchor(doc, "topAnchor"), 0),
+		appkit.Equal(appkit.Anchor(doc, "bottomAnchor"), appkit.Anchor(note, "bottomAnchor"), 0),
+		appkit.Equal(appkit.Anchor(doc, "leadingAnchor"), appkit.Anchor(clip, "leadingAnchor"), 0),
+		appkit.Equal(appkit.Anchor(doc, "topAnchor"), appkit.Anchor(clip, "topAnchor"), 0),
+		appkit.Equal(appkit.Anchor(doc, "widthAnchor"), appkit.Anchor(clip, "widthAnchor"), 0),
+		fit,
+	)
+	appkit.SetHidden(scroll, true)
+
+	return note, scroll
+}
+
+// place adds the view (and its note scroll view) to pane, centred below
+// above (the status stack).
 func (v *summaryView) place(pane, above objc.ID) {
 	objc.Msg(pane, "addSubview:", v.View)
-	appkit.Activate(
+	cs := []objc.ID{
 		appkit.Equal(appkit.Anchor(v.View, "topAnchor"), appkit.Anchor(above, "bottomAnchor"), summaryGap),
 		appkit.Equal(appkit.Anchor(v.View, "centerXAnchor"), appkit.Anchor(pane, "centerXAnchor"), 0),
 		appkit.GreaterOrEqual(appkit.Anchor(v.View, "leadingAnchor"), appkit.Anchor(pane, "leadingAnchor"), summaryInset),
 		appkit.LessOrEqual(appkit.Anchor(v.View, "trailingAnchor"), appkit.Anchor(pane, "trailingAnchor"), -summaryInset),
-	)
+	}
+
+	if v.noteScroll != objc.Nil {
+		objc.Msg(pane, "addSubview:", v.noteScroll)
+		cs = append(cs,
+			appkit.Equal(appkit.Anchor(v.noteScroll, "topAnchor"), appkit.Anchor(v.View, "bottomAnchor"), summarySpacing),
+			appkit.Equal(appkit.Anchor(v.noteScroll, "leadingAnchor"), appkit.Anchor(pane, "leadingAnchor"), summaryInset),
+			appkit.Equal(appkit.Anchor(v.noteScroll, "trailingAnchor"), appkit.Anchor(pane, "trailingAnchor"), -summaryInset),
+		)
+
+		// Below editorResultsHolding (250) so a tall note scrolls inside the
+		// pane instead of moving split dividers or resizing the window, and
+		// active only while the note is shown.
+		bottom := objc.Retain(appkit.LessOrEqual(appkit.Anchor(v.noteScroll, "bottomAnchor"), appkit.Anchor(pane, "bottomAnchor"), -summaryInset))
+		objc.Msg(bottom, "setPriority:", appkit.PriorityDefaultLow-1)
+		v.noteBottom = bottom
+		objc.Tie(pane, func() { objc.Release(bottom) })
+	}
+
+	appkit.Activate(cs...)
 }
 
 // set shows sum (nil hides the view and forgets the target); canPreview
@@ -123,6 +205,7 @@ func (v *summaryView) set(sum *app.StatementSummary, canPreview, canReveal, canL
 	if sum == nil {
 		appkit.SetHidden(v.View, true)
 		appkit.SetHidden(v.buttons, true)
+		v.setNote("")
 
 		return
 	}
@@ -150,9 +233,28 @@ func (v *summaryView) set(sum *app.StatementSummary, canPreview, canReveal, canL
 	appkit.SetHidden(v.preview, !preview)
 	appkit.SetHidden(v.reveal, !reveal)
 	appkit.SetHidden(v.buttons, !preview && !reveal && !load)
-	setIfChanged(v.note, sum.RowsNote)
-	appkit.SetHidden(v.note, sum.RowsNote == "")
+	v.setNote(sum.RowsNote)
 	appkit.SetHidden(v.View, false)
+}
+
+func (v *summaryView) setNote(text string) {
+	if v.note == objc.Nil {
+		return
+	}
+
+	if appkit.StringValue(v.note) != text {
+		appkit.SetString(v.note, text)
+		clip := objc.Msg(v.noteScroll, "contentView")
+		objc.Msg(clip, "scrollToPoint:", appkit.Point{})
+		objc.Msg(v.noteScroll, "reflectScrolledClipView:", clip)
+	}
+
+	show := text != ""
+	appkit.SetHidden(v.noteScroll, !show)
+
+	if v.noteBottom != objc.Nil {
+		objc.Msg(v.noteBottom, "setActive:", show)
+	}
 }
 
 // syncSummary shows the shown run's statement summary while it applies
@@ -190,11 +292,16 @@ func (p *ResultsPane) Summary() SummaryProbe { return p.summary.probe() }
 func (p *ResultsPane) SummaryLine() SummaryProbe { return p.summaryLine.probe() }
 
 func (v *summaryView) probe() SummaryProbe {
+	var note string
+	if !viewHidden(v.View) && v.note != objc.Nil && !viewHidden(v.noteScroll) {
+		note = appkit.StringValue(v.note)
+	}
+
 	return SummaryProbe{
 		Visible: !viewHidden(v.View),
 		Line:    appkit.StringValue(v.line),
 		Object:  appkit.StringValue(v.object),
-		Note:    appkit.StringValue(v.note),
+		Note:    note,
 		Preview: !viewHidden(v.View) && !viewHidden(v.preview),
 		Reveal:  !viewHidden(v.View) && !viewHidden(v.reveal),
 		Load:    !viewHidden(v.View) && v.load != objc.Nil && !viewHidden(v.load),
