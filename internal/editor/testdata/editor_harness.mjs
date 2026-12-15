@@ -492,6 +492,7 @@ export async function createEditorHarness(opts = {}) {
 
   const editorDiv = createEl('div');
   const bootErrDiv = createEl('div');
+  const windowListeners = [];
 
   const monaco = {
     Range,
@@ -519,9 +520,12 @@ export async function createEditorHarness(opts = {}) {
       getModel(uri) { return models.get(uri.toString()) || null; },
       create(_dom, opts) {
         let curModel = opts.model;
+        let curEditorDom = createEl('div');
+        editorDiv.appendChild(curEditorDom);
         let selections = [new Selection(1, 1, 1, 1)];
         const contentListeners = [];
         const modelListeners = [];
+        const contributions = new Map();
         const hook = m => {
           if (!m._hooked) { m._hooked = true; m.listeners.push(e => contentListeners.forEach(fn => fn(e))); }
         };
@@ -531,6 +535,11 @@ export async function createEditorHarness(opts = {}) {
           hasModel: () => !!curModel,
           setModel(m) {
             curModel = m;
+            // Match Monaco's CodeEditorWidget.setModel(): detaching the old
+            // model replaces the View and its div.monaco-editor DOM node.
+            curEditorDom.remove();
+            curEditorDom = createEl('div');
+            editorDiv.appendChild(curEditorDom);
             hook(m);
             selections = [new Selection(1, 1, 1, 1)];
             modelListeners.forEach(fn => fn());
@@ -590,7 +599,8 @@ export async function createEditorHarness(opts = {}) {
             getRange: () => null,
           }),
           createContextKey: (k, v) => ({ set(nv) { contextKeys[k] = nv; }, get: () => contextKeys[k] ?? v }),
-          getContribution: () => null,
+          getContribution: id => contributions.get(id) || null,
+          setContribution: (id, c) => { contributions.set(id, c); },
           onDidLayoutChange: () => ({ dispose() {} }),
           onDidChangeModelContent: fn => {
             contentListeners.push(fn);
@@ -648,8 +658,8 @@ export async function createEditorHarness(opts = {}) {
           updateOptions(o) { Object.assign(currentOptions, o); },
           hasTextFocus: () => true,
           hasWidgetFocus: () => false,
-          focus() { sandbox.document.activeElement = editorDiv; },
-          getDomNode: () => editorDiv,
+          focus() { sandbox.document.activeElement = curEditorDom; },
+          getDomNode: () => curEditorDom,
           getContainerDomNode: () => editorDiv,
           _contextKeyService: { getContextKeyValue: k => !!contextKeys[k] },
         };
@@ -696,7 +706,14 @@ export async function createEditorHarness(opts = {}) {
       execCommand: cmd => { execCommands.push(cmd); return true; },
     },
     matchMedia: () => ({ matches: false, addEventListener() {} }),
-    addEventListener() {},
+    addEventListener(type, fn, capture) {
+      windowListeners.push({ type, fn, capture: !!capture });
+    },
+    removeEventListener(type, fn, capture) {
+      const cap = !!capture;
+      const idx = windowListeners.findIndex(l => l.type === type && l.fn === fn && l.capture === cap);
+      if (idx >= 0) windowListeners.splice(idx, 1);
+    },
     getSelection: () => ({ isCollapsed: true }),
   };
   sandbox.window = sandbox;
@@ -777,6 +794,17 @@ export async function createEditorHarness(opts = {}) {
     return postedEnvs.findLast(e => e.t === 'app' && e.m === method)?.p;
   }
 
+  function dispatchWindowKey(key, init = {}) {
+    const ev = new KeyboardEventMock('keydown', { key, ...init });
+    for (const l of windowListeners.slice()) {
+      if (l.type === 'keydown') {
+        l.fn(ev);
+        if (ev.stopped) break;
+      }
+    }
+    return ev;
+  }
+
   return {
     sandbox,
     monaco,
@@ -794,12 +822,14 @@ export async function createEditorHarness(opts = {}) {
     keyDownListeners,
     cursorSelListeners,
     cursorPosListeners,
+    windowListeners,
     get inlineProvider() { return inlineProvider; },
     get ed() { return activeEditor; },
     get decos() { return currentDecos; },
     recv,
     sendKey,
     sendKeys,
+    dispatchWindowKey,
     typeInInsert,
     submitBar,
     lastApp,
