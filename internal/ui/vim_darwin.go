@@ -292,7 +292,7 @@ func (vc *vimController) syncEditorPending(mode, pending string, editorVimOn boo
 	}
 
 	ctx := vimnav.CtxEditorNormal
-	if mode == "VISUAL" || mode == "V-LINE" {
+	if mode == "VISUAL" || mode == "V-LINE" || mode == "V-BLOCK" {
 		ctx = vimnav.CtxEditorVisual
 	}
 

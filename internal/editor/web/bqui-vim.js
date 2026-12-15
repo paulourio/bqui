@@ -793,7 +793,8 @@
 
     var cfg = { editor: false, navigation: false, hintChars: 'asdfghjkl', leader: ' ' };
     var enabled = false;
-    var curMode = ''; // '', 'NORMAL', 'INSERT', 'VISUAL', 'V-LINE', 'REPLACE'
+    var curMode = ''; // '', 'NORMAL', 'INSERT', 'VISUAL', 'V-LINE', 'V-BLOCK', 'REPLACE'
+    var blockState = null; // { anchor, anchorCol, head, headCol, endOfLine } in V-BLOCK
     var disposables = [];
     var internalSelection = false;
     var applying = false;
@@ -855,6 +856,7 @@
       if (pend.prefix) {
         if (pend.prefix.indexOf('<leader>') === 0) s += leaderGlyph() + pend.prefix.slice(8);
         else if (pend.prefix === '^W') s += '⌃W (hjklw)';
+        else if (pend.prefix === 'vr') s += 'r';
         else s += pend.prefix === ' ' ? '␣' : pend.prefix;
       }
       return s;
@@ -916,8 +918,14 @@
       return !!ed.getOption(monaco.editor.EditorOption.readOnly);
     }
 
+    function isVisualMode(m) {
+      var x = m || curMode;
+      return x === 'VISUAL' || x === 'V-LINE' || x === 'V-BLOCK';
+    }
+
     function setMode(next) {
       curMode = next;
+      if (next !== 'V-BLOCK') blockState = null;
       clearPending();
       applyCursorStyle();
       emitMode();
@@ -1018,7 +1026,7 @@
 
     // ---- Registers --------------------------------------------------------
 
-    function writeRegister(regName, text, linewise, parts, isYank) {
+    function writeRegister(regName, text, linewise, parts, isYank, blockwise) {
       var r = regName || '"';
       if (r === '_') return true;
       var append = r.length === 1 && r >= 'A' && r <= 'Z';
@@ -1030,7 +1038,8 @@
         bar.showMessage('Register limit exceeded (16 MiB)');
         return false;
       }
-      var entry = { text: combined, linewise: !!linewise, parts: parts && parts.length > 1 ? parts : null };
+      var keepParts = !append && (blockwise || (parts && parts.length > 1)) ? parts : null;
+      var entry = { text: combined, linewise: !!linewise, blockwise: !!(!append && blockwise), parts: keepParts };
       if (slot === '+' || slot === '*') {
         registers['+'] = entry;
         registers['*'] = entry;
@@ -1459,6 +1468,47 @@
           nextSels.push(selectionFromVisualLines(monaco, model, anchorLine, newHeadLine));
         }
         setSelectionsVim(nextSels);
+        return;
+      }
+
+      if (curMode === 'V-BLOCK' && blockState) {
+        var lineCount = model.getLineCount();
+        if (spec.kind === '$') {
+          var endLn = clamp(blockState.head.lineNumber + count - 1, 1, lineCount);
+          blockState.endOfLine = true;
+          blockState.head = makePos(endLn, maxNormalCol(model, endLn));
+          blockState.headCol = Infinity;
+          syncBlockSelections(model);
+          return;
+        }
+        if (spec.kind === 'j' || spec.kind === 'k' || spec.kind === 'gg' || spec.kind === 'G') {
+          var nextLn = blockState.head.lineNumber;
+          if (spec.kind === 'j') nextLn = clamp(nextLn + count, 1, lineCount);
+          else if (spec.kind === 'k') nextLn = clamp(nextLn - count, 1, lineCount);
+          else if (spec.kind === 'gg') nextLn = clamp(spec.hasCount ? count : 1, 1, lineCount);
+          else nextLn = clamp(spec.hasCount ? count : lineCount, 1, lineCount);
+          var ltNext = model.getLineContent(nextLn);
+          var nextCol = blockState.endOfLine
+            ? maxNormalCol(model, nextLn)
+            : clampNormalPos(model, makePos(nextLn, colAtVisual(ltNext, blockState.headCol))).column;
+          blockState.head = makePos(nextLn, nextCol);
+          syncBlockSelections(model);
+          return;
+        }
+        var curLt = model.getLineContent(blockState.head.lineNumber);
+        var startHead = clampNormalPos(model, makePos(
+          blockState.head.lineNumber,
+          blockState.endOfLine ? maxNormalCol(model, blockState.head.lineNumber) : colAtVisual(curLt, blockState.headCol)
+        ));
+        desiredCols[0] = startHead.column;
+        var resB = evalMotion(model, startHead, spec, count, 0, '');
+        if (resB) {
+          var nh = clampNormalPos(model, resB.pos);
+          blockState.endOfLine = false;
+          blockState.head = nh;
+          blockState.headCol = visualColOf(model.getLineContent(nh.lineNumber), nh.column);
+          syncBlockSelections(model);
+        }
       }
     }
 
@@ -1520,13 +1570,13 @@
       return minOff === Infinity ? null : minOff;
     }
 
-    function beginInsertSession(recordSpec) {
+    function beginInsertSession(recordSpec, fromBlock) {
       if (isReadOnly()) return;
       hideHover();
       desiredCols = [];
       var model = ed.getModel();
       var headOff = minSelectionOffset(model, currentSelections());
-      insertSession = { active: true, text: '', recordSpec: recordSpec, headOff: headOff };
+      insertSession = { active: true, text: '', recordSpec: recordSpec, headOff: headOff, fromBlock: !!fromBlock };
       setMode('INSERT');
     }
 
@@ -1541,9 +1591,10 @@
         sess.text = '';
         sess.recordSpec = { kind: 'insert', enterKind: 'i', count: 1 };
       }
-      // Repeat [count]i<text><Esc> (and a/I/A/o/O) count-1 extra times inside the same undo step.
-      var repeatCount = sess.recordSpec && sess.recordSpec.kind === 'insert' && sess.recordSpec.count > 1
-        ? sess.recordSpec.count : 1;
+      // Repeat [count]i<text><Esc> (and a/I/A/o/O or V-BLOCK I/A) count-1 extra times inside the same undo step.
+      var repeatCount = sess.recordSpec &&
+        (sess.recordSpec.kind === 'insert' || sess.recordSpec.kind === 'blockInsert') &&
+        sess.recordSpec.count > 1 ? sess.recordSpec.count : 1;
       if (repeatCount > 1 && sess.text && model && !isReadOnly()) {
         var extra = repeatCount - 1;
         var eol = model.getEOL();
@@ -1843,7 +1894,7 @@
       }, false);
     }
 
-    // ---- Single-key mutators (x, X, s, S, D, C, Y, ~, J, r, p, P) ---------
+    // ---- Single-key mutators & Visual Block helpers -----------------------
 
     function stepColByCodePoints(lineText, startCol, count, backward) {
       var col = startCol;
@@ -1853,6 +1904,414 @@
         col = next;
       }
       return col;
+    }
+
+    function visualColOf(lineText, utf16Col) {
+      return 1 + countCodePoints(lineText.slice(0, clamp(utf16Col, 1, lineText.length + 1) - 1));
+    }
+
+    function colAtVisual(lineText, visCol) {
+      return stepColByCodePoints(lineText, 1, Math.max(0, visCol - 1), false);
+    }
+
+    function blockBounds(model, bs) {
+      var maxLine = model.getLineCount();
+      var aLine = clamp(bs.anchor.lineNumber, 1, maxLine);
+      var hLine = clamp(bs.head.lineNumber, 1, maxLine);
+      if (Math.abs(hLine - aLine) + 1 > MAX_CURSORS) {
+        hLine = hLine >= aLine ? aLine + MAX_CURSORS - 1 : aLine - MAX_CURSORS + 1;
+      }
+      var topLine = Math.min(aLine, hLine);
+      var botLine = Math.max(aLine, hLine);
+      var leftVis = bs.endOfLine ? bs.anchorCol : Math.min(bs.anchorCol, bs.headCol);
+      var rightVis = bs.endOfLine ? Infinity : Math.max(bs.anchorCol, bs.headCol);
+      return {
+        topLine: topLine,
+        botLine: botLine,
+        hLine: hLine,
+        leftVis: leftVis,
+        rightVis: rightVis,
+        endOfLine: !!bs.endOfLine,
+      };
+    }
+
+    function syncBlockSelections(model) {
+      if (!model || !blockState) return;
+      var b = blockBounds(model, blockState);
+      var headRight = blockState.endOfLine || blockState.headCol >= blockState.anchorCol;
+      var primary = null;
+      var others = [];
+      for (var ln = b.topLine; ln <= b.botLine; ln++) {
+        var lt = model.getLineContent(ln);
+        var cpLen = countCodePoints(lt);
+        var sel = null;
+        if (cpLen >= b.leftVis) {
+          var sc = colAtVisual(lt, b.leftVis);
+          var ec = (b.endOfLine || cpLen < b.rightVis) ? (lt.length + 1) : nextCodePointCol(lt, colAtVisual(lt, b.rightVis));
+          sel = headRight ? new monaco.Selection(ln, sc, ln, ec) : new monaco.Selection(ln, ec, ln, sc);
+        } else if (ln === b.hLine) {
+          var endC = lt.length + 1;
+          sel = new monaco.Selection(ln, endC, ln, endC);
+        }
+        if (sel) {
+          if (ln === b.hLine) primary = sel;
+          else others.push(sel);
+        }
+      }
+      var sels = primary ? [primary].concat(others) : others;
+      if (!sels.length) {
+        var p = clampNormalPos(model, blockState.head);
+        sels = [new monaco.Selection(p.lineNumber, p.column, p.lineNumber, p.column)];
+      }
+      setSelectionsVim(sels);
+    }
+
+    function enterVisualBlock(count, hasCnt) {
+      var model = ed.getModel();
+      if (!model) return;
+      if (curMode === 'V-BLOCK') {
+        handleEscape();
+        return;
+      }
+      desiredCols = [];
+      if (curMode === 'VISUAL') {
+        var cells = visualCellsFromSelection(model, currentSelections()[0]);
+        var aColV = visualColOf(model.getLineContent(cells.anchor.lineNumber), cells.anchor.column);
+        var hColV = visualColOf(model.getLineContent(cells.head.lineNumber), cells.head.column);
+        blockState = { anchor: cells.anchor, anchorCol: aColV, head: cells.head, headCol: hColV, endOfLine: false };
+      } else if (curMode === 'V-LINE') {
+        var s0 = currentSelections()[0];
+        var aLine = selAnchorPos(s0).lineNumber;
+        var hLine = selCursorPos(s0).lineNumber;
+        blockState = {
+          anchor: makePos(aLine, 1),
+          anchorCol: 1,
+          head: makePos(hLine, maxNormalCol(model, hLine)),
+          headCol: Infinity,
+          endOfLine: true,
+        };
+      } else {
+        var p = clampNormalPos(model, selCursorPos(currentSelections()[0]));
+        var lt = model.getLineContent(p.lineNumber);
+        var aCol = visualColOf(lt, p.column);
+        var hCol = hasCnt && count > 1 ? aCol + count - 1 : aCol;
+        var hUtf = clampNormalPos(model, makePos(p.lineNumber, colAtVisual(lt, hCol)));
+        blockState = { anchor: p, anchorCol: aCol, head: hUtf, headCol: hCol, endOfLine: false };
+      }
+      curMode = 'V-BLOCK';
+      clearPending();
+      applyCursorStyle();
+      syncBlockSelections(model);
+      emitMode();
+    }
+
+    function setSingleNormalCursor(model, lineNumber, visCol) {
+      var ln = clamp(lineNumber, 1, model.getLineCount());
+      var lt = model.getLineContent(ln);
+      var p = clampNormalPos(model, makePos(ln, visCol === Infinity ? maxNormalCol(model, ln) : colAtVisual(lt, visCol)));
+      setSelectionsVim([new monaco.Selection(p.lineNumber, p.column, p.lineNumber, p.column)]);
+    }
+
+    function syntheticBlockBoundsFromCursor(model, rows, cols, endOfLine) {
+      var pos = clampNormalPos(model, selCursorPos(currentSelections()[0]));
+      var lt = model.getLineContent(pos.lineNumber);
+      var leftVis = visualColOf(lt, pos.column);
+      var rCount = clamp(rows || 1, 1, MAX_CURSORS);
+      var botLine = Math.min(model.getLineCount(), pos.lineNumber + rCount - 1);
+      var rightVis = endOfLine ? Infinity : leftVis + Math.max(1, cols || 1) - 1;
+      return {
+        topLine: pos.lineNumber,
+        botLine: botLine,
+        hLine: botLine,
+        leftVis: leftVis,
+        rightVis: rightVis,
+        endOfLine: !!endOfLine,
+      };
+    }
+
+    function runBlockInsert(enterKind, count, replaying, repText, replayBounds) {
+      if (isReadOnly()) return;
+      var model = ed.getModel();
+      if (!model) return;
+      var b = replayBounds || (blockState ? blockBounds(model, blockState) : null);
+      if (!b) return;
+      var rows = b.botLine - b.topLine + 1;
+      var cols = b.endOfLine ? 0 : (b.rightVis - b.leftVis + 1);
+      var insText = replaying ? (repText || '').repeat(Math.max(1, count || 1)) : '';
+
+      if (enterKind === 'I') {
+        var iSels = [];
+        var iEdits = [];
+        for (var ln = b.topLine; ln <= b.botLine; ln++) {
+          var lt = model.getLineContent(ln);
+          var cpLen = countCodePoints(lt);
+          if (cpLen + 1 >= b.leftVis) {
+            var col = colAtVisual(lt, b.leftVis);
+            iSels.push(new monaco.Selection(ln, col, ln, col));
+            if (replaying && insText) {
+              iEdits.push({ range: new monaco.Range(ln, col, ln, col), text: insText });
+            }
+          }
+        }
+        if (!iSels.length) {
+          setSingleNormalCursor(model, b.topLine, b.leftVis);
+          setMode('NORMAL');
+          return;
+        }
+        if (replaying) {
+          if (iEdits.length) applyAtomicEdits(iEdits, iEdits.map(function () { return 'lastChar'; }), true, true);
+          setSingleNormalCursor(model, b.topLine, b.leftVis + Math.max(0, countCodePoints(insText) - 1));
+          if (curMode !== 'NORMAL') setMode('NORMAL');
+          return;
+        }
+        ed.pushUndoStop();
+        setSelectionsVim(iSels);
+        beginInsertSession({
+          kind: 'blockInsert', enterKind: 'I', blockRows: rows, blockCols: cols, endOfLine: b.endOfLine, count: count,
+        }, true);
+        return;
+      }
+
+      // enterKind === 'A'
+      var padBytes = 0;
+      var aEdits = [];
+      var aTargets = [];
+      var aSels = [];
+      var needsPadEdit = false;
+      for (var lnA = b.topLine; lnA <= b.botLine; lnA++) {
+        var ltA = model.getLineContent(lnA);
+        var cpLenA = countCodePoints(ltA);
+        if (b.endOfLine) {
+          var eolCol = ltA.length + 1;
+          aSels.push(new monaco.Selection(lnA, eolCol, lnA, eolCol));
+          if (replaying && insText) {
+            aEdits.push({ range: new monaco.Range(lnA, eolCol, lnA, eolCol), text: insText });
+            aTargets.push('lastChar');
+          }
+        } else {
+          var pad = cpLenA < b.rightVis ? ' '.repeat(b.rightVis - cpLenA) : '';
+          if (pad.length) needsPadEdit = true;
+          padBytes += pad.length + utf8Bytes(insText);
+          if (padBytes > MAX_REGISTER_BYTES) {
+            console.warn('bqui-vim: block append refused; exceeds 16 MiB limit');
+            bar.showMessage('Block edit limit exceeded (16 MiB)');
+            return;
+          }
+          var colA = cpLenA < b.rightVis ? (ltA.length + 1) : nextCodePointCol(ltA, colAtVisual(ltA, b.rightVis));
+          aSels.push(new monaco.Selection(lnA, colA, lnA, colA));
+          aEdits.push({ range: new monaco.Range(lnA, colA, lnA, colA), text: pad + insText });
+          aTargets.push(replaying ? 'lastChar' : 'end');
+        }
+      }
+      if (replaying) {
+        if (aEdits.length && (needsPadEdit || insText.length)) {
+          applyAtomicEdits(aEdits, aTargets, true, true);
+        }
+        var topAfter = currentSelections()[0];
+        if (topAfter) {
+          var pTop = clampNormalPos(model, selCursorPos(topAfter));
+          setSelectionsVim([new monaco.Selection(pTop.lineNumber, pTop.column, pTop.lineNumber, pTop.column)]);
+        }
+        if (curMode !== 'NORMAL') setMode('NORMAL');
+        return;
+      }
+      if (needsPadEdit) {
+        applyAtomicEdits(aEdits, aTargets, true, false);
+      } else {
+        ed.pushUndoStop();
+        setSelectionsVim(aSels);
+      }
+      beginInsertSession({
+        kind: 'blockInsert', enterKind: 'A', blockRows: rows, blockCols: cols, endOfLine: b.endOfLine, count: count,
+      }, true);
+    }
+
+    function runBlockOperator(op, toEOL, regName, replaying, repText, replayBounds) {
+      var model = ed.getModel();
+      if (!model) return;
+      if (op !== 'y' && isReadOnly()) return;
+      var b = replayBounds || (blockState ? blockBounds(model, blockState) : null);
+      if (!b) return;
+      var effEOL = !!(toEOL || b.endOfLine);
+      var rows = b.botLine - b.topLine + 1;
+      var cols = effEOL ? 0 : (b.rightVis - b.leftVis + 1);
+
+      if (op === '>' || op === '<') {
+        var indTargets = [];
+        for (var li = b.topLine; li <= b.botLine; li++) {
+          indTargets.push({ range: new monaco.Range(li, 1, li, model.getLineMaxColumn(li)), linewise: false });
+        }
+        var indSpec = { kind: 'blockOp', op: op, toEOL: effEOL, blockRows: rows, blockCols: cols, regName: regName };
+        applyOperator(op, indTargets, regName, indSpec, replaying);
+        setSingleNormalCursor(model, b.topLine, firstNonBlankCol(model.getLineContent(b.topLine)));
+        if (curMode !== 'NORMAL') setMode('NORMAL');
+        return;
+      }
+
+      var yankParts = [];
+      var ranges = [];
+      var changeEdits = [];
+      var changeTargets = [];
+      var insText = replaying ? (repText || '') : '';
+
+      for (var ln = b.topLine; ln <= b.botLine; ln++) {
+        var lt = model.getLineContent(ln);
+        var cpLen = countCodePoints(lt);
+        if (cpLen >= b.leftVis) {
+          var sc = colAtVisual(lt, b.leftVis);
+          var ec = (effEOL || cpLen < b.rightVis) ? (lt.length + 1) : nextCodePointCol(lt, colAtVisual(lt, b.rightVis));
+          var r = new monaco.Range(ln, sc, ln, ec);
+          yankParts.push(model.getValueInRange(r));
+          if (!r.isEmpty()) ranges.push({ range: r, linewise: false });
+          changeEdits.push({ range: r, text: insText });
+          changeTargets.push(replaying ? 'lastChar' : 'end');
+        } else {
+          yankParts.push('');
+          if (op === 'c' && cpLen + 1 === b.leftVis) {
+            var ec2 = lt.length + 1;
+            changeEdits.push({ range: new monaco.Range(ln, ec2, ln, ec2), text: insText });
+            changeTargets.push(replaying ? 'lastChar' : 'end');
+          }
+        }
+      }
+
+      if (op === 'y' || op === 'd' || op === 'c') {
+        writeRegister(regName, yankParts.join('\n'), false, yankParts, op === 'y', true);
+      }
+
+      if (op === 'y') {
+        setSingleNormalCursor(model, b.topLine, b.leftVis);
+        setMode('NORMAL');
+        return;
+      }
+
+      var spec = {
+        kind: 'blockOp', op: op, toEOL: effEOL, blockRows: rows, blockCols: cols, regName: regName, insertedText: insText,
+      };
+
+      if (op === 'c') {
+        if (!changeEdits.length) {
+          setSingleNormalCursor(model, b.topLine, b.leftVis);
+          setMode('NORMAL');
+          return;
+        }
+        if (replaying) {
+          applyAtomicEdits(changeEdits, changeTargets, true, true);
+          setSingleNormalCursor(model, b.topLine, b.leftVis + Math.max(0, countCodePoints(insText) - 1));
+          if (curMode !== 'NORMAL') setMode('NORMAL');
+          return;
+        }
+        applyAtomicEdits(changeEdits, changeTargets, true, false);
+        beginInsertSession(spec, true);
+        return;
+      }
+
+      if (op === 'd') {
+        if (ranges.length) {
+          var dEdits = ranges.map(function (t) { return { range: t.range, text: '' }; });
+          applyAtomicEdits(dEdits, dEdits.map(function () { return 'start'; }), true, true);
+        }
+        if (!replaying) lastChange = spec;
+        setSingleNormalCursor(model, b.topLine, b.leftVis);
+        setMode('NORMAL');
+        return;
+      }
+
+      if (op === 'gU' || op === 'gu' || op === 'g~') {
+        if (ranges.length) applyOperator(op, ranges, regName, spec, replaying);
+        else if (!replaying) lastChange = spec;
+        setSingleNormalCursor(model, b.topLine, b.leftVis);
+        if (curMode !== 'NORMAL') setMode('NORMAL');
+      }
+    }
+
+    function replaceCodePointsKeepingNewlines(raw, ch) {
+      var out = '';
+      for (var i = 0; i < raw.length; ) {
+        var c = raw[i];
+        if (c === '\r' || c === '\n') {
+          out += c;
+          i++;
+        } else {
+          out += ch;
+          i += isSurrogatePairAt(raw, i) ? 2 : 1;
+        }
+      }
+      return out;
+    }
+
+    function runVisualReplaceChar(ch, replaying, replaySpec) {
+      if (isReadOnly() || !isSingleCodePoint(ch)) return;
+      var model = ed.getModel();
+      if (!model) return;
+      if (replaying && replaySpec && replaySpec.wasBlock) {
+        var rb = syntheticBlockBoundsFromCursor(model, replaySpec.blockRows, replaySpec.blockCols, replaySpec.endOfLine);
+        var rEdits = [];
+        for (var rln = rb.topLine; rln <= rb.botLine; rln++) {
+          var rlt = model.getLineContent(rln);
+          var rcp = countCodePoints(rlt);
+          if (rcp >= rb.leftVis) {
+            var rsc = colAtVisual(rlt, rb.leftVis);
+            var rec = (rb.endOfLine || rcp < rb.rightVis) ? (rlt.length + 1) : nextCodePointCol(rlt, colAtVisual(rlt, rb.rightVis));
+            var rr = new monaco.Range(rln, rsc, rln, rec);
+            var rRaw = model.getValueInRange(rr);
+            if (rRaw.length) rEdits.push({ range: rr, text: replaceCodePointsKeepingNewlines(rRaw, ch) });
+          }
+        }
+        if (rEdits.length) applyAtomicEdits(rEdits, rEdits.map(function () { return 'start'; }), true, true);
+        setSingleNormalCursor(model, rb.topLine, rb.leftVis);
+        if (curMode !== 'NORMAL') setMode('NORMAL');
+        return;
+      }
+
+      if (curMode === 'V-BLOCK' && blockState) {
+        var b = blockBounds(model, blockState);
+        var bEdits = [];
+        for (var ln = b.topLine; ln <= b.botLine; ln++) {
+          var lt = model.getLineContent(ln);
+          var cpLen = countCodePoints(lt);
+          if (cpLen >= b.leftVis) {
+            var sc = colAtVisual(lt, b.leftVis);
+            var ec = (b.endOfLine || cpLen < b.rightVis) ? (lt.length + 1) : nextCodePointCol(lt, colAtVisual(lt, b.rightVis));
+            var r = new monaco.Range(ln, sc, ln, ec);
+            var raw = model.getValueInRange(r);
+            if (raw.length) bEdits.push({ range: r, text: replaceCodePointsKeepingNewlines(raw, ch) });
+          }
+        }
+        if (bEdits.length) applyAtomicEdits(bEdits, bEdits.map(function () { return 'start'; }), true, true);
+        lastChange = {
+          kind: 'visualReplaceChar', ch: ch, wasBlock: true,
+          blockRows: b.botLine - b.topLine + 1,
+          blockCols: b.endOfLine ? 0 : (b.rightVis - b.leftVis + 1),
+          endOfLine: b.endOfLine,
+        };
+        setSingleNormalCursor(model, b.topLine, b.leftVis);
+        setMode('NORMAL');
+        return;
+      }
+
+      var isLine = curMode === 'V-LINE';
+      var sels = currentSelections();
+      var items = sels.map(function (s) {
+        return {
+          range: isLine
+            ? new monaco.Range(s.startLineNumber, 1, s.endLineNumber, model.getLineMaxColumn(s.endLineNumber))
+            : new monaco.Range(s.startLineNumber, s.startColumn, s.endLineNumber, s.endColumn),
+        };
+      });
+      var merged = mergeEditRanges(model, items);
+      var edits = [];
+      for (var i = 0; i < merged.length; i++) {
+        var rawV = model.getValueInRange(merged[i].range);
+        if (rawV.length) edits.push({ range: merged[i].range, text: replaceCodePointsKeepingNewlines(rawV, ch) });
+      }
+      if (edits.length) {
+        applyAtomicEdits(edits, edits.map(function () { return 'start'; }), true, true);
+        clampCurrentSelectionsNormal(model);
+        var spanLen = countCodePoints(model.getValueInRange(merged[0].range));
+        lastChange = { kind: 'replaceChar', ch: ch, count: Math.max(1, spanLen) };
+      }
+      setMode('NORMAL');
     }
 
     function runDeleteChars(before, count, regName, enterInsert, replaying, repText) {
@@ -1943,10 +2402,14 @@
       var lineCount = model.getLineCount();
       var joins = Math.max(1, count > 1 ? count - 1 : 1);
       var sels = currentSelections();
+      if (curMode === 'V-BLOCK' && blockState) {
+        var jb = blockBounds(model, blockState);
+        sels = [new monaco.Selection(jb.topLine, 1, jb.botLine, model.getLineMaxColumn(jb.botLine))];
+      }
       var items = [];
       for (var i = 0; i < sels.length; i++) {
         var sl, el;
-        if (curMode === 'VISUAL' || curMode === 'V-LINE') {
+        if (isVisualMode()) {
           sl = sels[i].startLineNumber;
           el = Math.max(sl + 1, sels[i].endLineNumber);
         } else {
@@ -2007,6 +2470,35 @@
       var edits = [];
       var targets = [];
 
+      if (curMode === 'V-BLOCK' && blockState) {
+        var pb = blockBounds(model, blockState);
+        var pParts = [];
+        for (var pln = pb.topLine; pln <= pb.botLine; pln++) {
+          var plt = model.getLineContent(pln);
+          var pcp = countCodePoints(plt);
+          if (pcp >= pb.leftVis) {
+            var psc = colAtVisual(plt, pb.leftVis);
+            var pec = (pb.endOfLine || pcp < pb.rightVis) ? (plt.length + 1) : nextCodePointCol(plt, colAtVisual(plt, pb.rightVis));
+            var pr = new monaco.Range(pln, psc, pln, pec);
+            pParts.push(model.getValueInRange(pr));
+            var idxB = pln - pb.topLine;
+            var repPiece = entry.parts && idxB < entry.parts.length ? entry.parts[idxB] : (idxB === 0 ? entry.text : '');
+            edits.push({ range: pr, text: repPiece.repeat(count) });
+            targets.push('start');
+          } else {
+            pParts.push('');
+          }
+        }
+        if (edits.length) {
+          applyAtomicEdits(edits, targets, true, true);
+          if (regName !== '_') writeRegister('"', pParts.join('\n'), false, pParts, false, true);
+        }
+        if (!replaying) lastChange = { kind: 'paste', before: before, count: count, regName: regName };
+        setSingleNormalCursor(model, pb.topLine, pb.leftVis);
+        setMode('NORMAL');
+        return;
+      }
+
       if (curMode === 'VISUAL' || curMode === 'V-LINE') {
         var isLine = curMode === 'V-LINE';
         // Sort target selections ascending BEFORE pairing entry.parts[i].
@@ -2045,6 +2537,66 @@
       var ordered = sels.map(function (s) {
         return clampNormalPos(model, selCursorPos(s));
       }).sort(cmpPos);
+
+      if (entry.blockwise && entry.parts && entry.parts.length > 0 && ordered.length === 1) {
+        var posB = ordered[0];
+        var lt0 = model.getLineContent(posB.lineNumber);
+        var insUtf0 = before ? posB.column : (lt0.length > 0 ? nextCodePointCol(lt0, posB.column) : 1);
+        var targetVis = visualColOf(lt0, insUtf0);
+        var totalLines = model.getLineCount();
+        var trailingLines = [];
+        var addedBytes = 0;
+        for (var br = 0; br < entry.parts.length; br++) {
+          var rowText = entry.parts[br].repeat(count);
+          var rowLn = posB.lineNumber + br;
+          if (rowLn <= totalLines) {
+            var rLt = model.getLineContent(rowLn);
+            var rCp = countCodePoints(rLt);
+            if (rCp + 1 < targetVis) {
+              if (rowText.length > 0) {
+                var padB = ' '.repeat(targetVis - 1 - rCp);
+                addedBytes += padB.length + utf8Bytes(rowText);
+                if (addedBytes > MAX_REGISTER_BYTES) {
+                  bar.showMessage('Paste limit exceeded (16 MiB)');
+                  return;
+                }
+                var rEnd = rLt.length + 1;
+                edits.push({ range: new monaco.Range(rowLn, rEnd, rowLn, rEnd), text: padB + rowText });
+                targets.push('start');
+              }
+            } else {
+              addedBytes += utf8Bytes(rowText);
+              if (addedBytes > MAX_REGISTER_BYTES) {
+                bar.showMessage('Paste limit exceeded (16 MiB)');
+                return;
+              }
+              var insC = colAtVisual(rLt, targetVis);
+              edits.push({ range: new monaco.Range(rowLn, insC, rowLn, insC), text: rowText });
+              targets.push('start');
+            }
+          } else {
+            var padEof = rowText.length > 0 ? ' '.repeat(targetVis - 1) : '';
+            addedBytes += eol.length + padEof.length + utf8Bytes(rowText);
+            if (addedBytes > MAX_REGISTER_BYTES) {
+              bar.showMessage('Paste limit exceeded (16 MiB)');
+              return;
+            }
+            trailingLines.push(padEof + rowText);
+          }
+        }
+        if (trailingLines.length) {
+          var lastMax = model.getLineMaxColumn(totalLines);
+          edits.push({ range: new monaco.Range(totalLines, lastMax, totalLines, lastMax), text: eol + trailingLines.join(eol) });
+          targets.push('start');
+        }
+        if (edits.length) {
+          applyAtomicEdits(edits, targets, true, true);
+        }
+        setSingleNormalCursor(model, posB.lineNumber, targetVis);
+        if (!replaying) lastChange = { kind: 'paste', before: before, count: count, regName: regName };
+        return;
+      }
+
       var perCursor = entry.parts && entry.parts.length === ordered.length;
 
       var seenLines = Object.create(null);
@@ -2267,6 +2819,19 @@
         case 'insert':
           enterInsert(lc.enterKind, count, true, lc.insertedText);
           break;
+        case 'blockInsert': {
+          var biBounds = syntheticBlockBoundsFromCursor(model, lc.blockRows, lc.blockCols, lc.endOfLine);
+          runBlockInsert(lc.enterKind, count, true, lc.insertedText, biBounds);
+          break;
+        }
+        case 'blockOp': {
+          var boBounds = syntheticBlockBoundsFromCursor(model, lc.blockRows, lc.blockCols, lc.toEOL);
+          runBlockOperator(lc.op, lc.toEOL, lc.regName, true, lc.insertedText, boBounds);
+          break;
+        }
+        case 'visualReplaceChar':
+          runVisualReplaceChar(lc.ch, true, lc);
+          break;
       }
     }
 
@@ -2466,7 +3031,7 @@
       var model = ed.getModel();
       if (!model) return '';
       var sel = currentSelections()[0];
-      if ((curMode === 'VISUAL' || curMode === 'V-LINE') && sel && !sel.isEmpty() &&
+      if (isVisualMode() && sel && !sel.isEmpty() &&
           sel.startLineNumber === sel.endLineNumber) {
         var raw = model.getValueInRange(sel).trim();
         if (raw) return raw.length > 256 ? raw.slice(0, 256) : raw;
@@ -2480,17 +3045,22 @@
     }
 
     function exitVisualToNormal() {
-      if (curMode !== 'VISUAL' && curMode !== 'V-LINE') return;
+      if (!isVisualMode()) return;
       var model = ed.getModel();
       desiredCols = [];
       if (model) {
-        var vSels = currentSelections().map(function (s) {
-          var p = curMode === 'V-LINE'
-            ? makePos(selCursorPos(s).lineNumber, firstNonBlankCol(model.getLineContent(selCursorPos(s).lineNumber)))
-            : visualCellsFromSelection(model, s).head;
-          return new monaco.Selection(p.lineNumber, p.column, p.lineNumber, p.column);
-        });
-        setSelectionsVim(vSels);
+        if (curMode === 'V-BLOCK' && blockState) {
+          var pB = clampNormalPos(model, blockState.head);
+          setSelectionsVim([new monaco.Selection(pB.lineNumber, pB.column, pB.lineNumber, pB.column)]);
+        } else {
+          var vSels = currentSelections().map(function (s) {
+            var p = curMode === 'V-LINE'
+              ? makePos(selCursorPos(s).lineNumber, firstNonBlankCol(model.getLineContent(selCursorPos(s).lineNumber)))
+              : visualCellsFromSelection(model, s).head;
+            return new monaco.Selection(p.lineNumber, p.column, p.lineNumber, p.column);
+          });
+          setSelectionsVim(vSels);
+        }
       }
       setMode('NORMAL');
     }
@@ -2895,7 +3465,9 @@
       var model = ed.getModel();
       if (!model) return [];
       var rawPos = ed.getPosition() || makePos(1, 1);
-      if (curMode === 'VISUAL') {
+      if (curMode === 'V-BLOCK' && blockState) {
+        rawPos = blockState.head;
+      } else if (curMode === 'VISUAL') {
         var vs = currentSelections()[0];
         if (vs) rawPos = visualCellsFromSelection(model, vs).head;
       }
@@ -3097,6 +3669,17 @@
         return;
       }
 
+      if (prevMode === 'V-BLOCK' && blockState) {
+        blockState.head = dest;
+        blockState.headCol = visualColOf(model.getLineContent(dest.lineNumber), dest.column);
+        blockState.endOfLine = false;
+        syncBlockSelections(model);
+        if (typeof ed.revealPositionInCenterIfOutsideViewport === 'function') {
+          ed.revealPositionInCenterIfOutsideViewport(dest);
+        }
+        return;
+      }
+
       if (prevMode === 'VISUAL' || prevMode === 'V-LINE') {
         var sels = currentSelections();
         var s0 = sels[0] || new monaco.Selection(dest.lineNumber, dest.column, dest.lineNumber, dest.column);
@@ -3268,9 +3851,10 @@
         return true;
       }
 
-      // Stage 2: Exit Insert / Visual / V-Line / Replace / Pending to Normal, keeping ALL cursors.
+      // Stage 2: Exit Insert / Visual / V-Line / V-Block / Replace / Pending to Normal.
       var model = ed.getModel();
       if (curMode === 'INSERT') {
+        var wasFromBlock = !!(insertSession && insertSession.fromBlock);
         finalizeInsertSession();
         ed.pushUndoStop();
         desiredCols = [];
@@ -3281,26 +3865,17 @@
             var col = clamp(p.column > 1 ? prevCodePointCol(lt, p.column) : 1, 1, maxNormalCol(model, p.lineNumber));
             return new monaco.Selection(p.lineNumber, col, p.lineNumber, col);
           });
+          if (wasFromBlock && sels.length > 1) {
+            sels.sort(function (a, b) { return cmpPos(selCursorPos(a), selCursorPos(b)); });
+            sels = [sels[0]];
+          }
           setSelectionsVim(sels);
         }
         setMode('NORMAL');
         return true;
       }
-      if (curMode === 'VISUAL' || curMode === 'V-LINE') {
-        desiredCols = [];
-        if (model) {
-          var vSels = currentSelections().map(function (s) {
-            var p;
-            if (curMode === 'V-LINE') {
-              p = makePos(selCursorPos(s).lineNumber, firstNonBlankCol(model.getLineContent(selCursorPos(s).lineNumber)));
-            } else {
-              p = visualCellsFromSelection(model, s).head;
-            }
-            return new monaco.Selection(p.lineNumber, p.column, p.lineNumber, p.column);
-          });
-          setSelectionsVim(vSels);
-        }
-        setMode('NORMAL');
+      if (isVisualMode()) {
+        exitVisualToNormal();
         return true;
       }
       if (curMode === 'REPLACE' || hasPending()) {
@@ -3449,6 +4024,13 @@
           runHistoryStep(true, cr);
           return;
         }
+        if (lk === 'v' && !pend.op) {
+          consume(e);
+          var cvCount = effectiveCount(1);
+          var cvHas = hasExplicitCount();
+          enterVisualBlock(cvCount, cvHas);
+          return;
+        }
         // Whitelist app/editor shortcuts: Ctrl+;, Ctrl+\, Ctrl+Space, and F-keys.
         if (key === ';' || key === '\\' || key === ' ' || /^F\d{1,2}$/.test(key)) {
           return;
@@ -3476,7 +4058,8 @@
         clearPending();
         emitMode();
         if (hadOp) return;
-        if (curMode === 'VISUAL' || curMode === 'V-LINE') runVisualOperator('d', delReg);
+        if (curMode === 'V-BLOCK') runBlockOperator('d', false, delReg, false, '');
+        else if (isVisualMode()) runVisualOperator('d', delReg);
         else runDeleteChars(false, delCount, delReg, false, false, '');
         return;
       }
@@ -3530,10 +4113,11 @@
           return;
         }
         if (key === 'y') {
-          if (curMode === 'VISUAL' || curMode === 'V-LINE') {
+          if (isVisualMode()) {
             clearPending();
             emitMode();
-            runVisualOperator('y', '+');
+            if (curMode === 'V-BLOCK') runBlockOperator('y', false, '+', false, '');
+            else runVisualOperator('y', '+');
             return;
           }
           pend.reg = '+';
@@ -3546,12 +4130,18 @@
         if (key === 'Y') {
           clearPending();
           emitMode();
-          if (curMode === 'VISUAL' || curMode === 'V-LINE') {
+          if (isVisualMode()) {
             var mLY = ed.getModel();
             if (mLY) {
-              setSelectionsVim(currentSelections().map(function (s) {
-                return selectionFromVisualLines(monaco, mLY, s.startLineNumber, s.endLineNumber);
-              }));
+              if (curMode === 'V-BLOCK' && blockState) {
+                var yb = blockBounds(mLY, blockState);
+                setSelectionsVim([selectionFromVisualLines(monaco, mLY, yb.topLine, yb.botLine)]);
+              } else {
+                setSelectionsVim(currentSelections().map(function (s) {
+                  return selectionFromVisualLines(monaco, mLY, s.startLineNumber, s.endLineNumber);
+                }));
+              }
+              blockState = null;
               curMode = 'V-LINE';
             }
             runVisualOperator('y', '+');
@@ -3561,10 +4151,11 @@
           return;
         }
         if (key === 'D') {
-          if (curMode === 'VISUAL' || curMode === 'V-LINE') {
+          if (isVisualMode()) {
             clearPending();
             emitMode();
-            runVisualOperator('d', '_');
+            if (curMode === 'V-BLOCK') runBlockOperator('d', false, '_', false, '');
+            else runVisualOperator('d', '_');
             return;
           }
           pend.reg = '_';
@@ -3581,7 +4172,7 @@
           return;
         }
         if (key === 'p') {
-          if (!cfg.navigation || curMode === 'VISUAL' || curMode === 'V-LINE' || lHasCount) {
+          if (!cfg.navigation || isVisualMode() || lHasCount) {
             clearPending();
             emitMode();
             runPaste(false, lCount, '+', false);
@@ -3606,7 +4197,7 @@
           return;
         }
         if (key === cfg.leader) {
-          if (curMode === 'VISUAL' || curMode === 'V-LINE') exitVisualToNormal();
+          if (isVisualMode()) exitVisualToNormal();
           else emitMode();
           app('vimNav', { action: 'leader', leader: 'search.all' });
           return;
@@ -3652,7 +4243,7 @@
           emitMode();
           return;
         }
-        if (curMode === 'VISUAL' || curMode === 'V-LINE') exitVisualToNormal();
+        if (isVisualMode()) exitVisualToNormal();
         else emitMode();
         var sPayload = { action: 'leader', leader: sCmd };
         if (sWord) sPayload.word = sWord;
@@ -3663,7 +4254,7 @@
       if (pend.prefix === '<leader>c') {
         clearPending();
         if (key === 'f') {
-          if (curMode === 'VISUAL' || curMode === 'V-LINE') exitVisualToNormal();
+          if (isVisualMode()) exitVisualToNormal();
           else emitMode();
           app('vimNav', { action: 'leader', leader: 'code.format' });
           return;
@@ -3675,7 +4266,7 @@
       if (pend.prefix === '<leader>l') {
         clearPending();
         if (key === 't' || key === 'T') {
-          if (curMode === 'VISUAL' || curMode === 'V-LINE') exitVisualToNormal();
+          if (isVisualMode()) exitVisualToNormal();
           else emitMode();
           app('vimNav', { action: 'leader', leader: 'view.diagnostics' });
           return;
@@ -3706,6 +4297,14 @@
         };
         var hopKind = hopMap[key];
         if (hopKind) startHop(hopKind, hOp, hReg);
+        return;
+      }
+
+      if (pend.prefix === 'vr') {
+        clearPending();
+        emitMode();
+        if (isSingleCodePoint(key)) runVisualReplaceChar(key, false, null);
+        else exitVisualToNormal();
         return;
       }
 
@@ -3775,9 +4374,18 @@
           return;
         }
         if (key === 'c' && !pend.op) {
-          if (curMode === 'VISUAL' || curMode === 'V-LINE') {
+          if (isVisualMode()) {
             clearPending();
             if (!isReadOnly()) {
+              var mGC = ed.getModel();
+              if (curMode === 'V-BLOCK' && blockState && mGC) {
+                var gb = blockBounds(mGC, blockState);
+                setSelectionsVim([selectionFromVisualLines(monaco, mGC, gb.topLine, gb.botLine)]);
+                runEditorAction('editor.action.commentLine');
+                setSingleNormalCursor(mGC, gb.topLine, firstNonBlankCol(mGC.getLineContent(gb.topLine)));
+                setMode('NORMAL');
+                return;
+              }
               runEditorAction('editor.action.commentLine');
             }
             exitVisualToNormal();
@@ -3802,11 +4410,12 @@
         }
         if ((key === 'U' || key === 'u' || key === '~') && !pend.op) {
           var gOp = 'g' + key;
-          if (curMode === 'VISUAL' || curMode === 'V-LINE') {
+          if (isVisualMode()) {
             var vReg = pend.reg;
             clearPending();
             emitMode();
-            runVisualOperator(gOp, vReg);
+            if (curMode === 'V-BLOCK') runBlockOperator(gOp, false, vReg, false, '');
+            else runVisualOperator(gOp, vReg);
             return;
           }
           pend.op = gOp;
@@ -3965,13 +4574,28 @@
       }
 
       // ---- Visual mode commands ----
-      if (curMode === 'VISUAL' || curMode === 'V-LINE') {
+      if (isVisualMode()) {
         var vReg2 = pend.reg;
         var vCount = effectiveCount(1);
+        if (key === 'r') {
+          if (!isReadOnly()) {
+            clearPending();
+            pend.prefix = 'vr';
+            pend.len = 1;
+            emitMode();
+          }
+          return;
+        }
         clearPending();
         emitMode();
         if (key === 'v') {
           if (curMode === 'VISUAL') { handleEscape(); return; }
+          var mToV = ed.getModel();
+          if (curMode === 'V-BLOCK' && blockState && mToV) {
+            var aPosV = blockState.anchor, hPosV = blockState.head;
+            blockState = null;
+            setSelectionsVim([selectionFromVisualCells(monaco, mToV, aPosV, hPosV)]);
+          }
           curMode = 'VISUAL';
           emitMode();
           return;
@@ -3980,17 +4604,48 @@
           if (curMode === 'V-LINE') { handleEscape(); return; }
           var m = ed.getModel();
           if (m) {
-            setSelectionsVim(currentSelections().map(function (s) {
-              return selectionFromVisualLines(monaco, m, selAnchorPos(s).lineNumber, selCursorPos(s).lineNumber);
-            }));
+            if (curMode === 'V-BLOCK' && blockState) {
+              var aLnB = blockState.anchor.lineNumber, hLnB = blockState.head.lineNumber;
+              blockState = null;
+              setSelectionsVim([selectionFromVisualLines(monaco, m, aLnB, hLnB)]);
+            } else {
+              setSelectionsVim(currentSelections().map(function (s) {
+                return selectionFromVisualLines(monaco, m, selAnchorPos(s).lineNumber, selCursorPos(s).lineNumber);
+              }));
+            }
           }
           curMode = 'V-LINE';
           emitMode();
           return;
         }
-        if (key === 'o') {
+        if (key === 'o' || key === 'O') {
           var ms = ed.getModel();
           if (ms) {
+            if (curMode === 'V-BLOCK' && blockState) {
+              if (key === 'O') {
+                if (!blockState.endOfLine) {
+                  var tmpC = blockState.anchorCol;
+                  blockState.anchorCol = blockState.headCol;
+                  blockState.headCol = tmpC;
+                  blockState.anchor = clampNormalPos(ms, makePos(blockState.anchor.lineNumber, colAtVisual(ms.getLineContent(blockState.anchor.lineNumber), blockState.anchorCol)));
+                  blockState.head = clampNormalPos(ms, makePos(blockState.head.lineNumber, colAtVisual(ms.getLineContent(blockState.head.lineNumber), blockState.headCol)));
+                  syncBlockSelections(ms);
+                }
+              } else {
+                var tmpPos = blockState.anchor;
+                var tmpCol = blockState.anchorCol;
+                var hColSwap = blockState.endOfLine
+                  ? visualColOf(ms.getLineContent(blockState.head.lineNumber), blockState.head.column)
+                  : blockState.headCol;
+                blockState.anchor = blockState.head;
+                blockState.anchorCol = hColSwap;
+                blockState.head = tmpPos;
+                blockState.headCol = tmpCol;
+                blockState.endOfLine = false;
+                syncBlockSelections(ms);
+              }
+              return;
+            }
             setSelectionsVim(currentSelections().map(function (s) {
               if (curMode === 'V-LINE') {
                 return selectionFromVisualLines(monaco, ms, selCursorPos(s).lineNumber, selAnchorPos(s).lineNumber);
@@ -4002,6 +4657,10 @@
           return;
         }
         if (key === 'I' || key === 'A') {
+          if (curMode === 'V-BLOCK') {
+            runBlockInsert(key, vCount, false, '');
+            return;
+          }
           if (!isReadOnly()) {
             var mIA = ed.getModel();
             if (mIA) {
@@ -4023,15 +4682,32 @@
           }
           return;
         }
+        if (curMode === 'V-BLOCK') {
+          if (key === 'd' || key === 'x') { runBlockOperator('d', false, vReg2, false, ''); return; }
+          if (key === 'D') { runBlockOperator('d', true, vReg2, false, ''); return; }
+          if (key === 'c' || key === 's') { runBlockOperator('c', false, vReg2, false, ''); return; }
+          if (key === 'C') { runBlockOperator('c', true, vReg2, false, ''); return; }
+          if (key === 'y') { runBlockOperator('y', false, vReg2, false, ''); return; }
+          if (key === '>' || key === '<') { runBlockOperator(key, false, vReg2, false, ''); return; }
+          if (key === '~') { runBlockOperator('g~', false, vReg2, false, ''); return; }
+          if (key === 'u') { runBlockOperator('gu', false, vReg2, false, ''); return; }
+          if (key === 'U') { runBlockOperator('gU', false, vReg2, false, ''); return; }
+        }
         if (key === 'd' || key === 'x') { runVisualOperator('d', vReg2); return; }
         if (key === 'c' || key === 's') { runVisualOperator('c', vReg2); return; }
         if (key === 'y') { runVisualOperator('y', vReg2); return; }
         if (key === 'X' || key === 'D' || key === 'S' || key === 'C' || key === 'Y') {
           var mv = ed.getModel();
           if (mv) {
-            setSelectionsVim(currentSelections().map(function (s) {
-              return selectionFromVisualLines(monaco, mv, s.startLineNumber, s.endLineNumber);
-            }));
+            if (curMode === 'V-BLOCK' && blockState) {
+              var lb = blockBounds(mv, blockState);
+              blockState = null;
+              setSelectionsVim([selectionFromVisualLines(monaco, mv, lb.topLine, lb.botLine)]);
+            } else {
+              setSelectionsVim(currentSelections().map(function (s) {
+                return selectionFromVisualLines(monaco, mv, s.startLineNumber, s.endLineNumber);
+              }));
+            }
             curMode = 'V-LINE';
           }
           runVisualOperator(key === 'Y' ? 'y' : (key === 'S' || key === 'C') ? 'c' : 'd', vReg2);
@@ -4044,11 +4720,19 @@
         if (key === 'J') { runJoinLines(vCount, false); return; }
         if (key === 'p' || key === 'P') { runPaste(key === 'P', vCount, vReg2, false); return; }
         if (key === ':') {
-          var vSelsAll = currentSelections();
-          var minL = vSelsAll[0].startLineNumber, maxL = vSelsAll[0].endLineNumber;
-          for (var vi2 = 1; vi2 < vSelsAll.length; vi2++) {
-            if (vSelsAll[vi2].startLineNumber < minL) minL = vSelsAll[vi2].startLineNumber;
-            if (vSelsAll[vi2].endLineNumber > maxL) maxL = vSelsAll[vi2].endLineNumber;
+          var minL, maxL;
+          if (curMode === 'V-BLOCK' && blockState && ed.getModel()) {
+            var cb2 = blockBounds(ed.getModel(), blockState);
+            minL = cb2.topLine;
+            maxL = cb2.botLine;
+          } else {
+            var vSelsAll = currentSelections();
+            minL = vSelsAll[0].startLineNumber;
+            maxL = vSelsAll[0].endLineNumber;
+            for (var vi2 = 1; vi2 < vSelsAll.length; vi2++) {
+              if (vSelsAll[vi2].startLineNumber < minL) minL = vSelsAll[vi2].startLineNumber;
+              if (vSelsAll[vi2].endLineNumber > maxL) maxL = vSelsAll[vi2].endLineNumber;
+            }
           }
           lastVisualRange = { startLine: minL, endLine: maxL };
           openBar(':', "'<,'>");
@@ -4199,7 +4883,7 @@
         }
         return;
       }
-      if ((curMode === 'VISUAL' || curMode === 'V-LINE') && !hasNonEmpty) {
+      if (isVisualMode() && !hasNonEmpty) {
         setMode('NORMAL');
         clampCurrentSelectionsNormal(ed.getModel());
       }

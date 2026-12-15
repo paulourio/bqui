@@ -116,7 +116,7 @@ func (s *Shell) activeVimPaneContext() vimnav.PaneContext {
 	}
 
 	if s.vimCfg.Editor {
-		if s.editorVimMode == "VISUAL" || s.editorVimMode == "V-LINE" {
+		if s.editorVimMode == "VISUAL" || s.editorVimMode == "V-LINE" || s.editorVimMode == "V-BLOCK" {
 			return vimnav.CtxEditorVisual
 		}
 
