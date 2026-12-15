@@ -159,7 +159,7 @@ func viewFixAll(s *ui.Shell) fixAllResult {
 // does not reach the editor behind it, and closes the window again.
 func viewHelp(s *ui.Shell, r *viewCommandsResult) {
 	onMain(func() {
-		for _, id := range []string{"bqui.help", "bqui.helpKeyboardShortcuts", "bqui.helpSettings"} {
+		for _, id := range []string{"bqui.help", "bqui.helpKeyboardShortcuts", "bqui.helpVim", "bqui.helpSettings"} {
 			if st, ok := appkit.MenuItemByID(s.NSApp, id); ok && st.Enabled {
 				r.HelpItems++
 			}
@@ -207,7 +207,7 @@ func viewCommandsChecks(rep *Report, r viewCommandsResult) {
 	rep.check("menu-fix-all", f.MarkersBefore > 0 && f.EnabledBefore && f.Ran && f.Fixed && f.MarkersAfter == 0 && !f.EnabledAfter,
 		"with %s: %d markers, enabled %v; after Fix All %q: %d markers, enabled %v", lspFixCode,
 		f.MarkersBefore, f.EnabledBefore, f.Text, f.MarkersAfter, f.EnabledAfter)
-	rep.check("help-menu", r.HelpItems == 3 && slices.Contains(r.HelpServed, help.KeyboardShortcuts.File()) && r.HelpVisible && r.HelpClosed,
+	rep.check("help-menu", r.HelpItems == 4 && slices.Contains(r.HelpServed, help.KeyboardShortcuts.File()) && r.HelpVisible && r.HelpClosed,
 		"%d enabled items, served %q, window shown %v, closed %v", r.HelpItems, r.HelpServed, r.HelpVisible, r.HelpClosed)
 	rep.check("help-editor-commands", r.DefBefore && r.HelpKey && !r.DefInHelp,
 		"Go to Definition with the editor focused %v; Help key %v, then enabled %v", r.DefBefore, r.HelpKey, r.DefInHelp)

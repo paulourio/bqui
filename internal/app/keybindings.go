@@ -98,6 +98,7 @@ var Commands = []Command{
 	{"bqui.endSession", "End Session"},
 	{"bqui.help", "bqui Help"},
 	{"bqui.helpKeyboardShortcuts", "Keyboard Shortcuts"},
+	{"bqui.helpVim", "Vim Mode"},
 	{"bqui.helpSettings", "Settings Reference"},
 }
 

@@ -44,6 +44,7 @@ func (s *Shell) helpMenu() appkit.Menu {
 		{Title: AppName + " Help", Symbol: "questionmark.circle", ID: "bqui.help", Run: show(help.Overview)},
 		{},
 		{Title: "Keyboard Shortcuts", Symbol: "keyboard", ID: "bqui.helpKeyboardShortcuts", Run: show(help.KeyboardShortcuts)},
+		{Title: "Vim Mode", Symbol: "character.textbox", ID: "bqui.helpVim", Run: show(help.VimMode)},
 		{Title: "Settings Reference", Symbol: "list.bullet.rectangle", ID: "bqui.helpSettings", Run: show(help.SettingsReference)},
 	}}
 }

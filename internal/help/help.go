@@ -30,11 +30,12 @@ type Page int
 const (
 	Overview Page = iota
 	KeyboardShortcuts
+	VimMode
 	SettingsReference
 )
 
 // Pages lists every page.
-var Pages = []Page{Overview, KeyboardShortcuts, SettingsReference}
+var Pages = []Page{Overview, KeyboardShortcuts, VimMode, SettingsReference}
 
 type pageInfo struct {
 	source, file, title string
@@ -43,6 +44,7 @@ type pageInfo struct {
 var pages = map[Page]pageInfo{
 	Overview:          {"docs/help.md", "index.html", "bqui Help"},
 	KeyboardShortcuts: {"docs/keybindings.md", "keybindings.html", "Keyboard Shortcuts"},
+	VimMode:           {"docs/vim.md", "vim.html", "Vim Mode"},
 	SettingsReference: {"docs/settings.md", "settings.html", "Settings Reference"},
 }
 

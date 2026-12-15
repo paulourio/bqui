@@ -5,6 +5,7 @@ bqui is a BigQuery client for the Mac. Browse projects, datasets and tables in t
 ## Reference
 
 - [Keyboard Shortcuts](keybindings.md): every command, its default key, and how to change keys in `keybindings.json`.
+- [Vim Mode](vim.md): modal SQL editing, pane navigation, `<leader>sk` keymap search, `which-key`, and per-pane keyboard workflows.
 - [Settings Reference](settings.md): every setting of the bqlang settings files, with its default.
 
 ## Getting around

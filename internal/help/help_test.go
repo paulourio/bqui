@@ -71,7 +71,7 @@ func TestRenderPages(t *testing.T) {
 func TestPageLinks(t *testing.T) {
 	out, _ := render(t, Overview)
 
-	for _, want := range []string{`href="keybindings.html"`, `href="settings.html"`, `<a href="index.html" class="current">`, "~/Documents/bqui/libraries"} {
+	for _, want := range []string{`href="keybindings.html"`, `href="vim.html"`, `href="settings.html"`, `<a href="index.html" class="current">`, "~/Documents/bqui/libraries"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("index page has no %s", want)
 		}
@@ -112,6 +112,33 @@ func TestKeyboardShortcutsPage(t *testing.T) {
 	for _, want := range []string{"<code>bqui.goToDefinition</code>", "<td>F12</td>", "<pre><code"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("keyboard shortcuts page has no %s", want)
+		}
+	}
+}
+
+// TestVimModePageSync checks that Help ▸ Vim Mode renders cleanly and covers
+// the canonical chords registered in internal/vimnav.
+func TestVimModePageSync(t *testing.T) {
+	out, src := render(t, VimMode)
+
+	for _, want := range []string{
+		`<a href="vim.html" class="current">Vim Mode</a>`,
+		`href="keybindings.html"`,
+		`href="settings.html"`,
+		"[ui.vim]",
+		"<leader>sk",
+		"<leader>?",
+		"which-key",
+		"V-LINE",
+		"Query Partition",
+		"gra",
+		"grn",
+		"grr",
+		"gO",
+		"gcc",
+	} {
+		if !strings.Contains(out, want) && !strings.Contains(src, want) {
+			t.Errorf("Vim Mode help page missing %q", want)
 		}
 	}
 }

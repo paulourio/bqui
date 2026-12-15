@@ -24,7 +24,7 @@ func TestHelpWindow(t *testing.T) {
 	onMain(t, func() {
 		owners0 = webkit.Owners()
 
-		for _, id := range []string{"bqui.help", "bqui.helpKeyboardShortcuts", "bqui.helpSettings"} {
+		for _, id := range []string{"bqui.help", "bqui.helpKeyboardShortcuts", "bqui.helpVim", "bqui.helpSettings"} {
 			if st, ok := appkit.MenuItemByID(s.NSApp, id); !ok || !st.Enabled {
 				t.Errorf("Help menu item %s: %+v found %v", id, st, ok)
 			}
@@ -56,6 +56,12 @@ func TestHelpWindow(t *testing.T) {
 			t.Errorf("an unbundled file served with status %d", r.Status)
 		}
 
+		s.ShowHelp(help.VimMode)
+	})
+
+	waitMain(t, "vim mode page served", served(help.VimMode.File()))
+
+	onMain(t, func() {
 		s.ShowHelp(help.SettingsReference)
 	})
 

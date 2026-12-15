@@ -15,6 +15,7 @@ var appWindowRoles = map[string]CommandRole{
 	"bqui.reindexCatalog":        RoleApp,
 	"bqui.help":                  RoleApp,
 	"bqui.helpKeyboardShortcuts": RoleApp,
+	"bqui.helpVim":               RoleApp,
 	"bqui.helpSettings":          RoleApp,
 }
 
