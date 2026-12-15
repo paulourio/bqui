@@ -28,10 +28,11 @@ import (
 var ErrNoSchema = errors.New("bqstorage: session has no arrow schema")
 
 const (
-	defaultMaxStreams = 4
-	maxRetries        = 5
-	retryBase         = 200 * time.Millisecond
-	bufferPerStream   = 2
+	defaultMaxStreams  = 4
+	defaultOpenTimeout = 15 * time.Second
+	maxRetries         = 5
+	retryBase          = 200 * time.Millisecond
+	bufferPerStream    = 2
 )
 
 // Table identifies the table to read.
@@ -55,6 +56,9 @@ type ReadOptions struct {
 	SnapshotTime time.Time
 	// MaxStreams caps parallelism (0 = 4). BigQuery may return fewer.
 	MaxStreams int
+	// OpenTimeout bounds CreateReadSession (0 = 15 s; apiv1's default is
+	// 10 minutes).
+	OpenTimeout time.Duration
 	// Allocator for decoded Arrow buffers (nil = Go allocator).
 	Allocator memory.Allocator
 }
@@ -117,7 +121,15 @@ func (c *Client) Open(ctx context.Context, table Table, opts ReadOptions) (*Sess
 		rs.TableModifiers = &storagepb.ReadSession_TableModifiers{SnapshotTime: timestamppb.New(opts.SnapshotTime)}
 	}
 
-	pb, err := c.rc.CreateReadSession(ctx, &storagepb.CreateReadSessionRequest{
+	openTimeout := opts.OpenTimeout
+	if openTimeout <= 0 {
+		openTimeout = defaultOpenTimeout
+	}
+
+	openCtx, cancel := context.WithTimeout(ctx, openTimeout)
+	defer cancel()
+
+	pb, err := c.rc.CreateReadSession(openCtx, &storagepb.CreateReadSessionRequest{
 		Parent:         "projects/" + billing,
 		ReadSession:    rs,
 		MaxStreamCount: int32(min(streams, 1<<20)),

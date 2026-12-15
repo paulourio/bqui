@@ -422,7 +422,13 @@ type RunnerOptions struct {
 	MaxRESTRows int64
 	// MaxSpillBytes caps the spill file per run.
 	MaxSpillBytes int64
-	Logger        *slog.Logger
+	// StorageStartTimeout bounds opening a Storage Read session and
+	// receiving its first batch (0 = DefaultStorageStartTimeout).
+	StorageStartTimeout time.Duration
+	// StorageCooldown is how long Runner skips Storage Read after a
+	// connectivity or startup failure (0 = DefaultStorageCooldown).
+	StorageCooldown time.Duration
+	Logger          *slog.Logger
 	// Stops tracks stops not yet known to BigQuery (nil: ProcessStops).
 	Stops *StopTracker
 }
@@ -440,10 +446,11 @@ type Runner struct {
 	opts RunnerOptions
 	log  *slog.Logger
 
-	maxSpill    atomic.Int64
-	previewRows atomic.Int64 // [ui.preview] rows (SetPreviewRows)
-	previewBase atomic.Pointer[PreviewBase]
-	estimates   *PreviewEstimates
+	maxSpill         atomic.Int64
+	storageDownUntil atomic.Int64 // UnixNano deadline for Storage Read cool-down (0 = active)
+	previewRows      atomic.Int64 // [ui.preview] rows (SetPreviewRows)
+	previewBase      atomic.Pointer[PreviewBase]
+	estimates        *PreviewEstimates
 
 	mu      sync.Mutex
 	nextID  int
@@ -712,9 +719,10 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 	req.OnProgress = func(j *bigquery.Job) {
 		r.update(func(s *RunSnapshot) { s.progress(j) })
 	}
+	useStorage := rn.opts.Storage != nil && !r.restRows && !rn.storageCoolingDown()
 	// A job's rows are read from its destination table: inline rows only
 	// stay when they are the whole result and arrive quickly.
-	req.SkipJobRows = rn.opts.Storage != nil && !r.restRows
+	req.SkipJobRows = useStorage
 
 	res, err := rn.opts.Backend.Query(ctx, req)
 	if err != nil {
@@ -776,21 +784,32 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 	switch {
 	case !res.RowsSkipped && wholeInline(res, inline):
 		return rn.inlineResult(r, fields, res)
-	case rn.opts.Storage != nil && res.Destination != nil && !r.restRows:
-		return rn.storageResult(ctx, r, fields, *res.Destination, 0)
-	case res.Job != nil && res.RowsSkipped:
-		// No destination to read (scripts): page from the start.
+	case useStorage && res.Destination != nil:
+		err := rn.storageResult(ctx, r, fields, *res.Destination, 0)
+		if err != nil && r.Snapshot().Grid == nil && ctx.Err() == nil && res.Job != nil && rn.noteStorageFailure(err, *res.Destination) {
+			return rn.jobRestResult(ctx, r, fields, res)
+		}
+
+		return err
+	case res.Job != nil:
+		return rn.jobRestResult(ctx, r, fields, res)
+	default:
+		return rn.inlineResult(r, fields, res)
+	}
+}
+
+// jobRestResult pages a finished query job's rows over REST (getQueryResults).
+func (rn *Runner) jobRestResult(ctx context.Context, r *Run, fields []results.Field, res *bq.QueryResult) error {
+	if res.RowsSkipped {
 		page, err := rn.resultPage(ctx, *res.Job, "", restPageRows)
 		if err != nil {
 			return err
 		}
 
 		return rn.restResult(ctx, r, fields, res.Schema.Fields, rn.jobPages(*res.Job), page.Rows, page.PageToken)
-	case res.Job != nil:
-		return rn.restResult(ctx, r, fields, res.Schema.Fields, rn.jobPages(*res.Job), res.RawRows, res.PageToken)
-	default:
-		return rn.inlineResult(r, fields, res)
 	}
+
+	return rn.restResult(ctx, r, fields, res.Schema.Fields, rn.jobPages(*res.Job), res.RawRows, res.PageToken)
 }
 
 // wholeInline reports whether the first page's inline rows are the
@@ -1008,9 +1027,15 @@ func (rn *Runner) pageREST(ctx context.Context, r *Run, sink restSink, next page
 }
 
 // storageResult streams a table into a spill-backed grid, a window at a
-// time. window > 0 overrides the first window (previews).
+// time. window > 0 overrides the first window (previews and Load Rows).
 func (rn *Runner) storageResult(ctx context.Context, r *Run, fields []results.Field, ref bq.TableRef, window int64) error {
-	sess, err := rn.opts.Storage(ctx, ref)
+	return rn.storageResultWith(ctx, r, fields, rn.opts.Storage, ref, window)
+}
+
+func (rn *Runner) storageResultWith(ctx context.Context, r *Run, fields []results.Field, opener StorageOpener,
+	ref bq.TableRef, window int64,
+) error {
+	sess, err := rn.openStorage(ctx, opener, ref)
 	if err != nil {
 		return err
 	}
@@ -1018,18 +1043,12 @@ func (rn *Runner) storageResult(ctx context.Context, r *Run, fields []results.Fi
 	return rn.sessionResult(ctx, r, fields, sess, window)
 }
 
-// sessionResult streams an open read session like storageResult.
+// sessionResult streams an open read session like storageResult. The grid is
+// published only once the first batch arrives (or the empty stream ends), so a
+// stalled or failing session leaves Grid nil for a clean REST fallback.
 func (rn *Runner) sessionResult(ctx context.Context, r *Run, fields []results.Field, sess StorageSession, window int64) error {
 	if window > 0 {
 		r.pager.want.Store(window)
-	}
-
-	if n := sess.EstimatedRows(); n > 0 {
-		r.update(func(s *RunSnapshot) {
-			if s.TotalRows == 0 {
-				s.TotalRows = n
-			}
-		})
 	}
 
 	spill, err := newStorageSpill(rn.opts.SpillDir, sess, fields)
@@ -1040,35 +1059,118 @@ func (rn *Runner) sessionResult(ctx context.Context, r *Run, fields []results.Fi
 	g := results.NewGrid(fields, spill)
 	g.SetMaxRows(r.maxRows)
 
-	r.update(func(s *RunSnapshot) {
-		s.Grid, s.Source, s.State = g, "storage", RunFetching
-	})
+	publish := func() {
+		r.mu.Lock()
+		r.spill = spill
+		r.mu.Unlock()
 
-	r.mu.Lock()
-	r.spill = spill
-	r.mu.Unlock()
+		est := sess.EstimatedRows()
+		r.update(func(s *RunSnapshot) {
+			if est > 0 && s.TotalRows == 0 {
+				s.TotalRows = est
+			}
+
+			s.Grid, s.Source, s.State = g, "storage", RunFetching
+		})
+	}
 
 	return r.fetchInBackground(func(ready func()) error {
-		return rn.streamBatches(ctx, r, sess, g, spill, ready)
+		return rn.streamBatches(ctx, r, sess, g, spill, publish, ready)
 	})
 }
 
+// firstBatchGuard bounds waiting for the first Storage Read batch (or EOF on
+// an empty table) and ensures the timeout timer never cancels a stream after
+// the first batch has arrived.
+type firstBatchGuard struct {
+	published bool
+	done      atomic.Bool
+	timedOut  atomic.Bool
+	timer     *time.Timer
+}
+
+func newFirstBatchGuard(timeout time.Duration, stop context.CancelFunc) *firstBatchGuard {
+	g := &firstBatchGuard{}
+	g.timer = time.AfterFunc(timeout, func() {
+		if g.done.CompareAndSwap(false, true) {
+			g.timedOut.Store(true)
+			stop()
+		}
+	})
+
+	return g
+}
+
+func (g *firstBatchGuard) stop() { g.timer.Stop() }
+
+// claim settles the first-batch race; it returns ErrStorageTimeout if the
+// startup timer won before ctx was cancelled.
+func (g *firstBatchGuard) claim(ctx context.Context) error {
+	if g.published {
+		return nil
+	}
+
+	if !g.done.CompareAndSwap(false, true) {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+
+		return ErrStorageTimeout
+	}
+
+	g.timer.Stop()
+
+	return nil
+}
+
+// fail translates a stream error before publication, closing the empty spill.
+func (g *firstBatchGuard) fail(ctx context.Context, spill *results.SpillStore, err error) error {
+	if g.published {
+		return err
+	}
+
+	_ = spill.Close()
+
+	if g.timedOut.Load() && ctx.Err() == nil {
+		return ErrStorageTimeout
+	}
+
+	return err
+}
+
 // streamBatches appends Storage Read batches to the grid, pausing after
-// each window until more rows are wanted.
-func (rn *Runner) streamBatches(ctx context.Context, r *Run, sess StorageSession, g *results.Grid, spill *results.SpillStore, ready func()) error {
+// each window until more rows are wanted. Waiting for the first batch is
+// bounded by StorageStartTimeout so a stalled ReadRows stream falls back.
+func (rn *Runner) streamBatches(ctx context.Context, r *Run, sess StorageSession, g *results.Grid,
+	spill *results.SpillStore, publish, ready func(),
+) error {
 	sctx, stop := context.WithCancel(ctx)
 	defer stop()
 
+	guard := newFirstBatchGuard(rn.storageStartTimeout(), stop)
+	defer guard.stop()
+
 	for b, err := range sess.RawBatches(sctx) {
 		if err != nil {
+			return guard.fail(ctx, spill, err)
+		}
+
+		if err := guard.claim(ctx); err != nil {
+			_ = spill.Close()
+
 			return err
 		}
 
 		if err := results.AppendSpilled(g, spill, b.Data); err != nil {
-			return err
+			return guard.fail(ctx, spill, err)
 		}
 
-		r.update(func(*RunSnapshot) {})
+		if !guard.published {
+			guard.published = true
+			publish()
+		} else {
+			r.update(func(*RunSnapshot) {})
+		}
 
 		if g.Full() {
 			return nil // a preview's rows: the run ends complete
@@ -1083,6 +1185,16 @@ func (rn *Runner) streamBatches(ctx context.Context, r *Run, sess StorageSession
 		if rows, _, _ := g.Size(); !r.waitDemand(ctx, rows, spill.Bytes(), ready) {
 			return nil
 		}
+	}
+
+	if !guard.published {
+		if err := guard.claim(ctx); err != nil {
+			_ = spill.Close()
+
+			return err
+		}
+
+		publish()
 	}
 
 	return nil
@@ -1151,15 +1263,8 @@ func (rn *Runner) openJob(ctx context.Context, r *Run, ref bq.JobRef) error {
 
 	r.update(func(s *RunSnapshot) { s.ResultTable = dest })
 
-	if rn.opts.Storage != nil && rn.opts.Metadata != nil {
-		t, terr := rn.opts.Metadata.GetTable(ctx, *dest)
-		if terr != nil {
-			return fmt.Errorf("results of %s are no longer available (temporary tables expire after about 24 hours): %w", ref.JobID, terr)
-		}
-
-		if t.Schema != nil {
-			return rn.storageResult(ctx, r, results.FieldsFromREST(t.Schema.Fields), *dest, 0)
-		}
+	if handled, err := rn.openJobStorage(ctx, r, ref, *dest); handled {
+		return err
 	}
 
 	page, err := rn.resultPage(ctx, ref, "", restPageRows)
@@ -1172,6 +1277,31 @@ func (rn *Runner) openJob(ctx context.Context, r *Run, ref bq.JobRef) error {
 	}
 
 	return rn.restResult(ctx, r, results.FieldsFromREST(page.Schema.Fields), page.Schema.Fields, rn.jobPages(ref), page.Rows, page.PageToken)
+}
+
+// openJobStorage tries to read a reopened job's destination table over the
+// Storage Read API; handled is false when Storage is unavailable or falls
+// back to getQueryResults.
+func (rn *Runner) openJobStorage(ctx context.Context, r *Run, ref bq.JobRef, dest bq.TableRef) (bool, error) {
+	if rn.opts.Storage == nil || rn.opts.Metadata == nil || rn.storageCoolingDown() {
+		return false, nil
+	}
+
+	t, err := rn.opts.Metadata.GetTable(ctx, dest)
+	if err != nil {
+		return true, fmt.Errorf("results of %s are no longer available (temporary tables expire after about 24 hours): %w", ref.JobID, err)
+	}
+
+	if t.Schema == nil {
+		return false, nil
+	}
+
+	err = rn.storageResult(ctx, r, results.FieldsFromREST(t.Schema.Fields), dest, 0)
+	if err != nil && r.Snapshot().Grid == nil && ctx.Err() == nil && rn.noteStorageFailure(err, dest) {
+		return false, nil
+	}
+
+	return true, err
 }
 
 // jobResult summarizes a finished job for the status line.
@@ -1211,16 +1341,21 @@ func (rn *Runner) preview(ctx context.Context, r *Run, ref bq.TableRef, t *bigqu
 	}
 
 	// Unknown metadata: open the read session while the table is looked
-	// up (each takes ~0.3-0.6 s); it is dropped if the rows come over REST.
+	// up (each takes ~0.3-0.6 s); it is cancelled if the rows come over REST.
 	var early chan opened
 
 	if t == nil {
-		early = make(chan opened, 1)
+		if !rn.storageCoolingDown() {
+			earlyCtx, cancelEarly := context.WithCancel(ctx)
+			defer cancelEarly()
 
-		go func() {
-			sess, err := rn.opts.PreviewStorage(ctx, ref)
-			early <- opened{sess, err}
-		}()
+			early = make(chan opened, 1)
+
+			go func() {
+				sess, err := rn.openStorage(earlyCtx, rn.opts.PreviewStorage, ref)
+				early <- opened{sess, err}
+			}()
+		}
 
 		var err error
 		if t, err = rn.opts.Metadata.GetTable(ctx, ref); err != nil {
@@ -1243,7 +1378,7 @@ func (rn *Runner) preview(ctx context.Context, r *Run, ref bq.TableRef, t *bigqu
 	fields := results.FieldsFromREST(t.Schema.Fields)
 
 	lister, canList := rn.opts.Metadata.(tableLister)
-	if canList && previewOverREST(t) {
+	if canList && (previewOverREST(t) || rn.storageCoolingDown()) {
 		return rn.tableDataResult(ctx, r, fields, t.Schema.Fields, lister, ref)
 	}
 
@@ -1251,20 +1386,20 @@ func (rn *Runner) preview(ctx context.Context, r *Run, ref bq.TableRef, t *bigqu
 	if early != nil {
 		o = <-early
 	} else {
-		o.sess, o.err = rn.opts.PreviewStorage(ctx, ref)
+		o.sess, o.err = rn.openStorage(ctx, rn.opts.PreviewStorage, ref)
 	}
 
-	// A read session of a table that requires a partition filter needs
-	// one; tabledata.list does not (slower for wide rows, but free).
-	if _, _, needsFilter := requiredPartitionFilter(o.err); needsFilter && canList {
+	if o.err == nil {
+		o.err = rn.sessionResult(ctx, r, fields, o.sess, min(PreviewWindow, r.maxRows))
+	}
+
+	// Fall back to tabledata.list when Storage Read requires a partition
+	// filter or cannot start (timeout, unavailable proxy/gRPC).
+	if o.err != nil && r.Snapshot().Grid == nil && ctx.Err() == nil && canList && rn.noteStorageFailure(o.err, ref) {
 		return rn.tableDataResult(ctx, r, fields, t.Schema.Fields, lister, ref)
 	}
 
-	if o.err != nil {
-		return o.err
-	}
-
-	return rn.sessionResult(ctx, r, fields, o.sess, min(PreviewWindow, r.maxRows))
+	return o.err
 }
 
 // previewQuery previews without Storage (fake backend) through a LIMIT

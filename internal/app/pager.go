@@ -25,17 +25,24 @@ type pager struct {
 	want        atomic.Int64 // rows wanted so far
 	wantBytes   atomic.Int64 // fetched bytes wanted so far
 	haveBytes   atomic.Int64 // fetched bytes so far (reported by the fetcher)
-	windowBytes int64
+	windowBytes atomic.Int64
 	demand      chan struct{} // wakes a paused fetcher
 	wg          sync.WaitGroup
 }
 
 func newPager(window, windowBytes int64) *pager {
-	p := &pager{demand: make(chan struct{}, 1), windowBytes: windowBytes}
-	p.want.Store(window)
-	p.wantBytes.Store(windowBytes)
+	p := &pager{demand: make(chan struct{}, 1)}
+	p.setWindow(window, windowBytes)
 
 	return p
+}
+
+// setWindow configures the first window (rows and bytes) and the byte
+// increment of later FetchMore calls. Call before fetching starts.
+func (p *pager) setWindow(window, windowBytes int64) {
+	p.want.Store(window)
+	p.windowBytes.Store(windowBytes)
+	p.wantBytes.Store(windowBytes)
 }
 
 // raise sets v to at least n.
@@ -74,7 +81,7 @@ func (r *Run) FetchMore(n int64) {
 	}
 
 	raise(&r.pager.want, rows+n)
-	raise(&r.pager.wantBytes, r.pager.haveBytes.Load()+r.pager.windowBytes)
+	raise(&r.pager.wantBytes, r.pager.haveBytes.Load()+r.pager.windowBytes.Load())
 
 	select {
 	case r.pager.demand <- struct{}{}:
@@ -114,16 +121,24 @@ func (r *Run) waitDemand(ctx context.Context, rows, bytes int64, ready func()) b
 func (r *Run) fetchInBackground(fetch func(ready func()) error) error {
 	first := make(chan error, 1)
 
-	var once sync.Once
+	var (
+		once       sync.Once
+		afterFirst atomic.Bool
+	)
 
-	ready := func() { once.Do(func() { first <- nil }) }
+	ready := func() {
+		once.Do(func() {
+			afterFirst.Store(true)
+			first <- nil
+		})
+	}
 
 	r.pager.wg.Go(func() {
 		err := fetch(ready)
 
 		r.update(func(s *RunSnapshot) {
 			s.More, s.LoadingMore = false, false
-			if err != nil {
+			if err != nil && afterFirst.Load() {
 				s.FetchErr = err
 			}
 		})

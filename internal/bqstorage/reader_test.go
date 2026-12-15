@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"cloud.google.com/go/bigquery/storage/apiv1/storagepb"
 	"github.com/apache/arrow-go/v18/arrow"
@@ -261,5 +262,48 @@ func TestBreakingEarlyReleasesEverything(t *testing.T) {
 		b.Record.Release()
 
 		break
+	}
+}
+
+type stalledCreateRead struct {
+	storagepb.UnimplementedBigQueryReadServer
+}
+
+func (*stalledCreateRead) CreateReadSession(ctx context.Context, _ *storagepb.CreateReadSessionRequest) (*storagepb.ReadSession, error) {
+	<-ctx.Done()
+
+	return nil, ctx.Err()
+}
+
+// TestOpenRespectsOpenTimeout checks that Open bounds CreateReadSession
+// instead of inheriting apiv1's 10-minute default timeout.
+func TestOpenRespectsOpenTimeout(t *testing.T) {
+	lis := bufconn.Listen(1 << 20)
+	srv := grpc.NewServer()
+	storagepb.RegisterBigQueryReadServer(srv, &stalledCreateRead{})
+
+	go func() { _ = srv.Serve(lis) }()
+
+	t.Cleanup(srv.Stop)
+
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c, err := New(context.Background(), option.WithGRPCConn(conn))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = c.Close() })
+
+	start := time.Now()
+	_, err = c.Open(context.Background(), Table{"p", "d", "t"}, ReadOptions{OpenTimeout: 60 * time.Millisecond})
+
+	if err == nil || time.Since(start) > 2*time.Second {
+		t.Fatalf("Open returned err=%v after %v; want timely timeout error", err, time.Since(start))
 	}
 }
