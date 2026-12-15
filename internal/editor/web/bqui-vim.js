@@ -4208,7 +4208,7 @@
     function onDidChangeModelContent(e) {
       if (!enabled || applying || !insertSession || !insertSession.active || curMode !== 'INSERT') return;
       if (e.isFlush || e.isUndoing || e.isRedoing || !e.changes || !e.changes.length) return;
-      if (state.alignApplying) {
+      if (state.alignApplying || state.trimApplying) {
         if (insertSession.headOff !== null) {
           for (var ai = 0; ai < e.changes.length; ai++) {
             var ac = e.changes[ai];
@@ -4384,6 +4384,7 @@
       handleEscape: handleEscape,
       leaving: leaving,
       shown: shown,
+      clampNormal: function () { if (enabled && curMode === 'NORMAL') clampCurrentSelectionsNormal(ed.getModel()); },
       dispose: dispose,
     };
   };

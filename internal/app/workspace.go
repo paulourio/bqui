@@ -138,6 +138,28 @@ type Workspace struct {
 	safeKey string
 	// access is the open file's write access as last checked (Access).
 	access Access
+	// trimTrailing controls whether explicit Save and Save As strip trailing
+	// spaces and tabs from each line ([ui.editor] trim_trailing_whitespace,
+	// default true). Background autosaves do not trim.
+	trimTrailing bool
+}
+
+// SetTrimTrailingWhitespace configures whether explicit Save and Save As
+// strip trailing spaces and tabs from each line.
+func (w *Workspace) SetTrimTrailingWhitespace(on bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.trimTrailing = on
+}
+
+// TrimTrailingWhitespace reports whether explicit Save and Save As strip
+// trailing spaces and tabs from each line.
+func (w *Workspace) TrimTrailingWhitespace() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return w.trimTrailing
 }
 
 // SetOnWrite makes fn run after every successful write of the open
@@ -180,7 +202,7 @@ func OpenWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 		id = DefaultTabID
 	}
 
-	w := &Workspace{opts: opts, tab: store.Tab{ID: id, Title: "Untitled", SQL: opts.InitialSQL}}
+	w := &Workspace{opts: opts, tab: store.Tab{ID: id, Title: "Untitled", SQL: opts.InitialSQL}, trimTrailing: true}
 	w.snaps = newSnapshotWriter(opts.DB, opts.Logger)
 	w.runs = newRunWriter(opts.DB, opts.Logger)
 	opts.Sidecars.registerSnapshotWriter(w.snaps)
@@ -1224,19 +1246,24 @@ func (w *Workspace) Open(path string) (string, error) {
 }
 
 // Save writes the tab to its linked file, keeping the file's metadata.
+// When TrimTrailingWhitespace is enabled it strips trailing spaces and tabs
+// from each line before writing and updates the tab text once the write
+// succeeds.
 func (w *Workspace) Save() error {
 	t := w.Tab()
 	if t.File == "" {
 		return ErrNoFile
 	}
 
-	return w.saveTab(t)
+	return w.saveTab(t, w.TrimTrailingWhitespace())
 }
 
 // AutosaveNow writes the open file now when it saves itself (Autosaves)
 // and has edits; any other file waits for Save. It
 // decides and writes from one snapshot of the tab, so a document shown
 // meanwhile (Flush runs on the timer goroutine) is never written by it.
+// Background autosaves keep the text as typed without trimming trailing
+// spaces.
 func (w *Workspace) AutosaveNow() error {
 	w.mu.Lock()
 	t, onDisk, draft := w.tab, w.fileText, w.draft != nil
@@ -1246,11 +1273,11 @@ func (w *Workspace) AutosaveNow() error {
 		return nil
 	}
 
-	return w.saveTab(t)
+	return w.saveTab(t, false)
 }
 
 // saveTab writes t's text to t's file, keeping the file's metadata.
-func (w *Workspace) saveTab(t store.Tab) error {
+func (w *Workspace) saveTab(t store.Tab, trim bool) error {
 	meta, _, err := w.readQuery(t.File)
 	if err != nil {
 		meta = store.SavedQuery{Title: t.Title}
@@ -1258,7 +1285,12 @@ func (w *Workspace) saveTab(t store.Tab) error {
 
 	meta.Path = t.File
 
-	err = w.write(meta, t.SQL, t.File)
+	sql := t.SQL
+	if trim {
+		sql = TrimTrailingSpaces(sql)
+	}
+
+	err = w.write(meta, sql, t.SQL, t.File)
 
 	// A Save that found the file read-only updates the window's note.
 	if ro, ok := errors.AsType[*store.ReadOnlyError](err); ok {
@@ -1273,7 +1305,8 @@ func (w *Workspace) saveTab(t store.Tab) error {
 }
 
 // SaveAs writes the tab to a new file and links it. An empty title derives
-// one from the file name.
+// one from the file name. When TrimTrailingWhitespace is enabled it strips
+// trailing spaces and tabs from each line before writing.
 func (w *Workspace) SaveAs(path, title, project string) error {
 	if title == "" {
 		title = store.DefaultQueryTitle(path)
@@ -1289,15 +1322,22 @@ func (w *Workspace) SaveAs(path, title, project string) error {
 		defer lib.Invalidate()
 	}
 
-	return w.write(store.SavedQuery{Path: path, Title: title, Project: project}, t.SQL, t.File)
+	sql := t.SQL
+	if w.TrimTrailingWhitespace() {
+		sql = TrimTrailingSpaces(sql)
+	}
+
+	return w.write(store.SavedQuery{Path: path, Title: title, Project: project}, sql, t.SQL, t.File)
 }
 
 // write writes sql to q.Path and links the tab to it, unless the tab left
-// from (the file it showed when the save began) meanwhile. The autosave
+// from (the file it showed when the save began) meanwhile. When sql differs
+// from origSQL (trimmed on save) and the tab still holds origSQL, the tab's
+// SQL is updated alongside fileText so the document stays clean. The autosave
 // writes on the timer goroutine while the main thread may switch to
 // another query: linking that query's text to this file would make the
 // next save overwrite this file with it.
-func (w *Workspace) write(q store.SavedQuery, sql, from string) error {
+func (w *Workspace) write(q store.SavedQuery, sql, origSQL, from string) error {
 	if err := w.writeQuery(q, sql); err != nil {
 		return err
 	}
@@ -1316,6 +1356,10 @@ func (w *Workspace) write(q store.SavedQuery, sql, from string) error {
 		w.mu.Unlock()
 
 		return nil // the file holds sql; the tab shows another document
+	}
+
+	if sql != origSQL && w.tab.SQL == origSQL {
+		w.tab.SQL = sql
 	}
 
 	w.tab.File, w.tab.Title, w.fileText = q.Path, title, sql

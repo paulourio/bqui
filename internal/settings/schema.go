@@ -205,6 +205,9 @@ var coreUISettings = []Setting{
 		"Line up new lines and clause keywords the way Format does, as you type: Enter, a line's first word, ) and ;. "+
 			"Backspace and Tab in a line's indentation move between its alignment columns. The project's format settings apply.",
 		bqconfig.KindBool, true, nil, asBool),
+	uiKey("ui.editor.trim_trailing_whitespace", "Trim Trailing Whitespace",
+		"Remove trailing spaces and tabs from each line on Save (⌘S, Save As, or Vim :w). Background autosaves leave the text as typed.",
+		bqconfig.KindBool, true, nil, asBool),
 	uiKey("ui.vim.editor", "Editor Vim Mode",
 		"Modal Vim editing in the SQL editor: Normal, Insert and Visual modes, multi-cursor motions, operators, search and Ex commands.",
 		bqconfig.KindBool, false, nil, asBool),

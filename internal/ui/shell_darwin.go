@@ -345,13 +345,15 @@ type Shell struct {
 	vim              *vimController
 	editorVimMode    string
 	editorVimPending string
+	// trimTrailing mirrors [ui.editor] trim_trailing_whitespace (default true).
+	trimTrailing bool
 }
 
 // newWindow builds a window, its toolbar and panes, showing ws (nil: an
 // in-memory workspace), and makes it the window commands act on.
 func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	opts := a.opts
-	s := &Shell{App: a, Workspace: ws, prompt: appkit.Prompt}
+	s := &Shell{App: a, Workspace: ws, prompt: appkit.Prompt, trimTrailing: true}
 	s.Bar = newStatusBar(s.onProjectPicked, s.main) // before anything posts a message
 	s.Cost = s.Bar.CostView()
 
@@ -676,7 +678,7 @@ func (s *Shell) menus() []appkit.Menu {
 			s.openRecentFolderMenu(),
 			{},
 			{Title: "Save", Symbol: "square.and.arrow.down", ID: "bqui.save", Run: s.SaveNow},
-			{Title: "Save As…", Symbol: "square.and.arrow.down.on.square", ID: "bqui.saveAs", Run: func() { s.SaveQueryAs() }},
+			{Title: "Save As…", Symbol: "square.and.arrow.down.on.square", ID: "bqui.saveAs", Run: s.SaveAsNow},
 			{},
 			{Title: "Close Window", Symbol: "xmark.square", Action: "performClose:", Key: "w"},
 		}},
@@ -836,6 +838,8 @@ func (s *Shell) applyUserSettings() {
 	opts, warnings := app.EditorOptions(cfg.UI)
 	_, appearanceWarnings := app.ReadAppearance(cfg.UI) // App applies these across windows
 	warnings = append(warnings, appearanceWarnings...)
+	s.trimTrailing = app.TrimTrailingWhitespace(cfg.UI)
+	s.Workspace.SetTrimTrailingWhitespace(s.trimTrailing)
 	s.syncEditorVimOff(opts)
 	s.applyGhostOptions(opts)
 	s.Editor.SetOptions(opts)

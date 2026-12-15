@@ -358,8 +358,10 @@
     keepOutgoing: function () {}, resendOutgoing: function () { return false; }, reportChange: null,
     // syncedAt is the sync epoch and model version Go's copy of the text
     // holds once the reports sent so far arrive; alignOnType follows
-    // [ui.editor] align_on_type (bqui-align.js).
+    // [ui.editor] align_on_type (bqui-align.js); trimTrailingWhitespace
+    // follows [ui.editor] trim_trailing_whitespace.
     syncedAt: function () { return { epoch: -1, version: -1 }; }, alignOnType: true, align: null,
+    trimTrailingWhitespace: true, trimApplying: false,
     baseCursorStyle: 'line', vim: null,
     // completionMatch is [ui.completion] match: the modes a suggestion may
     // match the typed word by, in priority order (bqui-match.js).
@@ -889,6 +891,55 @@
     if (model.getValue() !== text) model.setValue(text);
   }
 
+  // trimTrailingWhitespace removes trailing spaces and tabs from every line
+  // as one undoable edit, keeping cursors, selections and scroll intact. It
+  // is a no-op when the editor is locked, a Compose review is open, or no
+  // line ends with horizontal whitespace.
+  function trimTrailingWhitespace(ed) {
+    if (!ed || locked()) return false;
+    if (state.compose && state.compose.textWithoutReview && state.compose.textWithoutReview() !== null) return false;
+    var model = ed.getModel();
+    if (!model) return false;
+    var ops = [];
+    var trimmedMaxCol = {};
+    for (var line = 1, n = model.getLineCount(); line <= n; line++) {
+      var content = model.getLineContent(line);
+      var end = content.length;
+      while (end > 0) {
+        var ch = content.charCodeAt(end - 1);
+        if (ch !== 32 && ch !== 9) break;
+        end--;
+      }
+      if (end < content.length) {
+        trimmedMaxCol[line] = end + 1;
+        ops.push({
+          range: new monaco.Range(line, end + 1, line, content.length + 1),
+          text: '',
+          forceMoveMarkers: true,
+        });
+      }
+    }
+    if (!ops.length) return false;
+    var afterSels = (ed.getSelections() || []).map(function (sel) {
+      var sm = trimmedMaxCol[sel.selectionStartLineNumber];
+      var pm = trimmedMaxCol[sel.positionLineNumber];
+      return new monaco.Selection(
+        sel.selectionStartLineNumber, sm ? Math.min(sel.selectionStartColumn, sm) : sel.selectionStartColumn,
+        sel.positionLineNumber, pm ? Math.min(sel.positionColumn, pm) : sel.positionColumn
+      );
+    });
+    state.trimApplying = true;
+    try {
+      ed.pushUndoStop();
+      ed.executeEdits('bqui-trim', ops, function () { return afterSels; });
+      ed.pushUndoStop();
+    } finally {
+      state.trimApplying = false;
+    }
+    if (state.vim && state.vim.clampNormal) state.vim.clampNormal();
+    return true;
+  }
+
   function applyTheme() {
     state.themeName = state.isDark() ? 'bqui-dark' : 'bqui-light';
     monaco.editor.setTheme(state.themeName);
@@ -943,12 +994,21 @@
         if (p.doc === state.doc) applyLock(ed, p.locked, p.message);
         break;
       case 'flush':
-        // Go is about to quit or save (⌘S): send pending reports now.
-        // During a Compose review they carry the text without the change
+        // Go is about to quit or save (⌘S): optionally trim trailing spaces
+        // for Save, then send pending reports now. During a Compose review
+        // trim is skipped and reports carry the text without the change
         // under review, so ⌘S saves the user's own text and the review
         // stays open.
+        if (p.trim && state.trimTrailingWhitespace !== false && (!p.doc || p.doc === state.doc)) {
+          trimTrailingWhitespace(ed);
+        }
         state.flushReports();
         app('flushed', { id: p.id });
+        break;
+      case 'trimTrailingWhitespace':
+        if ((!p.doc || p.doc === state.doc) && state.trimTrailingWhitespace !== false) {
+          trimTrailingWhitespace(ed);
+        }
         break;
       case 'resendText':
         // p: { doc }. Go's copy of the text is out of step: send the whole
@@ -1028,6 +1088,11 @@
         if ('bquiAlignOnType' in opts) {
           state.alignOnType = opts.bquiAlignOnType !== false;
           delete opts.bquiAlignOnType;
+        }
+        // Not a Monaco option: Save trims trailing whitespace when enabled.
+        if ('bquiTrimTrailingWhitespace' in opts) {
+          state.trimTrailingWhitespace = opts.bquiTrimTrailingWhitespace !== false;
+          delete opts.bquiTrimTrailingWhitespace;
         }
         if (opts.bquiCompletion) {
           state.completionMatch = window.bquiMatch.modes(opts.bquiCompletion.match);
@@ -1548,6 +1613,7 @@
         suggestDelay: ed.getOption(O.quickSuggestionsDelay),
         suggestInCode: ed.getOption(O.quickSuggestions).other,
         hover: ed.getOption(O.hover).enabled,
+        trimTrailingWhitespace: state.trimTrailingWhitespace,
         uri: model.uri.toString(true),
         // Monaco's own focus state, which its word highlighter acts on.
         textFocus: ed.hasTextFocus(),

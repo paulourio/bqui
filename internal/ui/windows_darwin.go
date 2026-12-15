@@ -77,6 +77,11 @@ func (a *App) NewWindow() *Shell {
 	// window stays put and returns where the next one goes.
 	next := objc.Send[appkit.Point](from.Window, "cascadeTopLeftFromPoint:", appkit.Point{})
 	objc.Send[appkit.Point](s.Window, "cascadeTopLeftFromPoint:", next)
+	if !from.trimTrailing {
+		s.trimTrailing = false
+		s.Workspace.SetTrimTrailingWhitespace(false)
+		s.Editor.SetOptions(map[string]any{"bquiTrimTrailingWhitespace": false})
+	}
 	s.recordFrame()
 	s.libraryEdited(nil)
 

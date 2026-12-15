@@ -82,15 +82,35 @@ func (s *Shell) feedOpenedJob(snap app.RunSnapshot) {
 // is left open: false when the query could not be created, which the
 // window shows; the draft then stays, and the next edit tries again.
 func (s *Shell) keepDraft(name string) bool {
+	return s.keepDraftWith(name, false)
+}
+
+func (s *Shell) keepDraftOnSave() bool {
+	return s.keepDraftWith("", true)
+}
+
+func (s *Shell) keepDraftWith(name string, onSave bool) bool {
 	if _, ok := s.Workspace.Draft(); !ok {
 		return true
 	}
 
-	q, err := s.Workspace.Materialize(name, time.Now())
+	key := s.Workspace.DocKey()
+	origSQL := s.Workspace.Tab().SQL
+
+	materialize := s.Workspace.Materialize
+	if onSave {
+		materialize = s.Workspace.MaterializeSave
+	}
+
+	q, err := materialize(name, time.Now())
 	if err != nil {
 		s.fail("Could not create the query", err)
 
 		return false
+	}
+
+	if onSave && s.Workspace.Tab().SQL != origSQL {
+		s.Editor.TrimTrailingWhitespace(key)
 	}
 
 	s.updateTitle()

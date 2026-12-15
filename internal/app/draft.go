@@ -132,8 +132,19 @@ func (w *Workspace) DraftChanged() bool {
 // that name appeared meanwhile. On failure the draft stays as it was, so
 // the next edit, Save or Run tries again.
 func (w *Workspace) Materialize(name string, now time.Time) (store.Query, error) {
+	return w.materialize(name, now, false)
+}
+
+// MaterializeSave is Materialize triggered by an explicit Save: when
+// TrimTrailingWhitespace is enabled it strips trailing spaces and tabs from
+// each line before creating the file and updates the tab text on success.
+func (w *Workspace) MaterializeSave(name string, now time.Time) (store.Query, error) {
+	return w.materialize(name, now, w.TrimTrailingWhitespace())
+}
+
+func (w *Workspace) materialize(name string, now time.Time, trim bool) (store.Query, error) {
 	w.mu.Lock()
-	d, text := w.draft, w.tab.SQL
+	d, origText := w.draft, w.tab.SQL
 	w.mu.Unlock()
 
 	if d == nil {
@@ -159,6 +170,11 @@ func (w *Workspace) Materialize(name string, now time.Time) (store.Query, error)
 		workbook = wb.Name
 	}
 
+	text := origText
+	if trim {
+		text = TrimTrailingSpaces(text)
+	}
+
 	q, err := lib.CreateNamedQuery(workbook, name, text)
 	if err != nil {
 		return store.Query{}, err
@@ -177,6 +193,10 @@ func (w *Workspace) Materialize(name string, now time.Time) (store.Query, error)
 
 	if w.draft != d {
 		return q, nil // another document opened meanwhile; the file stays
+	}
+
+	if text != origText && w.tab.SQL == origText {
+		w.tab.SQL = text
 	}
 
 	w.draft, w.draftText = nil, ""

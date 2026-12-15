@@ -159,6 +159,8 @@ var monacoOptions = map[string]string{
 	// Not a Monaco option: the page's alignment while typing
 	// (bqui-align.js) reads it from setOptions.
 	"align_on_type": "bquiAlignOnType",
+	// Not a Monaco option: the editor trims trailing spaces and tabs on Save.
+	"trim_trailing_whitespace": "bquiTrimTrailingWhitespace",
 }
 
 // quickSuggestionsDefault is Monaco's: suggestions in code, not in
@@ -214,6 +216,17 @@ func EditorOptions(ui map[string]any) (map[string]any, []string) {
 	warnings = append(warnings, vw...)
 
 	return out, warnings
+}
+
+// TrimTrailingWhitespace reports [ui.editor] trim_trailing_whitespace
+// (default true). Warnings for [ui.editor] come with EditorOptions.
+func TrimTrailingWhitespace(ui map[string]any) bool {
+	values, _ := settings.ReadUI(ui, "editor")
+	if on, ok := values["trim_trailing_whitespace"].(bool); ok {
+		return on
+	}
+
+	return true
 }
 
 func setNested(m map[string]any, path string, v any) {

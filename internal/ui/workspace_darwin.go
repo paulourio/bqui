@@ -345,7 +345,7 @@ func (s *Shell) OpenQuery(path string) {
 func (s *Shell) SaveQuery() bool {
 	// A draft has no file yet: Save creates its query.
 	if _, ok := s.Workspace.Draft(); ok {
-		return s.keepDraft("")
+		return s.keepDraftOnSave()
 	}
 
 	path := s.Workspace.Tab().File
@@ -372,9 +372,16 @@ func (s *Shell) SaveQuery() bool {
 		return false
 	}
 
+	key := s.Workspace.DocKey()
+	origSQL := s.Workspace.Tab().SQL
+
 	err := s.Workspace.Save()
 	if errors.Is(err, app.ErrNoFile) {
 		return s.SaveQueryAs()
+	}
+
+	if err == nil && s.Workspace.Tab().SQL != origSQL {
+		s.Editor.TrimTrailingWhitespace(key)
 	}
 
 	if !s.saved(path, err) {
@@ -395,7 +402,7 @@ func (s *Shell) SaveQuery() bool {
 // becomes its query in its workbook instead (see SaveQuery).
 func (s *Shell) SaveQueryAs() bool {
 	if _, ok := s.Workspace.Draft(); ok {
-		return s.keepDraft("")
+		return s.keepDraftOnSave()
 	}
 
 	name := store.QueryFileName(s.Workspace.Tab().Title)
@@ -420,7 +427,15 @@ func (s *Shell) SaveQueryAs() bool {
 // this directly; menus go through the save panel). A path in the library
 // adds a query there, which the other windows on it then list too.
 func (s *Shell) SaveQueryTo(path string) bool {
-	if !s.saved(path, s.Workspace.SaveAs(path, "", s.BillingProject())) {
+	key := s.Workspace.DocKey()
+	origSQL := s.Workspace.Tab().SQL
+
+	err := s.Workspace.SaveAs(path, "", s.BillingProject())
+	if err == nil && s.Workspace.Tab().SQL != origSQL {
+		s.Editor.TrimTrailingWhitespace(key)
+	}
+
+	if !s.saved(path, err) {
 		return false
 	}
 

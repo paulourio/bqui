@@ -99,18 +99,50 @@ func (s *Shell) afterEditorReports(fn func()) {
 	appkit.After(quitFlushTimeout, done) // the guard: callers check closed (quit is app-wide)
 }
 
+// afterEditorReportsForSave asks the editor to optionally trim trailing
+// whitespace and send its pending reports, then calls fn once on the main
+// thread when they arrived or after quitFlushTimeout.
+func (s *Shell) afterEditorReportsForSave(doc string, trim bool, fn func()) {
+	var once sync.Once
+
+	done := func() { once.Do(fn) }
+
+	s.Editor.FlushForSave(doc, trim, done)
+	appkit.After(quitFlushTimeout, done) // the guard: callers check closed (quit is app-wide)
+}
+
 // SaveNow saves the open query with the text the editor shows, including
-// keystrokes still in the page's debounce (File ▸ Save, ⌘S). The save runs
-// on the next main-loop turn, outside WebKit's message callback, because
-// Save As runs a modal panel. It is skipped when another document opened
-// meanwhile.
+// keystrokes still in the page's debounce (File ▸ Save, ⌘S). When
+// [ui.editor] trim_trailing_whitespace is on and no confirmation or Save As
+// dialog is needed, trailing spaces and tabs are trimmed in the editor
+// before flushing. The save runs on the next main-loop turn, outside
+// WebKit's message callback, because Save As runs a modal panel. It is
+// skipped when another document opened meanwhile.
 func (s *Shell) SaveNow() {
+	key := s.Workspace.DocKey()
+	_, isDraft := s.Workspace.Draft()
+	trimNow := s.trimTrailing && !s.Workspace.Access().ReadOnly && !s.Workspace.ChangedOnDisk() && (s.Workspace.Tab().File != "" || isDraft)
+
+	s.afterEditorReportsForSave(key, trimNow, func() {
+		s.main(func() {
+			if s.Workspace.DocKey() == key {
+				s.SaveQuery()
+			}
+		})
+	})
+}
+
+// SaveAsNow saves the open query to a new file with the text the editor
+// shows, including keystrokes still in the page's debounce (File ▸ Save As…,
+// ⇧⌘S). Trimming waits until a destination is chosen so Cancel leaves the
+// editor untouched.
+func (s *Shell) SaveAsNow() {
 	key := s.Workspace.DocKey()
 
 	s.afterEditorReports(func() {
 		s.main(func() {
 			if s.Workspace.DocKey() == key {
-				s.SaveQuery()
+				s.SaveQueryAs()
 			}
 		})
 	})

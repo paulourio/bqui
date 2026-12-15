@@ -436,6 +436,16 @@ func (p *EditorPane) SetDocument(d Document) {
 // is never called if the page does not answer; callers wait with a
 // timeout.
 func (p *EditorPane) Flush(done func()) {
+	p.flush("", false, done)
+}
+
+// FlushForSave is Flush for an explicit Save: when trim is true, the page
+// trims trailing spaces and tabs from doc before flushing its reports.
+func (p *EditorPane) FlushForSave(doc string, trim bool, done func()) {
+	p.flush(doc, trim, done)
+}
+
+func (p *EditorPane) flush(doc string, trim bool, done func()) {
 	p.mu.Lock()
 	if p.flushes == nil {
 		p.flushes = map[int]func(){}
@@ -446,7 +456,22 @@ func (p *EditorPane) Flush(done func()) {
 	p.flushes[id] = done
 	p.mu.Unlock()
 
-	_ = p.Bridge.SendApp("flush", map[string]int{"id": id})
+	payload := map[string]any{"id": id}
+	if trim {
+		payload["trim"] = true
+		if doc != "" {
+			payload["doc"] = doc
+		}
+	}
+
+	_ = p.Bridge.SendApp("flush", payload)
+}
+
+// TrimTrailingWhitespace asks the page to remove trailing spaces and tabs
+// from each line of doc as one undoable edit (used when a save path trims
+// after a confirmation dialog or Save As).
+func (p *EditorPane) TrimTrailingWhitespace(doc string) {
+	_ = p.Bridge.SendApp("trimTrailingWhitespace", map[string]string{"doc": doc})
 }
 
 // SyncStats counts how change reports carried the text (smoke checks and
