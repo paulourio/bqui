@@ -363,7 +363,7 @@
     baseCursorStyle: 'line', vim: null,
     // completionMatch is [ui.completion] match: the modes a suggestion may
     // match the typed word by, in priority order (bqui-match.js).
-    completionMatch: window.bquiMatch.modes(null),
+    completionMatch: window.bquiMatch.modes(null), invalidateCompletion: null,
   };
   var OBJECT_SCHEME = 'bqui-object';
   var OBJECT_LOOKUP_TIMEOUT_MS = 2000;
@@ -1329,10 +1329,13 @@
             continue;
           }
           if (e.m && e.m.id != null && lspCompletion.sent[e.m.id]) noteCompletionReply(e.m);
-          if (lagTimer && e.m && e.m.method === 'textDocument/publishDiagnostics') {
-            var spent = diagReceived(e.m);
-            te += spent;
-            t0 += spent;
+          if (e.m && e.m.method === 'textDocument/publishDiagnostics') {
+            if (state.invalidateCompletion) state.invalidateCompletion();
+            if (lagTimer) {
+              var spent = diagReceived(e.m);
+              te += spent;
+              t0 += spent;
+            }
           }
           for (var j = 0; j < lspListeners.length; j++) lspListeners[j]({ data: e.m });
         } else if (e.t === 'app') {
@@ -1988,14 +1991,35 @@
     // key; while the user only extends that word, the provider's last
     // complete answer is ranked again instead of asking bqls anew.
     var registerCompletion = monaco.languages.registerCompletionItemProvider;
+    var completionInvalidators = [];
+    state.invalidateCompletion = function () {
+      for (var i = 0; i < completionInvalidators.length; i++) completionInvalidators[i]();
+    };
+    ed.onDidChangeModel(state.invalidateCompletion);
     monaco.languages.registerCompletionItemProvider = function (selector, provider) {
       if (!provider || typeof provider.provideCompletionItems !== 'function') {
         return registerCompletion.apply(this, arguments);
       }
       var wrapped = Object.create(provider);
       var last = null; // the provider's last complete answer and where it was asked
+      if (completionInvalidators.length < 16) {
+        completionInvalidators.push(function () { last = null; });
+      }
+      ed.onDidChangeModelContent(function (e) {
+        if (!last) return;
+        var cur = ed.getModel();
+        if (!cur || cur.uri.toString() !== last.uri || e.isFlush) { last = null; return; }
+        for (var i = 0; i < e.changes.length; i++) {
+          var c = e.changes[i], r = c.range;
+          if (r.startLineNumber !== last.line || r.endLineNumber !== last.line ||
+              r.startColumn < last.column || !/^[A-Za-z0-9_$]*$/.test(c.text)) {
+            last = null;
+            return;
+          }
+        }
+      });
       wrapped.provideCompletionItems = function (m, position, context, token) {
-        var reuse = reusableCompletion(last, m, position);
+        var reuse = reusableCompletion(last, m, position, context);
         if (reuse) return rankCompletion(m, position, reuse);
         last = null;
         var before = lspCompletion.lastSent;
@@ -2005,9 +2029,11 @@
           delete lspCompletion.incomplete[id];
           if (!list || !Array.isArray(list.suggestions)) return list;
           if (!list.incomplete && !list.dispose) {
+            var lineText = m.getLineContent(position.lineNumber);
             last = {
               uri: m.uri.toString(), line: position.lineNumber, column: position.column,
-              head: m.getLineContent(position.lineNumber).slice(0, position.column - 1), suggestions: list.suggestions,
+              head: lineText.slice(0, position.column - 1), tail: lineText.slice(position.column - 1),
+              suggestions: list.suggestions,
             };
           }
           return rankCompletion(m, position, list);
@@ -2017,13 +2043,18 @@
     };
 
     // reusableCompletion returns last's suggestions, their ranges stretched
-    // to the cursor, when the cursor is on last's line past where it was
-    // asked, the line up to that point is unchanged, and only word
-    // characters were typed since (null otherwise).
-    function reusableCompletion(last, m, position) {
+    // to the cursor, when Monaco is re-filtering an open incomplete list on
+    // last's line at or past where it was asked, the line before and after
+    // the typed word is unchanged, and only word characters were typed since
+    // (null otherwise, including explicit Invoke triggers like Ctrl+Space).
+    function reusableCompletion(last, m, position, context) {
+      if (context && monaco.languages.CompletionTriggerKind &&
+          context.triggerKind === monaco.languages.CompletionTriggerKind.Invoke) {
+        return null;
+      }
       if (!last || last.uri !== m.uri.toString() || last.line !== position.lineNumber || position.column < last.column) return null;
       var line = m.getLineContent(position.lineNumber);
-      if (line.slice(0, last.column - 1) !== last.head) return null;
+      if (line.slice(0, last.column - 1) !== last.head || line.slice(position.column - 1) !== last.tail) return null;
       if (!/^[A-Za-z0-9_$]*$/.test(line.slice(last.column - 1, position.column - 1))) return null;
       var reach = function (r) {
         if (!r || r.endLineNumber !== position.lineNumber || r.endColumn >= position.column) return r;
