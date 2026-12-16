@@ -218,7 +218,7 @@ func (c *csvWriter) WriteRows(rows [][]any) error {
 }
 
 func (c *csvWriter) writeLines(row []any) error {
-	lines := c.sr.load(row)
+	lines := c.sr.countLines(row)
 	if lines == 0 {
 		if len(c.rec) == 1 { // a lone empty array still is a row
 			c.rec[0] = ""
@@ -233,7 +233,16 @@ func (c *csvWriter) writeLines(row []any) error {
 		return c.writeFlatLine(row)
 	}
 
-	return c.writeSparseLines(lines)
+	for winStart := 0; winStart < lines; winStart += sparseWindowLines {
+		winEnd := min(winStart+sparseWindowLines, lines)
+		c.sr.loadWindow(row, winStart, winEnd)
+
+		if err := c.writeSparseWindow(winEnd - winStart); err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 func (c *csvWriter) writeFlatLine(row []any) error {
@@ -248,8 +257,8 @@ func (c *csvWriter) writeFlatLine(row []any) error {
 	return c.writeRec()
 }
 
-func (c *csvWriter) writeSparseLines(lines int) error {
-	// Line 0: every column may carry a value.
+func (c *csvWriter) writeSparseWindow(winLines int) error {
+	// Window line 0: every column may carry a value.
 	for i, col := range c.cols {
 		sc := &c.sr.sparse[i]
 		if len(sc.lines) > 0 && sc.lines[0] == 0 {
@@ -264,14 +273,14 @@ func (c *csvWriter) writeSparseLines(lines int) error {
 		return err
 	}
 
-	if lines == 1 {
+	if winLines == 1 {
 		return nil
 	}
 
-	// Clear line-0 entries once; subsequent lines only touch sr.multi columns.
+	// Clear line-0 entries once; subsequent lines in this window only touch sr.multi columns.
 	clear(c.rec)
 
-	for l := 1; l < lines; l++ {
+	for l := 1; l < winLines; l++ {
 		for _, colIdx := range c.sr.multi {
 			sc := &c.sr.sparse[colIdx]
 			k := c.sr.cur[colIdx]

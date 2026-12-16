@@ -254,28 +254,28 @@ func (x *xlsxWriter) WriteRows(rows [][]any) error {
 		x.start(rows)
 	}
 
+	headerRows := 0
+	if x.header {
+		headerRows = 1
+	}
+
 	tail := len(x.tail())
 
 	for i, r := range rows {
-		lines := x.sr.load(r)
+		lines := x.sr.countLines(r)
 		if lines == 0 {
 			continue
+		}
+
+		if x.rows == headerRows && lines > x.lim.rows-headerRows {
+			return fmt.Errorf("export: one row expands to %d lines, exceeding Excel's %d-row sheet limit; use CSV or NDJSON", lines, x.lim.rows)
 		}
 
 		if x.rows+lines > x.lim.rows {
 			return x.fill(i, rowsLimit(x.lim.rows))
 		}
 
-		start := len(x.buf)
-		if x.sr.flat {
-			x.buf = x.appendFlatRow(x.buf, r)
-		} else {
-			x.buf = x.appendSparseRow(x.buf, lines)
-		}
-
-		if x.bytes+int64(len(x.buf)+tail) > x.lim.bytes {
-			x.buf = x.buf[:start]
-
+		if !x.appendRow(r, lines, tail) {
 			return x.fill(i, sheetBytesLimit)
 		}
 
@@ -289,6 +289,34 @@ func (x *xlsxWriter) WriteRows(rows [][]any) error {
 	}
 
 	return x.flush()
+}
+
+func (x *xlsxWriter) appendRow(r []any, lines, tail int) bool {
+	start := len(x.buf)
+	if x.sr.flat {
+		x.buf = x.appendFlatRow(x.buf, r)
+		if x.bytes+int64(len(x.buf)+tail) > x.lim.bytes {
+			x.buf = x.buf[:start]
+
+			return false
+		}
+
+		return true
+	}
+
+	for winStart := 0; winStart < lines; winStart += sparseWindowLines {
+		winEnd := min(winStart+sparseWindowLines, lines)
+		x.sr.loadWindow(r, winStart, winEnd)
+		x.buf = x.appendSparseWindow(x.buf, x.rows+winStart, winEnd-winStart)
+
+		if x.bytes+int64(len(x.buf)+tail) > x.lim.bytes {
+			x.buf = x.buf[:start]
+
+			return false
+		}
+	}
+
+	return true
 }
 
 // fill marks the sheet full after written rows of the batch.
@@ -319,11 +347,10 @@ func (x *xlsxWriter) appendFlatRow(dst []byte, row []any) []byte {
 	return append(dst, "</row>"...)
 }
 
-// appendSparseRow writes one sparsely laid out nested row as sheet rows.
-// NULL and blank continuation cells produce no <c>, so they show empty.
-func (x *xlsxWriter) appendSparseRow(dst []byte, lines int) []byte {
-	// Line 0: every column may carry a value.
-	r0 := x.rows + 1
+// appendSparseWindow writes one window of a nested row as sheet rows after
+// baseRow. NULL and blank continuation cells produce no <c>, so they show empty.
+func (x *xlsxWriter) appendSparseWindow(dst []byte, baseRow, winLines int) []byte {
+	r0 := baseRow + 1
 	dst = append(dst, `<row r="`...)
 	dst = strconv.AppendInt(dst, int64(r0), 10)
 	dst = append(dst, `">`...)
@@ -338,8 +365,8 @@ func (x *xlsxWriter) appendSparseRow(dst []byte, lines int) []byte {
 
 	dst = append(dst, "</row>"...)
 
-	for l := 1; l < lines; l++ {
-		r := x.rows + 1 + l
+	for l := 1; l < winLines; l++ {
+		r := baseRow + 1 + l
 
 		dst = append(dst, `<row r="`...)
 		dst = strconv.AppendInt(dst, int64(r), 10)
