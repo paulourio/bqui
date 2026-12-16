@@ -47,6 +47,56 @@ func TestFoldMatchesReferenceAcrossAllUnicode(t *testing.T) {
 	}
 }
 
+func TestHangulDecompositionMatchesNFD(t *testing.T) {
+	t.Parallel()
+	const (
+		firstHangul   = rune(0xAC00)
+		lastHangul    = rune(0xD7A3)
+		wantSyllables = 19 * 21 * 28
+	)
+	if got := int(lastHangul - firstHangul + 1); got != wantSyllables {
+		t.Fatalf("Hangul range count = %d, want %d", got, wantSyllables)
+	}
+
+	var (
+		buf  [utf8.UTFMax]byte
+		rbuf [8]rune
+	)
+	for r := firstHangul; r <= lastHangul; r++ {
+		n := utf8.EncodeRune(buf[:], r)
+		s := string(buf[:n])
+		want := norm.NFD.String(s)
+
+		wantJamo := 2
+		if (r-firstHangul)%28 != 0 {
+			wantJamo = 3
+		}
+
+		gotRunes := AppendFoldRune(rbuf[:0], r)
+		if len(gotRunes) != wantJamo {
+			t.Fatalf("AppendFoldRune(U+%04X %q) len = %d, want %d", r, s, len(gotRunes), wantJamo)
+		}
+		if got := string(gotRunes); got != want {
+			t.Fatalf("AppendFoldRune(U+%04X %q) = %q, want NFD %q", r, s, got, want)
+		}
+		if got := string(AppendFoldRune(nil, r)); got != want {
+			t.Fatalf("AppendFoldRune(nil, U+%04X %q) = %q, want NFD %q", r, s, got, want)
+		}
+		if got := Fold(s); got != want {
+			t.Fatalf("Fold(U+%04X %q) = %q, want NFD %q", r, s, got, want)
+		}
+	}
+
+	// Guard the exact block boundaries U+ABFF and U+D7A4.
+	for _, r := range []rune{firstHangul - 1, lastHangul + 1} {
+		s := string(r)
+		want := referenceFold(s)
+		if got := string(AppendFoldRune(rbuf[:0], r)); got != want {
+			t.Fatalf("boundary AppendFoldRune(U+%04X) = %q, want %q", r, got, want)
+		}
+	}
+}
+
 func TestFoldAccentExamples(t *testing.T) {
 	t.Parallel()
 	pairs := [][2]string{
@@ -168,11 +218,15 @@ func TestQueryMatchNonASCIIZeroAlloc(t *testing.T) {
 	densePT := strings.Repeat("valor_liquido NUMERIC Valor líquido após dedução de impostos em São Paulo (não cancelado)\n", 100)
 	rowMixed := mapRow{"sql": mixed64K}
 	rowPT := mapRow{"sql": densePT}
+	rowWide := mapRow{"sql": strings.Repeat("σ漢😀한글 ", 100)}
 
 	for _, query := range []string{"absent_needle", "são", "order_amount", "αβγ_absent"} {
 		q := Parse(query, testSchema)
 		if a := testing.AllocsPerRun(50, func() { _ = q.Match(rowMixed) }); a != 0 {
 			t.Fatalf("Query(%q).Match(mixed64K) allocs = %.1f, want 0", query, a)
+		}
+		if a := testing.AllocsPerRun(50, func() { _ = q.Match(rowWide) }); a != 0 {
+			t.Fatalf("Query(%q).Match(rowWide) allocs = %.1f, want 0", query, a)
 		}
 		if a := testing.AllocsPerRun(50, func() { _ = q.Match(rowPT) }); a != 0 {
 			t.Fatalf("Query(%q).Match(densePT) allocs = %.1f, want 0", query, a)
@@ -180,6 +234,125 @@ func TestQueryMatchNonASCIIZeroAlloc(t *testing.T) {
 	}
 	if a := testing.AllocsPerRun(50, func() { _ = ContainsFold(mixed64K, "absent_needle") }); a != 0 {
 		t.Fatalf("ContainsFold(mixed64K) allocs = %.1f, want 0", a)
+	}
+}
+
+func TestNonASCIIScriptsZeroAlloc(t *testing.T) {
+	scripts := []struct {
+		name        string
+		sample      string
+		nativeQuery string
+	}{
+		{
+			name:        "greek",
+			sample:      "Αλφάβητο Σωκράτης δεδομένα ᾇΐΣσς",
+			nativeQuery: "σωκρατης",
+		},
+		{
+			name:        "cyrillic",
+			sample:      "Привет ДАННЫЕ Запрос ЙёЇїЃѓ",
+			nativeQuery: "данные",
+		},
+		{
+			name:        "cjk",
+			sample:      "データベース検索 漢字查詢 數據庫分析 𠮷",
+			nativeQuery: "漢字查詢",
+		},
+		{
+			name:        "hangul",
+			sample:      "한글데이터베이스검색 가각힣 서울특별시",
+			nativeQuery: "데이터",
+		},
+		{
+			name:        "arabic",
+			sample:      "مَرْحَبًا بِالْعَالَمِ قاعدة البيانات استعلام",
+			nativeQuery: "البيانات",
+		},
+		{
+			name:        "combining_marks",
+			sample:      "a\u0301e\u0302i\u0308o\u0303u\u0300 descric\u0327a\u0303o a\u0301\u0302\u0308",
+			nativeQuery: "descricao",
+		},
+		{
+			name:        "astral_emoji",
+			sample:      "😀🚀🎉🧪🔍🌍🛸🥳",
+			nativeQuery: "🚀🎉",
+		},
+	}
+
+	qAbsent := Parse("absent_needle", testSchema)
+	qASCIIHit := Parse("select_metric", testSchema)
+	qNonASCIIMiss := Parse("ΩЖ漢한م🚀_absent", testSchema)
+
+	for _, sc := range scripts {
+		var rbuf [8]rune
+		if a := testing.AllocsPerRun(100, func() {
+			total := 0
+			for _, r := range sc.sample {
+				total += len(AppendFoldRune(rbuf[:0], r))
+			}
+			if total == 0 {
+				t.Fatalf("%s: AppendFoldRune produced 0 runes", sc.name)
+			}
+		}); a != 0 {
+			t.Fatalf("%s: AppendFoldRune allocs = %.1f, want 0", sc.name, a)
+		}
+
+		// Repeat past streamBufSize (576 B) so streamFoldCluster compacts its
+		// sliding stack window multiple times per call.
+		haystack := strings.Repeat(sc.sample+" select_metric ", 40)
+		row := mapRow{"sql": haystack}
+
+		for _, tc := range []struct {
+			needle string
+			want   bool
+		}{
+			{"absent_needle", false},
+			{"select_metric", true},
+			{"z", false},
+			{"m", true},
+		} {
+			if a := testing.AllocsPerRun(50, func() {
+				if got := ContainsFold(haystack, tc.needle); got != tc.want {
+					t.Fatalf("%s: ContainsFold(%q) = %v, want %v", sc.name, tc.needle, got, tc.want)
+				}
+			}); a != 0 {
+				t.Fatalf("%s: ContainsFold(%q) allocs = %.1f, want 0", sc.name, tc.needle, a)
+			}
+		}
+
+		qNative := Parse(sc.nativeQuery, testSchema)
+		for _, tc := range []struct {
+			label string
+			q     Query
+			want  bool
+		}{
+			{"absent", qAbsent, false},
+			{"ascii_hit", qASCIIHit, true},
+			{"native_hit", qNative, true},
+			{"non_ascii_miss", qNonASCIIMiss, false},
+		} {
+			if a := testing.AllocsPerRun(50, func() {
+				if got := tc.q.Match(row); got != tc.want {
+					t.Fatalf("%s: Query(%s).Match = %v, want %v", sc.name, tc.label, got, tc.want)
+				}
+			}); a != 0 {
+				t.Fatalf("%s: Query(%s).Match allocs = %.1f, want 0", sc.name, tc.label, a)
+			}
+		}
+	}
+
+	// Bare combining-mark runes alone must also fold into rbuf with 0 allocs.
+	var rbuf [8]rune
+	marksOnly := "\u0300\u0301\u0302\u0303\u0308\u0327\u064B\u0651"
+	if a := testing.AllocsPerRun(100, func() {
+		for _, r := range marksOnly {
+			if got := AppendFoldRune(rbuf[:0], r); len(got) != 0 {
+				t.Fatalf("AppendFoldRune(U+%04X) len = %d, want 0", r, len(got))
+			}
+		}
+	}); a != 0 {
+		t.Fatalf("bare combining marks: AppendFoldRune allocs = %.1f, want 0", a)
 	}
 }
 

@@ -69,15 +69,20 @@ func AppendFoldRune(dst []rune, r rune) []rune {
 }
 
 func appendFoldRuneSlow(dst []rune, r rune) []rune {
+	// Properties omits algorithmic Hangul decompositions. Unicode §3.12
+	// maps a syllable to leading, vowel and optional trailing Jamo.
+	// None of those Jamo have case variants or are nonspacing marks.
+	if r >= 0xAC00 && r <= 0xD7A3 {
+		const vowels, tails = 21, 28
+		s := r - 0xAC00
+		lead, vowel := 0x1100+s/(vowels*tails), 0x1161+(s/tails)%vowels
+		if tail := s % tails; tail != 0 {
+			return append(dst, lead, vowel, 0x11A7+tail)
+		}
+		return append(dst, lead, vowel)
+	}
 	var enc [utf8.UTFMax]byte
 	n := utf8.EncodeRune(enc[:], r)
-	// norm.Properties.Decomposition does not decompose Hangul syllables
-	// (U+AC00..U+D7A3), so delegate those to norm.NFD.Append.
-	if r >= 0xAC00 && r <= 0xD7A3 {
-		var buf [32]byte
-		dec := norm.NFD.Append(buf[:0], enc[:n]...)
-		return appendFoldUTF8(dst, dec)
-	}
 	if dec := norm.NFD.Properties(enc[:n]).Decomposition(); dec != nil {
 		return appendFoldUTF8(dst, dec)
 	}
