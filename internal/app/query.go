@@ -191,6 +191,8 @@ type RunSnapshot struct {
 	More, LoadingMore bool
 	// FetchErr is an error while fetching more rows after the first window.
 	FetchErr error
+	// Warnings holds bounded diagnostic messages reported by a successful job.
+	Warnings []string
 	// Note is a neutral message shown instead of rows (a preview of a table
 	// without columns). It is plain text, never an error.
 	Note string
@@ -217,6 +219,7 @@ type Run struct {
 	// cancelled whenever BigQuery names it; jobCancelSent, that cancel
 	// was sent.
 	stopped, jobCancelSent bool
+	ownsJob                bool // only a query submitted by execute may be remotely cancelled
 	// maxRows caps a preview's rows ([ui.preview] rows when it started;
 	// 0 for other runs): its grid stops there (Grid.SetMaxRows).
 	maxRows int64
@@ -259,7 +262,7 @@ func (r *Run) Snapshot() RunSnapshot {
 // Done is closed when the run reaches a final state.
 func (r *Run) Done() <-chan struct{} { return r.done }
 
-// Cancel stops local work and asks BigQuery to cancel the job, now or,
+// Cancel stops local work and asks BigQuery to cancel an owned job, now or,
 // when BigQuery names the job later, as soon as it does: also after the
 // run ended or was closed.
 func (r *Run) Cancel() {
@@ -321,7 +324,7 @@ func (r *Run) noteJob(ref bq.JobRef) {
 // bounded context and needs only the runner, which outlives Close.
 func (r *Run) cancelJob(job bq.JobRef) {
 	r.mu.Lock()
-	send := r.stopped && !r.jobCancelSent
+	send := r.ownsJob && r.stopped && !r.jobCancelSent
 
 	if send {
 		r.jobCancelSent = true
@@ -714,6 +717,10 @@ func (r *Run) finish(ctx context.Context, err error) {
 }
 
 func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) error {
+	r.mu.Lock()
+	r.ownsJob = true
+	r.mu.Unlock()
+
 	req.OnJob = r.noteJob
 	req.OnDetached = func(done <-chan struct{}) { rn.opts.Stops.holdUntil(r, done) }
 	req.OnProgress = func(j *bigquery.Job) {
@@ -743,10 +750,18 @@ func (rn *Runner) execute(ctx context.Context, r *Run, req bq.QueryRequest) erro
 	// destination describe the table it created, not a result set (its
 	// rows are read only on demand: LoadCreatedRows).
 	sum := statementSummary(res, res.JobDetails)
+	warnings := bq.WarningMessages(res.Warnings)
+
+	if len(warnings) > 0 {
+		rn.log.Warn("bigquery query returned warnings",
+			slog.Int("count", len(res.Warnings)),
+			slog.String("first", warnings[0]))
+	}
 
 	r.update(func(s *RunSnapshot) {
 		s.Result = &pub
 		s.Summary = sum
+		s.Warnings = warnings
 
 		if sum == nil {
 			s.ResultTable = res.Destination
@@ -806,6 +821,14 @@ func (rn *Runner) jobRestResult(ctx context.Context, r *Run, fields []results.Fi
 			return err
 		}
 
+		if page.TotalRows > 0 {
+			r.update(func(s *RunSnapshot) {
+				if s.TotalRows == 0 {
+					s.TotalRows = int64(min(page.TotalRows, math.MaxInt64))
+				}
+			})
+		}
+
 		return rn.restResult(ctx, r, fields, res.Schema.Fields, rn.jobPages(*res.Job), page.Rows, page.PageToken)
 	}
 
@@ -841,10 +864,12 @@ func (rn *Runner) inlineResult(r *Run, fields []results.Field, res *bq.QueryResu
 }
 
 func (rn *Runner) spilledInlineResult(r *Run, fields []results.Field, res *bq.QueryResult) error {
-	sink := newRESTSink(rn.opts.SpillDir, fields, res.Schema.Fields, rn.log)
+	sink := rn.restSink(fields, res.Schema.Fields)
 	sink.g.SetMaxRows(r.maxRows)
 
-	if _, err := sink.appendPage(res.RawRows); err != nil {
+	_, err := sink.appendPage(res.RawRows)
+	truncated := errors.Is(err, results.ErrSpillLimit)
+	if err != nil && !truncated {
 		if sink.spill != nil {
 			_ = sink.spill.Close()
 		}
@@ -860,6 +885,9 @@ func (rn *Runner) spilledInlineResult(r *Run, fields []results.Field, res *bq.Qu
 
 	r.update(func(s *RunSnapshot) {
 		s.Grid, s.Source = sink.g, "inline"
+		if truncated {
+			s.spillStopped()
+		}
 	})
 
 	return nil
@@ -897,6 +925,14 @@ type restSink struct {
 	dec   *bq.RowDecoder
 
 	chunkRows, chunkBytes int
+}
+
+func (rn *Runner) restSink(fields []results.Field, schema []*bigquery.TableFieldSchema) restSink {
+	sink := newRESTSink(rn.opts.SpillDir, fields, schema, rn.log)
+	if sink.spill != nil {
+		sink.spill.SetByteLimit(rn.maxSpill.Load)
+	}
+	return sink
 }
 
 func newRESTSink(dir string, fields []results.Field, schema []*bigquery.TableFieldSchema, log *slog.Logger) restSink {
@@ -938,11 +974,32 @@ func (k restSink) appendPage(raw []byte) (int64, error) {
 
 	for _, c := range chunks {
 		if err := results.AppendSpilled(k.g, k.spill, c); err != nil {
+			if errors.Is(err, results.ErrSpillLimit) {
+				return 0, k.appendPrefix(c)
+			}
 			return 0, err
 		}
 	}
 
 	return int64(n), nil
+}
+
+// appendPrefix fills the remaining space with as many whole rows of the
+// rejected chunk as fit. A single oversized row cannot be split.
+func (k restSink) appendPrefix(chunk []byte) error {
+	left := k.spill.Remaining()
+	if left > 0 && left < int64(len(chunk)) {
+		parts, _, err := bq.SplitRows(chunk, k.chunkRows, int(left))
+		if err != nil {
+			return err
+		}
+		if len(parts) > 0 && int64(len(parts[0])) <= left {
+			if err := results.AppendSpilled(k.g, k.spill, parts[0]); err != nil {
+				return err
+			}
+		}
+	}
+	return results.ErrSpillLimit
 }
 
 // full reports whether the spill file reached max bytes.
@@ -956,7 +1013,7 @@ func (k restSink) full(maxBytes int64) bool {
 func (rn *Runner) restResult(ctx context.Context, r *Run, fields []results.Field, schema []*bigquery.TableFieldSchema,
 	next pageFunc, first []byte, token string,
 ) error {
-	sink := newRESTSink(rn.opts.SpillDir, fields, schema, rn.log)
+	sink := rn.restSink(fields, schema)
 	sink.g.SetMaxRows(r.maxRows)
 
 	if sink.spill != nil {
@@ -966,17 +1023,33 @@ func (rn *Runner) restResult(ctx context.Context, r *Run, fields []results.Field
 	}
 
 	loaded, err := sink.appendPage(first)
-	if err != nil {
+	truncated := errors.Is(err, results.ErrSpillLimit)
+	if err != nil && !truncated {
 		return err
 	}
 
 	r.update(func(s *RunSnapshot) {
 		s.Grid, s.Source, s.State = sink.g, "rest", RunFetching
+		if truncated {
+			s.spillStopped()
+		}
 	})
+	if truncated {
+		return nil
+	}
 
 	return r.fetchInBackground(func(ready func()) error {
 		return rn.pageREST(ctx, r, sink, next, token, loaded, ready)
 	})
+}
+
+// spillStopped marks even a partially loaded first window as a sample.
+// When no row fits, explain the empty grid rather than implying no matches.
+func (s *RunSnapshot) spillStopped() {
+	s.Truncated = true
+	if rows, _, _ := s.Grid.Size(); rows == 0 {
+		s.FetchErr = results.ErrSpillLimit
+	}
 }
 
 // pageFunc reads the REST page at token, of at most maxRows rows.
@@ -1012,6 +1085,10 @@ func (rn *Runner) pageREST(ctx context.Context, r *Run, sink restSink, next page
 		}
 
 		n, err := sink.appendPage(page.Rows)
+		if errors.Is(err, results.ErrSpillLimit) {
+			r.update((*RunSnapshot).spillStopped)
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -1047,6 +1124,12 @@ func (rn *Runner) storageResultWith(ctx context.Context, r *Run, fields []result
 // published only once the first batch arrives (or the empty stream ends), so a
 // stalled or failing session leaves Grid nil for a clean REST fallback.
 func (rn *Runner) sessionResult(ctx context.Context, r *Run, fields []results.Field, sess StorageSession, window int64) error {
+	if sc := sess.Schema(); sc != nil {
+		if err := results.CheckArrowSchema(fields, sc); err != nil {
+			return err
+		}
+	}
+
 	if window > 0 {
 		r.pager.want.Store(window)
 	}
@@ -1056,9 +1139,11 @@ func (rn *Runner) sessionResult(ctx context.Context, r *Run, fields []results.Fi
 		return err
 	}
 
+	spill.SetByteLimit(rn.maxSpill.Load)
 	g := results.NewGrid(fields, spill)
 	g.SetMaxRows(r.maxRows)
 
+	fromEst := false
 	publish := func() {
 		r.mu.Lock()
 		r.spill = spill
@@ -1068,6 +1153,7 @@ func (rn *Runner) sessionResult(ctx context.Context, r *Run, fields []results.Fi
 		r.update(func(s *RunSnapshot) {
 			if est > 0 && s.TotalRows == 0 {
 				s.TotalRows = est
+				fromEst = true
 			}
 
 			s.Grid, s.Source, s.State = g, "storage", RunFetching
@@ -1075,7 +1161,16 @@ func (rn *Runner) sessionResult(ctx context.Context, r *Run, fields []results.Fi
 	}
 
 	return r.fetchInBackground(func(ready func()) error {
-		return rn.streamBatches(ctx, r, sess, g, spill, publish, ready)
+		err := rn.streamBatches(ctx, r, sess, g, spill, publish, ready)
+		if err == nil && ctx.Err() == nil && fromEst && !g.Full() {
+			r.update(func(s *RunSnapshot) {
+				if !s.Truncated && s.FetchErr == nil {
+					s.TotalRows, _, _ = g.Size()
+				}
+			})
+		}
+
+		return err
 	})
 }
 
@@ -1161,8 +1256,10 @@ func (rn *Runner) streamBatches(ctx context.Context, r *Run, sess StorageSession
 			return err
 		}
 
-		if err := results.AppendSpilled(g, spill, b.Data); err != nil {
-			return guard.fail(ctx, spill, err)
+		appendErr := results.AppendSpilled(g, spill, b.Data)
+		limited := errors.Is(appendErr, results.ErrSpillLimit)
+		if appendErr != nil && !limited {
+			return guard.fail(ctx, spill, appendErr)
 		}
 
 		if !guard.published {
@@ -1176,8 +1273,9 @@ func (rn *Runner) streamBatches(ctx context.Context, r *Run, sess StorageSession
 			return nil // a preview's rows: the run ends complete
 		}
 
-		if spill.Bytes() >= rn.maxSpill.Load() {
-			r.update(func(s *RunSnapshot) { s.Truncated = true })
+		// A final batch can fit exactly. Only a rejected batch proves truncation.
+		if limited {
+			r.update((*RunSnapshot).spillStopped)
 
 			return nil
 		}
@@ -1237,6 +1335,7 @@ func (rn *Runner) openJob(ctx context.Context, r *Run, ref bq.JobRef) error {
 		s.Job = &ref
 		s.progress(job)
 		s.Result = res
+		s.Warnings = bq.WarningMessages(res.Warnings)
 	})
 
 	if job.Status != nil && job.Status.ErrorResult != nil {
@@ -1276,6 +1375,7 @@ func (rn *Runner) openJob(ctx context.Context, r *Run, ref bq.JobRef) error {
 		return nil
 	}
 
+	r.update(func(s *RunSnapshot) { s.TotalRows = int64(min(page.TotalRows, math.MaxInt64)) })
 	return rn.restResult(ctx, r, results.FieldsFromREST(page.Schema.Fields), page.Schema.Fields, rn.jobPages(ref), page.Rows, page.PageToken)
 }
 
@@ -1296,8 +1396,14 @@ func (rn *Runner) openJobStorage(ctx context.Context, r *Run, ref bq.JobRef, des
 		return false, nil
 	}
 
+	if t.NumRows > 0 {
+		r.update(func(s *RunSnapshot) { s.TotalRows = int64(min(t.NumRows, math.MaxInt64)) })
+	}
+
 	err = rn.storageResult(ctx, r, results.FieldsFromREST(t.Schema.Fields), dest, 0)
 	if err != nil && r.Snapshot().Grid == nil && ctx.Err() == nil && rn.noteStorageFailure(err, dest) {
+		r.update(func(s *RunSnapshot) { s.TotalRows = 0 })
+
 		return false, nil
 	}
 
@@ -1307,6 +1413,10 @@ func (rn *Runner) openJobStorage(ctx context.Context, r *Run, ref bq.JobRef, des
 // jobResult summarizes a finished job for the status line.
 func jobResult(j *bigquery.Job) *bq.QueryResult {
 	res := &bq.QueryResult{}
+
+	if j.Status != nil && j.Status.ErrorResult == nil {
+		res.Warnings = j.Status.Errors
+	}
 
 	if st := j.Statistics; st != nil {
 		res.SlotMs = st.TotalSlotMs
