@@ -2,6 +2,7 @@ package bq
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"unsafe"
@@ -28,17 +29,37 @@ func (d *RowDecoder) LineCounts(raw []byte, maxLines int) ([]int, error) {
 
 	switch s.peek() {
 	case 0:
+		if d.invalid {
+			return nil, ErrBadRow
+		}
+
 		return []int{}, nil
 	case 'n':
 		if err := s.null(); err != nil {
 			return nil, err
 		}
 
-		return []int{}, s.end()
+		if err := s.end(); err != nil {
+			return nil, err
+		}
+
+		if d.invalid {
+			return nil, ErrBadRow
+		}
+
+		return []int{}, nil
 	case '[':
 		s.i++
 	default:
 		return nil, fmt.Errorf("%w: rows are not an array", ErrBadJSON)
+	}
+
+	if d.invalid {
+		if !json.Valid(raw) {
+			return nil, ErrBadJSON
+		}
+
+		return nil, ErrBadRow
 	}
 
 	out := []int{}

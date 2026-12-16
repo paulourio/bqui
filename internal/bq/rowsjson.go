@@ -25,8 +25,9 @@ const maxJSONDepth = 10000
 // DecodeRows produces, without building the generic map[string]any tree.
 // It is immutable and safe for concurrent use.
 type RowDecoder struct {
-	fields []*bigquery.TableFieldSchema
-	plan   []colPlan
+	invalid bool
+	fields  []*bigquery.TableFieldSchema
+	plan    []colPlan
 }
 
 // colPlan is a field's decoding rules, compiled once per schema.
@@ -40,6 +41,9 @@ type colPlan struct {
 
 // NewRowDecoder compiles a decoder for fields.
 func NewRowDecoder(fields []*bigquery.TableFieldSchema) *RowDecoder {
+	if !validFields(fields) {
+		return &RowDecoder{invalid: true}
+	}
 	return &RowDecoder{fields: fields, plan: compilePlan(fields)}
 }
 
@@ -70,9 +74,7 @@ func DecodeRowsJSON(fields []*bigquery.TableFieldSchema, raw []byte) ([][]any, e
 
 // Decode decodes a JSON array of REST rows ([{"f":[{"v":...}]}, ...]);
 // empty input and null are zero rows. Values and errors match
-// json.Unmarshal into []*bigquery.TableRow followed by DecodeRows, except
-// that a null row or a null top-level cell is ErrBadRow (DecodeRows
-// panics on those).
+// json.Unmarshal into []*bigquery.TableRow followed by DecodeRows.
 //
 // Precondition: raw must already be valid JSON, as ParseRawPage
 // (encoding/json over the whole body), EncodeRows and SplitRows chunks of
@@ -84,17 +86,37 @@ func (d *RowDecoder) Decode(raw []byte) ([][]any, error) {
 
 	switch s.peek() {
 	case 0:
+		if d.invalid {
+			return nil, ErrBadRow
+		}
+
 		return [][]any{}, nil
 	case 'n':
 		if err := s.null(); err != nil {
 			return nil, err
 		}
 
-		return [][]any{}, s.end()
+		if err := s.end(); err != nil {
+			return nil, err
+		}
+
+		if d.invalid {
+			return nil, ErrBadRow
+		}
+
+		return [][]any{}, nil
 	case '[':
 		s.i++
 	default:
 		return nil, fmt.Errorf("%w: rows are not an array", ErrBadJSON)
+	}
+
+	if d.invalid {
+		if !json.Valid(raw) {
+			return nil, ErrBadJSON
+		}
+
+		return nil, ErrBadRow
 	}
 
 	out := [][]any{}

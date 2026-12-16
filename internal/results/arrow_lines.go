@@ -15,7 +15,7 @@ type liner func(i int) int
 // and list offsets: no values are materialized. It fails exactly when
 // RowsFromRecord would.
 func RecordLines(fields []Field, rec arrow.RecordBatch) ([]int, error) {
-	if _, err := recordGetters(fields, rec); err != nil {
+	if err := CheckArrowSchema(fields, rec.Schema()); err != nil {
 		return nil, err
 	}
 
@@ -44,6 +44,7 @@ func RecordLines(fields []Field, rec arrow.RecordBatch) ([]int, error) {
 // fieldLiner mirrors fieldLines. Intermediate sums stop at MaxLinesPerRow:
 // max and sum are monotone, so the row's final cap gives the same result.
 func fieldLiner(f Field, arr arrow.Array) liner {
+	f.Type = NormalizeType(f.Type)
 	if !f.Repeated {
 		return elemLiner(f, arr)
 	}
@@ -81,7 +82,8 @@ func fieldLiner(f Field, arr arrow.Array) liner {
 // elemLiner mirrors elemLines: a STRUCT takes the most lines of its
 // children, and one line when NULL.
 func elemLiner(f Field, arr arrow.Array) liner {
-	if f.Type == TypeRange || !IsStructType(f.Type) || len(f.Fields) == 0 {
+	f.Type = NormalizeType(f.Type)
+	if f.Type != TypeStruct || len(f.Fields) == 0 {
 		return nil
 	}
 

@@ -19,6 +19,9 @@ const maxErrorMessageBytes = 8 << 10
 // QueryError.Message joins.
 const maxJoinedErrors = 5
 
+// maxWarningMessages bounds the diagnostic messages WarningMessages returns.
+const maxWarningMessages = 32
+
 // QueryError is an error BigQuery reported for a query: an HTTP error of
 // jobs.query or jobs.getQueryResults, or a finished job's errors. It
 // matches ErrQueryFailed with errors.Is.
@@ -112,6 +115,37 @@ func queryErrorFromProtos(errs []*bigquery.ErrorProto) error {
 	qe.Message = truncateMessage(strings.Join(msgs, "; "))
 
 	return qe
+}
+
+// WarningMessages extracts bounded, distinct diagnostic strings from a
+// successful job's warning list (QueryResult.Warnings).
+func WarningMessages(errs []*bigquery.ErrorProto) []string {
+	var msgs []string
+
+	for _, e := range errs {
+		if e == nil {
+			continue
+		}
+
+		msg := strings.TrimSpace(e.Message)
+		if msg == "" {
+			msg = strings.TrimSpace(e.Reason)
+		}
+
+		if msg == "" {
+			continue
+		}
+
+		msg = truncateMessage(msg)
+		if !slices.Contains(msgs, msg) {
+			msgs = append(msgs, msg)
+			if len(msgs) >= maxWarningMessages {
+				break
+			}
+		}
+	}
+
+	return msgs
 }
 
 // truncateMessage cuts msg to maxErrorMessageBytes at a rune boundary.

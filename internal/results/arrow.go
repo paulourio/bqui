@@ -9,6 +9,8 @@ import (
 
 	"github.com/apache/arrow-go/v18/arrow"
 	"github.com/apache/arrow-go/v18/arrow/array"
+	"github.com/apache/arrow-go/v18/arrow/decimal128"
+	"github.com/apache/arrow-go/v18/arrow/decimal256"
 )
 
 // ErrArrowMismatch is returned when an Arrow column does not fit its field.
@@ -31,8 +33,155 @@ func RowsFromRecord(fields []Field, rec arrow.RecordBatch) ([][]any, error) {
 	return buildRows(getters, 0, int(rec.NumRows())), nil
 }
 
+// CheckArrowSchema verifies that schema matches fields: column count,
+// case-insensitive field names, logical-to-physical Arrow types, timezone
+// markers (zoned TIMESTAMP vs civil DATETIME), decimal scale bounds, RANGE
+// bounds, repeated lists, and nested STRUCT children.
+func CheckArrowSchema(fields []Field, schema *arrow.Schema) error {
+	if schema == nil {
+		return fmt.Errorf("%w: nil arrow schema", ErrArrowMismatch)
+	}
+
+	if schema.NumFields() != len(fields) {
+		return fmt.Errorf("%w: %d columns for %d fields", ErrArrowMismatch, schema.NumFields(), len(fields))
+	}
+
+	for i, f := range fields {
+		if err := checkArrowField(f, schema.Field(i)); err != nil {
+			return fmt.Errorf("%s: %w", f.Name, err)
+		}
+	}
+
+	return nil
+}
+
+func checkArrowField(f Field, af arrow.Field) error {
+	if !strings.EqualFold(f.Name, af.Name) {
+		return fmt.Errorf("%w: expected field %q, got %q", ErrArrowMismatch, f.Name, af.Name)
+	}
+
+	f.Type = NormalizeType(f.Type)
+	if !f.Repeated {
+		return checkArrowValueType(f, af.Type)
+	}
+
+	lt, ok := af.Type.(*arrow.ListType)
+	if !ok {
+		return fmt.Errorf("%w: repeated field is %s", ErrArrowMismatch, af.Type)
+	}
+
+	return checkArrowValueType(f, lt.Elem())
+}
+
+func checkArrowValueType(f Field, dt arrow.DataType) error {
+	if !compatibleArrowType(f.Type, dt.ID()) {
+		return fmt.Errorf("%w: %s for %s", ErrArrowMismatch, dt, f.Type)
+	}
+
+	switch f.Type {
+	case TypeRange:
+		return checkArrowRange(f, dt)
+	case TypeStruct:
+		return checkArrowStruct(f, dt)
+	case TypeNumeric, TypeBigNumeric:
+		return checkArrowDecimal(f.Type, dt)
+	case TypeTimestamp, TypeDatetime, TypeTime:
+		return checkArrowTemporal(f.Type, dt)
+	default:
+		return nil
+	}
+}
+
+func checkArrowRange(f Field, dt arrow.DataType) error {
+	st, ok := dt.(*arrow.StructType)
+	if !ok || st.NumFields() != 2 {
+		return fmt.Errorf("%w: RANGE is %s", ErrArrowMismatch, dt)
+	}
+
+	if st.Field(0).Name != "start" || st.Field(1).Name != "end" {
+		return fmt.Errorf("%w: expected RANGE bounds start, end", ErrArrowMismatch)
+	}
+
+	elem := Field{Name: "bound", Type: NormalizeType(f.RangeElem)}
+	if err := checkArrowValueType(elem, st.Field(0).Type); err != nil {
+		return err
+	}
+
+	return checkArrowValueType(elem, st.Field(1).Type)
+}
+
+func checkArrowStruct(f Field, dt arrow.DataType) error {
+	st, ok := dt.(*arrow.StructType)
+	if !ok {
+		return fmt.Errorf("%w: %s for %s", ErrArrowMismatch, dt, f.Type)
+	}
+
+	if st.NumFields() != len(f.Fields) {
+		return fmt.Errorf("%w: struct has %d fields, schema %d", ErrArrowMismatch, st.NumFields(), len(f.Fields))
+	}
+
+	for j, sf := range f.Fields {
+		if err := checkArrowField(sf, st.Field(j)); err != nil {
+			return fmt.Errorf("%s: %w", sf.Name, err)
+		}
+	}
+
+	return nil
+}
+
+func checkArrowDecimal(typ string, dt arrow.DataType) error {
+	if typ == TypeNumeric {
+		d128, ok := dt.(*arrow.Decimal128Type)
+		if !ok {
+			return fmt.Errorf("%w: %s", ErrArrowMismatch, dt)
+		}
+
+		if d128.Scale < -decimal128.MaxScale || d128.Scale > decimal128.MaxScale {
+			return fmt.Errorf("%w: decimal128 scale %d outside [%d, %d]", ErrArrowMismatch, d128.Scale, -decimal128.MaxScale, decimal128.MaxScale)
+		}
+
+		return nil
+	}
+
+	d256, ok := dt.(*arrow.Decimal256Type)
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrArrowMismatch, dt)
+	}
+
+	if d256.Scale < -decimal256.MaxScale || d256.Scale > decimal256.MaxScale {
+		return fmt.Errorf("%w: decimal256 scale %d outside [%d, %d]", ErrArrowMismatch, d256.Scale, -decimal256.MaxScale, decimal256.MaxScale)
+	}
+
+	return nil
+}
+
+func checkArrowTemporal(typ string, dt arrow.DataType) error {
+	if typ == TypeTime {
+		if _, ok := dt.(*arrow.Time64Type); !ok {
+			return fmt.Errorf("%w: %s", ErrArrowMismatch, dt)
+		}
+
+		return nil
+	}
+
+	tt, ok := dt.(*arrow.TimestampType)
+	if !ok {
+		return fmt.Errorf("%w: %s", ErrArrowMismatch, dt)
+	}
+
+	if (typ == TypeDatetime) != (tt.TimeZone == "") {
+		return fmt.Errorf("%w: %s timezone %q for %s", ErrArrowMismatch, dt, tt.TimeZone, typ)
+	}
+
+	return nil
+}
+
 // recordGetters checks rec against fields and returns a getter per column.
 func recordGetters(fields []Field, rec arrow.RecordBatch) ([]getter, error) {
+	if err := CheckArrowSchema(fields, rec.Schema()); err != nil {
+		return nil, err
+	}
+
 	if int(rec.NumCols()) != len(fields) {
 		return nil, fmt.Errorf("%w: %d columns for %d fields", ErrArrowMismatch, rec.NumCols(), len(fields))
 	}
@@ -40,7 +189,7 @@ func recordGetters(fields []Field, rec arrow.RecordBatch) ([]getter, error) {
 	getters := make([]getter, len(fields))
 
 	for i, f := range fields {
-		g, err := fieldGetter(f, rec.Column(i))
+		g, err := fieldGetter(f, rec.Schema().Field(i).Name, rec.Column(i))
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", f.Name, err)
 		}
@@ -51,7 +200,12 @@ func recordGetters(fields []Field, rec arrow.RecordBatch) ([]getter, error) {
 	return getters, nil
 }
 
-func fieldGetter(f Field, arr arrow.Array) (getter, error) {
+func fieldGetter(f Field, name string, arr arrow.Array) (getter, error) {
+	if !strings.EqualFold(f.Name, name) {
+		return nil, fmt.Errorf("%w: expected field %q, got %q", ErrArrowMismatch, f.Name, name)
+	}
+	f.Type = NormalizeType(f.Type)
+
 	if !f.Repeated {
 		return valueGetter(f, arr)
 	}
@@ -82,22 +236,58 @@ func fieldGetter(f Field, arr arrow.Array) (getter, error) {
 	}, nil
 }
 
+// The metadata request and Storage Read session can observe different
+// schemas. Reject a mismatched physical representation before reading rows.
+func compatibleArrowType(typ string, id arrow.Type) bool {
+	switch typ {
+	case TypeString, TypeJSON, TypeGeography:
+		return id == arrow.STRING || id == arrow.LARGE_STRING
+	case TypeInt64:
+		return id == arrow.INT64
+	case TypeFloat64:
+		return id == arrow.FLOAT64
+	case TypeBool:
+		return id == arrow.BOOL
+	case TypeBytes:
+		return id == arrow.BINARY
+	case TypeNumeric:
+		return id == arrow.DECIMAL128
+	case TypeBigNumeric:
+		return id == arrow.DECIMAL256
+	case TypeDate:
+		return id == arrow.DATE32
+	case TypeTime:
+		return id == arrow.TIME64
+	case TypeTimestamp, TypeDatetime:
+		return id == arrow.TIMESTAMP
+	case TypeInterval:
+		return id == arrow.INTERVAL_MONTH_DAY_NANO
+	case TypeStruct, TypeRange:
+		return id == arrow.STRUCT
+	}
+	return false
+}
+
+// A column without nulls reads its values directly: one closure per
+// value instead of two.
+func nullable(arr arrow.Array, g getter) getter {
+	if arr.NullN() == 0 {
+		return g
+	}
+
+	return func(i int) any {
+		if arr.IsNull(i) {
+			return nil
+		}
+
+		return g(i)
+	}
+}
+
 //nolint:gocyclo,cyclop,funlen // one case per BigQuery type
 func valueGetter(f Field, arr arrow.Array) (getter, error) {
-	// A column without nulls reads its values directly: one closure per
-	// value instead of two.
-	nullable := func(g getter) getter {
-		if arr.NullN() == 0 {
-			return g
-		}
-
-		return func(i int) any {
-			if arr.IsNull(i) {
-				return nil
-			}
-
-			return g(i)
-		}
+	if !compatibleArrowType(f.Type, arr.DataType().ID()) {
+		return nil, fmt.Errorf("%w: %s for %s", ErrArrowMismatch, arr.DataType(), f.Type)
 	}
 
 	if f.Type == TypeRange {
@@ -106,37 +296,35 @@ func valueGetter(f Field, arr arrow.Array) (getter, error) {
 
 	switch a := arr.(type) {
 	case *array.Int64:
-		return nullable(func(i int) any { return a.Value(i) }), nil
+		return nullable(arr, func(i int) any { return a.Value(i) }), nil
 	case *array.Float64:
-		return nullable(func(i int) any { return a.Value(i) }), nil
+		return nullable(arr, func(i int) any { return a.Value(i) }), nil
 	case *array.Boolean:
-		return nullable(func(i int) any { return a.Value(i) }), nil
+		return nullable(arr, func(i int) any { return a.Value(i) }), nil
 	case *array.String:
-		return nullable(func(i int) any { return strings.Clone(a.Value(i)) }), nil
+		return nullable(arr, func(i int) any { return strings.Clone(a.Value(i)) }), nil
 	case *array.LargeString:
-		return nullable(func(i int) any { return strings.Clone(a.Value(i)) }), nil
+		return nullable(arr, func(i int) any { return strings.Clone(a.Value(i)) }), nil
 	case *array.Binary:
-		return nullable(func(i int) any { return append([]byte(nil), a.Value(i)...) }), nil
+		return nullable(arr, func(i int) any { return append([]byte(nil), a.Value(i)...) }), nil
 	case *array.Decimal128:
-		dt, ok := a.DataType().(*arrow.Decimal128Type)
-		if !ok {
-			return nil, fmt.Errorf("%w: %s", ErrArrowMismatch, a.DataType())
+		if err := checkArrowDecimal(TypeNumeric, a.DataType()); err != nil {
+			return nil, err
 		}
 
-		scale := dt.Scale
+		scale := a.DataType().(*arrow.Decimal128Type).Scale //nolint:errcheck // checked by checkArrowDecimal
 
-		return nullable(func(i int) any { return formatDecimal128(a.Value(i), scale) }), nil
+		return nullable(arr, func(i int) any { return formatDecimal128(a.Value(i), scale) }), nil
 	case *array.Decimal256:
-		dt, ok := a.DataType().(*arrow.Decimal256Type)
-		if !ok {
-			return nil, fmt.Errorf("%w: %s", ErrArrowMismatch, a.DataType())
+		if err := checkArrowDecimal(TypeBigNumeric, a.DataType()); err != nil {
+			return nil, err
 		}
 
-		scale := dt.Scale
+		scale := a.DataType().(*arrow.Decimal256Type).Scale //nolint:errcheck // checked by checkArrowDecimal
 
-		return nullable(func(i int) any { return formatDecimal256(a.Value(i), scale) }), nil
+		return nullable(arr, func(i int) any { return formatDecimal256(a.Value(i), scale) }), nil
 	case *array.Date32:
-		return nullable(func(i int) any { return a.Value(i).ToTime().Format(time.DateOnly) }), nil
+		return nullable(arr, func(i int) any { return a.Value(i).ToTime().Format(time.DateOnly) }), nil
 	case *array.Time64:
 		tt, ok := a.DataType().(*arrow.Time64Type)
 		if !ok {
@@ -145,21 +333,11 @@ func valueGetter(f Field, arr arrow.Array) (getter, error) {
 
 		unit := tt.Unit
 
-		return nullable(func(i int) any { return FormatTimeOfDay(a.Value(i).ToTime(unit)) }), nil
+		return nullable(arr, func(i int) any { return FormatTimeOfDay(a.Value(i).ToTime(unit)) }), nil
 	case *array.Timestamp:
-		tt, ok := a.DataType().(*arrow.TimestampType)
-		if !ok {
-			return nil, fmt.Errorf("%w: %s", ErrArrowMismatch, a.DataType())
-		}
-
-		unit := tt.Unit
-		if f.Type == TypeDatetime {
-			return nullable(func(i int) any { return FormatDatetime(a.Value(i).ToTime(unit)) }), nil
-		}
-
-		return nullable(func(i int) any { return a.Value(i).ToTime(unit).UTC() }), nil
+		return timestampGetter(f.Type, a)
 	case *array.MonthDayNanoInterval:
-		return nullable(func(i int) any { return FormatInterval(a.Value(i)) }), nil
+		return nullable(arr, func(i int) any { return FormatInterval(a.Value(i)) }), nil
 	case *array.Struct:
 		return structGetter(f, a)
 	}
@@ -167,15 +345,37 @@ func valueGetter(f Field, arr arrow.Array) (getter, error) {
 	return nil, fmt.Errorf("%w: %s for %s", ErrArrowMismatch, arr.DataType(), f.Type)
 }
 
+func timestampGetter(typ string, a *array.Timestamp) (getter, error) {
+	if err := checkArrowTemporal(typ, a.DataType()); err != nil {
+		return nil, err
+	}
+
+	tt, ok := a.DataType().(*arrow.TimestampType)
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrArrowMismatch, a.DataType())
+	}
+
+	unit := tt.Unit
+	if typ == TypeDatetime {
+		return nullable(a, func(i int) any { return FormatDatetime(a.Value(i).ToTime(unit)) }), nil
+	}
+
+	return nullable(a, func(i int) any { return a.Value(i).ToTime(unit).UTC() }), nil
+}
+
 func structGetter(f Field, a *array.Struct) (getter, error) {
 	if a.NumField() != len(f.Fields) {
 		return nil, fmt.Errorf("%w: struct has %d fields, schema %d", ErrArrowMismatch, a.NumField(), len(f.Fields))
 	}
 
+	typ, ok := a.DataType().(*arrow.StructType)
+	if !ok {
+		return nil, ErrArrowMismatch
+	}
 	subs := make([]getter, len(f.Fields))
 
 	for j, sf := range f.Fields {
-		g, err := fieldGetter(sf, a.Field(j))
+		g, err := fieldGetter(sf, typ.Field(j).Name, a.Field(j))
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", sf.Name, err)
 		}
@@ -205,7 +405,11 @@ func rangeGetter(f Field, arr arrow.Array) (getter, error) {
 		return nil, fmt.Errorf("%w: RANGE is %s", ErrArrowMismatch, arr.DataType())
 	}
 
-	elem := Field{Name: "bound", Type: f.RangeElem}
+	typ, ok := st.DataType().(*arrow.StructType)
+	if !ok || typ.Field(0).Name != "start" || typ.Field(1).Name != "end" {
+		return nil, fmt.Errorf("%w: expected RANGE bounds start, end", ErrArrowMismatch)
+	}
+	elem := Field{Name: "bound", Type: NormalizeType(f.RangeElem)}
 
 	start, err := valueGetter(elem, st.Field(0))
 	if err != nil {

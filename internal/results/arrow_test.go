@@ -1,6 +1,7 @@
 package results
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"testing"
@@ -418,5 +419,129 @@ func TestBuildRowsBlock(t *testing.T) {
 
 	if empty := buildRows(nil, 0, 3); len(empty) != 3 || empty[0] == nil || len(empty[0]) != 0 {
 		t.Errorf("rows without columns = %#v, want non-nil empty rows", empty)
+	}
+}
+
+func TestRecordSchemaMismatch(t *testing.T) {
+	fs, rec := boolRecord(t, 1)
+	for _, bad := range []Field{fs[1], {Name: fs[0].Name, Type: TypeInt64}} {
+		fs[0] = bad
+		if _, err := RowsFromRecord(fs, rec); !errors.Is(err, ErrArrowMismatch) {
+			t.Errorf("rows with %+v: %v", bad, err)
+		}
+		if _, err := RecordLines(fs, rec); !errors.Is(err, ErrArrowMismatch) {
+			t.Errorf("lines with %+v: %v", bad, err)
+		}
+	}
+}
+
+func TestRecordDecimalScaleBounds(t *testing.T) {
+	for _, tc := range []struct {
+		typ   string
+		limit int32
+	}{{TypeNumeric, decimal128.MaxScale}, {TypeBigNumeric, decimal256.MaxScale}} {
+		for _, scale := range []int32{-tc.limit - 1, -tc.limit, tc.limit, tc.limit + 1} {
+			var dt arrow.DataType = &arrow.Decimal128Type{Precision: 38, Scale: scale}
+			if tc.typ == TypeBigNumeric {
+				dt = &arrow.Decimal256Type{Precision: 76, Scale: scale}
+			}
+			schema := arrow.NewSchema([]arrow.Field{{Name: "amount", Type: dt}}, nil)
+			b := array.NewRecordBuilder(memory.DefaultAllocator, schema)
+			b.Field(0).AppendEmptyValue()
+			rec := b.NewRecordBatch()
+			b.Release()
+			_, err := RowsFromRecord([]Field{{Name: "amount", Type: tc.typ}}, rec)
+			rec.Release()
+			if scale < -tc.limit || scale > tc.limit {
+				if !errors.Is(err, ErrArrowMismatch) {
+					t.Errorf("accepted %s scale %d: %v", tc.typ, scale, err)
+				}
+			} else if err != nil {
+				t.Error(err)
+			}
+		}
+	}
+}
+
+func TestArrowTimestampTimezoneMismatch(t *testing.T) {
+	zonedSchema := arrow.NewSchema([]arrow.Field{
+		{Name: "ts", Type: &arrow.TimestampType{Unit: arrow.Microsecond, TimeZone: "UTC"}, Nullable: true},
+	}, nil)
+	zb := array.NewRecordBuilder(memory.DefaultAllocator, zonedSchema)
+	zb.Field(0).(*array.TimestampBuilder).Append(arrow.Timestamp(1_704_067_200_000_000))
+	zrec := zb.NewRecordBatch()
+	zb.Release()
+	defer zrec.Release()
+
+	dtFields := []Field{{Name: "ts", Type: TypeDatetime}}
+	if err := CheckArrowSchema(dtFields, zonedSchema); !errors.Is(err, ErrArrowMismatch) {
+		t.Errorf("CheckArrowSchema accepted zoned TIMESTAMP for civil DATETIME: %v", err)
+	}
+	if rows, err := RowsFromRecord(dtFields, zrec); !errors.Is(err, ErrArrowMismatch) {
+		t.Errorf("RowsFromRecord accepted zoned TIMESTAMP for civil DATETIME: err=%v rows=%v", err, rows)
+	}
+	if counts, err := RecordLines(dtFields, zrec); !errors.Is(err, ErrArrowMismatch) {
+		t.Errorf("RecordLines accepted zoned TIMESTAMP for civil DATETIME: err=%v counts=%v", err, counts)
+	}
+
+	civilSchema := arrow.NewSchema([]arrow.Field{
+		{Name: "dt", Type: &arrow.TimestampType{Unit: arrow.Microsecond}, Nullable: true},
+	}, nil)
+	cb := array.NewRecordBuilder(memory.DefaultAllocator, civilSchema)
+	cb.Field(0).(*array.TimestampBuilder).Append(arrow.Timestamp(1_704_067_200_000_000))
+	crec := cb.NewRecordBatch()
+	cb.Release()
+	defer crec.Release()
+
+	tsFields := []Field{{Name: "dt", Type: TypeTimestamp}}
+	if err := CheckArrowSchema(tsFields, civilSchema); !errors.Is(err, ErrArrowMismatch) {
+		t.Errorf("CheckArrowSchema accepted unzoned civil DATETIME for zoned TIMESTAMP: %v", err)
+	}
+	if rows, err := RowsFromRecord(tsFields, crec); !errors.Is(err, ErrArrowMismatch) {
+		t.Errorf("RowsFromRecord accepted unzoned civil DATETIME for zoned TIMESTAMP: err=%v rows=%v", err, rows)
+	}
+	if counts, err := RecordLines(tsFields, crec); !errors.Is(err, ErrArrowMismatch) {
+		t.Errorf("RecordLines accepted unzoned civil DATETIME for zoned TIMESTAMP: err=%v counts=%v", err, counts)
+	}
+}
+
+func TestRecordLinesLowercaseStruct(t *testing.T) {
+	stType := arrow.StructOf(arrow.Field{Name: "xs", Type: arrow.ListOf(arrow.PrimitiveTypes.Int64)})
+	schema := arrow.NewSchema([]arrow.Field{{Name: "s", Type: stType, Nullable: true}}, nil)
+
+	b := array.NewRecordBuilder(memory.DefaultAllocator, schema)
+	sb := b.Field(0).(*array.StructBuilder)
+	sb.Append(true)
+	lb := sb.FieldBuilder(0).(*array.ListBuilder)
+	lb.Append(true)
+	ib := lb.ValueBuilder().(*array.Int64Builder)
+	ib.AppendValues([]int64{10, 20, 30, 40, 50}, nil)
+	rec := b.NewRecordBatch()
+	b.Release()
+	defer rec.Release()
+
+	for _, kind := range []string{"record", "struct"} {
+		fields := []Field{{
+			Name:   "s",
+			Type:   kind,
+			Fields: []Field{{Name: "xs", Type: TypeInt64, Repeated: true}},
+		}}
+		rows, err := RowsFromRecord(fields, rec)
+		if err != nil {
+			t.Fatalf("RowsFromRecord(%q) failed: %v", kind, err)
+		}
+		gotLines, err := RecordLines(fields, rec)
+		if err != nil {
+			t.Fatalf("RecordLines(%q) failed: %v", kind, err)
+		}
+		normFields := []Field{{
+			Name:   "s",
+			Type:   TypeStruct,
+			Fields: []Field{{Name: "xs", Type: TypeInt64, Repeated: true}},
+		}}
+		wantLines := []int{Lines(normFields, rows[0])}
+		if !reflect.DeepEqual(gotLines, wantLines) {
+			t.Errorf("RecordLines(%q) = %v, want %v", kind, gotLines, wantLines)
+		}
 	}
 }
