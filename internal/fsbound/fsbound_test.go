@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func touch(t *testing.T, path string, size int64) {
@@ -233,5 +235,84 @@ func TestReadDirBound(t *testing.T) {
 
 	if _, _, err = ReadDir(filepath.Join(dir, "missing"), 5); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("missing: %v", err)
+	}
+}
+
+func TestInspectIncomplete(t *testing.T) {
+	// Inspect reports truncated=true only when hitting MaxEntries or MaxDepth;
+	// hidden/dependency directories and non-regular entries are passed to the
+	// callbacks rather than conflated with truncation, and a non-directory root
+	// returns an error rather than truncated=true.
+	fileRoot := filepath.Join(t.TempDir(), "q.sql")
+	touch(t, fileRoot, 1)
+	if cut, err := Inspect(fileRoot, DefaultLimits, nil, nil); err == nil || cut {
+		t.Fatalf("non-dir root: cut=%v err=%v, want false and non-nil error", cut, err)
+	}
+
+	root := t.TempDir()
+	touch(t, filepath.Join(root, "q.sql"), 1)
+	touch(t, filepath.Join(root, ".git/config"), 1)
+	touch(t, filepath.Join(root, "vendor/file"), 1)
+	if err := os.Symlink(filepath.Join(root, "q.sql"), filepath.Join(root, "link.sql")); err != nil {
+		t.Fatal(err)
+	}
+
+	var dirs, entries []string
+	cut, err := Inspect(root, Limits{MaxEntries: 20, MaxDepth: 2},
+		func(p string, d fs.DirEntry) error {
+			rel, _ := filepath.Rel(root, p)
+			dirs = append(dirs, filepath.ToSlash(rel))
+			if d.Name() == "vendor" {
+				return fs.SkipDir
+			}
+			return nil
+		},
+		func(p string, _ fs.DirEntry) error {
+			rel, _ := filepath.Rel(root, p)
+			entries = append(entries, filepath.ToSlash(rel))
+			return nil
+		},
+	)
+	if err != nil || cut {
+		t.Fatalf("Inspect with skipped vendor: cut=%v err=%v", cut, err)
+	}
+	if !slices.Equal(dirs, []string{".git", "vendor"}) {
+		t.Fatalf("visited dirs = %v, want [.git vendor]", dirs)
+	}
+	if !slices.Equal(entries, []string{".git/config", "link.sql", "q.sql"}) {
+		t.Fatalf("visited entries = %v, want [.git/config link.sql q.sql]", entries)
+	}
+
+	deepRoot := t.TempDir()
+	touch(t, filepath.Join(deepRoot, "a/b/c/q.sql"), 1)
+	if cut, err := Inspect(deepRoot, Limits{MaxEntries: 20, MaxDepth: 2}, nil, nil); err != nil || !cut {
+		t.Fatalf("deep root: cut=%v err=%v, want true and nil", cut, err)
+	}
+}
+
+func TestPipeRejectedWithoutWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pipe.sql")
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		if _, err := ReadFile(path, 1024); err == nil {
+			done <- errors.New("ReadFile accepted pipe")
+			return
+		}
+		if _, err := ReadHead(path, 1024); err == nil {
+			done <- errors.New("ReadHead accepted pipe")
+			return
+		}
+		done <- nil
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("reader blocked waiting for a writer")
 	}
 }

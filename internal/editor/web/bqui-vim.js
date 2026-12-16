@@ -1605,13 +1605,17 @@
         var repEdits = [];
         var repTargets = [];
         var isOpenLine = sess.recordSpec.enterKind === 'o' || sess.recordSpec.enterKind === 'O';
-        var totalExtraBytes = utf8Bytes(sess.text) * extra;
-        if (totalExtraBytes <= MAX_REGISTER_BYTES) {
+        var reserve = editBudget();
+        if (reserve(utf8Bytes(sess.text) * extra * sels.length)) {
           for (var i = 0; i < sels.length; i++) {
             var p = selCursorPos(sels[i]);
             var repText;
             if (isOpenLine) {
               var indent = leadingIndent(model.getLineContent(p.lineNumber));
+              if (!reserve((eol.length + indent.length) * extra)) {
+                repEdits = null;
+                break;
+              }
               var chunk = eol + indent + sess.text;
               repText = chunk.repeat(extra);
             } else {
@@ -1620,7 +1624,7 @@
             repEdits.push({ range: new monaco.Range(p.lineNumber, p.column, p.lineNumber, p.column), text: repText });
             repTargets.push('end');
           }
-          if (repEdits.length) applyAtomicEdits(repEdits, repTargets, false, false);
+          if (repEdits && repEdits.length) applyAtomicEdits(repEdits, repTargets, false, false);
         }
       }
       if (sess.recordSpec) {
@@ -1676,6 +1680,30 @@
         merged = mergeEditRanges(model, targets);
       }
 
+      var cEdits = null;
+      var cTargets = null;
+      if (op === 'c') {
+        cEdits = [];
+        cTargets = [];
+        var cReserve = editBudget();
+        var insertText = replaying && recordSpec && recordSpec.insertedText ? recordSpec.insertedText : '';
+        for (var ci = 0; ci < merged.length; ci++) {
+          var cm = merged[ci];
+          if (allLinewise) {
+            var indent = leadingIndent(model.getLineContent(cm.startLine));
+            var cText = indent + insertText;
+            if (!cReserve(utf8Bytes(cText))) return;
+            var cRange = new monaco.Range(cm.startLine, 1, cm.endLine, model.getLineMaxColumn(cm.endLine));
+            cEdits.push({ range: cRange, text: cText });
+            cTargets.push(replaying ? 'lastChar' : 'end');
+          } else {
+            if (!cReserve(utf8Bytes(insertText))) return;
+            cEdits.push({ range: cm.range, text: insertText });
+            cTargets.push(replaying ? 'lastChar' : 'end');
+          }
+        }
+      }
+
       // Collect yanked text for d/c/y.
       if (op === 'd' || op === 'c' || op === 'y') {
         var parts = merged.map(function (m) { return model.getValueInRange(m.range); });
@@ -1721,21 +1749,6 @@
       }
 
       if (op === 'c') {
-        var cEdits = [];
-        var cTargets = [];
-        var insertText = replaying && recordSpec && recordSpec.insertedText ? recordSpec.insertedText : '';
-        for (var ci = 0; ci < merged.length; ci++) {
-          var cm = merged[ci];
-          if (allLinewise) {
-            var indent = leadingIndent(model.getLineContent(cm.startLine));
-            var cRange = new monaco.Range(cm.startLine, 1, cm.endLine, model.getLineMaxColumn(cm.endLine));
-            cEdits.push({ range: cRange, text: indent + insertText });
-            cTargets.push(replaying ? 'lastChar' : 'end');
-          } else {
-            cEdits.push({ range: cm.range, text: insertText });
-            cTargets.push(replaying ? 'lastChar' : 'end');
-          }
-        }
         if (replaying) {
           applyAtomicEdits(cEdits, cTargets, true, true);
           var afterRepC = currentSelections().map(function (s) {
@@ -2038,6 +2051,8 @@
       if (!b) return;
       var rows = b.botLine - b.topLine + 1;
       var cols = b.endOfLine ? 0 : (b.rightVis - b.leftVis + 1);
+      var reserve = editBudget();
+      if (replaying && !reserve(utf8Bytes(repText) * Math.max(1, count || 1) * rows)) return;
       var insText = replaying ? (repText || '').repeat(Math.max(1, count || 1)) : '';
 
       if (enterKind === 'I') {
@@ -2074,7 +2089,6 @@
       }
 
       // enterKind === 'A'
-      var padBytes = 0;
       var aEdits = [];
       var aTargets = [];
       var aSels = [];
@@ -2090,14 +2104,10 @@
             aTargets.push('lastChar');
           }
         } else {
-          var pad = cpLenA < b.rightVis ? ' '.repeat(b.rightVis - cpLenA) : '';
+          var padding = Math.max(0, b.rightVis - cpLenA);
+          if (!reserve(padding)) return;
+          var pad = ' '.repeat(padding);
           if (pad.length) needsPadEdit = true;
-          padBytes += pad.length + utf8Bytes(insText);
-          if (padBytes > MAX_REGISTER_BYTES) {
-            console.warn('bqui-vim: block append refused; exceeds 16 MiB limit');
-            bar.showMessage('Block edit limit exceeded (16 MiB)');
-            return;
-          }
           var colA = cpLenA < b.rightVis ? (ltA.length + 1) : nextCodePointCol(ltA, colAtVisual(ltA, b.rightVis));
           aSels.push(new monaco.Selection(lnA, colA, lnA, colA));
           aEdits.push({ range: new monaco.Range(lnA, colA, lnA, colA), text: pad + insText });
@@ -2154,6 +2164,8 @@
       var changeEdits = [];
       var changeTargets = [];
       var insText = replaying ? (repText || '') : '';
+      var insBytes = utf8Bytes(insText);
+      var cReserve = op === 'c' ? editBudget() : null;
 
       for (var ln = b.topLine; ln <= b.botLine; ln++) {
         var lt = model.getLineContent(ln);
@@ -2164,11 +2176,13 @@
           var r = new monaco.Range(ln, sc, ln, ec);
           yankParts.push(model.getValueInRange(r));
           if (!r.isEmpty()) ranges.push({ range: r, linewise: false });
+          if (cReserve && !cReserve(insBytes)) return;
           changeEdits.push({ range: r, text: insText });
           changeTargets.push(replaying ? 'lastChar' : 'end');
         } else {
           yankParts.push('');
           if (op === 'c' && cpLen + 1 === b.leftVis) {
+            if (cReserve && !cReserve(insBytes)) return;
             var ec2 = lt.length + 1;
             changeEdits.push({ range: new monaco.Range(ln, ec2, ln, ec2), text: insText });
             changeTargets.push(replaying ? 'lastChar' : 'end');
@@ -2241,10 +2255,28 @@
       return out;
     }
 
+    function replaceCodePointsBounded(raw, ch, chBytes, reserve) {
+      var bytes = 0;
+      for (var j = 0; j < raw.length; ) {
+        var c = raw[j];
+        if (c === '\r' || c === '\n') {
+          bytes += 1;
+          j++;
+        } else {
+          bytes += chBytes;
+          j += isSurrogatePairAt(raw, j) ? 2 : 1;
+        }
+      }
+      if (!reserve(bytes)) return null;
+      return replaceCodePointsKeepingNewlines(raw, ch);
+    }
+
     function runVisualReplaceChar(ch, replaying, replaySpec) {
       if (isReadOnly() || !isSingleCodePoint(ch)) return;
       var model = ed.getModel();
       if (!model) return;
+      var reserve = editBudget();
+      var chBytes = utf8Bytes(ch);
       if (replaying && replaySpec && replaySpec.wasBlock) {
         var rb = syntheticBlockBoundsFromCursor(model, replaySpec.blockRows, replaySpec.blockCols, replaySpec.endOfLine);
         var rEdits = [];
@@ -2256,7 +2288,11 @@
             var rec = (rb.endOfLine || rcp < rb.rightVis) ? (rlt.length + 1) : nextCodePointCol(rlt, colAtVisual(rlt, rb.rightVis));
             var rr = new monaco.Range(rln, rsc, rln, rec);
             var rRaw = model.getValueInRange(rr);
-            if (rRaw.length) rEdits.push({ range: rr, text: replaceCodePointsKeepingNewlines(rRaw, ch) });
+            if (rRaw.length) {
+              var rRep = replaceCodePointsBounded(rRaw, ch, chBytes, reserve);
+              if (rRep === null) return;
+              rEdits.push({ range: rr, text: rRep });
+            }
           }
         }
         if (rEdits.length) applyAtomicEdits(rEdits, rEdits.map(function () { return 'start'; }), true, true);
@@ -2276,7 +2312,11 @@
             var ec = (b.endOfLine || cpLen < b.rightVis) ? (lt.length + 1) : nextCodePointCol(lt, colAtVisual(lt, b.rightVis));
             var r = new monaco.Range(ln, sc, ln, ec);
             var raw = model.getValueInRange(r);
-            if (raw.length) bEdits.push({ range: r, text: replaceCodePointsKeepingNewlines(raw, ch) });
+            if (raw.length) {
+              var bRep = replaceCodePointsBounded(raw, ch, chBytes, reserve);
+              if (bRep === null) return;
+              bEdits.push({ range: r, text: bRep });
+            }
           }
         }
         if (bEdits.length) applyAtomicEdits(bEdits, bEdits.map(function () { return 'start'; }), true, true);
@@ -2304,13 +2344,17 @@
       var edits = [];
       for (var i = 0; i < merged.length; i++) {
         var rawV = model.getValueInRange(merged[i].range);
-        if (rawV.length) edits.push({ range: merged[i].range, text: replaceCodePointsKeepingNewlines(rawV, ch) });
+        if (rawV.length) {
+          var vRep = replaceCodePointsBounded(rawV, ch, chBytes, reserve);
+          if (vRep === null) return;
+          edits.push({ range: merged[i].range, text: vRep });
+        }
       }
       if (edits.length) {
         applyAtomicEdits(edits, edits.map(function () { return 'start'; }), true, true);
         clampCurrentSelectionsNormal(model);
         var spanLen = countCodePoints(model.getValueInRange(merged[0].range));
-        lastChange = { kind: 'replaceChar', ch: ch, count: Math.max(1, spanLen) };
+        lastChange = { kind: 'replaceChar', ch: ch, count: clamp(spanLen, 1, MAX_COUNT) };
       }
       setMode('NORMAL');
     }
@@ -2385,13 +2429,17 @@
       }
       var merged = mergeEditRanges(model, items);
       if (merged.length) {
-        var edits = merged.map(function (m) {
-          var n = countCodePoints(model.getValueInRange(m.range));
-          return { range: m.range, text: ch.repeat(n) };
-        });
+        var reserve = editBudget();
+        var chBytes = utf8Bytes(ch);
+        var edits = [];
+        for (var mi = 0; mi < merged.length; mi++) {
+          var n = countCodePoints(model.getValueInRange(merged[mi].range));
+          if (!reserve(n * chBytes)) return;
+          edits.push({ range: merged[mi].range, text: ch.repeat(n) });
+        }
         var targets = edits.map(function () { return 'lastChar'; });
         applyAtomicEdits(edits, targets, true, true);
-        if (!replaying) lastChange = { kind: 'replaceChar', ch: ch, count: count };
+        if (!replaying) lastChange = { kind: 'replaceChar', ch: ch, count: clamp(count, 1, MAX_COUNT) };
       }
       setMode('NORMAL');
     }
@@ -2455,18 +2503,25 @@
       if (curMode !== 'NORMAL') setMode('NORMAL');
     }
 
+    // Reserve space before expanding text. The allowance is shared by all
+    // destinations of one edit, including line breaks and padding.
+    function editBudget() {
+      var remaining = MAX_REGISTER_BYTES;
+      return function (bytes) {
+        remaining -= bytes;
+        if (remaining >= 0) return true;
+        bar.showMessage('Edit limit exceeded (16 MiB)');
+        return false;
+      };
+    }
+
     function runPasteWithEntry(entry, before, count, regName, replaying) {
       if (isReadOnly() || !entry) return;
       var model = ed.getModel();
       if (!model) return;
       var sels = currentSelections();
       var eol = model.getEOL();
-      var sampleBytes = utf8Bytes(entry.text);
-      if (sampleBytes * count > MAX_REGISTER_BYTES) {
-        console.warn('bqui-vim: paste refused; exceeds 16 MiB limit');
-        bar.showMessage('Paste limit exceeded (16 MiB)');
-        return;
-      }
+      var reserve = editBudget();
 
       var edits = [];
       var targets = [];
@@ -2484,6 +2539,7 @@
             pParts.push(model.getValueInRange(pr));
             var idxB = pln - pb.topLine;
             var repPiece = entry.parts && idxB < entry.parts.length ? entry.parts[idxB] : (idxB === 0 ? entry.text : '');
+            if (!reserve(utf8Bytes(repPiece) * count)) return;
             edits.push({ range: pr, text: repPiece.repeat(count) });
             targets.push('start');
           } else {
@@ -2519,6 +2575,7 @@
         var replacedParts = visRanges.map(function (vr) { return model.getValueInRange(vr); });
         for (var vj = 0; vj < visRanges.length; vj++) {
           var raw = visPerCursor ? entry.parts[vj] : entry.text;
+          if (!reserve(utf8Bytes(raw) * count)) return;
           edits.push({ range: visRanges[vj], text: raw.repeat(count) });
           targets.push('lastChar');
         }
@@ -2546,8 +2603,8 @@
         var targetVis = visualColOf(lt0, insUtf0);
         var totalLines = model.getLineCount();
         var trailingLines = [];
-        var addedBytes = 0;
         for (var br = 0; br < entry.parts.length; br++) {
+          if (!reserve(utf8Bytes(entry.parts[br]) * count)) return;
           var rowText = entry.parts[br].repeat(count);
           var rowLn = posB.lineNumber + br;
           if (rowLn <= totalLines) {
@@ -2555,33 +2612,21 @@
             var rCp = countCodePoints(rLt);
             if (rCp + 1 < targetVis) {
               if (rowText.length > 0) {
+                if (!reserve(targetVis - 1 - rCp)) return;
                 var padB = ' '.repeat(targetVis - 1 - rCp);
-                addedBytes += padB.length + utf8Bytes(rowText);
-                if (addedBytes > MAX_REGISTER_BYTES) {
-                  bar.showMessage('Paste limit exceeded (16 MiB)');
-                  return;
-                }
                 var rEnd = rLt.length + 1;
                 edits.push({ range: new monaco.Range(rowLn, rEnd, rowLn, rEnd), text: padB + rowText });
                 targets.push('start');
               }
             } else {
-              addedBytes += utf8Bytes(rowText);
-              if (addedBytes > MAX_REGISTER_BYTES) {
-                bar.showMessage('Paste limit exceeded (16 MiB)');
-                return;
-              }
               var insC = colAtVisual(rLt, targetVis);
               edits.push({ range: new monaco.Range(rowLn, insC, rowLn, insC), text: rowText });
               targets.push('start');
             }
           } else {
-            var padEof = rowText.length > 0 ? ' '.repeat(targetVis - 1) : '';
-            addedBytes += eol.length + padEof.length + utf8Bytes(rowText);
-            if (addedBytes > MAX_REGISTER_BYTES) {
-              bar.showMessage('Paste limit exceeded (16 MiB)');
-              return;
-            }
+            var padding = rowText.length > 0 ? targetVis - 1 : 0;
+            if (!reserve(eol.length + padding)) return;
+            var padEof = ' '.repeat(padding);
             trailingLines.push(padEof + rowText);
           }
         }
@@ -2607,6 +2652,7 @@
         if (entry.linewise) {
           if (seenLines[pos.lineNumber]) continue;
           seenLines[pos.lineNumber] = true;
+          if (!reserve((utf8Bytes(piece) + eol.length) * count)) return;
           var repLines = [];
           for (var c = 0; c < count; c++) repLines.push(piece);
           var block = repLines.join(eol);
@@ -2621,6 +2667,7 @@
         } else {
           var lineText = model.getLineContent(pos.lineNumber);
           var insCol = before ? pos.column : (lineText.length > 0 ? nextCodePointCol(lineText, pos.column) : 1);
+          if (!reserve(utf8Bytes(piece) * count)) return;
           var text = piece.repeat(count);
           edits.push({ range: new monaco.Range(pos.lineNumber, insCol, pos.lineNumber, insCol), text: text });
           targets.push('lastChar');
@@ -2673,6 +2720,7 @@
       if (!model) return;
       var sels = currentSelections();
       var text = replaying ? (repText || '') : '';
+      var reserve = editBudget();
 
       if (kind === 'o' || kind === 'O') {
         var eol = model.getEOL();
@@ -2689,6 +2737,7 @@
         for (var j = 0; j < lines.length; j++) {
           var l = lines[j];
           var indent = leadingIndent(model.getLineContent(l));
+          if (!reserve((indent.length + utf8Bytes(text) + eol.length) * repN)) return;
           var chunkLines = [];
           for (var c = 0; c < repN; c++) chunkLines.push(indent + text);
           var block = chunkLines.join(eol);
@@ -2723,6 +2772,7 @@
       });
 
       if (replaying) {
+        if (!reserve(utf8Bytes(text) * Math.max(1, count || 1) * newSels.length)) return;
         var repAll = text ? text.repeat(Math.max(1, count || 1)) : '';
         if (repAll) {
           var sorted = newSels.slice().sort(function (a, b) { return cmpPos(selCursorPos(a), selCursorPos(b)); });

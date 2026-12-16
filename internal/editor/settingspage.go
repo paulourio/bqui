@@ -36,6 +36,8 @@ type SettingsPage struct {
 	// OnDirty reports whether the buffer differs from the text last set or
 	// saved.
 	OnDirty func(dirty bool)
+	// OnSaved acknowledges Saved, including edits made while the file was being written.
+	OnSaved func(version int, dirty bool)
 	// OnSave asks to save text; version is passed back to Saved.
 	OnSave func(text string, version int)
 	// OnCheck asks for the problems of text, debounced as the user types.
@@ -162,6 +164,9 @@ func (p *SettingsPage) Receive(raw string) {
 	case "dirty":
 		if p.OnDirty != nil {
 			p.OnDirty(params.Dirty)
+		}
+		if params.Version != 0 && p.OnSaved != nil {
+			p.OnSaved(params.Version, params.Dirty)
 		}
 	case "save":
 		if p.OnSave != nil {

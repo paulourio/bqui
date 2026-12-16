@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/appkit"
@@ -196,9 +197,29 @@ func TestWorkbooksCompactFoldersExpansionAndEmptySafety(t *testing.T) {
 	mixedPath := mustWrite("mixed/q.sql", "SELECT 1\n")
 	keepNote := mustWrite("mixed/notes.py", "print('keep')\n")
 	onMain(t, func() {
+		s.Results.ClearProblem()
 		s.Workbooks.rebuild()
 		s.TrashWorkbook(store.Workbook{Name: "mixed", Path: filepath.Dir(mixedPath)})
 	})
+
+	if !waitFor(5*time.Second, func() bool {
+		var done bool
+		onMain(t, func() { done = !s.trashInspecting })
+
+		return done
+	}) {
+		t.Fatal("TrashWorkbook inspection did not finish")
+	}
+
+	var bannerShown bool
+	var bannerDetail string
+	onMain(t, func() {
+		bannerShown = s.Results.Banner.Visible()
+		_, bannerDetail, _ = s.Results.Banner.Text()
+	})
+	if !bannerShown || !strings.Contains(bannerDetail, "contains files other than queries") {
+		t.Errorf("TrashWorkbook rejection banner = (%v, %q), want non-query warning", bannerShown, bannerDetail)
+	}
 
 	if _, err := os.Stat(keepNote); err != nil {
 		t.Fatalf("TrashWorkbook deleted folder containing non-SQL file: %v", err)

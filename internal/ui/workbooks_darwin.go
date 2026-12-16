@@ -2021,19 +2021,30 @@ func trashWorkbookDetail(ls store.Listing) string {
 	return goes + " You can restore it from the Trash."
 }
 
-func isUnderWorkbook(rel, target string) bool {
-	return rel == target || strings.HasPrefix(rel, target+"/")
-}
-
 // TrashWorkbook moves a folder to the Trash after verifying it contains no
 // files other than queries and confirming with the user.
 func (s *Shell) TrashWorkbook(w store.Workbook) {
 	lib := s.Workspace.Library()
-	if lib == nil || s.rejectFolderTrashIfNonQuery(lib, w) {
+	if lib == nil || s.trashInspecting {
 		return
 	}
 
-	ls := folderTrashListing(lib, w.Name)
+	s.trashInspecting = true
+
+	go func() {
+		ls, other, err := lib.InspectForTrash(w.Path)
+		s.main(func() {
+			s.trashInspecting = false
+			if s.closed || s.Workspace.Library() != lib || s.rejectFolderTrashIfNonQuery(w, other, ls.Truncated, err) {
+				return
+			}
+
+			s.trashVerifiedWorkbook(lib, w, ls)
+		})
+	}()
+}
+
+func (s *Shell) trashVerifiedWorkbook(lib *store.Library, w store.Workbook, ls store.Listing) {
 	if !s.confirmTrash("Move “"+w.Name+"” to the Trash?", trashWorkbookDetail(ls), "Move to Trash") {
 		return
 	}
@@ -2068,14 +2079,17 @@ func (s *Shell) TrashWorkbook(w store.Workbook) {
 	})
 }
 
-func (s *Shell) rejectFolderTrashIfNonQuery(lib *store.Library, w store.Workbook) bool {
-	hasOther, _, err := lib.FolderHasNonQueryFiles(w.Path)
+func (s *Shell) rejectFolderTrashIfNonQuery(w store.Workbook, hasOther, incomplete bool, err error) bool {
 	if err != nil {
 		s.fail("", err)
 
 		return true
 	}
 
+	if incomplete {
+		s.failText("Cannot verify every file in this folder. Inspect it in Finder before moving it to the Trash.")
+		return true
+	}
 	if !hasOther {
 		return false
 	}
@@ -2094,29 +2108,6 @@ func (s *Shell) rejectFolderTrashIfNonQuery(lib *store.Library, w store.Workbook
 	}
 
 	return true
-}
-
-func folderTrashListing(lib *store.Library, relDir string) store.Listing {
-	tree := lib.ReadTree(context.Background(), store.TreeLimits{
-		MaxEntries:       store.DefaultTreeLimits.MaxEntries,
-		MaxDepth:         store.DefaultTreeLimits.MaxDepth,
-		MaxFolderEntries: lib.FolderLimit(),
-	})
-
-	var qs []store.Query
-	tree.WalkQueries(func(q store.Query) bool {
-		if isUnderWorkbook(q.Workbook, relDir) {
-			qs = append(qs, q)
-		}
-
-		return true
-	})
-
-	return store.Listing{
-		Queries:   qs,
-		Truncated: tree.HitEntryLimit || tree.HitDepthLimit,
-		Limit:     lib.FolderLimit(),
-	}
 }
 
 func (s *Shell) collectFolderTrashPaths(lib *store.Library, dirPrefix string, qs []store.Query) []string {

@@ -21,7 +21,7 @@
   window.bquiCompose = function (ctx) {
     var ed = ctx.editor, monaco = ctx.monaco, app = ctx.app, state = ctx.state;
     var takeFocus = typeof ctx.takeFocus === 'function' ? ctx.takeFocus : null;
-    var nextId = 1;
+    var nextId = 1, nextMerge = 1;
     var box = null;         // the open box, or null
     var drafts = new Map(); // doc → unsent instruction (MRU, capped at DRAFTS_MAX)
     var history = [];       // earlier instructions, newest last
@@ -125,6 +125,7 @@
     }
 
     function unmount(b) {
+      if (b.merge) b.merge.model = null;
       if (!b.node) return;
       if (b.timer) { clearInterval(b.timer); b.timer = null; }
       if (b.layoutSub) { b.layoutSub.dispose(); b.layoutSub = null; }
@@ -766,6 +767,8 @@
     }
 
     function stop(b) {
+      b.merge = null;
+      b.pendingMerge = false;
       send({ op: 'stop', id: b.id });
       b.phase = 'stopped';
       b.error = { text: 'Stopped', kind: 'request' };
@@ -1101,7 +1104,30 @@
       close(b, false);
     }
 
+    // Go computes edits against one version of one model. Keep the answer
+    // in Go while the document is hidden, then merge against the new text.
+    function requestMerge(b) {
+      b.merge = null;
+      b.pendingMerge = b.doc !== state.doc;
+      if (b.pendingMerge) {
+        app('composeStatus', { doc: b.doc, kind: 'ready' });
+        return;
+      }
+      var model = ed.getModel();
+      b.merge = { id: nextMerge++, model: model, version: model.getVersionId() };
+      send({ op: 'merge', id: b.id, mergeId: b.merge.id, text: model.getValue() });
+    }
+
+    function currentMerge(b) {
+      if (b.merge && b.doc === state.doc && ed.getModel() === b.merge.model &&
+          b.merge.version === ed.getModel().getVersionId()) return true;
+      requestMerge(b);
+      return false;
+    }
+
     function applyAnyway(b) {
+      if (!b.merge || b.reviewId !== b.merge.id || !currentMerge(b)) return;
+      b.merge = null;
       apply(b, b.forced || []);
       b.phase = 'review';
       render(b);
@@ -1176,6 +1202,8 @@
             b.bytes = m.bytes || 0;
             b.tail = m.tail || '';
           } else if (m.phase === 'stopped') {
+            b.merge = null;
+            b.pendingMerge = false;
             if (b.review) discard(b);
             b.phase = 'stopped';
             b.toolStatus = '';
@@ -1190,13 +1218,11 @@
           break;
         case 'needText':
           b.label = m.label;
-          if (b.doc === state.doc) send({ op: 'merge', id: b.id, text: ed.getModel().getValue() });
-          else {
-            b.pendingMerge = true;
-            app('composeStatus', { doc: b.doc, kind: 'ready' });
-          }
+          requestMerge(b);
           return;
         case 'review':
+          if (!b.merge || b.merge.id !== m.mergeId || !currentMerge(b)) return;
+          b.reviewId = m.mergeId;
           b.label = m.label;
           b.summary = m.summary || '';
           b.parseError = m.parseError || '';
@@ -1216,11 +1242,13 @@
             b.deleted = !!m.deleted;
             b.forced = m.forced || [];
           } else {
+            b.merge = null;
             apply(b, m.changes || []);
             b.phase = 'review';
           }
           break;
         case 'dryRun':
+          if (m.mergeId !== b.reviewId) return;
           if (b.phase !== 'review' && b.phase !== 'refining') return;
           b.dryRunPending = false;
           b.dryRunError = m.dryRunError || '';
@@ -1248,6 +1276,8 @@
           setInput(b, m.text || b.instruction || '');
           break;
         case 'discarded':
+          b.merge = null;
+          b.pendingMerge = false;
           if (b.review) discard(b);
           b.phase = 'stopped';
           b.error = { text: m.text || 'Discarded', kind: 'request' };
@@ -1283,6 +1313,15 @@
         b.phase = 'stopped';
         b.error = { text: 'The review was discarded when the file was renamed', kind: 'request' };
       }
+      if (b.merge) {
+        var curModel = ed.getModel();
+        if (b.merge.model === curModel && b.merge.version === curModel.getVersionId()) {
+          b.rebindMergeOnShown = true;
+        } else {
+          b.merge = null;
+          b.pendingMerge = true;
+        }
+      }
       if (b.phase === 'typing' && b.input) setDraft(b.doc, b.input.value);
       unmount(b);
     }
@@ -1315,7 +1354,15 @@
         if (d) setInput(b, d);
       }
       if (b.phase === 'waiting' || b.phase === 'receiving') tick(b);
-      if (b.pendingMerge) { b.pendingMerge = false; send({ op: 'merge', id: b.id, text: ed.getModel().getValue() }); }
+      if (b.rebindMergeOnShown) {
+        b.rebindMergeOnShown = false;
+        if (b.merge && b.merge.model === null) {
+          var model = ed.getModel();
+          b.merge.model = model;
+          b.merge.version = model.getVersionId();
+        }
+      }
+      if (b.pendingMerge) requestMerge(b);
     }
 
     // runGuard is asked before Run: ⌘⏎ in the box accepts a review or

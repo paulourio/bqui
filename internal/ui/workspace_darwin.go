@@ -184,12 +184,18 @@ func (s *Shell) confirmLeave() bool {
 		return true
 	}
 
-	switch s.ask("Save this query before replacing it?",
+	edits := declinedEdits{doc: s.Workspace.DocKey(), text: s.Workspace.Tab().SQL}
+	if s.declined == edits {
+		return true
+	}
+
+	switch s.ask("Save this query before leaving it?",
 		"The editor text is not saved to a file. It stays in run history only if it was run.",
 		"Save As…", "Cancel", "Discard") {
 	case appkit.AlertFirst:
 		return s.SaveQueryAs()
 	case appkit.AlertThird:
+		s.declined = edits
 		return true
 	}
 
@@ -322,6 +328,7 @@ func (s *Shell) OpenQuery(path string) {
 	s.leaveFile(func() {
 		// A library query left behind saves first, as Switch does.
 		if err := s.Workspace.AutosaveNow(); err != nil {
+			s.updateTitle()
 			s.fail("Save failed", err)
 
 			return
@@ -367,15 +374,20 @@ func (s *Shell) SaveQuery() bool {
 
 	// The file changed on disk since these edits began: saving replaces
 	// the newer text, so ask first.
-	if s.Workspace.ChangedOnDisk() && s.ask("“"+filepath.Base(path)+"” changed on disk since these edits began.",
-		"Saving replaces the newer text in the file with the editor's.", "Save Anyway", "Cancel") != appkit.AlertFirst {
-		return false
+	save := s.Workspace.Save
+	if s.Workspace.ChangedOnDisk() {
+		if s.ask("“"+filepath.Base(path)+"” changed on disk since these edits began.",
+			"Saving replaces the newer text in the file with the editor's.", "Save Anyway", "Cancel") != appkit.AlertFirst {
+			return false
+		}
+
+		save = s.Workspace.SaveAnyway
 	}
 
 	key := s.Workspace.DocKey()
 	origSQL := s.Workspace.Tab().SQL
 
-	err := s.Workspace.Save()
+	err := save()
 	if errors.Is(err, app.ErrNoFile) {
 		return s.SaveQueryAs()
 	}
@@ -431,7 +443,10 @@ func (s *Shell) SaveQueryTo(path string) bool {
 	origSQL := s.Workspace.Tab().SQL
 
 	err := s.Workspace.SaveAs(path, "", s.BillingProject())
-	if err == nil && s.Workspace.Tab().SQL != origSQL {
+	if err == nil && s.Workspace.DocKey() != key {
+		// The editor must tag subsequent edits with the destination ID.
+		s.showDocument()
+	} else if err == nil && s.Workspace.Tab().SQL != origSQL {
 		s.Editor.TrimTrailingWhitespace(key)
 	}
 

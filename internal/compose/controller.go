@@ -59,8 +59,9 @@ type Host interface {
 // Message is one compose message to the page: Op names it and the other
 // fields depend on it (docs/compose.md, Modules).
 type Message struct {
-	Op string `json:"op"`
-	ID int    `json:"id"`
+	Op      string `json:"op"`
+	ID      int    `json:"id"`
+	MergeID int    `json:"mergeId,omitempty"`
 
 	// state
 	Phase      string    `json:"phase,omitempty"` // ready, waiting, receiving, review, answer, stopped
@@ -209,6 +210,7 @@ func NewController(svc *Service, host Host, log *slog.Logger) *Controller {
 type request struct {
 	Op          string `json:"op"`
 	ID          int    `json:"id"`
+	MergeID     int    `json:"mergeId"`
 	Doc         string `json:"doc"`
 	URI         string `json:"uri"`
 	Agent       string `json:"agent"`
@@ -1084,7 +1086,7 @@ func (c *Controller) merge(r request) {
 
 	m := Merge(a.Prompt.Snapshot(), a.Prompt.Apply(ch.Edit), r.Text)
 	msg := Message{
-		Op: "review", ID: r.ID, Phase: "review", Label: a.Reply.Scope.Label(), Summary: a.Reply.Summary,
+		Op: "review", ID: r.ID, MergeID: r.MergeID, Phase: "review", Label: a.Reply.Scope.Label(), Summary: a.Reply.Summary,
 		Changes: m.Changes, ParseError: ch.ParseError, Formatted: ch.Formatted, ElapsedS: c.elapsed(st),
 	}
 
@@ -1135,7 +1137,7 @@ func (c *Controller) merge(r request) {
 			return
 		}
 
-		c.sendIf(st, gen, Message{Op: "dryRun", ID: r.ID, DryRunError: rej})
+		c.sendIf(st, gen, Message{Op: "dryRun", ID: r.ID, MergeID: r.MergeID, DryRunError: rej})
 	}()
 }
 

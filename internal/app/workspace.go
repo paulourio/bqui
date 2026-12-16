@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"io/fs"
 	"log/slog"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/paulourio/bqui/internal/bq"
+	"github.com/paulourio/bqui/internal/fsbound"
 	"github.com/paulourio/bqui/internal/store"
 )
 
@@ -131,6 +133,14 @@ type Workspace struct {
 	// edits started from, which the tab row keeps until a save.
 	changedOnDisk bool
 	baseHash      string
+	// Recovered edits wait for an explicit save, including in a library.
+	recovered bool
+	// writeFailed is set when an automatic write failed with ErrTooLarge;
+	// autosaving pauses until the buffer changes, is saved, or is reverted.
+	writeFailed bool
+	// stopped disables background autosave timers (Stop, Forget); booting
+	// defers background timers while OpenWorkspace initializes.
+	stopped, booting bool
 	// safeRow is the tab row a safe launch did not reopen, and safeKey
 	// the unlinked document showing its text: while that document is
 	// shown, Flush keeps the row linked to safeRow.File.
@@ -177,6 +187,8 @@ func (w *Workspace) SetOnWrite(fn func()) {
 // shownDoc is a document the editor showed: its key and file.
 type shownDoc struct {
 	key, path string
+	base      string
+	manual    bool
 }
 
 // OpenWorkspace restores the last workspace (or starts a new one).
@@ -202,14 +214,20 @@ func OpenWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 		id = DefaultTabID
 	}
 
-	w := &Workspace{opts: opts, tab: store.Tab{ID: id, Title: "Untitled", SQL: opts.InitialSQL}, trimTrailing: true}
+	w := &Workspace{
+		opts: opts, tab: store.Tab{ID: id, Title: "Untitled", SQL: opts.InitialSQL},
+		trimTrailing: true, booting: true,
+	}
 	w.snaps = newSnapshotWriter(opts.DB, opts.Logger)
 	w.runs = newRunWriter(opts.DB, opts.Logger)
 	opts.Sidecars.registerSnapshotWriter(w.snaps)
 	opts.Sidecars.registerRunWriter(w.runs)
 
 	if opts.DB == nil {
-		return w, w.adopt()
+		err := w.adopt()
+		w.finishBoot(err == nil)
+
+		return w, err
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
@@ -219,6 +237,10 @@ func OpenWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 		return nil, err
 	} else if ok {
 		w.tab = t
+		if t.File == "" && t.SQL != "" && opts.Library != nil && !opts.Library.Managed {
+			// A restored scratch buffer takes precedence over the folder's first query.
+			w.opts.InitialSQL = ""
+		}
 	}
 
 	if opts.ForgetSession {
@@ -239,6 +261,36 @@ func OpenWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 		w.tab.File = ""
 	}
 
+	w.checkRestoredFile()
+	err := w.adopt()
+	w.finishBoot(err == nil)
+
+	return w, err
+}
+
+func (w *Workspace) finishBoot(ok bool) {
+	w.mu.Lock()
+	w.booting = false
+	persist := ok && w.pending && w.opts.DB != nil && w.draft == nil && w.restoreErr == nil && !w.recovered
+	w.pending, w.cursorOnly = false, false
+	tab, onDisk, baseHash := w.tab, w.fileText, w.baseHash
+	w.mu.Unlock()
+
+	if !persist {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), dbTimeout)
+	defer cancel()
+
+	if err := w.opts.DB.SaveTab(ctx, w.rowFileState(tab, onDisk, baseHash, false)); err == nil && w.opts.TabID == "" {
+		_ = w.opts.DB.SetMeta(ctx, activeTabKey, tab.ID)
+	}
+}
+
+// checkRestoredFile preserves unsaved recovery text when the file is
+// missing or unreadable, without treating a clean cached copy as an edit.
+func (w *Workspace) checkRestoredFile() {
 	if w.tab.File != "" {
 		_, body, err := w.readQuery(w.tab.File)
 
@@ -249,16 +301,21 @@ func OpenWorkspace(opts WorkspaceOptions) (*Workspace, error) {
 			// The file went away: keep the text, drop the link.
 			w.tab.File = ""
 		default:
-			// The file is there but cannot be read (too large, no
-			// permission): leave it alone and start on an empty
-			// buffer, so the stale cached text never replaces it.
+			// Leave unreadable files alone. Show only a dirty recovery
+			// copy, unlinked so it cannot overwrite the file.
 			w.restoreErr = err // names the file
-			opts.Logger.Warn("restore: cannot reopen the query", "file", w.tab.File, "err", err)
-			w.tab.File, w.tab.SQL = "", ""
+			w.opts.Logger.Warn("restore: cannot reopen the query", "file", w.tab.File, "err", err)
+			if w.tab.FileDirty {
+				w.restoreKeepsText = true
+				w.safeRow = w.tab
+				w.tab.File = ""
+				w.safeKey = w.docKeyLocked()
+			} else {
+				w.tab.SQL = ""
+				w.tab.File = ""
+			}
 		}
 	}
-
-	return w, w.adopt()
 }
 
 // restoredTab is the tab row a window reopens: the row tabID, or with
@@ -323,12 +380,11 @@ func (w *Workspace) adopt() error {
 		return nil // RestoreErr reports it; the window still opens
 	}
 
-	if w.tab.File != "" && !w.savesItself(w.tab.File) {
-		return w.reopenOutsideFile()
+	if w.tab.File != "" {
+		return w.reopenRestoredTab()
 	}
-
-	if reopened, err := w.reopenRestoredTab(l); reopened || err != nil {
-		return err
+	if !l.Managed && w.dirtyLocked() {
+		return nil
 	}
 
 	q, err := l.EnsureStarted(w.tab.SQL, time.Now())
@@ -343,16 +399,14 @@ func (w *Workspace) adopt() error {
 	return w.adoptManaged(l, q)
 }
 
-// reopenOutsideFile reopens the restored tab's file that saves only with
-// Save (outside the library, a link, read-only) as that linked document;
-// it never becomes a library query. A row stored clean reopens the file
+// reopenRestoredTab reopens the linked document. A clean row reopens the file
 // as it is now (it may have changed elsewhere). A row with unsaved edits
 // shows them; when the file changed on disk since those edits began
 // (its hash differs from the row's), the window also says so
 // (FileChangedError) and Save asks before replacing the newer file.
 // Those edits stay editable when the file is read-only now (Access), until
 // Save As or a discard.
-func (w *Workspace) reopenOutsideFile() error {
+func (w *Workspace) reopenRestoredTab() error {
 	row := w.tab
 	path := row.File
 
@@ -371,6 +425,7 @@ func (w *Workspace) reopenOutsideFile() error {
 	}
 
 	w.tab.SQL = row.SQL
+	w.recovered = true
 	w.access.Locked = false
 	w.scheduleLocked()
 
@@ -433,28 +488,6 @@ func (w *Workspace) ChangedOnDisk() bool {
 	defer w.mu.Unlock()
 
 	return w.changedOnDisk
-}
-
-func (w *Workspace) reopenRestoredTab(l *store.Library) (bool, error) {
-	if w.tab.File == "" {
-		return false, nil
-	}
-
-	if _, ok := l.Find(w.tab.File); !ok {
-		return false, nil
-	}
-
-	line, col, lastJob := w.tab.CursorLine, w.tab.CursorCol, w.tab.LastJob
-	if _, err := w.Open(w.tab.File); err != nil {
-		return true, err
-	}
-
-	// Reopening the same file keeps the restored cursor and last job.
-	w.mu.Lock()
-	w.tab.CursorLine, w.tab.CursorCol, w.tab.LastJob = line, col, lastJob
-	w.mu.Unlock()
-
-	return true, nil
 }
 
 // adoptUnmanaged opens an existing query when EnsureStarted found one; when an
@@ -725,6 +758,10 @@ func (w *Workspace) Edited(text string, line, col int) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 
+	if text != w.tab.SQL {
+		w.writeFailed = false
+	}
+
 	w.tab.SQL, w.tab.CursorLine, w.tab.CursorCol = text, line, col
 
 	// The page refuses edits while the file is locked; text that still
@@ -830,32 +867,37 @@ func (w *Workspace) EditedDoc(doc string, text *string, line, col int) (lost str
 	case doc == current:
 		w.Moved(line, col)
 	case doc != "" && doc == prev.key && text != nil:
-		return w.lateEdit(prev.path, *text)
+		return w.lateEdit(prev, *text)
 	}
 
 	return ""
 }
 
-// lateEdit saves text to a query that is no longer open, if it differs
-// from the file and the file saves itself. Otherwise it returns path
-// (lost) and writes nothing.
-func (w *Workspace) lateEdit(path, text string) (lost string) {
+// lateEdit writes only if the previous document still matches its base.
+func (w *Workspace) lateEdit(prev shownDoc, text string) (lost string) {
+	path := prev.path
 	if path == "" {
 		return ""
 	}
 
+	unlock := lockQueryWrite(path)
+	defer unlock()
 	meta, body, err := w.readQuery(path)
-	if err != nil || strings.TrimRight(body, "\n") == strings.TrimRight(text, "\n") {
+	if err != nil {
+		return path
+	}
+	if strings.TrimRight(body, "\n") == strings.TrimRight(text, "\n") {
 		return ""
 	}
 
-	if !w.savesItself(path) {
+	if prev.manual || !w.savesItself(path) || textHash(body) != prev.base {
 		return path
 	}
 
 	meta.Path = path
 	if err := w.writeQuery(meta, text); err != nil {
 		w.opts.Logger.Warn("saving the last edits failed", "path", path, "err", err)
+		return path
 	}
 
 	return ""
@@ -866,10 +908,16 @@ func (w *Workspace) lateEdit(path, text string) (lost string) {
 // before it stays the one DiscardDraft goes back to.
 func (w *Workspace) leaveLocked() {
 	if w.draft == nil {
-		w.prev = shownDoc{key: w.docKeyLocked(), path: w.tab.File}
+		w.prev = shownDoc{
+			key:    w.docKeyLocked(),
+			path:   w.tab.File,
+			base:   textHash(w.fileText),
+			manual: w.recovered || w.changedOnDisk || w.writeFailed,
+		}
 	}
 
 	w.shown++
+	w.recovered, w.writeFailed = false, false
 	w.access = Access{}
 }
 
@@ -879,17 +927,43 @@ func (w *Workspace) scheduleLocked() {
 }
 
 func (w *Workspace) scheduleTimerLocked() {
-	if w.opts.DB == nil && w.opts.Library == nil || w.draft != nil {
+	if w.stopped || (w.opts.DB == nil && w.opts.Library == nil) || w.draft != nil {
 		return
 	}
 
 	w.pending = true
+	if w.booting {
+		return
+	}
 
 	if w.timer == nil {
-		w.timer = time.AfterFunc(w.opts.Delay, func() { _ = w.Flush() })
+		w.timer = time.AfterFunc(w.opts.Delay, w.timerFlush)
 	} else {
 		w.timer.Reset(w.opts.Delay)
 	}
+}
+
+func (w *Workspace) timerFlush() {
+	w.mu.Lock()
+	stopped := w.stopped
+	w.mu.Unlock()
+	if stopped {
+		return
+	}
+
+	_ = w.Flush()
+}
+
+// Stop cancels any pending background autosave timer without deleting the
+// workspace's persisted tab row, so closing the database after a final
+// synchronous Flush cannot race a late timer tick.
+func (w *Workspace) Stop() {
+	w.mu.Lock()
+	w.stopped = true
+	if w.timer != nil {
+		w.timer.Stop()
+	}
+	w.mu.Unlock()
 }
 
 // Sibling opens the workspace of another window, on the same database and
@@ -907,6 +981,7 @@ func (w *Workspace) Sibling(tabID, workbook string) (*Workspace, error) {
 // query file stays in the library.
 func (w *Workspace) Forget() error {
 	w.mu.Lock()
+	w.stopped = true
 	w.pending = false
 	if w.timer != nil {
 		w.timer.Stop()
@@ -1041,7 +1116,13 @@ func (w *Workspace) Unsaved() bool { return w.Dirty() && w.Tab().File != "" }
 
 // Autosaves reports whether the open file saves itself after edits
 // (Flush, Switch, a late edit). Only Save writes any other file.
-func (w *Workspace) Autosaves() bool { return w.savesItself(w.Tab().File) }
+func (w *Workspace) Autosaves() bool {
+	w.mu.Lock()
+	path := w.tab.File
+	manual := w.recovered || w.changedOnDisk || w.writeFailed
+	w.mu.Unlock()
+	return !manual && w.savesItself(path)
+}
 
 // savesItself is the one rule for which files bqui writes on its own: a
 // query of the open library, reached without a symbolic link, that is
@@ -1075,6 +1156,7 @@ func (w *Workspace) RevertToFile() {
 	}
 
 	w.tab.SQL = w.fileText
+	w.changedOnDisk, w.baseHash, w.recovered, w.writeFailed = false, "", false, false
 	w.access.Locked = w.access.ReadOnly
 	w.scheduleLocked()
 }
@@ -1197,18 +1279,7 @@ func (w *Workspace) New() {
 	w.scheduleLocked()
 }
 
-// Open loads a saved query into the tab and returns its SQL. Plain .sql files
-// without a /* bqui id = ... */ header are never modified on disk; their stable
-// identity is recorded locally in SQLite (or kept in memory for this session).
-func (w *Workspace) Open(path string) (string, error) {
-	q, body, err := w.readQuery(path)
-	if err != nil {
-		return "", err
-	}
-
-	denied := store.WriteDenied(path)
-
-	id := q.ID
+func (w *Workspace) queryIdentity(path, id string) string {
 	if id == "" {
 		id = w.opts.Sidecars.IDOf(path)
 	}
@@ -1223,6 +1294,22 @@ func (w *Workspace) Open(path string) (string, error) {
 			}
 		}
 	}
+
+	return id
+}
+
+// Open loads a saved query into the tab and returns its SQL. Plain .sql files
+// without a /* bqui id = ... */ header are never modified on disk; their stable
+// identity is recorded locally in SQLite (or kept in memory for this session).
+func (w *Workspace) Open(path string) (string, error) {
+	q, body, err := w.readQuery(path)
+	if err != nil {
+		return "", err
+	}
+
+	denied := store.WriteDenied(path)
+
+	id := w.queryIdentity(path, q.ID)
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -1250,64 +1337,147 @@ func (w *Workspace) Open(path string) (string, error) {
 // from each line before writing and updates the tab text once the write
 // succeeds.
 func (w *Workspace) Save() error {
-	t := w.Tab()
-	if t.File == "" {
-		return ErrNoFile
-	}
-
-	return w.saveTab(t, w.TrimTrailingWhitespace())
+	return w.saveTab(false, false)
 }
 
-// AutosaveNow writes the open file now when it saves itself (Autosaves)
-// and has edits; any other file waits for Save. It
-// decides and writes from one snapshot of the tab, so a document shown
-// meanwhile (Flush runs on the timer goroutine) is never written by it.
-// Background autosaves keep the text as typed without trimming trailing
-// spaces.
+// SaveAnyway replaces a newer version after explicit confirmation.
+func (w *Workspace) SaveAnyway() error {
+	return w.saveTab(false, true)
+}
+
+// AutosaveNow writes pending edits only for files that save themselves.
 func (w *Workspace) AutosaveNow() error {
-	w.mu.Lock()
-	t, onDisk, draft := w.tab, w.fileText, w.draft != nil
-	w.mu.Unlock()
-
-	if draft || t.File == "" || strings.TrimRight(t.SQL, "\n") == strings.TrimRight(onDisk, "\n") || !w.savesItself(t.File) {
-		return nil
-	}
-
-	return w.saveTab(t, false)
+	return w.saveTab(true, false)
 }
 
-// saveTab writes t's text to t's file, keeping the file's metadata.
-func (w *Workspace) saveTab(t store.Tab, trim bool) error {
-	meta, _, err := w.readQuery(t.File)
+// Bound the lock table even when a session opens many paths. Sibling windows
+// serialize the comparison and replacement for the same file.
+var (
+	queryWrites [64]sync.Mutex
+	querySeed   = maphash.MakeSeed()
+)
+
+func lockQueryWrite(path string) func() {
+	key := strings.ToLower(store.CanonicalPath(path))
+	mu := &queryWrites[maphash.String(querySeed, key)%uint64(len(queryWrites))]
+	mu.Lock()
+	return mu.Unlock
+}
+
+// saveMetadata preserves current headers while checking that the file text
+// is still the one the editor started from. An absent file can be recreated.
+// A present but unreadable file must never be replaced.
+func (w *Workspace) saveMetadata(t store.Tab, base string, overwrite bool) (store.SavedQuery, error) {
+	meta, body, err := w.readQuery(t.File)
+	if errors.Is(err, fs.ErrNotExist) {
+		return store.SavedQuery{Path: t.File, Title: t.Title}, nil
+	}
 	if err != nil {
-		meta = store.SavedQuery{Title: t.Title}
+		return store.SavedQuery{}, err
+	}
+
+	if !overwrite && strings.TrimRight(body, "\n") != strings.TrimRight(base, "\n") {
+		w.mu.Lock()
+		if w.tab.File == t.File {
+			w.changedOnDisk = true
+		}
+		w.mu.Unlock()
+
+		return store.SavedQuery{}, &FileChangedError{File: t.File}
 	}
 
 	meta.Path = t.File
+	return meta, nil
+}
+
+func lockQueryRelease(path string) func() {
+	unlock := lockQueryWrite(path)
+	released := false
+
+	return func() {
+		if !released {
+			released = true
+			unlock()
+		}
+	}
+}
+
+func (w *Workspace) saveTab(auto, overwrite bool) error {
+	path := w.Tab().File
+	if path == "" {
+		if auto {
+			return nil
+		}
+		return ErrNoFile
+	}
+	release := lockQueryRelease(path)
+	defer release()
+
+	w.mu.Lock()
+	t, base, trim := w.tab, w.fileText, !auto && w.trimTrailing
+	skip := auto && (w.recovered || w.changedOnDisk || w.writeFailed || !w.dirtyLocked())
+	w.mu.Unlock()
+
+	if t.File != path || skip || auto && !w.savesItself(path) {
+		return nil
+	}
+	meta, err := w.saveMetadata(t, base, overwrite)
+	if err != nil {
+		w.noteSaveTabError(err, auto, false, t.File, t.SQL)
+
+		return err
+	}
 
 	sql := t.SQL
 	if trim {
 		sql = TrimTrailingSpaces(sql)
 	}
 
-	err = w.write(meta, sql, t.SQL, t.File)
-
-	// A Save that found the file read-only updates the window's note.
-	if ro, ok := errors.AsType[*store.ReadOnlyError](err); ok {
-		w.mu.Lock()
-		if w.tab.File == t.File && w.draft == nil {
-			w.access.ReadOnly, w.access.Folder = true, ro.Folder
-		}
-		w.mu.Unlock()
+	err = w.write(meta, sql, t.SQL, t.File, release)
+	if err != nil {
+		w.noteSaveTabError(err, auto, true, t.File, t.SQL)
 	}
 
 	return err
+}
+
+func (w *Workspace) noteSaveTabError(err error, auto, fromWrite bool, file, sql string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.tab.File != file || w.draft != nil {
+		return
+	}
+
+	if auto && w.tab.SQL == sql && shouldLatchWriteFailed(err, fromWrite, file) {
+		w.writeFailed = true
+	}
+
+	// A Save that found the file read-only updates the window's note.
+	if ro, ok := errors.AsType[*store.ReadOnlyError](err); ok {
+		w.access.ReadOnly, w.access.Folder = true, ro.Folder
+	}
+}
+
+func shouldLatchWriteFailed(err error, fromWrite bool, file string) bool {
+	if fromWrite {
+		return true
+	}
+
+	if errors.Is(err, fsbound.ErrTooLarge) || errors.Is(err, fs.ErrPermission) {
+		return true
+	}
+
+	return strings.HasPrefix(err.Error(), "store: "+filepath.Base(file)+" header: ")
 }
 
 // SaveAs writes the tab to a new file and links it. An empty title derives
 // one from the file name. When TrimTrailingWhitespace is enabled it strips
 // trailing spaces and tabs from each line before writing.
 func (w *Workspace) SaveAs(path, title, project string) error {
+	release := lockQueryRelease(path)
+	defer release()
+
 	if title == "" {
 		title = store.DefaultQueryTitle(path)
 		if lib := w.Library(); lib != nil {
@@ -1327,7 +1497,11 @@ func (w *Workspace) SaveAs(path, title, project string) error {
 		sql = TrimTrailingSpaces(sql)
 	}
 
-	return w.write(store.SavedQuery{Path: path, Title: title, Project: project}, sql, t.SQL, t.File)
+	id, err := store.QueryID(path)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return w.write(store.SavedQuery{Path: path, Title: title, Project: project, ID: id}, sql, t.SQL, t.File, release)
 }
 
 // write writes sql to q.Path and links the tab to it, unless the tab left
@@ -1337,9 +1511,15 @@ func (w *Workspace) SaveAs(path, title, project string) error {
 // writes on the timer goroutine while the main thread may switch to
 // another query: linking that query's text to this file would make the
 // next save overwrite this file with it.
-func (w *Workspace) write(q store.SavedQuery, sql, origSQL, from string) error {
+func (w *Workspace) write(q store.SavedQuery, sql, origSQL, from string, release func()) error {
 	if err := w.writeQuery(q, sql); err != nil {
 		return err
+	}
+
+	if from != q.Path {
+		if lib := w.Library(); lib != nil {
+			lib.Invalidate()
+		}
 	}
 
 	if w.afterWrite != nil {
@@ -1351,9 +1531,14 @@ func (w *Workspace) write(q store.SavedQuery, sql, origSQL, from string) error {
 		title = lq.DisplayTitle()
 	}
 
+	var destinationID string
+	if from != q.Path {
+		destinationID = w.queryIdentity(q.Path, q.ID)
+	}
 	w.mu.Lock()
 	if w.tab.File != from || w.draft != nil {
 		w.mu.Unlock()
+		release()
 
 		return nil // the file holds sql; the tab shows another document
 	}
@@ -1362,12 +1547,19 @@ func (w *Workspace) write(q store.SavedQuery, sql, origSQL, from string) error {
 		w.tab.SQL = sql
 	}
 
+	if destinationID != "" {
+		w.fileID = destinationID
+		w.tab.LastJob = ""
+		w.opts.Sidecars.Bind(destinationID, q.Path)
+	}
+	w.recovered, w.writeFailed = false, false
 	w.tab.File, w.tab.Title, w.fileText = q.Path, title, sql
 	w.access = Access{} // the write proved the file and its folder writable
 	w.changedOnDisk, w.baseHash = false, ""
 	w.scheduleLocked()
 	done := w.onWrite
 	w.mu.Unlock()
+	release()
 
 	if done != nil {
 		done()

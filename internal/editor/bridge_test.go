@@ -1021,3 +1021,148 @@ func TestBridgeCloseAfterServerExit(t *testing.T) {
 		t.Fatal("Close still waiting after 1.5 s: the write loop is blocked on the exited server")
 	}
 }
+
+func TestBridgePreservesDocument(t *testing.T) {
+	b := &Bridge{log: slogDiscard()}
+	if err := b.SendAppYield("setText", map[string]string{"doc": "next", "text": strings.Repeat(">", 11<<20)}); err != nil {
+		t.Fatal(err)
+	}
+	if b.outBytes > 12<<20 {
+		t.Fatalf("HTML escaping expanded document to %d bytes", b.outBytes)
+	}
+	for range maxQueueFrames {
+		if err := b.SendApp("tick", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(b.outbox) != maxQueueFrames || !b.outbox[0].yield || string(b.outbox[0].env.M) != `"setText"` {
+		t.Fatal("queued document was evicted")
+	}
+
+	// Control: worst-case 16 MiB query (all control bytes -> 96 MiB JSON) fits within maxQueueBytes.
+	bMax := &Bridge{log: slogDiscard()}
+	if err := bMax.SendAppYield("setText", map[string]string{"doc": "ctrl16m", "text": strings.Repeat("\x01", 16<<20)}); err != nil {
+		t.Fatalf("valid 16 MiB control-byte document rejected: %v", err)
+	}
+
+	if err := b.SendAppYield("setText", strings.Repeat("\x00", maxQueueBytes/6+1024)); err == nil {
+		t.Fatal("oversized envelope was silently dropped")
+	}
+}
+
+func TestTrimOutboxPreservesPostSetTextMutations(t *testing.T) {
+	b := &Bridge{log: slogDiscard()}
+
+	if err := b.SendAppYield("setText", map[string]any{
+		"doc": "doc-1", "path": "/tmp/old.sql", "text": "SELECT 1;\n", "locked": false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SendApp("setLock", map[string]any{
+		"doc": "doc-1", "locked": true, "message": "old.sql is read-only",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SendAppYield("setPath", map[string]any{
+		"path": "/tmp/renamed.sql",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SendApp("flush", map[string]any{"id": 1}); err != nil {
+		t.Fatal(err)
+	}
+
+	for range maxQueueFrames {
+		if err := b.SendApp("tick", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	hasLock, hasPath, hasFlush := false, false, false
+	for _, q := range b.outbox {
+		switch string(q.env.M) {
+		case `"setLock"`:
+			hasLock = true
+		case `"setPath"`:
+			hasPath = true
+		case `"flush"`:
+			hasFlush = true
+		}
+	}
+	if !hasLock || !hasPath || !hasFlush {
+		t.Fatalf("trimOutbox evicted post-setText mutations: lock=%v path=%v flush=%v", hasLock, hasPath, hasFlush)
+	}
+
+	// Pass 2 regression A: a 4,096-frame setOptions flood must coalesce older
+	// setOptions without evicting the latest post-setText setLock, setPath, or flush.
+	for i := range maxQueueFrames {
+		if err := b.SendApp("setOptions", map[string]int{"tabSize": i}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	hasLock, hasPath, hasFlush = false, false, false
+	for _, q := range b.outbox {
+		switch string(q.env.M) {
+		case `"setLock"`:
+			hasLock = true
+		case `"setPath"`:
+			hasPath = true
+		case `"flush"`:
+			hasFlush = true
+		}
+	}
+	if !hasLock || !hasPath || !hasFlush {
+		t.Fatalf("setOptions flood evicted post-setText control frames: lock=%v path=%v flush=%v",
+			hasLock, hasPath, hasFlush)
+	}
+
+	// Pass 1/2 byte-cap regression B: a large replaceText pushing outbox past
+	// maxQueueBytes must be rejected without evicting setLock, setPath, or flush.
+	bBytes := &Bridge{log: slogDiscard()}
+	if err := bBytes.SendAppYield("setText", map[string]any{
+		"doc": "doc-big", "path": "/tmp/old.sql",
+		"text": strings.Repeat("\x01", 16<<20), "locked": false,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := bBytes.SendApp("setLock", map[string]any{
+		"doc": "doc-big", "locked": true, "message": "read-only",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := bBytes.SendAppYield("setPath", map[string]any{
+		"path": "/tmp/new.sql",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := bBytes.SendApp("flush", map[string]any{"id": 99}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 96 MiB setText + 6 MiB replaceText exceeds 100 MiB maxQueueBytes:
+	// replaceText must be rejected while setText, setLock, setPath, and flush remain.
+	if err := bBytes.SendApp("replaceText", map[string]any{
+		"doc": "doc-big", "text": strings.Repeat("x", 6<<20),
+	}); !errors.Is(err, errQueueFull) {
+		t.Fatalf("expected replaceText over byte budget to return errQueueFull, got %v", err)
+	}
+
+	hasSetText, hasLock, hasPath, hasFlush := false, false, false, false
+	for _, q := range bBytes.outbox {
+		switch string(q.env.M) {
+		case `"setText"`:
+			hasSetText = true
+		case `"setLock"`:
+			hasLock = true
+		case `"setPath"`:
+			hasPath = true
+		case `"flush"`:
+			hasFlush = true
+		}
+	}
+	if !hasSetText || !hasLock || !hasPath || !hasFlush {
+		t.Fatalf("byte-cap trimOutbox evicted essential frames: setText=%v lock=%v path=%v flush=%v",
+			hasSetText, hasLock, hasPath, hasFlush)
+	}
+}

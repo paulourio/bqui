@@ -37,6 +37,7 @@ func openLibraryWorkspace(t *testing.T, dir string) (*Workspace, *store.DB) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(w.Stop)
 
 	return w, db
 }

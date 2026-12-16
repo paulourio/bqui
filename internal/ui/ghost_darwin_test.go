@@ -7,11 +7,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
+
+	"github.com/paulourio/bqlang/bqconfig"
 
 	"github.com/paulourio/bqui/internal/app"
 	"github.com/paulourio/bqui/internal/complete"
@@ -25,6 +28,8 @@ import (
 // there is written to [ui.completion] ai, and Query ▸ Ghost Text, built
 // from the same list, checks it too.
 func TestGhostTextMenu(t *testing.T) {
+	t.Setenv(bqconfig.UserConfigEnv, filepath.Join(t.TempDir(), "bqlang", bqconfig.FileName))
+
 	s := newReleaseShell(t)
 
 	modes := func() (string, int) {

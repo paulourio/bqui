@@ -95,7 +95,8 @@ type prefsWindow struct {
 	dirty        bool
 	tomlReadOnly bool
 	// afterSave continues the action that asked to save the TOML view.
-	afterSave func()
+	afterSave    func()
+	savedVersion int
 	// confirm asks a question with buttons (appkit.Confirm; smoke checks
 	// answer it instead).
 	confirm func(message, info string, buttons ...string) int
@@ -413,7 +414,12 @@ func (p *prefsWindow) followOpenQuery() {
 
 	p.wbIndex = 0
 	if doc != "" {
-		if i := slices.Index(p.workbooks, filepath.Clean(filepath.Dir(doc))); i >= 0 {
+		dir := filepath.Dir(doc)
+		i := slices.Index(p.workbooks, filepath.Clean(dir))
+		if i < 0 {
+			i = slices.Index(p.workbooks, store.CanonicalPath(dir))
+		}
+		if i >= 0 {
 			p.wbIndex = i
 		}
 	}
@@ -1517,6 +1523,7 @@ func (p *prefsWindow) showTOML(line int) {
 	}
 
 	p.showLists(false)
+	p.afterSave, p.savedVersion = nil, 0
 
 	p.page.SetText(string(p.view.Text), line)
 	p.setTOMLReadOnly(p.view.Unwritable)
@@ -1565,6 +1572,16 @@ func (p *prefsWindow) ensureWeb() error {
 		p.dirty = d
 		objc.Msg(p.window, "setDocumentEdited:", d)
 	}
+	page.OnSaved = func(version int, dirty bool) {
+		if version != p.savedVersion {
+			return
+		}
+		then := p.afterSave
+		p.afterSave, p.savedVersion = nil, 0
+		if !dirty && then != nil {
+			then()
+		}
+	}
 	page.OnSave = p.saveText
 	page.OnCheck = func(text string) {
 		if p.view != nil && len(text) <= bqconfig.MaxFileBytes {
@@ -1604,17 +1621,12 @@ func (p *prefsWindow) saveText(text string, version int) {
 	case err != nil:
 		p.showBanner("Not saved", err.Error(), "")
 	default:
+		// Only the page knows whether this version is still current.
+		p.savedVersion = version
 		p.page.Saved(version)
-		p.dirty = false
-		objc.Msg(p.window, "setDocumentEdited:", false)
 		p.reload()
 		p.page.SetMarkers(markers(p.view.Text, p.view.Problems))
 		p.s.ApplyUserSettings()
-
-		if then := p.afterSave; then != nil {
-			p.afterSave = nil
-			then()
-		}
 
 		return
 	}
@@ -1665,6 +1677,7 @@ func (p *prefsWindow) showChangedOnDisk() {
 // reloadTOML drops the TOML edits and shows the file as it is on disk.
 func (p *prefsWindow) reloadTOML() {
 	p.dirty = false
+	p.afterSave, p.savedVersion = nil, 0
 	objc.Msg(p.window, "setDocumentEdited:", false)
 	p.reload()
 

@@ -1236,7 +1236,7 @@ h.ed.setSelections([
 ], 'vim');
 sendKey('_');
 assert.deepEqual(
-  h.ed.getSelections().map(s => `${s.positionLineNumber}:${s.positionColumn}`),
+  Array.from(h.ed.getSelections(), s => `${s.positionLineNumber}:${s.positionColumn}`),
   ['2:3', '3:5', '5:3'],
   'multi-cursor _ moves each cursor to its line first non-blank',
 );
@@ -1697,4 +1697,85 @@ assert.equal(h.ed.getPosition().column, 11, 'f_ finds underscore character');
   assert.equal(h.ed.getModel().getValue(), 'c1  | val\nc2  |\nc3  | end', 'blockwise paste undoes in ONE step');
 }
 
+// Counted pastes share one allowance across all cursors. Intercept the
+// proposed operations so the control does not build a multi-MiB model.
+{
+  const model = () => h.ed.getModel();
+  function proposedBytes(keys) {
+    const push = model().pushEditOperations;
+    let bytes = 0;
+    model().pushEditOperations = (_, edits) => {
+      bytes += edits.reduce((sum, edit) => sum + Buffer.byteLength(edit.text), 0);
+      return [];
+    };
+    try { sendKeys(keys); } finally { model().pushEditOperations = push; }
+    return bytes;
+  }
+  recv('setText', { doc: 'source', path: 'source.sql', text: 'x'.repeat(1024) });
+  recv('setOptions', { bquiVim: { editor: true, navigation: false } });
+  h.ed.setPosition({ lineNumber: 1, column: 1 });
+  sendKeys('"ayiw');
+  recv('setText', { doc: 'paste', path: 'paste.sql', text: 'a\nb' });
+  h.ed.setSelections([new Selection(1, 1, 1, 1), new Selection(2, 1, 2, 1)], 'vim');
+  assert.equal(proposedBytes('"a8192p'), 16 << 20);
+  h.ed.setSelections([new Selection(1, 1, 1, 1), new Selection(2, 1, 2, 1)], 'vim');
+  assert.equal(proposedBytes('"a8193p'), 0);
+  h.ed.setPosition({ lineNumber: 1, column: 1 });
+  sendKey('i');
+  model().pushEditOperations(h.ed.getSelections(), [
+    { range: new Range(1, 1, 1, 1), text: 'v'.repeat(1 << 16) },
+  ], () => {
+    const cursor = [new Selection(1, 65537, 1, 65537)];
+    h.ed.setSelections(cursor, 'keyboard');
+    return cursor;
+  });
+  sendKey('Escape');
+  assert.equal(proposedBytes('2.'), 2 << 16);
+  assert.equal(proposedBytes('10000.'), 0);
 
+  // Multi-cursor dot-repeat of 's' (change operator), V-BLOCK 'c' dot-repeat,
+  // and Visual 'r' with multibyte UTF-8 characters all respect editBudget().
+  const nineMiB = 'x'.repeat(9 << 20);
+  recv('setText', { doc: 'vim-s-cap', path: 'vim-s-cap.sql', text: 'abc\ndef\nghi' });
+  h.ed.setPosition({ lineNumber: 1, column: 1 });
+  sendKey('s');
+  model().pushEditOperations(h.ed.getSelections(), [
+    { range: new Range(1, 1, 1, 1), text: nineMiB },
+  ], () => {
+    const cursor = [new Selection(1, nineMiB.length + 1, 1, nineMiB.length + 1)];
+    h.ed.setSelections(cursor, 'keyboard');
+    return cursor;
+  });
+  sendKey('Escape');
+  h.ed.setSelections([new Selection(2, 1, 2, 1), new Selection(3, 1, 3, 1)], 'vim');
+  assert.equal(proposedBytes('.'), 0, 'multi-cursor dot-repeat of s over 16 MiB rejected');
+
+  recv('setText', { doc: 'vim-bc-cap', path: 'vim-bc-cap.sql', text: 'aaa\nbbb\nccc\nddd\neee\nfff' });
+  h.ed.setPosition({ lineNumber: 1, column: 1 });
+  sendKey('v', { ctrlKey: true });
+  sendKeys('2jc');
+  model().pushEditOperations(h.ed.getSelections(), [
+    { range: new Range(1, 1, 1, 1), text: nineMiB },
+  ], () => {
+    const cursor = [new Selection(1, nineMiB.length + 1, 1, nineMiB.length + 1)];
+    h.ed.setSelections(cursor, 'keyboard');
+    return cursor;
+  });
+  sendKey('Escape');
+  h.ed.setPosition({ lineNumber: 4, column: 1 });
+  assert.equal(proposedBytes('.'), 0, 'V-BLOCK c dot-repeat over 16 MiB rejected');
+  sendKeys('2j'); // V-BLOCK r replay check after normal V-BLOCK r
+  h.ed.setPosition({ lineNumber: 1, column: 1 });
+  sendKey('v', { ctrlKey: true });
+  sendKeys('1jr0');
+  h.ed.setPosition({ lineNumber: 4, column: 1 });
+  sendKey('.');
+  assert.equal(model().getLineContent(4), '0dd', 'V-BLOCK r dot-repeat works under cap');
+
+  const fiveMiB = 'a'.repeat(5 << 20);
+  recv('setText', { doc: 'vim-vr-cap', path: 'vim-vr-cap.sql', text: fiveMiB });
+  h.ed.setPosition({ lineNumber: 1, column: 1 });
+  sendKey('V');
+  assert.equal(proposedBytes('r🎉'), 0, 'Visual r with 4-byte UTF-8 over 16 MiB rejected');
+  sendKey('Escape');
+}

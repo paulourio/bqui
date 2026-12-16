@@ -445,10 +445,10 @@ func TestControllerReview(t *testing.T) {
 
 	// The user typed a comment line above while waiting.
 	current := "-- mine\n" + ctlDoc
-	handle(c, map[string]any{"op": "merge", "id": 1, "text": current})
+	handle(c, map[string]any{"op": "merge", "id": 1, "text": current, "mergeId": 42})
 
 	rev := h.next(t, "review", "review")
-	if rev.Summary != "Added b." || rev.Conflict != "" || len(rev.Changes) != 1 {
+	if rev.MergeID != 42 || rev.Summary != "Added b." || rev.Conflict != "" || len(rev.Changes) != 1 {
 		t.Fatalf("review %+v", rev)
 	}
 

@@ -75,7 +75,12 @@
       var text = model.getLineContent(lineNumber);
       var lead = leading(text, model);
       var id = nextId++;
-      if (pending.size >= PENDING_MAX) pending.delete(pending.keys().next().value);
+      if (pending.size >= PENDING_MAX) {
+        var oldest = pending.keys().next().value;
+        var line = pending.get(oldest).line;
+        pending.delete(oldest);
+        if (latest.get(line) === oldest) latest.delete(line);
+      }
       pending.set(id, {
         doc: state.doc, line: lineNumber, indentChars: lead.chars, indentCols: lead.cols,
         rest: text.slice(lead.chars, lead.chars + REST_CHARS),
