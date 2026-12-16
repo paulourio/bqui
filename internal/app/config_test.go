@@ -144,6 +144,15 @@ func TestEditorOptions(t *testing.T) {
 	if defaults["bquiAlignOnType"] != true || off["bquiAlignOnType"] != false {
 		t.Errorf("bquiAlignOnType: default %v, off %v", defaults["bquiAlignOnType"], off["bquiAlignOnType"])
 	}
+
+	// Cursor blinking defaults to "blink", forwards valid values, and falls back on invalid values.
+	solid, sw := EditorOptions(map[string]any{"editor": map[string]any{"cursor_blinking": "solid"}})
+	badBlink, bw := EditorOptions(map[string]any{"editor": map[string]any{"cursor_blinking": "pulse"}})
+	if defaults["cursorBlinking"] != "blink" || solid["cursorBlinking"] != "solid" || len(sw) != 0 ||
+		badBlink["cursorBlinking"] != "blink" || len(bw) != 1 {
+		t.Errorf("cursorBlinking: default=%v solid=%v(%q) bad=%v(%q)",
+			defaults["cursorBlinking"], solid["cursorBlinking"], sw, badBlink["cursorBlinking"], bw)
+	}
 }
 
 // The editor gets the family's bare name ("" when unset, so removing the

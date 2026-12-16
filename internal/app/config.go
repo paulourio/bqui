@@ -152,6 +152,7 @@ var monacoOptions = map[string]string{
 	"render_whitespace":         "renderWhitespace",
 	"sticky_scroll":             "stickyScroll.enabled",
 	"cursor_style":              "cursorStyle",
+	"cursor_blinking":           "cursorBlinking",
 	"bracket_pair_colorization": "bracketPairColorization.enabled",
 	"hover":                     "hover.enabled",
 	"suggest_as_you_type":       "quickSuggestions",

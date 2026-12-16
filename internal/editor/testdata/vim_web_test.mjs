@@ -25,15 +25,17 @@ assert.equal(sendKey('j').defaultPrevented, false, 'disabled Vim must not interc
 assert.equal(sendKey('d').defaultPrevented, false, 'disabled Vim must not intercept d');
 
 // =========================================================================
-// 2. Live enable / disable & cursorStyle restoration + EOL clamp on enable
+// 2. Live enable / disable & cursorStyle / cursorBlinking restoration + EOL clamp on enable
 // =========================================================================
 recv('setText', { doc: 'doc-1', path: '/tmp/q.sql', text: 'SELECT 1\nFROM t\n' });
 h.ed.setPosition({ lineNumber: 1, column: 9 }); // Insert-style EOL before enabling Vim
-recv('setOptions', { cursorStyle: 'underline' });
+recv('setOptions', { cursorStyle: 'underline', cursorBlinking: 'smooth' });
 assert.equal(currentOptions.cursorStyle, 'underline');
+assert.equal(currentOptions.cursorBlinking, 'smooth');
 
 recv('setOptions', { bquiVim: { editor: true, navigation: false, hintChars: 'asdfghjkl' } });
 assert.equal(currentOptions.cursorStyle, 'block', 'Normal mode uses block cursor');
+assert.equal(currentOptions.cursorBlinking, 'solid', 'Normal mode uses steady cursor');
 assert.deepEqual(lastApp('vimMode'), { mode: 'NORMAL', pending: '' });
 assert.equal(h.ed.getPosition().column, 8, 'enabling Vim clamps collapsed EOL cursor to maxNormalCol');
 sendKey('h');
@@ -45,25 +47,45 @@ assert.equal(cursorSelListeners.length, baseSelListeners + 1, 'enable attaches 1
 h.ed.setPosition({ lineNumber: 1, column: 9 }, 'mouse');
 assert.equal(h.ed.getPosition().column, 8, 'external click at EOL clamps in Normal mode');
 
-// Insert restores user base cursorStyle ('underline'), Esc returns to 'block'.
+// Visual and Replace modes keep a steady cursor.
+sendKey('v');
+assert.equal(currentOptions.cursorStyle, 'block', 'Visual mode uses block cursor');
+assert.equal(currentOptions.cursorBlinking, 'solid', 'Visual mode uses steady cursor');
+sendKey('Escape');
+sendKey('r');
+assert.equal(currentOptions.cursorStyle, 'underline', 'Replace mode uses underline cursor');
+assert.equal(currentOptions.cursorBlinking, 'solid', 'Replace mode uses steady cursor');
+sendKey('Escape');
+assert.equal(currentOptions.cursorStyle, 'block');
+assert.equal(currentOptions.cursorBlinking, 'solid');
+
+// Insert restores user base cursorStyle ('underline') and cursorBlinking ('smooth'), Esc returns to steady 'block'.
 sendKey('i');
 assert.equal(currentOptions.cursorStyle, 'underline', 'Insert restores user cursorStyle');
+assert.equal(currentOptions.cursorBlinking, 'smooth', 'Insert restores user cursorBlinking');
 assert.deepEqual(lastApp('vimMode'), { mode: 'INSERT', pending: '' });
 sendKey('Escape');
 assert.equal(currentOptions.cursorStyle, 'block');
+assert.equal(currentOptions.cursorBlinking, 'solid');
 assert.deepEqual(lastApp('vimMode'), { mode: 'NORMAL', pending: '' });
 
-// Updating user cursorStyle while in Normal keeps 'block' now, restores new style on Insert & disable.
-recv('setOptions', { cursorStyle: 'line-thin' });
+// Updating user cursorStyle & cursorBlinking while in Normal keeps steady 'block' now, restores new options on Insert & disable.
+recv('setOptions', { cursorStyle: 'line-thin', cursorBlinking: 'phase' });
 assert.equal(currentOptions.cursorStyle, 'block', 'setOptions in Normal keeps block cursor');
+assert.equal(currentOptions.cursorBlinking, 'solid', 'setOptions in Normal keeps steady cursor');
 sendKey('i');
 assert.equal(currentOptions.cursorStyle, 'line-thin', 'Insert picks up updated user cursorStyle');
+assert.equal(currentOptions.cursorBlinking, 'phase', 'Insert picks up updated user cursorBlinking');
+recv('setOptions', { cursorBlinking: 'expand' });
+assert.equal(currentOptions.cursorBlinking, 'expand', 'setOptions in Insert updates cursorBlinking live');
 sendKey('Escape');
 assert.equal(currentOptions.cursorStyle, 'block');
+assert.equal(currentOptions.cursorBlinking, 'solid');
 
-// Disable tears down listeners, hides bar, restores 'line-thin', emits vimMode ''.
+// Disable tears down listeners, hides bar, restores 'line-thin' & 'expand', emits vimMode ''.
 recv('setOptions', { bquiVim: { editor: false, navigation: false, hintChars: 'asdfghjkl' } });
 assert.equal(currentOptions.cursorStyle, 'line-thin', 'disable restores user cursorStyle');
+assert.equal(currentOptions.cursorBlinking, 'expand', 'disable restores user cursorBlinking');
 assert.equal(lastApp('vimMode').mode, '', 'disable emits empty vimMode');
 assert.equal(keyDownListeners.length, baseKeyListeners, 'disable disposes keyDown listener');
 assert.equal(cursorSelListeners.length, baseSelListeners, 'disable disposes selection listener');
@@ -730,6 +752,7 @@ typeInInsert(' -- edit');
 recv('setText', { doc: 'q2', path: '', text: 'SELECT 2\nFROM tbl' });
 assert.equal(sandbox.window.bqui.vimState().mode, 'NORMAL', 'setText scratch switch resets INSERT to NORMAL');
 assert.equal(currentOptions.cursorStyle, 'block');
+assert.equal(currentOptions.cursorBlinking, 'solid');
 
 // Pending operator d must not leak to q2.
 recv('setText', { doc: 'q1', path: '', text: 'SELECT 1' });

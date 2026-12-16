@@ -67,6 +67,7 @@ another listed extension already uses in that folder.
 | `render_whitespace` | `"none"`, `"boundary"`, `"selection"`, `"trailing"`, `"all"` | `"selection"` | Which spaces and tabs the editor draws as dots and arrows. |
 | `sticky_scroll` | `true` or `false` | `false` | Keep the enclosing statement's first lines at the top while scrolling through it. |
 | `cursor_style` | `"line"`, `"block"`, `"underline"`, `"line-thin"`, `"block-outline"`, `"underline-thin"` | `"line"` | Shape of the text cursor. |
+| `cursor_blinking` | `"blink"`, `"smooth"`, `"phase"`, `"expand"`, `"solid"` | `"blink"` | Animation style of the text cursor. Vim Normal, Visual and Replace modes always use a steady cursor. |
 | `bracket_pair_colorization` | `true` or `false` | `true` | Color matching brackets by nesting depth. |
 | `hover` | `true` or `false` | `true` | Show type, documentation and diagnostic popups when the pointer rests over the query; when off, ⌃J still shows them at the cursor. |
 | `suggest_as_you_type` | `true` or `false` | `true` | Open the completion list while typing; when off, Ctrl-Space still opens it. |

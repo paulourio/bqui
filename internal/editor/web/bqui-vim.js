@@ -835,14 +835,20 @@
       return (state && state.baseCursorStyle) || 'line';
     }
 
+    function baseCursorBlinking() {
+      return (state && state.baseCursorBlinking) || 'blink';
+    }
+
     function applyCursorStyle() {
-      if (!enabled) {
-        ed.updateOptions({ cursorStyle: baseCursorStyle() });
+      if (!enabled || curMode === 'INSERT') {
+        ed.updateOptions({ cursorStyle: baseCursorStyle(), cursorBlinking: baseCursorBlinking() });
         return;
       }
-      if (curMode === 'INSERT') ed.updateOptions({ cursorStyle: baseCursorStyle() });
-      else if (curMode === 'REPLACE') ed.updateOptions({ cursorStyle: 'underline' });
-      else ed.updateOptions({ cursorStyle: 'block' });
+      if (curMode === 'REPLACE') {
+        ed.updateOptions({ cursorStyle: 'underline', cursorBlinking: 'solid' });
+        return;
+      }
+      ed.updateOptions({ cursorStyle: 'block', cursorBlinking: 'solid' });
     }
 
     function leaderGlyph() {
@@ -5257,7 +5263,7 @@
         lastVisualRange = null;
         curMode = '';
         if (prevEnabled) {
-          ed.updateOptions({ cursorStyle: baseCursorStyle() });
+          applyCursorStyle();
           emitMode(true);
         }
         return;

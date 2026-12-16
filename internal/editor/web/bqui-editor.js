@@ -362,7 +362,7 @@
     // follows [ui.editor] trim_trailing_whitespace.
     syncedAt: function () { return { epoch: -1, version: -1 }; }, alignOnType: true, align: null,
     trimTrailingWhitespace: true, trimApplying: false,
-    baseCursorStyle: 'line', vim: null,
+    baseCursorStyle: 'line', baseCursorBlinking: 'blink', vim: null,
     // completionMatch is [ui.completion] match: the modes a suggestion may
     // match the typed word by, in priority order (bqui-match.js).
     completionMatch: window.bquiMatch.modes(null), invalidateCompletion: null,
@@ -1084,6 +1084,7 @@
         var opts = Object.assign({}, p || {});
         if ('fontFamily' in opts) opts.fontFamily = fontFamilyCSS(opts.fontFamily);
         if ('cursorStyle' in opts) state.baseCursorStyle = opts.cursorStyle || 'line';
+        if ('cursorBlinking' in opts) state.baseCursorBlinking = opts.cursorBlinking || 'blink';
         // Not a Monaco option: alignment while typing reads it.
         if ('bquiAlignOnType' in opts) {
           state.alignOnType = opts.bquiAlignOnType !== false;
@@ -1101,13 +1102,16 @@
         }
         var vimCfg = 'bquiVim' in opts ? opts.bquiVim : undefined;
         delete opts.bquiVim;
-        // Keep Vim's Normal/Visual/Replace cursorStyle from being clobbered by setOptions.
+        // Keep Vim's Normal/Visual/Replace cursorStyle and cursorBlinking from being clobbered by setOptions.
         var vimHoldsCursor = state.vim && (
           vimCfg !== undefined
             ? (!!vimCfg.editor && (!state.vim.active() || !state.vim.inserting()))
             : (state.vim.active() && !state.vim.inserting())
         );
-        if (vimHoldsCursor && 'cursorStyle' in opts) delete opts.cursorStyle;
+        if (vimHoldsCursor) {
+          if ('cursorStyle' in opts) delete opts.cursorStyle;
+          if ('cursorBlinking' in opts) delete opts.cursorBlinking;
+        }
         if (Object.keys(opts).length) ed.updateOptions(opts);
         if (state.vim && vimCfg !== undefined) state.vim.configure(vimCfg);
         break;

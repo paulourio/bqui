@@ -278,7 +278,7 @@ export async function createEditorHarness(opts = {}) {
   const keyDownListeners = [];
   const cursorSelListeners = [];
   const cursorPosListeners = [];
-  const currentOptions = { cursorStyle: 'line', readOnly: false, quickSuggestions: { other: 'on' } };
+  const currentOptions = { cursorStyle: 'line', cursorBlinking: 'blink', readOnly: false, quickSuggestions: { other: 'on' } };
   const decoCollections = [];
   let scrollTop = 0;
   const clipboardState = { text: '' };
@@ -517,7 +517,7 @@ export async function createEditorHarness(opts = {}) {
     lsp: { MonacoLspClient: class {}, createTransportToWorker: () => ({}) },
     editor: {
       TrackedRangeStickiness: { AlwaysGrowsWhenTypingAtEdges: 0, NeverGrowsWhenTypingAtEdges: 1, GrowsOnlyWhenTypingBefore: 2, GrowsOnlyWhenTypingAfter: 3 },
-      EditorOption: { readOnly: 'readOnly', fontInfo: 'fontInfo', quickSuggestions: 'quickSuggestions', cursorStyle: 'cursorStyle' },
+      EditorOption: { readOnly: 'readOnly', fontInfo: 'fontInfo', quickSuggestions: 'quickSuggestions', cursorStyle: 'cursorStyle', cursorBlinking: 'cursorBlinking' },
       createModel(text, lang, uri) { const m = new TextModel(text, lang, uri); models.set(uri.toString(), m); return m; },
       getModel(uri) { return models.get(uri.toString()) || null; },
       create(_dom, opts) {
