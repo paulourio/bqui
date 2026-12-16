@@ -138,3 +138,29 @@ func TestSettingsAssetsServed(t *testing.T) {
 		t.Fatal("Go constants disagree with the page")
 	}
 }
+
+func TestSettingsSaveAcknowledgement(t *testing.T) {
+	var version int
+	var dirty bool
+	page := &SettingsPage{
+		OnDirty: func(d bool) { dirty = d },
+		OnSaved: func(v int, d bool) {
+			if dirty != d {
+				t.Fatal("save acknowledged before updating dirty state")
+			}
+			version = v
+		},
+	}
+	page.Receive(`{"m":"dirty","p":{"dirty":true}}`)
+	if version != 0 {
+		t.Fatal("ordinary edit acknowledged a save")
+	}
+	page.Receive(`{"m":"dirty","p":{"dirty":true,"version":2}}`)
+	if version != 2 || !dirty {
+		t.Fatal("stale save cleared edits")
+	}
+	page.Receive(`{"m":"dirty","p":{"dirty":false,"version":3}}`)
+	if version != 3 || dirty {
+		t.Fatal("current save did not clear edits")
+	}
+}

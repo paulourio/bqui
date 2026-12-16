@@ -12,6 +12,7 @@
   var FONT_FAMILY = '"bqui mono", ui-monospace, Menlo, monospace';
   var FONT_LOAD_TIMEOUT_MS = 3000;
   var CHECK_DEBOUNCE_MS = 300;
+  var SAVE_EPOCHS_MAX = 64;
   var MARKER_OWNER = 'bqconfig';
 
   function post(m, p) {
@@ -37,12 +38,15 @@
     editor: null,
     mode: 'system',
     // The version of the text Go last set or saved; the buffer is dirty
-    // while the model's version differs.
+    // while the model's version differs. epoch increments on every setText so
+    // an in-flight saved acknowledgement from before setText is ignored.
     cleanVersion: 0,
+    epoch: 0,
     dirty: false,
     queue: [],
     checkTimer: 0,
   };
+  var saveEpochs = new Map();
 
   // TOML for Monarch: table headers, keys, the four string kinds, numbers,
   // booleans, dates and comments. Token names follow the editor themes'
@@ -105,11 +109,11 @@
     monaco.editor.setModelMarkers(model, MARKER_OWNER, markers);
   }
 
-  function reportDirty() {
+  function reportDirty(savedVersion) {
     var dirty = state.editor.getModel().getAlternativeVersionId() !== state.cleanVersion;
-    if (dirty !== state.dirty) {
+    if (savedVersion || dirty !== state.dirty) {
       state.dirty = dirty;
-      post('dirty', { dirty: dirty });
+      post('dirty', { dirty: dirty, version: savedVersion });
     }
   }
 
@@ -119,6 +123,8 @@
       case 'setText': {
         // p: { text, line? }: the file as saved; the buffer is clean.
         var model = ed.getModel();
+        state.epoch += 1;
+        saveEpochs.clear();
         if (model.getValue() !== p.text) model.setValue(p.text || '');
         state.cleanVersion = model.getAlternativeVersionId();
         reportDirty();
@@ -129,9 +135,14 @@
         break;
       }
       case 'saved':
-        // The text Go saved is the buffer's text at the time it was sent.
+        // The text Go saved is the buffer's text at the time it was sent;
+        // ignore stale acknowledgements from before a subsequent setText.
+        if (saveEpochs.get(p.version) !== state.epoch) break;
+        saveEpochs.forEach(function (_, ver) {
+          if (ver <= p.version) saveEpochs.delete(ver);
+        });
         state.cleanVersion = p.version;
-        reportDirty();
+        reportDirty(p.version);
         break;
       case 'markers':
         setMarkers(p.problems);
@@ -162,6 +173,7 @@
           headerToken: monaco.editor.tokenize('[format]\nx = 1', 'toml')[0][0].type,
           theme: isDark() ? 'bqui-dark' : 'bqui-light', themed: state.themed,
           background: document.body.style.background,
+          saveEpochs: saveEpochs.size,
         });
         break;
       default:
@@ -171,7 +183,16 @@
 
   function save() {
     var model = state.editor.getModel();
-    post('save', { text: model.getValue(), version: model.getAlternativeVersionId() });
+    var version = model.getAlternativeVersionId();
+    if (saveEpochs.has(version)) {
+      saveEpochs.delete(version);
+    } else {
+      while (saveEpochs.size >= SAVE_EPOCHS_MAX) {
+        saveEpochs.delete(saveEpochs.keys().next().value);
+      }
+    }
+    saveEpochs.set(version, state.epoch);
+    post('save', { text: model.getValue(), version: version });
   }
 
   window.bquiSettings = {

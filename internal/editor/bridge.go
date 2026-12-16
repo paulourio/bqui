@@ -147,7 +147,7 @@ var errQueueFull = errors.New("editor: send queue full")
 // or UI thread cannot grow either queue without limit.
 const (
 	maxQueueFrames = 4096
-	maxQueueBytes  = 64 << 20
+	maxQueueBytes  = 100 << 20
 )
 
 // errRPC wraps JSON-RPC error responses.
@@ -382,9 +382,7 @@ func (b *Bridge) SendApp(method string, params any) error {
 		return err
 	}
 
-	b.enqueue(env)
-
-	return nil
+	return b.push(queued{env: env})
 }
 
 // SendAppYield is SendApp for a message after which no other page code
@@ -401,9 +399,20 @@ func (b *Bridge) SendAppYield(method string, params any) error {
 		return err
 	}
 
-	b.push(queued{env: env, yield: true})
+	return b.push(queued{env: env, yield: true})
+}
 
-	return nil
+// The page receives JavaScript through Eval, never an HTML script tag.
+// Escaping HTML here could turn a valid 11 MiB query into a 66 MiB frame.
+func encodePage(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+
+	return bytes.TrimSuffix(buf.Bytes(), []byte{'\n'}), nil
 }
 
 func appEnvelope(method string, params any) (Envelope, error) {
@@ -412,7 +421,7 @@ func appEnvelope(method string, params any) (Envelope, error) {
 		return Envelope{}, err
 	}
 
-	p, err := json.Marshal(params)
+	p, err := encodePage(params)
 	if err != nil {
 		return Envelope{}, fmt.Errorf("editor: marshal %s params: %w", method, err)
 	}
@@ -763,40 +772,26 @@ type queued struct {
 func envBytes(e Envelope) int { return len(e.T) + len(e.M) + len(e.P) }
 
 // enqueue adds env to the outbox and schedules one flush per burst.
-func (b *Bridge) enqueue(env Envelope) { b.push(queued{env: env}) }
+func (b *Bridge) enqueue(env Envelope) { _ = b.push(queued{env: env}) }
 
 // push adds q to the outbox and schedules one flush per burst. The outbox
 // is bounded to maxQueueFrames frames and maxQueueBytes bytes, dropping
 // the oldest queued envelopes when full so a stalled page cannot grow
 // memory without limit.
-func (b *Bridge) push(q queued) {
+func (b *Bridge) push(q queued) error {
 	sz := envBytes(q.env)
 	if sz > maxQueueBytes {
 		b.log.Warn("editor: outbox envelope exceeds byte cap; dropping",
 			slog.Int("bytes", sz), slog.Int("limit", maxQueueBytes))
 
-		return
+		return fmt.Errorf("editor: message exceeds %d MiB outbox limit", maxQueueBytes>>20)
 	}
-
-	var dropped int
 
 	b.outMu.Lock()
 	b.outbox = append(b.outbox, q)
 	b.outBytes += sz
 
-	if len(b.outbox) > maxQueueFrames || b.outBytes > maxQueueBytes {
-		drop := 0
-		for drop < len(b.outbox) && (len(b.outbox)-drop > maxQueueFrames || b.outBytes > maxQueueBytes) {
-			b.outBytes -= envBytes(b.outbox[drop].env)
-			drop++
-		}
-
-		dropped = drop
-		remaining := copy(b.outbox, b.outbox[drop:])
-		clear(b.outbox[remaining:])
-		b.outbox = b.outbox[:remaining]
-	}
-
+	dropped, rejected := b.trimOutbox()
 	schedule := b.ready && !b.scheduled
 	b.scheduled = b.scheduled || schedule
 	b.outMu.Unlock()
@@ -809,6 +804,113 @@ func (b *Bridge) push(q queued) {
 	if schedule {
 		b.schedule()
 	}
+	if rejected {
+		return errQueueFull
+	}
+
+	return nil
+}
+
+// trimOutbox keeps the latest document and any document-state mutations queued
+// after it even when later traffic fills the queue. Dropping them would leave
+// the previous file visible, unlocked, or on its old URI after a switch.
+// Caller holds outMu. Report whether even the incoming frame was dropped.
+func (b *Bridge) trimOutbox() (int, bool) {
+	if len(b.outbox) <= maxQueueFrames && b.outBytes <= maxQueueBytes {
+		return 0, false
+	}
+
+	keep := b.latestSetTextIndex()
+	dropped, rejected := b.compactOutbox(func(i int, q queued) bool {
+		return i == keep || (i > keep && isProtectedPostSetText(q.env))
+	})
+
+	if len(b.outbox) > maxQueueFrames || b.outBytes > maxQueueBytes {
+		keep = b.latestSetTextIndex()
+		lastLock := b.latestMethodAfter(keep, `"setLock"`)
+		lastPath := b.latestMethodAfter(keep, `"setPath"`)
+		d2, r2 := b.compactOutbox(func(i int, q queued) bool {
+			return i == keep || i == lastLock || i == lastPath || (i > keep && isEssentialFlushControl(q.env))
+		})
+		dropped += d2
+		rejected = rejected || r2
+	}
+
+	if len(b.outbox) > maxQueueFrames || b.outBytes > maxQueueBytes {
+		keep = b.latestSetTextIndex()
+		d3, r3 := b.compactOutbox(func(i int, _ queued) bool {
+			return i == keep
+		})
+		dropped += d3
+		rejected = rejected || r3
+	}
+
+	return dropped, rejected
+}
+
+func (b *Bridge) latestSetTextIndex() int {
+	return b.latestMethodAfter(-1, `"setText"`)
+}
+
+func (b *Bridge) latestMethodAfter(after int, quotedMethod string) int {
+	for i := len(b.outbox) - 1; i > after; i-- {
+		e := b.outbox[i].env
+		if e.T == "app" && string(e.M) == quotedMethod {
+			return i
+		}
+	}
+
+	return -1
+}
+
+func isProtectedPostSetText(e Envelope) bool {
+	if e.T != "app" {
+		return false
+	}
+
+	switch string(e.M) {
+	case `"setLock"`, `"setPath"`, `"flush"`, `"trimTrailingWhitespace"`, `"setOptions"`, `"resendText"`:
+		return true
+	default:
+		return false
+	}
+}
+
+func isEssentialFlushControl(e Envelope) bool {
+	if e.T != "app" {
+		return false
+	}
+
+	switch string(e.M) {
+	case `"flush"`, `"trimTrailingWhitespace"`:
+		return true
+	default:
+		return false
+	}
+}
+
+func (b *Bridge) compactOutbox(protect func(i int, q queued) bool) (dropped int, droppedLast bool) {
+	last := len(b.outbox) - 1
+	for i, q := range b.outbox {
+		over := len(b.outbox)-dropped > maxQueueFrames || b.outBytes > maxQueueBytes
+		if over && !protect(i, q) {
+			b.outBytes -= envBytes(q.env)
+			dropped++
+			if i == last {
+				droppedLast = true
+			}
+
+			continue
+		}
+
+		b.outbox[i-dropped] = q
+	}
+
+	n := len(b.outbox) - dropped
+	clear(b.outbox[n:])
+	b.outbox = b.outbox[:n]
+
+	return dropped, droppedLast
 }
 
 func (b *Bridge) markReady() {
@@ -863,7 +965,7 @@ func (b *Bridge) flush() {
 	for _, chunk := range chunks(batch) {
 		t0 := time.Now()
 
-		data, err := json.Marshal(chunk)
+		data, err := encodePage(chunk)
 		if err != nil {
 			b.log.Warn("editor: marshal batch", slog.Any("error", err))
 

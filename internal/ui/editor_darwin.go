@@ -427,10 +427,19 @@ func (p *EditorPane) SetDocument(d Document) {
 		send = p.Bridge.SendAppYield
 	}
 
-	_ = send("setText", map[string]any{
+	if err := send("setText", map[string]any{
 		"text": d.Text, "doc": d.Key, "path": d.Path, "view": d.View, "line": d.Line, "character": d.Character,
 		"locked": d.Locked, "lockMessage": d.LockMessage,
-	})
+	}); err != nil {
+		msg := "Could not display the selected document: " + err.Error()
+		_ = send("setText", map[string]any{
+			"text": "", "doc": d.Key, "path": d.Path,
+			"locked": true, "lockMessage": msg,
+		})
+		if p.opts.OnNote != nil {
+			p.opts.OnNote(msg)
+		}
+	}
 }
 
 // Flush asks the page to send its pending reports (debounced edits and

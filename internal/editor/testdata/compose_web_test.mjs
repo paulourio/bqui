@@ -8,6 +8,11 @@ const h = await createEditorHarness({
 const { Range, postedEnvs, currentOptions: editorOpts, actionRuns, sandbox } = h;
 const activeEditor = h.ed;
 
+function startMerge(id) {
+  h.recv('compose', { op: 'needText', id });
+  return h.lastApp('compose').mergeId;
+}
+
 // --- P1-02: CRLF query + Compose review + Discard restores exact CRLF SQL ---
 const initialCRLF = "SELECT a\r\nFROM orders\r\nWHERE dt = '2026-01-01';\r\n";
 h.recv('setText', { doc: 'doc-crlf', path: '/tmp/orders.sql', text: initialCRLF });
@@ -15,7 +20,7 @@ h.recv('composeProbe', { do: 'open', agent: 'kiro' });
 const probe1 = h.lastApp('composeProbe');
 h.recv('compose', {
   op: 'review',
-  id: probe1.id,
+  id: probe1.id, mergeId: startMerge(probe1.id),
   label: 'Replacing statement',
   changes: [{
     line: 0,
@@ -39,7 +44,7 @@ const probe2 = h.lastApp('composeProbe');
 const unreviewedAISQL = 'DROP TABLE prod.critical_ledger;\n';
 h.recv('compose', {
   op: 'review',
-  id: probe2.id,
+  id: probe2.id, mergeId: startMerge(probe2.id),
   label: 'Replacing statement',
   changes: [{ line: 0, oldLines: 1, old: origLF, text: unreviewedAISQL }],
 });
@@ -72,7 +77,7 @@ function openReview(doc, text, changes) {
   h.recv('composeProbe', { do: 'open', agent: 'kiro' });
   const id = h.lastApp('composeProbe').id;
   postedEnvs.length = 0;
-  h.recv('compose', { op: 'review', id, label: 'Replacing statement', changes });
+  h.recv('compose', { op: 'review', id, mergeId: startMerge(id), label: 'Replacing statement', changes });
 }
 const discardReview = () => h.recv('composeProbe', { do: 'discard' });
 
@@ -402,7 +407,7 @@ const typeAt = (line, col, text) => activeEditor.getModel().applyEdits([{ range:
   recv('setText', { doc: 'rw', path: '/tmp/rw.sql', text: 'SELECT a;\n', locked: false });
   recv('composeProbe', { do: 'open', agent: 'kiro' });
   const id = posted('composeProbe').at(-1).id;
-  recv('compose', { op: 'review', id, label: 'Replacing statement', changes: [{ line: 0, oldLines: 1, old: 'SELECT a;\n', text: 'SELECT b;\n' }] });
+  recv('compose', { op: 'review', id, mergeId: startMerge(id), label: 'Replacing statement', changes: [{ line: 0, oldLines: 1, old: 'SELECT a;\n', text: 'SELECT b;\n' }] });
   assert.equal(text(), 'SELECT b;\n', 'lock: the change is under review');
   postedEnvs.length = 0;
   recv('setLock', { doc: 'rw', locked: true, message: 'rw.sql is read-only' });
@@ -418,4 +423,106 @@ const typeAt = (line, col, text) => activeEditor.getModel().applyEdits([{ range:
   // Control: the same appendText on an unlocked document changes it.
   recv('appendText', { text: 'SELECT 2' });
   assert.notEqual(text(), 'SELECT 1\n', 'lock control: appendText edits an unlocked document');
+}
+
+// A reply is valid only for the model version Go merged. A hidden box
+// waits until its document is visible again, then requests another merge.
+{
+  const original = 'SELECT 1;\n';
+  const first = { doc: 'first', path: 'first.sql', text: original };
+  h.recv('setText', first);
+  h.recv('composeProbe', { do: 'open', agent: 'kiro' });
+  const { id } = h.lastApp('composeProbe');
+  const reply = mergeId => h.recv('compose', {
+    op: 'review', id, mergeId, label: 'Replacing statement',
+    changes: [{ line: 0, oldLines: 1, old: original, text: 'SELECT 3;\n' }],
+  });
+  const initial = startMerge(id);
+  h.recv('setText', { doc: 'second', path: 'second.sql', text: 'SELECT 2;\n' });
+  reply(initial);
+  assert.equal(activeEditor.getModel().getValue(), 'SELECT 2;\n');
+  h.recv('setText', first);
+  const next = h.lastApp('compose').mergeId;
+  assert.ok(next > initial);
+  activeEditor.getModel().applyEdits([{ range: new Range(1, 8, 1, 9), text: '123' }]);
+  reply(next);
+  assert.equal(activeEditor.getModel().getValue(), 'SELECT 123;\n');
+  const retry = h.lastApp('compose');
+  assert.ok(retry.mergeId > next);
+  assert.equal(retry.text, 'SELECT 123;\n');
+  reply(next);
+  assert.equal(activeEditor.getModel().getValue(), retry.text);
+}
+
+// Discarding a hidden box after needText clears pendingMerge so returning to
+// the document does not emit a spurious merge; renaming via setPath during a
+// conflict card preserves Apply anyway on the renamed model.
+{
+  let overlayDom = null;
+  const prevAddOverlay = activeEditor.addOverlayWidget;
+  activeEditor.addOverlayWidget = w => {
+    overlayDom = w.getDomNode();
+    if (prevAddOverlay) prevAddOverlay.call(activeEditor, w);
+  };
+
+  h.recv('setText', { doc: 'disc-doc1', path: '/tmp/disc1.sql', text: 'SELECT 1;\n' });
+  h.recv('composeProbe', { do: 'open', agent: 'kiro' });
+  const id1 = h.lastApp('composeProbe').id;
+  h.recv('setText', { doc: 'disc-doc2', path: '/tmp/disc2.sql', text: 'SELECT 2;\n' });
+  h.recv('compose', { op: 'needText', id: id1, label: 'Replacing statement' });
+  h.recv('compose', { op: 'discarded', id: id1, text: 'Another Compose started; this one was discarded' });
+  h.postedEnvs.length = 0;
+  h.recv('setText', { doc: 'disc-doc1', path: '/tmp/disc1.sql', text: 'SELECT 1;\n' });
+  const spuriousMerges = h.postedEnvs
+    .filter(e => e.t === 'app' && e.m === 'compose')
+    .map(e => e.p)
+    .filter(p => p.op === 'merge');
+  assert.equal(spuriousMerges.length, 0, 'discarded hidden box must not emit spurious merge on return');
+
+  h.recv('setText', { doc: 'conf-doc', path: '/tmp/before.sql', text: 'SELECT 99;\n' });
+  h.recv('composeProbe', { do: 'open', agent: 'kiro' });
+  const id2 = h.lastApp('composeProbe').id;
+  const mergeId = startMerge(id2);
+  h.recv('compose', {
+    op: 'review', id: id2, mergeId,
+    label: 'Replacing statement',
+    conflict: 'The statement changed while waiting',
+    forced: [{ line: 0, oldLines: 1, old: 'SELECT 99;\n', text: 'SELECT 100;\n' }],
+  });
+  h.recv('setPath', { path: '/tmp/after.sql' });
+  const applyBtn = overlayDom.find(n => n.tagName === 'BUTTON' && (n.textContent || '').includes('Apply anyway'));
+  assert.ok(applyBtn, 'Apply anyway button must exist after setPath');
+  applyBtn.dispatchEvent({ type: 'click', preventDefault() {}, stopPropagation() {} });
+  assert.equal(activeEditor.getModel().getValue(), 'SELECT 100;\n', 'Apply anyway applies forced edits after setPath');
+  h.recv('composeProbe', { do: 'discard' });
+}
+
+// Revisit the oldest alignment request after its reply. At capacity it is
+// consumed normally. Above capacity eviction must also free its line.
+for (const count of [32, 33]) {
+  const requests = [];
+  let changed, moved, prefetch;
+  const model = {
+    getVersionId: () => 1, getLineContent: () => '', getOptions: () => ({ tabSize: 2 }),
+    getLineCount: () => 100, getOffsetAt: () => 0,
+  };
+  const editor = {
+    getModel: () => model, createContextKey: () => ({ set() {} }), addCommand() {},
+    onDidChangeModelContent(fn) { changed = fn; },
+    onDidChangeCursorPosition(fn) { moved = fn; },
+    onDidChangeModel() {}, getSelections: () => [new h.Selection(2, 1, 2, 1)],
+  };
+  const controller = sandbox.window.bquiAlign({
+    editor, monaco: { KeyCode: {} }, app: (_, request) => requests.push(request),
+    state: { doc: 'alignment', flushReports() {}, syncedAt: () => ({ held: true, version: 1 }) },
+  });
+  for (let i = 1; i <= count; i++) changed({ changes: [{ text: '\n', range: { startLineNumber: i } }] });
+  await Promise.resolve();
+  assert.equal(requests.length, count);
+  for (const req of requests) controller.onReply({ id: req.id, ok: false });
+  const timer = sandbox.setTimeout;
+  sandbox.setTimeout = fn => { prefetch = fn; };
+  try { moved(); } finally { sandbox.setTimeout = timer; }
+  prefetch();
+  assert.equal(requests.length, count + 1);
 }
