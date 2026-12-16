@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 )
 
 const maxPreallocCap = 16<<20 + 1
@@ -52,96 +53,128 @@ func SkipDir(name string) bool {
 	return strings.HasPrefix(name, ".") || skippedDirs[name]
 }
 
-// Walk calls fn for every regular file below root, in lexical order.
+// Walk calls fn for every regular file below root, in lexical order when
+// truncated is false (a folder cut at lim.MaxEntries visits the entries the
+// system returned before the cut, sorted by name).
 //
 //   - It skips the folders SkipDir names and unreadable subfolders, and
 //     does not follow symbolic links.
 //   - It stops after lim.MaxEntries entries and does not enter folders
 //     deeper than lim.MaxDepth; truncated reports either cut.
-//   - A missing root yields no files and no error. An error from fn ends
-//     the walk and is returned.
+//   - A missing or non-directory root yields no files and no error. An
+//     error from fn ends the walk and is returned.
 func Walk(root string, lim Limits, fn func(path string, d fs.DirEntry) error) (truncated bool, err error) {
-	w := walker{root: root, lim: lim, fn: fn}
-	err = filepath.WalkDir(root, w.visit)
+	return walk(root, lim, nil, fn, false)
+}
 
+// Inspect walks every entry below root within Walk's entry and depth budgets,
+// without skipping hidden or dependency folders or non-regular entries. For
+// each directory entry, visitDir (when non-nil) runs before descending:
+// returning fs.SkipDir skips descending without marking the walk truncated,
+// and any other error ends the walk. For every non-directory entry (regular
+// files, symbolic links, pipes, devices), visitEntry (when non-nil) runs.
+// truncated reports only that lim.MaxEntries or lim.MaxDepth cut the walk.
+func Inspect(root string, lim Limits, visitDir, visitEntry func(path string, d fs.DirEntry) error) (truncated bool, err error) {
+	return walk(root, lim, visitDir, visitEntry, true)
+}
+
+func walk(root string, lim Limits, visitDir, visitEntry func(string, fs.DirEntry) error, strict bool) (bool, error) {
+	info, err := os.Lstat(root)
+	if err != nil {
+		if !strict && errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !info.IsDir() {
+		if strict {
+			return false, fmt.Errorf("%s is not a directory", filepath.Base(root))
+		}
+		return false, nil
+	}
+	w := walker{lim: lim, visitDir: visitDir, visitEntry: visitEntry, strict: strict}
+	err = w.dir(root, 0)
+	if errors.Is(err, fs.SkipAll) {
+		err = nil
+	}
 	return w.truncated, err
 }
 
 type walker struct {
-	root      string
-	lim       Limits
-	fn        func(path string, d fs.DirEntry) error
-	entries   int
-	truncated bool
+	lim                  Limits
+	visitDir, visitEntry func(string, fs.DirEntry) error
+	strict, truncated    bool
 }
 
-func (w *walker) visit(path string, d fs.DirEntry, werr error) error {
-	switch {
-	case werr != nil:
-		return w.failed(path, d, werr)
-	case path == w.root:
-		return nil
-	}
-
-	if w.entries++; w.entries > w.lim.MaxEntries {
-		w.truncated = true
-
-		return filepath.SkipAll
-	}
-
-	if d.IsDir() {
-		return w.enter(path, d.Name())
-	}
-
-	if !d.Type().IsRegular() {
-		return nil
-	}
-
-	return w.fn(path, d)
-}
-
-// failed handles an unreadable entry: a missing root ends the walk
-// quietly, another root error is returned, and anything below the root is
-// skipped.
-func (w *walker) failed(path string, d fs.DirEntry, werr error) error {
-	if path == w.root {
-		if errors.Is(werr, fs.ErrNotExist) {
-			return filepath.SkipAll
-		}
-
-		return werr
-	}
-
-	if d != nil && d.IsDir() {
-		return filepath.SkipDir
-	}
-
-	return nil
-}
-
-func (w *walker) enter(path, name string) error {
-	if SkipDir(name) {
-		return filepath.SkipDir
-	}
-
-	if depth(w.root, path) > w.lim.MaxDepth {
-		w.truncated = true
-
-		return filepath.SkipDir
-	}
-
-	return nil
-}
-
-// depth counts the folders between root and path (a folder directly in
-// root has depth 1).
-func depth(root, path string) int {
-	rel, err := filepath.Rel(root, path)
+// Read only the remaining budget plus one lookahead. As in ReadDir,
+// a truncated directory retains a sorted filesystem-order prefix.
+func (w *walker) dir(path string, depth int) error {
+	entries, cut, err := readDir(path, w.lim.MaxEntries, syscall.O_NOFOLLOW)
 	if err != nil {
-		return 0
+		if depth == 0 || w.strict {
+			return err
+		}
+		return nil
+	}
+	w.truncated = w.truncated || cut
+	for _, entry := range entries {
+		if w.lim.MaxEntries <= 0 {
+			w.truncated = true
+			return fs.SkipAll
+		}
+		w.lim.MaxEntries--
+		child := filepath.Join(path, entry.Name())
+		if err := w.visit(child, entry, depth); err != nil {
+			if errors.Is(err, fs.SkipDir) {
+				return nil
+			}
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *walker) visit(path string, d fs.DirEntry, depth int) error {
+	if w.strict {
+		return w.visitStrict(path, d, depth)
 	}
 
-	return strings.Count(filepath.ToSlash(rel), "/") + 1
+	switch {
+	case d.IsDir() && SkipDir(d.Name()), !d.IsDir() && !d.Type().IsRegular():
+		return nil
+	case d.IsDir() && depth >= w.lim.MaxDepth:
+		w.truncated = true
+	case d.IsDir():
+		return w.dir(path, depth+1)
+	default:
+		return w.visitEntry(path, d)
+	}
+	return nil
+}
+
+func (w *walker) visitStrict(path string, d fs.DirEntry, depth int) error {
+	if !d.IsDir() {
+		if w.visitEntry != nil {
+			return w.visitEntry(path, d)
+		}
+		return nil
+	}
+
+	if w.visitDir != nil {
+		if err := w.visitDir(path, d); err != nil {
+			if errors.Is(err, fs.SkipDir) {
+				return nil
+			}
+			return err
+		}
+	}
+
+	if depth >= w.lim.MaxDepth {
+		w.truncated = true
+		return nil
+	}
+
+	return w.dir(path, depth+1)
 }
 
 // ReadDir lists at most n entries of one folder, sorted by name, without
@@ -150,9 +183,13 @@ func depth(root, path string) int {
 // are the first the system returned, not the first by name. With n <= 0 it
 // reads one entry to tell an empty folder (not truncated) from a full one.
 func ReadDir(dir string, n int) (entries []fs.DirEntry, truncated bool, err error) {
-	n = max(n, 0)
+	return readDir(dir, n, 0)
+}
 
-	f, err := os.Open(dir)
+func readDir(dir string, n, flags int) (entries []fs.DirEntry, truncated bool, err error) {
+	n = min(max(n, 0), math.MaxInt-1)
+
+	f, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_NONBLOCK|flags, 0)
 	if err != nil {
 		return nil, false, err
 	}
@@ -176,7 +213,7 @@ func ReadDir(dir string, n int) (entries []fs.DirEntry, truncated bool, err erro
 // device or pipe, fails with ErrTooLarge or an error naming its kind,
 // without reading it.
 func ReadFile(path string, limit int64) ([]byte, error) {
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -219,7 +256,7 @@ func ReadHead(path string, n int) ([]byte, error) {
 		return nil, nil
 	}
 
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}

@@ -1415,33 +1415,115 @@ func relWithinRoot(root, path string) (string, bool) {
 	return rel, true
 }
 
-// FolderHasNonQueryFiles reports whether dirPath contains any regular files
-// other than l's queries, legacy .bqui.json sidecars, .DS_Store, or files
-// under .bqlang/bqui/ (bounded by fsbound.DefaultLimits). Used to guard folder
-// Move to Trash in mixed repositories.
+// FolderHasNonQueryFiles reports whether dirPath contains any entries other
+// than l's queries, legacy .bqui.json sidecars, .DS_Store, or bqui's own
+// .bqlang/bqui metadata (bounded by fsbound.DefaultLimits). truncated reports
+// that the scan hit its entry or depth limit before verifying every entry.
 func (l *Library) FolderHasNonQueryFiles(dirPath string) (hasOther, truncated bool, err error) {
-	stopErr := errors.New("non-query file found")
+	listing, other, err := l.InspectForTrash(dirPath)
+	return other, listing.Truncated, err
+}
+
+// InspectForTrash verifies the folder and collects the query paths for
+// sidecar cleanup in one walk. Only paths are populated in the listing.
+// Unrecognized hidden or dependency directories, symbolic links, non-query
+// files and incomplete scans preclude removal.
+func (l *Library) InspectForTrash(dirPath string) (listing Listing, hasOther bool, err error) {
+	listing.Limit = fsbound.DefaultLimits.MaxEntries
+	errStop := errors.New("non-query entry found")
 	exts := l.queryExts()
 
-	truncated, err = fsbound.Walk(dirPath, fsbound.DefaultLimits, func(p string, _ fs.DirEntry) error {
-		base := filepath.Base(p)
-		if base == ".DS_Store" {
+	listing.Truncated, err = fsbound.Inspect(
+		dirPath,
+		fsbound.DefaultLimits,
+		func(p string, d fs.DirEntry) error {
+			if !allowedTrashDir(dirPath, p, d) {
+				hasOther = true
+				return errStop
+			}
 			return nil
-		}
-
-		if _, _, ok := cutQueryExt(base, exts); ok || strings.HasSuffix(strings.ToLower(base), LegacySidecarExt) {
+		},
+		func(p string, d fs.DirEntry) error {
+			isQuery, ok := allowedTrashEntry(dirPath, p, d, exts)
+			if !ok {
+				hasOther = true
+				return errStop
+			}
+			if isQuery {
+				listing.Queries = append(listing.Queries, Query{Path: p})
+			}
 			return nil
-		}
+		},
+	)
+	if errors.Is(err, errStop) {
+		return listing, true, nil
+	}
+	return listing, hasOther, err
+}
 
-		hasOther = true
-
-		return stopErr
-	})
-	if errors.Is(err, stopErr) {
-		return true, truncated, nil
+func bqlangTail(dirPath, p string) ([]string, bool) {
+	rel, err := filepath.Rel(dirPath, p)
+	if err != nil {
+		return nil, false
 	}
 
-	return hasOther, truncated, err
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	idx := slices.Index(parts, ".bqlang")
+	if idx < 0 {
+		return nil, false
+	}
+
+	return parts[idx+1:], true
+}
+
+func allowedTrashDir(dirPath, p string, d fs.DirEntry) bool {
+	tail, inBqlang := bqlangTail(dirPath, p)
+	if !inBqlang {
+		return d.Name() == ".bqlang" || !fsbound.SkipDir(d.Name())
+	}
+
+	switch len(tail) {
+	case 0:
+		return true
+	case 1:
+		return tail[0] == "bqui"
+	case 2:
+		return tail[0] == "bqui" && tail[1] == "queries"
+	default:
+		return tail[0] == "bqui" && tail[1] == "queries" && !fsbound.SkipDir(d.Name())
+	}
+}
+
+func allowedTrashEntry(dirPath, p string, d fs.DirEntry, exts []string) (isQuery, ok bool) {
+	if !d.Type().IsRegular() {
+		return false, false
+	}
+
+	name := d.Name()
+	if name == ".DS_Store" {
+		return false, true
+	}
+
+	if tail, inBqlang := bqlangTail(dirPath, p); inBqlang {
+		if len(tail) == 2 && tail[0] == "bqui" && tail[1] == "tree.json" {
+			return false, true
+		}
+
+		isSidecar := len(tail) >= 3 && tail[0] == "bqui" && tail[1] == "queries" &&
+			strings.HasSuffix(strings.ToLower(name), SidecarExt)
+
+		return false, isSidecar
+	}
+
+	if strings.HasSuffix(strings.ToLower(name), LegacySidecarExt) {
+		return false, true
+	}
+
+	if _, _, match := cutQueryExt(name, exts); match {
+		return true, true
+	}
+
+	return false, false
 }
 
 // NewID returns a random UUID.

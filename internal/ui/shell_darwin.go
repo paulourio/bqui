@@ -198,6 +198,7 @@ type Shell struct {
 	closing, closed bool
 	layoutRestored  bool   // set once restoreLayout loads saved expansion and table folds
 	workbooksStale  bool   // a Workbooks rebuild is queued (rebuildWorkbooksSoon)
+	trashInspecting bool   // a folder Move to Trash scan is running (TrashWorkbook)
 	slotErr         string // the Open Query listing error last shown ("" after a good read)
 
 	// closePending is set while shouldClose waits for the editor and the

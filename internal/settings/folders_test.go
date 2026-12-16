@@ -107,4 +107,69 @@ func TestWorkbookFoldersBound(t *testing.T) {
 	if !truncated || len(paths) != n-1 {
 		t.Errorf("past the bound: %d folders, truncated %v; want %d, true", len(paths), truncated, n-1)
 	}
+
+	active := filepath.Join(lib.Root, "wb07")
+	paths, _, truncated = WorkbookFolders(lib, filepath.Join(active, "q.sql"), 1)
+	if !truncated || len(paths) != 1 || paths[0] != active {
+		t.Errorf("active workbook missing from %v", paths)
+	}
+}
+
+func TestWorkbookFoldersOrderAndNestedAncestorsAtCap(t *testing.T) {
+	repo := t.TempDir()
+	root := filepath.Join(repo, "lib")
+	mkdirs(t, repo, ".git", "lib/a/b", "lib/c")
+	for _, f := range []string{"lib/a/b/q.sql", "lib/c/r.sql"} {
+		if err := os.WriteFile(filepath.Join(repo, f), []byte("SELECT 1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	lib, err := store.OpenFolder(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lib.Close()
+
+	_, names, truncated := WorkbookFolders(lib, filepath.Join(lib.Root, "a", "b", "q.sql"), 500)
+	if truncated {
+		t.Fatal("unexpected truncation")
+	}
+
+	repoLabel := "Repo: " + filepath.Base(store.CanonicalPath(repo))
+	idxRepo := slices.Index(names, repoLabel)
+	idxA := slices.Index(names, "a")
+	idxAB := slices.Index(names, "a/b")
+	if idxRepo != 0 || idxAB < idxRepo || idxAB < idxA {
+		t.Errorf("non-truncated order scrambled to %v (repo=%d, a=%d, a/b=%d)", names, idxRepo, idxA, idxAB)
+	}
+
+	// At cap, both the active nested folder and its enclosing parent workbook remain present in order.
+	root2 := t.TempDir()
+	for i := range 10 {
+		q := filepath.Join(root2, fmt.Sprintf("wb%02d", i), "seed.sql")
+		mkdirs(t, root2, fmt.Sprintf("wb%02d", i))
+		if werr := os.WriteFile(q, []byte("SELECT 1\n"), 0o600); werr != nil {
+			t.Fatal(werr)
+		}
+	}
+
+	nested := filepath.Join(root2, "wb09", "sub", "q.sql")
+	mkdirs(t, root2, "wb09/sub")
+	if werr := os.WriteFile(nested, []byte("SELECT 1\n"), 0o600); werr != nil {
+		t.Fatal(werr)
+	}
+
+	lib2, err := store.OpenFolder(root2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lib2.Close()
+
+	_, names2, trunc2 := WorkbookFolders(lib2, nested, 5)
+	idxParent := slices.Index(names2, "wb09")
+	idxChild := slices.Index(names2, "wb09/sub")
+	if !trunc2 || len(names2) != 5 || idxParent < 0 || idxChild < 0 || idxParent >= idxChild {
+		t.Errorf("capped nested ancestors = %v (truncated=%v), want both wb09 and wb09/sub in order", names2, trunc2)
+	}
 }

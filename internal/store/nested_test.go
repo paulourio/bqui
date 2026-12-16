@@ -428,3 +428,147 @@ func TestSettingsRecentFoldersBoundAndDedupe(t *testing.T) {
 		t.Fatalf("ClearRecentFolders failed: %v", s.RecentFolders)
 	}
 }
+
+func TestInspectForTrashAllowsOwnMetadataAndRejectsOthers(t *testing.T) {
+	parent := t.TempDir()
+	wbDir := filepath.Join(parent, "analytics")
+	if err := os.MkdirAll(filepath.Join(wbDir, "sub"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+
+	q1 := filepath.Join(wbDir, "revenue.sql")
+	q2 := filepath.Join(wbDir, "sub", "margin.sql")
+	for _, p := range []string{q1, q2} {
+		if err := os.WriteFile(p, []byte("SELECT 1;\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Simulate wbDir having been opened standalone previously, creating
+	// <wbDir>/.bqlang/bqui/queries/{revenue.json,sub/margin.json} and tree.json.
+	if err := WriteSidecar(q1, Sidecar{Chart: json.RawMessage(`{"v":1,"type":"bar"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteSidecar(q2, Sidecar{Chart: json.RawMessage(`{"v":1,"type":"line"}`)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteTreeMeta(wbDir, TreeMeta{Titles: map[string]string{"revenue.sql": "Revenue"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wbDir, ".DS_Store"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	lib, err := OpenFolder(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lib.Close()
+
+	ls, hasOther, err := lib.InspectForTrash(wbDir)
+	if err != nil || ls.Truncated || hasOther || len(ls.Queries) != 2 {
+		t.Fatalf("own .bqlang/bqui metadata rejected: Truncated=%v hasOther=%v queries=%d err=%v",
+			ls.Truncated, hasOther, len(ls.Queries), err)
+	}
+	if other, trunc, ferr := lib.FolderHasNonQueryFiles(wbDir); ferr != nil || other || trunc {
+		t.Fatalf("FolderHasNonQueryFiles with own metadata = (%v, %v, %v), want (false, false, nil)", other, trunc, ferr)
+	}
+
+	// Non-bqui metadata, skipped trees, and symlinks must report hasOther=true, Truncated=false.
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, dir string)
+	}{
+		{
+			name: "bqlang-config",
+			setup: func(t *testing.T, dir string) {
+				p := filepath.Join(dir, ".bqlang", "config.toml")
+				if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte("[bigquery]\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "bqlang-snippets",
+			setup: func(t *testing.T, dir string) {
+				p := filepath.Join(dir, ".bqlang", "snippets", "s.toml")
+				if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte("sql = 'SELECT 1'\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "git-dir",
+			setup: func(t *testing.T, dir string) {
+				p := filepath.Join(dir, ".git", "config")
+				if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte("[core]\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "vendor-dir",
+			setup: func(t *testing.T, dir string) {
+				p := filepath.Join(dir, "vendor", "x.go")
+				if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(p, []byte("package x\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "symlink",
+			setup: func(t *testing.T, dir string) {
+				if err := os.Symlink(q1, filepath.Join(dir, "linked.sql")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			caseDir := filepath.Join(parent, "case-"+tc.name)
+			if err := os.MkdirAll(caseDir, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(caseDir, "q.sql"), []byte("SELECT 1\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			tc.setup(t, caseDir)
+
+			cls, cOther, cerr := lib.InspectForTrash(caseDir)
+			if cerr != nil || !cOther || cls.Truncated {
+				t.Fatalf("InspectForTrash(%s) = (Truncated:%v, hasOther:%v, err:%v), want (false, true, nil)",
+					tc.name, cls.Truncated, cOther, cerr)
+			}
+		})
+	}
+
+	// Depth truncation reports Truncated=true and hasOther=false.
+	deepDir := filepath.Join(parent, "deep")
+	deepFile := filepath.Join(deepDir, "d1/d2/d3/d4/d5/d6/d7/d8/d9/q.sql")
+	if err := os.MkdirAll(filepath.Dir(deepFile), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(deepFile, []byte("SELECT 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dls, dOther, derr := lib.InspectForTrash(deepDir)
+	if derr != nil || !dls.Truncated || dOther {
+		t.Fatalf("deep InspectForTrash = (Truncated:%v, hasOther:%v, err:%v), want (true, false, nil)",
+			dls.Truncated, dOther, derr)
+	}
+	if fOther, fTrunc, ferr := lib.FolderHasNonQueryFiles(deepDir); ferr != nil || fOther || !fTrunc {
+		t.Fatalf("deep FolderHasNonQueryFiles = (%v, %v, %v), want (false, true, nil)", fOther, fTrunc, ferr)
+	}
+}
