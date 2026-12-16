@@ -83,7 +83,8 @@ type QueryResult struct {
 	DMLAffected int64
 	DML         *bigquery.DmlStatistics // jobs.query's dmlStats (nil when absent)
 	SessionID   string
-	JobDetails  *bigquery.Job // full job (statistics, plan) when a job exists
+	Warnings    []*bigquery.ErrorProto // diagnostics from a successful job
+	JobDetails  *bigquery.Job          // full job (statistics, plan) when a job exists
 	Elapsed     time.Duration
 	// CreationReason explains why a job was created in optional mode.
 	CreationReason string
@@ -114,7 +115,9 @@ func (c *Client) Query(ctx context.Context, req QueryRequest) (*QueryResult, err
 		req.OnJob(*res.Job)
 	}
 
-	if err := queryErrorFromProtos(resp.Errors); err != nil && resp.JobComplete {
+	// Job-backed responses may include nonfatal warnings. attachJob
+	// checks the terminal errorResult after the last page of metadata.
+	if err := queryErrorFromProtos(resp.Errors); err != nil && resp.JobComplete && (res.Job == nil || res.DryRun) {
 		return res, err
 	}
 
@@ -275,6 +278,7 @@ func fromQueryResponse(resp *bigquery.QueryResponse) *QueryResult {
 	res := &QueryResult{
 		Job:         jobRefFrom(resp.JobReference),
 		QueryID:     resp.QueryId,
+		Warnings:    resp.Errors,
 		Schema:      resp.Schema,
 		TotalRows:   resp.TotalRows,
 		PageToken:   resp.PageToken,
@@ -302,10 +306,11 @@ func fromQueryResponse(resp *bigquery.QueryResponse) *QueryResult {
 // inline rows at most. Polls stay generic (a raw poll would have to keep
 // errors, cacheHit and the DML counts), so their rows are encoded once.
 func completeResult(res *QueryResult, qr *bigquery.GetQueryResultsResponse, rows int64) error {
-	if err := queryErrorFromProtos(qr.Errors); err != nil {
-		return err
+	if qr.Schema != nil && !validFields(qr.Schema.Fields) {
+		return ErrBadRow
 	}
 
+	res.Warnings = qr.Errors
 	res.RawRows = nil
 
 	if qr.Rows != nil {
@@ -407,6 +412,10 @@ func (c *Client) attachJob(ctx context.Context, res *QueryResult) error {
 
 	if job.Status != nil && job.Status.ErrorResult != nil {
 		return JobError(job.Status.ErrorResult)
+	}
+
+	if len(res.Warnings) == 0 && job.Status != nil {
+		res.Warnings = job.Status.Errors
 	}
 
 	if job.Configuration != nil && job.Configuration.Query != nil && job.Configuration.Query.DestinationTable != nil {

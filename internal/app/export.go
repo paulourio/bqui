@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/export"
 	"github.com/paulourio/bqui/internal/results"
+	"github.com/paulourio/bqui/internal/store"
 )
 
 // ExportSource is what to export: a table through the Storage Read API
@@ -74,7 +77,7 @@ func SnapshotCoverage(snap RunSnapshot) Coverage {
 
 	return Coverage{
 		Loaded: loaded, Total: snap.TotalRows,
-		Sample: snap.More || snap.LoadingMore || !complete || snap.TotalRows > loaded,
+		Sample: snap.Truncated || snap.FetchErr != nil || snap.More || snap.LoadingMore || !complete || snap.TotalRows > loaded,
 	}
 }
 
@@ -128,9 +131,20 @@ func (rn *Runner) Export(src ExportSource, path string, f export.Format, opts ex
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	ex := &exporter{rn: rn, src: src, path: path, format: f, opts: opts, progress: progress, started: time.Now()}
+	key := exportPathKey(path)
+	ex := &exporter{
+		cancel: cancel, rn: rn, src: src, path: path, key: key,
+		format: f, opts: opts, progress: progress, started: time.Now(),
+	}
+
+	slot, prev := acquireExportSlot(key, ex)
+	ex.slot = slot
+	if prev != nil {
+		prev.cancel()
+	}
 
 	go func() {
+		defer releaseExportSlot(key, slot, ex)
 		err := ex.run(ctx)
 		release()
 		ex.mu.Lock()
@@ -138,7 +152,7 @@ func (rn *Runner) Export(src ExportSource, path string, f export.Format, opts ex
 		ex.mu.Unlock()
 
 		p.Done, p.Elapsed = true, time.Since(ex.started)
-		p.Cancelled = ctx.Err() != nil && err != nil
+		p.Cancelled = errors.Is(err, context.Canceled) || ctx.Err() != nil && err != nil
 
 		if !p.Cancelled {
 			p.Err = err
@@ -154,10 +168,66 @@ func (rn *Runner) Export(src ExportSource, path string, f export.Format, opts ex
 	return cancel
 }
 
+// Different windows can export through different runners. A replacement
+// cancels its predecessor across runners using a per-destination slot keyed by
+// canonical path, so renames to unrelated files never block one another and
+// inactive entries leave the map immediately.
+type exportSlot struct {
+	pubMu   sync.Mutex
+	current *exporter
+	refs    int
+}
+
+var (
+	exportSlotsMu sync.Mutex
+	exportSlots   = map[string]*exportSlot{}
+)
+
+func exportPathKey(path string) string {
+	canon := store.CanonicalPath(path)
+	if runtime.GOOS == "darwin" {
+		return strings.ToLower(canon)
+	}
+
+	return canon
+}
+
+func acquireExportSlot(key string, ex *exporter) (*exportSlot, *exporter) {
+	exportSlotsMu.Lock()
+	slot := exportSlots[key]
+	if slot == nil {
+		slot = &exportSlot{}
+		exportSlots[key] = slot
+	}
+
+	prev := slot.current
+	slot.current = ex
+	slot.refs++
+	exportSlotsMu.Unlock()
+
+	return slot, prev
+}
+
+func releaseExportSlot(key string, slot *exportSlot, ex *exporter) {
+	exportSlotsMu.Lock()
+	if slot.current == ex {
+		slot.current = nil
+	}
+
+	slot.refs--
+	if slot.refs == 0 {
+		delete(exportSlots, key)
+	}
+	exportSlotsMu.Unlock()
+}
+
 type exporter struct {
+	cancel   context.CancelFunc
 	rn       *Runner
 	src      ExportSource
 	path     string
+	key      string
+	slot     *exportSlot
 	format   export.Format
 	opts     export.Options
 	progress func(ExportProgress)
@@ -232,13 +302,31 @@ func (ex *exporter) run(ctx context.Context) (err error) {
 		return fmt.Errorf("app: export: %w", err)
 	}
 
-	if err = os.Rename(tmp, ex.path); err != nil {
+	if err = ex.publish(ctx, tmp); err != nil {
 		return fmt.Errorf("app: export: %w", err)
 	}
 
 	ex.report(0, cw.n)
 
 	return nil
+}
+
+// publish commits at the final cancellation check under the destination's
+// publication lock. A replacement started after that point can only rename
+// its file after this one.
+func (ex *exporter) publish(ctx context.Context, tmp string) error {
+	ex.slot.pubMu.Lock()
+	defer ex.slot.pubMu.Unlock()
+
+	exportSlotsMu.Lock()
+	active := ex.slot.current == ex
+	exportSlotsMu.Unlock()
+
+	if !active || ctx.Err() != nil {
+		return context.Canceled
+	}
+
+	return os.Rename(tmp, ex.path)
 }
 
 func (ex *exporter) fromStorage(ctx context.Context, cw *countingWriter) error {
@@ -278,6 +366,13 @@ func (ex *exporter) openTable(ctx context.Context) ([]results.Field, StorageSess
 		return nil, nil, err
 	}
 
+	fields := results.FieldsFromREST(t.Schema.Fields)
+	if sc := sess.Schema(); sc != nil {
+		if err := results.CheckArrowSchema(fields, sc); err != nil {
+			return nil, nil, err
+		}
+	}
+
 	ex.mu.Lock()
 	ex.p.EstRows, ex.p.ScannedEst = sess.EstimatedRows(), sess.EstimatedBytes()
 	ex.mu.Unlock()
@@ -286,7 +381,7 @@ func (ex *exporter) openTable(ctx context.Context) ([]results.Field, StorageSess
 		return nil, nil, err
 	}
 
-	return results.FieldsFromREST(t.Schema.Fields), sess, nil
+	return fields, sess, nil
 }
 
 // writeRecords streams Arrow records into Parquet or Arrow IPC.
@@ -357,6 +452,10 @@ func (ex *exporter) writeBatch(rw export.RowWriter, rows [][]any, cw *countingWr
 	err = rw.WriteRows(rows)
 
 	if sf, ok := errors.AsType[*export.SheetFullError](err); ok {
+		if ex.p.Rows+int64(sf.Rows) == 0 {
+			return false, fmt.Errorf("app: export: first row exceeds sheet limit (%s)", sf.Limit)
+		}
+
 		ex.mu.Lock()
 		ex.p.Truncated = sf
 		ex.mu.Unlock()

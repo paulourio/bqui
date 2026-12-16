@@ -148,3 +148,27 @@ func TestInlineResultSpillBound(t *testing.T) {
 		}
 	})
 }
+
+// The entire first page forms one chunk. Only whole rows that fit can
+// appear in the partial grid, and it must carry the sample warning.
+func TestInlineSpillFitsWholeRows(t *testing.T) {
+	const width = 40 << 10
+	raw := makeInlineJSON(3, width)
+	for _, want := range []int{1, 2, 3} {
+		capBytes := int64(len(makeInlineJSON(want, width)))
+		be := &inlineTestBackend{rawRows: raw, rows: 3}
+		rn := NewRunner(RunnerOptions{
+			Backend: be, Post: func(f func()) { f() }, SpillDir: t.TempDir(), MaxSpillBytes: capBytes,
+		})
+		r := rn.Start(bq.QueryRequest{})
+		s := wait(t, r)
+		if s.State != RunDone || r.spill == nil {
+			t.Fatal(s.State, s.Err)
+		}
+		got := SnapshotCoverage(s)
+		if got.Loaded != int64(want) || got.Sample != (want < 3) || r.spill.Bytes() != capBytes {
+			t.Errorf("limit %d: coverage=%+v bytes=%d", capBytes, got, r.spill.Bytes())
+		}
+		r.Close()
+	}
+}

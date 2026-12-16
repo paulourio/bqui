@@ -381,15 +381,17 @@ const (
 
 // bytes is the memory a rendered row holds: its cells (with the unused
 // ones of its line-0 slab) and line indexes,
-// the column headers (two slices and the extent) and the struct itself with its cache entry.
+// the column headers and the struct itself with its cache entry.
+// Charge the payload too: the row can outlive the chunk it came from.
 func (r *renderedRow) bytes() int64 {
-	n, idx := int64(r.slack), int64(0)
+	n, idx, payload := int64(r.slack), int64(0), int64(0)
 	for i := range r.cols {
 		n += int64(len(r.cols[i].cells))
 		idx += int64(len(r.cols[i].lines))
+		payload += r.cols[i].payload
 	}
 
-	return cellSize*n + 4*idx + (2*sliceHeader+8)*int64(len(r.cols)) + 48
+	return payload + cellSize*n + 4*idx + (2*sliceHeader+16)*int64(len(r.cols)) + 48
 }
 
 // rowsBytes estimates the heap a decoded chunk holds, from a deterministic

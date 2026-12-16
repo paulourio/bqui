@@ -1,10 +1,12 @@
 package results
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"math/rand/v2"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -236,5 +238,57 @@ func TestRowsBytesDeterministic(t *testing.T) {
 
 	if ratio < 0.5 || ratio > 2 {
 		t.Fatalf("estimate %d B vs measured %.0f B (ratio %.2f)", est, measured, ratio)
+	}
+}
+
+func TestRowCacheChargesRetainedPayload(t *testing.T) {
+	const size = 1 << 20
+	fields := []Field{{Name: "text", Type: TypeString}, {Name: "data", Type: TypeBytes}}
+	store := &MemoryStore{}
+	grid := NewGrid(fields, store)
+	defer grid.Release()
+	AppendRows(grid, store, [][]any{{strings.Repeat("x", size), make([]byte, size)}})
+	grid.Finish(nil)
+	if _, _, err := grid.Cell(0, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := grid.CacheStats().RowBytes; got < 2*size {
+		t.Errorf("retained %d payload bytes, charged %d", 2*size, got)
+	}
+}
+
+func TestRowCacheEvicts45x4MiBPayloads(t *testing.T) {
+	const chunks = 45
+	const size = 4 << 20
+	fields := []Field{{Name: "s", Type: TypeString}}
+	spill, err := NewSpillStore(t.TempDir(), func(raw []byte) ([][]any, error) {
+		return [][]any{{string(raw)}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer spill.Close()
+
+	g := NewGrid(fields, spill)
+	defer g.Release()
+
+	for i := range chunks {
+		blob := bytes.Repeat([]byte{byte('A' + i%26)}, size)
+		blob[0] = byte(i)
+		if err := AppendSpilled(g, spill, blob); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.Finish(nil)
+
+	for i := range chunks {
+		if _, _, err := g.Cell(int64(i), 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	st := g.CacheStats()
+	if st.RowBytes > rowCacheBytes || st.ChunkBytes > chunkCacheBytes {
+		t.Fatalf("cache stats exceeded budget: %+v", st)
 	}
 }

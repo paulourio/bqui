@@ -48,6 +48,9 @@ func ParseRawPage(body []byte) (*RawPage, error) {
 		return nil, fmt.Errorf("bq: parse result page: %w", err)
 	}
 
+	if p.Schema != nil && !validFields(p.Schema.Fields) {
+		return nil, ErrBadRow
+	}
 	rows := []byte(p.Rows)
 	if string(rows) == "null" {
 		rows = nil

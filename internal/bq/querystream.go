@@ -146,6 +146,11 @@ func readQueryResponse(body io.Reader, maxRows int64, skipJobRows bool, abandone
 		}
 	}
 
+	if !skipped {
+		if err := closeQueryResponse(dec); err != nil {
+			return nil, nil, false, err
+		}
+	}
 	raw, err := json.Marshal(meta)
 	if err != nil {
 		return nil, nil, false, err
@@ -155,6 +160,9 @@ func readQueryResponse(body io.Reader, maxRows int64, skipJobRows bool, abandone
 		return nil, nil, false, fmt.Errorf("bq: query response: %w", err)
 	}
 
+	if resp.Schema != nil && !validFields(resp.Schema.Fields) {
+		return nil, nil, false, ErrBadRow
+	}
 	if skipped {
 		// Rows are only sent for a finished query; what follows them
 		// (cache hit, bytes, statement, creation reason) comes from jobs.get.
@@ -168,6 +176,23 @@ func readQueryResponse(body io.Reader, maxRows int64, skipJobRows bool, abandone
 	}
 
 	return &resp, rows, false, nil
+}
+
+func closeQueryResponse(dec *json.Decoder) error {
+	if _, err := dec.Token(); err != nil {
+		return fmt.Errorf("bq: closing query response: %w", err)
+	}
+
+	tok, err := dec.Token()
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+
+	if err != nil {
+		return fmt.Errorf("bq: trailing data in query response: %w", err)
+	}
+
+	return fmt.Errorf("bq: trailing data in query response: %v", tok)
 }
 
 // readQueryField reads one field of a jobs.query answer: metadata into

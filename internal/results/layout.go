@@ -118,8 +118,9 @@ func Render(fields []Field, row []any) [][]Cell {
 // cells: cells[i] sits on line lines[i] (ascending). A column with a cell
 // on every line drops the index (lines == nil, cells[line]).
 type column struct {
-	cells []Cell
-	lines []int32
+	cells   []Cell
+	lines   []int32
+	payload int64 // heap bytes retained behind cells' non-nil values
 	// extent is how many of the row's lines the column's nested table
 	// covers: the lines of its outermost repeated field, or 1 for a column
 	// outside any array. The grid rules the lines it covers.
@@ -278,6 +279,14 @@ func (r *renderer) extent(f Field, v any, col int) {
 	}
 }
 
+func cellPayload(v any) int64 {
+	if v == nil {
+		return 0
+	}
+
+	return valueBytes(v)
+}
+
 func (r *renderer) set(col, line int, c Cell) {
 	if line >= r.lines {
 		return
@@ -299,6 +308,7 @@ func (r *renderer) set(col, line int, c Cell) {
 
 		r.first[col] = c
 		sc.cells = r.first[col : col+1 : col+1]
+		sc.payload = cellPayload(c.V)
 
 		if r.lines > 1 {
 			sc.lines = lineZero[:1:1]
@@ -312,6 +322,7 @@ func (r *renderer) set(col, line int, c Cell) {
 	// second set of one of its lines overwrites the cell; appending would
 	// leave more cells than lines.
 	if sc.lines == nil && line < len(sc.cells) {
+		sc.payload += cellPayload(c.V) - cellPayload(sc.cells[line].V)
 		sc.cells[line] = c
 
 		return
@@ -321,18 +332,21 @@ func (r *renderer) set(col, line int, c Cell) {
 
 	if n := len(sc.lines); n == 0 || sc.lines[n-1] < l {
 		sc.lines, sc.cells = append(sc.lines, l), append(sc.cells, c)
+		sc.payload += cellPayload(c.V)
 
 		return
 	}
 
 	i, found := slices.BinarySearch(sc.lines, l)
 	if found {
+		sc.payload += cellPayload(c.V) - cellPayload(sc.cells[i].V)
 		sc.cells[i] = c
 
 		return
 	}
 
 	sc.lines, sc.cells = slices.Insert(sc.lines, i, l), slices.Insert(sc.cells, i, c)
+	sc.payload += cellPayload(c.V)
 }
 
 // field renders f's value starting at line and returns the lines it used.
@@ -376,16 +390,20 @@ func (r *renderer) leafRun(sc *column, items []any, line int) int {
 		return 0
 	}
 
+	var payload int64
+
 	cells := make([]Cell, count)
 	for k := range count {
 		if it := items[k]; it == nil {
 			cells[k] = Cell{Kind: Null}
 		} else {
 			cells[k] = Cell{Kind: Value, V: it}
+			payload += valueBytes(it)
 		}
 	}
 
 	sc.cells = cells
+	sc.payload = payload
 	if line > 0 || count < r.lines {
 		lines := make([]int32, count)
 		for k := range count {

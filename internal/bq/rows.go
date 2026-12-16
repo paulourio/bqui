@@ -30,8 +30,20 @@ var ErrBadRow = errors.New("bq: row does not match schema")
 //	STRUCT/RECORD                []any, one value per field, in schema order
 //	REPEATED (any type)          []any of the element values (never nil)
 
+func validFields(fields []*bigquery.TableFieldSchema) bool {
+	for _, field := range fields {
+		if field == nil || !validFields(field.Fields) {
+			return false
+		}
+	}
+	return true
+}
+
 // DecodeRows converts REST rows into Go values following fields.
 func DecodeRows(fields []*bigquery.TableFieldSchema, rows []*bigquery.TableRow) ([][]any, error) {
+	if !validFields(fields) {
+		return nil, ErrBadRow
+	}
 	out := make([][]any, len(rows))
 
 	for i, r := range rows {
