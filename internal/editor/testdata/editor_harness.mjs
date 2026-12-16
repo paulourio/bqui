@@ -279,7 +279,7 @@ export async function createEditorHarness(opts = {}) {
   const cursorSelListeners = [];
   const cursorPosListeners = [];
   const currentOptions = { cursorStyle: 'line', readOnly: false, quickSuggestions: { other: 'on' } };
-  let currentDecos = [];
+  const decoCollections = [];
   let scrollTop = 0;
   const clipboardState = { text: '' };
 
@@ -595,11 +595,15 @@ export async function createEditorHarness(opts = {}) {
           removeOverlayWidget() {},
           changeViewZones(cb) { cb({ addZone: () => 1, removeZone() {}, layoutZone() {} }); },
           deltaDecorations: (oldIds, newDecos) => curModel.deltaDecorations(oldIds, newDecos),
-          createDecorationsCollection: () => ({
-            set(d) { currentDecos = d.slice(); },
-            clear() { currentDecos = []; },
-            getRange: () => null,
-          }),
+          createDecorationsCollection: () => {
+            const entry = { decos: [] };
+            decoCollections.push(entry);
+            return {
+              set(d) { entry.decos = d.slice(); },
+              clear() { entry.decos = []; },
+              getRange: () => null,
+            };
+          },
           createContextKey: (k, v) => ({ set(nv) { contextKeys[k] = nv; }, get: () => contextKeys[k] ?? v }),
           getContribution: id => contributions.get(id) || null,
           setContribution: (id, c) => { contributions.set(id, c); },
@@ -828,7 +832,7 @@ export async function createEditorHarness(opts = {}) {
     get inlineProvider() { return inlineProvider; },
     completionProviders,
     get ed() { return activeEditor; },
-    get decos() { return currentDecos; },
+    get decos() { return decoCollections.flatMap(c => c.decos); },
     recv,
     sendKey,
     sendKeys,

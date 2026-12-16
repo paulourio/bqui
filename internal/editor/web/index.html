@@ -123,6 +123,9 @@
   .bqui-vim-bar-msg { opacity: .75; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .bqui-vim-search { background: var(--vscode-editor-findMatchHighlightBackground, rgba(234, 92, 0, .28)); }
   .bqui-vim-search-current { background: var(--vscode-editor-findMatchBackground, rgba(81, 92, 106, .55)); }
+  .bqui-vim-block-sel { background-color: var(--vscode-editor-inactiveSelectionBackground, var(--vscode-editor-selectionBackground, rgba(128, 128, 128, .35))); }
+  .monaco-editor.focused .bqui-vim-block-sel,
+  .monaco-editor .focused .bqui-vim-block-sel { background-color: var(--vscode-editor-selectionBackground, rgba(38, 79, 120, .5)); }
   /* Hop word/char/line jump overlay (bqui-vim.js), zero-cost when inactive. */
   .bqui-vim-hop-dim .view-lines { opacity: .42; }
   .bqui-vim-hop-layer {

@@ -827,6 +827,7 @@
     var exHistory = [];
     var lastSearch = null; // { pattern, dir: 1|-1 }
     var searchDecos = null;
+    var blockDecos = null;
     var searchHighlighted = false;
     var lastVisualRange = null; // { startLine, endLine }
 
@@ -926,7 +927,10 @@
 
     function setMode(next) {
       curMode = next;
-      if (next !== 'V-BLOCK') blockState = null;
+      if (next !== 'V-BLOCK') {
+        blockState = null;
+        clearBlockHighlight();
+      }
       clearPending();
       applyCursorStyle();
       emitMode();
@@ -1949,35 +1953,50 @@
       };
     }
 
+    function ensureBlockDecos() {
+      if (!blockDecos && typeof ed.createDecorationsCollection === 'function') {
+        blockDecos = ed.createDecorationsCollection();
+      }
+      return blockDecos;
+    }
+
+    function clearBlockHighlight() {
+      if (blockDecos) blockDecos.clear();
+    }
+
+    // Visual Block paints its inclusive [leftVis..rightVis] rectangle via a
+    // dedicated decoration collection and keeps one collapsed block cursor on
+    // blockState.head. Monaco half-open selections would place a block cursor
+    // one column past the right edge (skipping the anchor column on h/l) and
+    // draw one block cursor on every row.
     function syncBlockSelections(model) {
       if (!model || !blockState) return;
       var b = blockBounds(model, blockState);
-      var headRight = blockState.endOfLine || blockState.headCol >= blockState.anchorCol;
-      var primary = null;
-      var others = [];
+      var decos = [];
       for (var ln = b.topLine; ln <= b.botLine; ln++) {
         var lt = model.getLineContent(ln);
         var cpLen = countCodePoints(lt);
-        var sel = null;
         if (cpLen >= b.leftVis) {
           var sc = colAtVisual(lt, b.leftVis);
           var ec = (b.endOfLine || cpLen < b.rightVis) ? (lt.length + 1) : nextCodePointCol(lt, colAtVisual(lt, b.rightVis));
-          sel = headRight ? new monaco.Selection(ln, sc, ln, ec) : new monaco.Selection(ln, ec, ln, sc);
-        } else if (ln === b.hLine) {
-          var endC = lt.length + 1;
-          sel = new monaco.Selection(ln, endC, ln, endC);
-        }
-        if (sel) {
-          if (ln === b.hLine) primary = sel;
-          else others.push(sel);
+          if (ec > sc) {
+            decos.push({
+              range: new monaco.Range(ln, sc, ln, ec),
+              options: {
+                description: 'bqui-vim-block',
+                className: 'bqui-vim-block-sel',
+                stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
+              },
+            });
+          }
         }
       }
-      var sels = primary ? [primary].concat(others) : others;
-      if (!sels.length) {
-        var p = clampNormalPos(model, blockState.head);
-        sels = [new monaco.Selection(p.lineNumber, p.column, p.lineNumber, p.column)];
-      }
-      setSelectionsVim(sels);
+      var coll = ensureBlockDecos();
+      if (coll) coll.set(decos);
+      var hLt = model.getLineContent(b.hLine);
+      var hCol = b.endOfLine ? maxNormalCol(model, b.hLine) : colAtVisual(hLt, blockState.headCol);
+      var p = clampNormalPos(model, makePos(b.hLine, hCol));
+      setSelectionsVim([new monaco.Selection(p.lineNumber, p.column, p.lineNumber, p.column)]);
     }
 
     function enterVisualBlock(count, hasCnt) {
@@ -3081,6 +3100,19 @@
     function currentWordOrSelection() {
       var model = ed.getModel();
       if (!model) return '';
+      if (curMode === 'V-BLOCK' && blockState) {
+        var b = blockBounds(model, blockState);
+        var blt = model.getLineContent(b.hLine);
+        var bcp = countCodePoints(blt);
+        if (bcp >= b.leftVis) {
+          var bsc = colAtVisual(blt, b.leftVis);
+          var bec = (b.endOfLine || bcp < b.rightVis) ? (blt.length + 1) : nextCodePointCol(blt, colAtVisual(blt, b.rightVis));
+          if (bec > bsc) {
+            var rawB = model.getValueInRange(new monaco.Range(b.hLine, bsc, b.hLine, bec)).trim();
+            if (rawB) return rawB.length > 256 ? rawB.slice(0, 256) : rawB;
+          }
+        }
+      }
       var sel = currentSelections()[0];
       if (isVisualMode() && sel && !sel.isEmpty() &&
           sel.startLineNumber === sel.endLineNumber) {
@@ -4315,6 +4347,7 @@
                 }));
               }
               blockState = null;
+              clearBlockHighlight();
               curMode = 'V-LINE';
             }
             runVisualOperator('y', '+');
@@ -4767,7 +4800,11 @@
           if (curMode === 'V-BLOCK' && blockState && mToV) {
             var aPosV = blockState.anchor, hPosV = blockState.head;
             blockState = null;
+            clearBlockHighlight();
             setSelectionsVim([selectionFromVisualCells(monaco, mToV, aPosV, hPosV)]);
+          } else if (curMode === 'V-BLOCK') {
+            blockState = null;
+            clearBlockHighlight();
           }
           curMode = 'VISUAL';
           emitMode();
@@ -4780,6 +4817,7 @@
             if (curMode === 'V-BLOCK' && blockState) {
               var aLnB = blockState.anchor.lineNumber, hLnB = blockState.head.lineNumber;
               blockState = null;
+              clearBlockHighlight();
               setSelectionsVim([selectionFromVisualLines(monaco, m, aLnB, hLnB)]);
             } else {
               setSelectionsVim(currentSelections().map(function (s) {
@@ -4875,6 +4913,7 @@
             if (curMode === 'V-BLOCK' && blockState) {
               var lb = blockBounds(mv, blockState);
               blockState = null;
+              clearBlockHighlight();
               setSelectionsVim([selectionFromVisualLines(monaco, mv, lb.topLine, lb.botLine)]);
             } else {
               setSelectionsVim(currentSelections().map(function (s) {
@@ -5056,6 +5095,15 @@
         }
         return;
       }
+      if (curMode === 'V-BLOCK') {
+        if (hasNonEmpty) {
+          setMode('VISUAL');
+        } else {
+          setMode('NORMAL');
+          clampCurrentSelectionsNormal(ed.getModel());
+        }
+        return;
+      }
       if (isVisualMode() && !hasNonEmpty) {
         setMode('NORMAL');
         clampCurrentSelectionsNormal(ed.getModel());
@@ -5099,6 +5147,7 @@
       cancelHop(true);
       hideHover();
       clearSearchHighlights();
+      clearBlockHighlight();
       bar.hide();
       insertSession = null;
       desiredCols = [];
@@ -5199,6 +5248,8 @@
         cancelHop(true);
         hideHover();
         clearSearchHighlights();
+        blockState = null;
+        clearBlockHighlight();
         bar.hide();
         clearPending();
         insertSession = null;
@@ -5236,6 +5287,7 @@
       configure({ editor: false, navigation: false, hintChars: cfg.hintChars, leader: cfg.leader });
       bar.dispose();
       searchDecos = null;
+      blockDecos = null;
     }
 
     return {

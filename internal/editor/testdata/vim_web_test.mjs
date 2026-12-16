@@ -1521,35 +1521,99 @@ assert.equal(h.ed.getPosition().column, 11, 'f_ finds underscore character');
 // 27. Visual Block mode (Ctrl+V / V-BLOCK): selection, I/A/c/C/d/D/r/y/p/P/o/O/.
 // =========================================================================
 {
-  // 26a. Enter V-BLOCK with Ctrl+V, toggle off with Ctrl+V, switch v <-> V <-> Ctrl+V.
+  // 26a. Enter V-BLOCK with Ctrl+V, keep cursor on anchor column across j/h/l,
+  // toggle off with Ctrl+V, switch v <-> V <-> Ctrl+V, and exit on mouse click/drag.
   recv('setText', {
     doc: 'vb-modes',
     path: '/tmp/vb-modes.sql',
     text: 'SELECT col_a,\n       col_b,\n       col_c\nFROM tbl',
   });
+  const cursorPos = () => {
+    const p = h.ed.getPosition();
+    return { lineNumber: p.lineNumber, column: p.column };
+  };
+  const blockRanges = () => h.decos
+    .filter(d => d.options && d.options.className === 'bqui-vim-block-sel')
+    .map(d => [d.range.startLineNumber, d.range.startColumn, d.range.endLineNumber, d.range.endColumn]);
+
   h.ed.setPosition({ lineNumber: 1, column: 8 }); // on 'c' of col_a
   assert.equal(sendKey('v', { ctrlKey: true }).defaultPrevented, true, 'Ctrl+V consumed in Normal mode');
   assert.equal(sandbox.window.bqui.vimState().mode, 'V-BLOCK');
   assert.deepEqual(lastApp('vimMode'), { mode: 'V-BLOCK', pending: '' });
+  assert.equal(h.ed.getSelections().length, 1, 'V-BLOCK keeps 1 collapsed cursor on head');
+  assert.equal(h.ed.getSelections()[0].isEmpty(), true, 'V-BLOCK cursor selection is collapsed');
+  assert.deepEqual(cursorPos(), { lineNumber: 1, column: 8 }, 'Ctrl+V does not shift cursor right');
+  assert.deepEqual(blockRanges(), [[1, 8, 1, 9]], 'Ctrl+V highlights only the anchor cell');
 
-  // Ctrl+V again exits V-BLOCK to single-cursor NORMAL.
+  // Vertical extend with jj stays strictly on column 8.
+  sendKeys('jj');
+  assert.deepEqual(cursorPos(), { lineNumber: 3, column: 8 }, 'jj keeps cursor on original column 8');
+  assert.deepEqual(blockRanges(), [[1, 8, 1, 9], [2, 8, 2, 9], [3, 8, 3, 9]], 'jj highlights only column 8 across lines 1..3');
+
+  // Extend right (l), return to original column (h), extend left (h), return to original column (l).
+  sendKey('l');
+  assert.deepEqual(cursorPos(), { lineNumber: 3, column: 9 }, 'l moves cursor 1 cell right to col 9');
+  assert.deepEqual(blockRanges(), [[1, 8, 1, 10], [2, 8, 2, 10], [3, 8, 3, 10]], 'l highlights cols 8..9');
+  sendKey('h');
+  assert.deepEqual(cursorPos(), { lineNumber: 3, column: 8 }, 'h returns cursor to original col 8 without skipping');
+  assert.deepEqual(blockRanges(), [[1, 8, 1, 9], [2, 8, 2, 9], [3, 8, 3, 9]], 'h narrows back to only original col 8');
+  sendKey('h');
+  assert.deepEqual(cursorPos(), { lineNumber: 3, column: 7 }, 'second h moves cursor left to col 7');
+  assert.deepEqual(blockRanges(), [[1, 7, 1, 9], [2, 7, 2, 9], [3, 7, 3, 9]], 'second h highlights cols 7..8');
+  sendKey('l');
+  assert.deepEqual(cursorPos(), { lineNumber: 3, column: 8 }, 'l returns cursor from left to original col 8 without skipping');
+  assert.deepEqual(blockRanges(), [[1, 8, 1, 9], [2, 8, 2, 9], [3, 8, 3, 9]], 'l narrows back to only original col 8');
+
+  // Ctrl+V again exits V-BLOCK to single-cursor NORMAL and clears block highlight.
   sendKey('v', { ctrlKey: true });
   assert.equal(sandbox.window.bqui.vimState().mode, 'NORMAL');
   assert.equal(h.ed.getSelections().length, 1);
+  assert.deepEqual(cursorPos(), { lineNumber: 3, column: 8 });
+  assert.deepEqual(blockRanges(), [], 'exiting V-BLOCK clears block highlight');
+
+  // Deleting a 1-column vertical block deletes only that original column.
+  h.ed.setPosition({ lineNumber: 1, column: 8 });
+  sendKey('v', { ctrlKey: true });
+  sendKeys('2jd');
+  assert.equal(h.ed.getModel().getValue(), 'SELECT ol_a,\n       ol_b,\n       ol_c\nFROM tbl', '1-column V-BLOCK d deletes only original col 8');
+  assert.deepEqual(blockRanges(), [], 'V-BLOCK d clears block highlight');
+  sendKey('u');
 
   // Switch v -> Ctrl+V -> V -> Ctrl+V -> Esc.
+  h.ed.setPosition({ lineNumber: 1, column: 8 });
   sendKeys('v2j2l');
   assert.equal(sandbox.window.bqui.vimState().mode, 'VISUAL');
   sendKey('v', { ctrlKey: true });
   assert.equal(sandbox.window.bqui.vimState().mode, 'V-BLOCK');
-  assert.equal(h.ed.getSelections().length, 3, 'V-BLOCK materializes 1 selection per row');
+  assert.equal(h.ed.getSelections().length, 1, 'V-BLOCK keeps 1 cursor at head while highlighting all rows');
+  assert.deepEqual(cursorPos(), { lineNumber: 3, column: 10 }, 'v->Ctrl+V places cursor on head cell');
+  assert.deepEqual(blockRanges(), [[1, 8, 1, 11], [2, 8, 2, 11], [3, 8, 3, 11]], 'V-BLOCK paints 1 decoration per row');
   sendKey('V');
   assert.equal(sandbox.window.bqui.vimState().mode, 'V-LINE');
+  assert.deepEqual(blockRanges(), [], 'switching V-BLOCK -> V-LINE clears block highlight');
   sendKey('v', { ctrlKey: true });
   assert.equal(sandbox.window.bqui.vimState().mode, 'V-BLOCK');
+  assert.equal(blockRanges().length, 3, 'switching V-LINE -> V-BLOCK paints 3 rows');
   sendKey('Escape');
   assert.equal(sandbox.window.bqui.vimState().mode, 'NORMAL');
   assert.equal(h.ed.getSelections().length, 1);
+  assert.deepEqual(blockRanges(), [], 'Esc clears block highlight');
+
+  // External mouse click or drag exits V-BLOCK and clears block highlight.
+  h.ed.setPosition({ lineNumber: 1, column: 8 });
+  sendKey('v', { ctrlKey: true });
+  sendKey('j');
+  assert.equal(blockRanges().length, 2);
+  h.ed.setSelections([new h.Selection(4, 1, 4, 1)], 'mouse');
+  assert.equal(sandbox.window.bqui.vimState().mode, 'NORMAL', 'mouse click exits V-BLOCK to NORMAL');
+  assert.deepEqual(blockRanges(), [], 'mouse click clears block highlight');
+  h.ed.setPosition({ lineNumber: 1, column: 8 });
+  sendKey('v', { ctrlKey: true });
+  sendKey('j');
+  h.ed.setSelections([new h.Selection(4, 1, 4, 5)], 'mouse');
+  assert.equal(sandbox.window.bqui.vimState().mode, 'VISUAL', 'mouse drag switches V-BLOCK to VISUAL');
+  assert.deepEqual(blockRanges(), [], 'mouse drag clears block highlight');
+  sendKey('Escape');
 
   // 26b. Block I (insert before block) with short/empty middle line + virtual column preservation + 1-step undo + dot repeat.
   recv('setText', {
@@ -1658,7 +1722,9 @@ assert.equal(h.ed.getPosition().column, 11, 'f_ finds underscore character');
   h.ed.setPosition({ lineNumber: 1, column: 1 });
   sendKey('v', { ctrlKey: true });
   sendKeys('2jlo'); // anchor=(3,2), head=(1,1)
+  assert.deepEqual(cursorPos(), { lineNumber: 1, column: 1 }, 'V-BLOCK o puts cursor on opposite corner (1,1)');
   sendKey('O');     // swap horizontal corners: anchor=(3,1), head=(1,2)
+  assert.deepEqual(cursorPos(), { lineNumber: 1, column: 2 }, 'V-BLOCK O puts cursor on horizontal corner (1,2)');
   sendKey('U');
   assert.equal(h.ed.getModel().getValue(), 'AA_00_xx\nBB_00_yy\nCC_00_zz', 'V-BLOCK o/O corner swap + U uppercases cols 1..2');
 
