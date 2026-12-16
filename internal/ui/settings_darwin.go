@@ -414,7 +414,12 @@ func (p *prefsWindow) followOpenQuery() {
 
 	p.wbIndex = 0
 	if doc != "" {
-		if i := slices.Index(p.workbooks, filepath.Clean(filepath.Dir(doc))); i >= 0 {
+		dir := filepath.Dir(doc)
+		i := slices.Index(p.workbooks, filepath.Clean(dir))
+		if i < 0 {
+			i = slices.Index(p.workbooks, store.CanonicalPath(dir))
+		}
+		if i >= 0 {
 			p.wbIndex = i
 		}
 	}

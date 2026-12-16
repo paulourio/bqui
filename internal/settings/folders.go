@@ -137,11 +137,11 @@ func addTreeDirs(dirs []store.DirNode, add func(dir, label string)) {
 // docAncestors returns the folders from root down to doc's folder, when doc is
 // inside root.
 func docAncestors(root, doc string) []folderEntry {
-	if doc == "" {
+	if root == "" || doc == "" {
 		return nil
 	}
 
-	rel, err := filepath.Rel(root, filepath.Dir(doc))
+	rel, err := filepath.Rel(store.CanonicalPath(root), store.CanonicalPath(filepath.Dir(doc)))
 	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return nil
 	}

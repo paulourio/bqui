@@ -12,6 +12,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/paulourio/bqlang/bqconfig"
 	bigquery "google.golang.org/api/bigquery/v2"
 
 	"github.com/paulourio/bqui/internal/app"
@@ -38,6 +39,12 @@ func TestMain(m *testing.M) {
 
 	if os.Getenv(fakeAgentEnv) == "1" {
 		os.Exit(fakeacp.Run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	}
+
+	// Disable the host's bqlang user file and keybindings.json unless a
+	// test sets t.Setenv(bqconfig.UserConfigEnv, ...) or Options{Config}.
+	if err := os.Setenv(bqconfig.UserConfigEnv, ""); err != nil {
+		panic(err)
 	}
 
 	// Every purego message of the tests runs the arm64 argument shape

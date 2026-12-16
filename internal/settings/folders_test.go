@@ -166,10 +166,21 @@ func TestWorkbookFoldersOrderAndNestedAncestorsAtCap(t *testing.T) {
 	}
 	defer lib2.Close()
 
-	_, names2, trunc2 := WorkbookFolders(lib2, nested, 5)
+	// Access the open query via a symlinked alias to root2 (mirroring macOS
+	// /var/folders -> /private/var/folders when lib2.Root is canonical).
+	aliasRoot := filepath.Join(t.TempDir(), "alias")
+	if serr := os.Symlink(root2, aliasRoot); serr != nil {
+		t.Fatal(serr)
+	}
+	aliasNested := filepath.Join(aliasRoot, "wb09", "sub", "q.sql")
+
+	paths2, names2, trunc2 := WorkbookFolders(lib2, aliasNested, 5)
 	idxParent := slices.Index(names2, "wb09")
 	idxChild := slices.Index(names2, "wb09/sub")
 	if !trunc2 || len(names2) != 5 || idxParent < 0 || idxChild < 0 || idxParent >= idxChild {
-		t.Errorf("capped nested ancestors = %v (truncated=%v), want both wb09 and wb09/sub in order", names2, trunc2)
+		t.Fatalf("capped nested ancestors = %v (truncated=%v), want both wb09 and wb09/sub in order", names2, trunc2)
+	}
+	if paths2[idxParent] != filepath.Join(lib2.Root, "wb09") || paths2[idxChild] != filepath.Join(lib2.Root, "wb09", "sub") {
+		t.Errorf("capped ancestor paths = %v, want canonical %s paths", paths2, lib2.Root)
 	}
 }
