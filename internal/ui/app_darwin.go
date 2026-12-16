@@ -572,18 +572,40 @@ func (a *App) confirmQuit() bool {
 // It reports false at the first Cancel or failed save.
 func (a *App) confirmUnsavedFiles() bool {
 	for _, s := range a.Windows() {
-		if s.closed || !s.Workspace.Unsaved() || s.Workspace.Autosaves() {
-			continue
-		}
-
-		objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)
-
-		if !s.confirmFileChanges() {
+		if !s.closed && !s.confirmUnsavedForQuit() {
 			return false
 		}
 	}
 
 	return true
+}
+
+func (s *Shell) confirmUnsavedForQuit() bool {
+	// Refuse termination while a library write can still lose edits.
+	if s.Workspace.Autosaves() {
+		if err := s.Workspace.Flush(); err != nil {
+			objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)
+			if !s.Workspace.Autosaves() {
+				s.updateTitle()
+
+				return s.confirmLeave()
+			}
+
+			s.fail("Could not save before quitting", err)
+
+			return false
+		}
+
+		return true
+	}
+
+	if !s.Workspace.Dirty() {
+		return true
+	}
+
+	objc.Msg(s.Window, "makeKeyAndOrderFront:", objc.Nil)
+
+	return s.confirmLeave()
 }
 
 // Flush saves every window's query text and tab now (quit).
@@ -597,6 +619,14 @@ func (a *App) Flush() error {
 	}
 
 	return first
+}
+
+// StopWorkspaces cancels every open window's background autosave timer after
+// the final Flush so database shutdown cannot race a late timer tick.
+func (a *App) StopWorkspaces() {
+	for _, s := range a.windows {
+		s.Workspace.Stop()
+	}
 }
 
 // ApplyUserSettings rereads the user's configuration files into every

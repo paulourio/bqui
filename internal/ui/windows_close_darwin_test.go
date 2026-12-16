@@ -1307,3 +1307,65 @@ func TestShellCloseUnbindsSidebarSearchAndInspectorShades(t *testing.T) {
 		}
 	})
 }
+
+// An unlinked query has no file to autosave. Cancel must keep it intact,
+// while an explicit discard must clear the recovery text on quit.
+func TestUnlinkedQueryQuitAsks(t *testing.T) {
+	s, _, _ := newLibraryShell(t, "SELECT 1")
+
+	onMain(t, func() {
+		s.Workspace.New()
+		s.Workspace.Edited("SELECT 2", 0, 0)
+
+		asked := 0
+		answerWith(s, &asked, appkit.AlertSecond)
+		if s.confirmQuit() || asked != 1 || s.Workspace.Tab().SQL != "SELECT 2" {
+			t.Fatalf("Cancel lost unlinked edits or skipped the prompt, asked %d", asked)
+		}
+		answerWith(s, &asked, appkit.AlertThird)
+		if !s.confirmQuit() || asked != 2 || s.Workspace.Tab().SQL != "" {
+			t.Fatalf("Discard did not clear unlinked edits, asked %d", asked)
+		}
+	})
+}
+
+// When a library query hits an in-session disk conflict or exceeds MaxQueryBytes
+// on quit, confirmQuit prompts Save / Cancel / Don't Save instead of trapping
+// the user with no Discard escape hatch.
+func TestLibraryConflictAndOversizedQueryQuitAsks(t *testing.T) {
+	s, _, _ := newLibraryShell(t, "SELECT 1")
+
+	onMain(t, func() {
+		qPath := s.Workspace.Tab().File
+		s.Workspace.Edited("SELECT 'mine'", 0, 0)
+		if err := os.WriteFile(qPath, []byte("SELECT 'external'\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		asked := 0
+		answerWith(s, &asked, appkit.AlertSecond) // Cancel
+		if s.confirmQuit() || asked != 1 || s.Workspace.Tab().SQL != "SELECT 'mine'" {
+			t.Fatalf("Cancel on conflicted quit: asked=%d sql=%q", asked, s.Workspace.Tab().SQL)
+		}
+
+		answerWith(s, &asked, appkit.AlertThird) // Don't Save
+		if !s.confirmQuit() || asked != 2 || s.Workspace.Unsaved() {
+			t.Fatalf("Don't Save on conflicted quit did not proceed: asked=%d unsaved=%v", asked, s.Workspace.Unsaved())
+		}
+
+		// Oversized 16 MiB buffer without trailing newline fails writeQuery with ErrTooLarge
+		// and offers Cancel / Don't Save on quit.
+		atCap := "SELECT '" + strings.Repeat("x", store.MaxQueryBytes-len("SELECT ''")) + "'"
+		s.Workspace.Edited(atCap, 0, 0)
+		asked = 0
+		answerWith(s, &asked, appkit.AlertSecond) // Cancel
+		if s.confirmQuit() || asked != 1 || len(s.Workspace.Tab().SQL) != store.MaxQueryBytes {
+			t.Fatalf("Cancel on oversized quit: asked=%d len=%d", asked, len(s.Workspace.Tab().SQL))
+		}
+
+		answerWith(s, &asked, appkit.AlertThird) // Don't Save
+		if !s.confirmQuit() || asked != 2 || s.Workspace.Unsaved() {
+			t.Fatalf("Don't Save on oversized quit did not proceed: asked=%d unsaved=%v", asked, s.Workspace.Unsaved())
+		}
+	})
+}

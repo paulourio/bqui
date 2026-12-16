@@ -59,7 +59,7 @@ func (s *Shell) onEdited(c Change) {
 	}
 
 	if lost := s.Workspace.EditedDoc(c.Doc, c.Text, c.Line, c.Character); lost != "" {
-		s.warn("The last edits to " + filepath.Base(lost) + " were not saved: this file saves only with ⌘S.")
+		s.warn("The last edits to " + filepath.Base(lost) + " could not be saved automatically.")
 	}
 
 	// The title only changes with the text (its edited marker). A draft's

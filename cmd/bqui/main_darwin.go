@@ -250,7 +250,11 @@ func main() {
 				bqui.StopCompose()
 				bqui.StopProjectList()
 				bqui.StopUserUsage()
-				_ = bqui.Flush()
+				if err := bqui.Flush(); err != nil {
+					slog.Default().Warn("final workspace flush failed", "err", err)
+				}
+				bqui.StopWorkspaces()
+				workspace.Stop()
 				finishStops(time.Second)
 				workspace.FinishSnapshots(time.Second)
 				workspace.FinishRuns(time.Second)

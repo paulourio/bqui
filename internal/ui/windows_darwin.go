@@ -164,16 +164,11 @@ func (s *Shell) shouldClose() bool {
 			// the error, as a document does: closing would lose the text.
 			// A file that only Save writes asks first.
 			if !s.Workspace.Autosaves() {
-				if !s.confirmFileChanges() || s.closed { // the question's modal loop may have closed it
+				if !s.confirmLeave() || s.closed { // the question's modal loop may have closed it
 					return
 				}
-			} else if s.Workspace.Unsaved() {
-				if err := s.Workspace.Save(); err != nil {
-					_, name := s.Workspace.Heading()
-					s.fail("Could not save "+name, err)
-
-					return
-				}
+			} else if !s.saveOrConfirmAutosave() {
+				return
 			}
 
 			s.closing = true
@@ -203,13 +198,15 @@ func (s *Shell) lastWindowClose() bool {
 		s.quitStops.asked = true
 	}
 
-	if s.asksBeforeLeaving() && !s.fileAsked {
+	// Even a clean unlinked buffer may have keystrokes waiting in the page.
+	unlinked := (s.Workspace.Library() != nil || s.Workspace.DB() != nil) && s.Workspace.Tab().File == ""
+	if (unlinked || s.asksBeforeLeaving()) && !s.fileAsked {
 		s.closePending = true
 		s.afterEditorReports(func() {
 			s.main(func() {
 				s.closePending = false
 
-				if !s.confirmFileChanges() || s.closed { // the question's modal loop may have closed it
+				if !s.confirmLeave() || s.closed { // the question's modal loop may have closed it
 					s.quitStops.asked = false
 
 					return
@@ -225,14 +222,10 @@ func (s *Shell) lastWindowClose() bool {
 
 	s.fileAsked = false
 
-	if s.Workspace.Autosaves() && s.Workspace.Unsaved() {
-		if err := s.Workspace.Save(); err != nil {
-			_, name := s.Workspace.Heading()
-			s.fail("Could not save "+name, err)
-			s.quitStops.asked = false
+	if !s.saveOrConfirmAutosave() {
+		s.quitStops.asked = false
 
-			return false
-		}
+		return false
 	}
 
 	if !s.settingsResolved(func() { objc.Msg(s.Window, "performClose:", objc.Nil) }) {
@@ -248,12 +241,38 @@ func (s *Shell) lastWindowClose() bool {
 	return true
 }
 
+func (s *Shell) saveOrConfirmAutosave() bool {
+	if !s.Workspace.Autosaves() || !s.Workspace.Unsaved() {
+		return true
+	}
+
+	err := s.Workspace.AutosaveNow()
+	if err == nil {
+		return true
+	}
+
+	if !s.Workspace.Autosaves() {
+		s.updateTitle()
+
+		return s.confirmLeave() && !s.closed
+	}
+
+	_, name := s.Workspace.Heading()
+	s.fail("Could not save "+name, err)
+
+	return false
+}
+
 // revertDeclined drops the open file's edits when the user chose Don't
 // Save for exactly this text (confirmFileChanges), for a window going
 // away.
 func (s *Shell) revertDeclined() {
-	if s.Workspace.Unsaved() && s.declined == (declinedEdits{doc: s.Workspace.DocKey(), text: s.Workspace.Tab().SQL}) {
-		s.Workspace.RevertToFile()
+	if s.Workspace.Dirty() && s.declined == (declinedEdits{doc: s.Workspace.DocKey(), text: s.Workspace.Tab().SQL}) {
+		if s.Workspace.Tab().File == "" {
+			s.Workspace.New()
+		} else {
+			s.Workspace.RevertToFile()
+		}
 		s.declined = declinedEdits{}
 	}
 }
@@ -324,7 +343,7 @@ func (s *Shell) Close() {
 	// only logged.
 	var saveErr error
 	if s.Workspace.Autosaves() && s.Workspace.Unsaved() {
-		saveErr = s.Workspace.Save()
+		saveErr = s.Workspace.AutosaveNow()
 	}
 
 	if err := s.Workspace.Flush(); err != nil {
@@ -332,6 +351,7 @@ func (s *Shell) Close() {
 	}
 
 	s.Workspace.SetOnWrite(nil)
+	s.Workspace.Stop()
 	closedLib := s.Workspace.Library()
 
 	_ = s.Workspace.Forget()
