@@ -8,9 +8,14 @@ import (
 	"github.com/apache/arrow-go/v18/arrow/decimal256"
 )
 
-// MaxDecimalBytes caps the decimal text ParseDecimal accepts (BIGNUMERIC's
-// longest plain decimal is 79 bytes; anything longer is refused).
+// MaxDecimalBytes caps the decimal text ParseDecimal and
+// ParseScientificDecimal accept (BIGNUMERIC's longest plain decimal is 79
+// bytes; anything longer is refused).
 const MaxDecimalBytes = 100
+
+// MaxDecimalExponent caps the normalized base-10 exponent magnitude
+// ParseScientificDecimal accepts for non-zero values.
+const MaxDecimalExponent = 1000
 
 // Decimal is an exact, pointer-free normalized base-10^19 decimal value for
 // sorting NUMERIC and BIGNUMERIC columns without big.Rat allocations.
@@ -51,6 +56,19 @@ var pow10Table = [20]uint64{
 // zero heap allocations. Scientific notation and strings over MaxDecimalBytes
 // return false.
 func ParseDecimal(s string) (Decimal, bool) {
+	return parseDecimalText(s, false)
+}
+
+// ParseScientificDecimal parses plain or scientific-notation decimal text
+// (optional sign, digits with optional decimal point, optional [eE][+-]?digits,
+// at most MaxDecimalBytes bytes) into a normalized Decimal with zero heap
+// allocations. Non-zero values whose normalized base-10 exponent exceeds
+// ±MaxDecimalExponent and strings over MaxDecimalBytes return false.
+func ParseScientificDecimal(s string) (Decimal, bool) {
+	return parseDecimalText(s, true)
+}
+
+func parseDecimalText(s string, allowExp bool) (Decimal, bool) {
 	if len(s) == 0 || len(s) > MaxDecimalBytes {
 		return Decimal{}, false
 	}
@@ -60,12 +78,65 @@ func ParseDecimal(s string) (Decimal, bool) {
 		return Decimal{}, false
 	}
 
-	var p decParser
-	if !p.scan(s) {
+	mant, exp, ok := splitDecimalExp(s, allowExp)
+	if !ok {
 		return Decimal{}, false
 	}
 
-	return p.finish(neg), true
+	var p decParser
+	if !p.scan(mant) {
+		return Decimal{}, false
+	}
+
+	return p.finish(neg, exp)
+}
+
+func splitDecimalExp(s string, allowExp bool) (string, int, bool) {
+	if !allowExp {
+		return s, 0, true
+	}
+
+	for i := range len(s) {
+		if s[i] == 'e' || s[i] == 'E' {
+			exp, ok := parseDecimalExp(s[i+1:])
+
+			return s[:i], exp, ok
+		}
+	}
+
+	return s, 0, true
+}
+
+func parseDecimalExp(s string) (int, bool) {
+	if len(s) == 0 {
+		return 0, false
+	}
+
+	s, neg := cutDecimalSign(s)
+	if len(s) == 0 {
+		return 0, false
+	}
+
+	const expCap = MaxDecimalExponent + MaxDecimalBytes + 1
+
+	exp := 0
+
+	for i := range len(s) {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+
+		if exp < expCap {
+			exp = exp*10 + int(c-'0')
+		}
+	}
+
+	if neg {
+		exp = -exp
+	}
+
+	return exp, true
 }
 
 func cutDecimalSign(s string) (string, bool) {
@@ -147,18 +218,26 @@ func (p *decParser) pushDigit(dig uint64) {
 	}
 }
 
-func (p *decParser) finish(neg bool) Decimal {
+func (p *decParser) finish(neg bool, sciExp int) (Decimal, bool) {
 	if !p.started {
-		return Decimal{}
+		return Decimal{}, true
 	}
 
 	if p.posInWord > 0 {
 		p.d.w[p.word] = p.acc * pow10Table[chunkDigs-p.posInWord]
 	}
 
+	exp := int(p.d.exp)
 	if p.intDigsAfterStart > 0 {
-		p.d.exp = p.intDigsAfterStart - 1
+		exp = int(p.intDigsAfterStart - 1)
 	}
+
+	exp += sciExp
+	if exp < -MaxDecimalExponent || exp > MaxDecimalExponent {
+		return Decimal{}, false
+	}
+
+	p.d.exp = int16(exp)
 
 	if neg {
 		p.d.sign = -1
@@ -166,7 +245,7 @@ func (p *decParser) finish(neg bool) Decimal {
 		p.d.sign = 1
 	}
 
-	return p.d
+	return p.d, true
 }
 
 // Compare orders d against other numerically (-1, 0, +1).
