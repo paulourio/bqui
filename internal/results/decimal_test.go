@@ -3,6 +3,7 @@ package results
 import (
 	"math/big"
 	"math/rand/v2"
+	"strings"
 	"testing"
 
 	"github.com/apache/arrow-go/v18/arrow/decimal128"
@@ -154,5 +155,116 @@ func BenchmarkFormatDecimal128Arrow(b *testing.B) {
 
 	for b.Loop() {
 		_ = trimDecimal(n.ToString(9))
+	}
+}
+
+func TestParseScientificDecimal(t *testing.T) {
+	// Equivalent plain, signed, and scientific representations normalize identically.
+	equivClasses := [][]string{
+		{"0", "-0", "+0", "0.000", "0e0", "0e5", "-0e2", "+0.00E-100", "0e999999"},
+		{"2", "+2", "+2E0", "2.00", "0.2e1", "200e-2", ".02E+2"},
+		{"100", "1e2", "1E+2", "+100.0", "0.1e3", "1000e-1"},
+		{"-9007199254740993", "-9.007199254740993e15", "-90.07199254740993E+14"},
+	}
+
+	for _, cls := range equivClasses {
+		first, ok := ParseScientificDecimal(cls[0])
+		if !ok {
+			t.Fatalf("ParseScientificDecimal(%q) failed", cls[0])
+		}
+
+		for _, s := range cls[1:] {
+			got, ok := ParseScientificDecimal(s)
+			if !ok {
+				t.Fatalf("ParseScientificDecimal(%q) failed", s)
+			}
+
+			if got != first || got.Compare(first) != 0 {
+				t.Errorf("%q normalized to %+v, want %+v (%q)", s, got, first, cls[0])
+			}
+		}
+	}
+
+	// Exact ordering across scientific BIGNUMERIC values sharing a float64.
+	ordered := []string{
+		"-1e1000",
+		"-5.7896044618658097711785492504343953926634992332820282019728792003956564819968e38",
+		"-5.7896044618658097711785492504343953926634992332820282019728792003956564819967e38",
+		"-9.007199254740993e15",
+		"-9.007199254740992e15",
+		"-1e-1000",
+		"0",
+		"1e-1000",
+		"9.007199254740992e15",
+		"9.007199254740993e15",
+		"1e1000",
+	}
+
+	for i := range len(ordered) - 1 {
+		a, okA := ParseScientificDecimal(ordered[i])
+		b, okB := ParseScientificDecimal(ordered[i+1])
+		if !okA || !okB {
+			t.Fatalf("ParseScientificDecimal failed on %q (%v) or %q (%v)", ordered[i], okA, ordered[i+1], okB)
+		}
+
+		if c := a.Compare(b); c >= 0 {
+			t.Errorf("Compare(%q, %q) = %d, want < 0", ordered[i], ordered[i+1], c)
+		}
+
+		if c := b.Compare(a); c <= 0 {
+			t.Errorf("Compare(%q, %q) = %d, want > 0", ordered[i+1], ordered[i], c)
+		}
+	}
+
+	// Bounds: controls at MaxDecimalExponent and MaxDecimalBytes succeed;
+	// inputs crossing either bound or malformed strings fail.
+	maxLenControl := "1." + strings.Repeat("0", MaxDecimalBytes-5) + "e10"
+	if len(maxLenControl) != MaxDecimalBytes {
+		t.Fatalf("control length = %d, want %d", len(maxLenControl), MaxDecimalBytes)
+	}
+
+	if _, ok := ParseScientificDecimal(maxLenControl); !ok {
+		t.Errorf("ParseScientificDecimal rejected %d-byte control", len(maxLenControl))
+	}
+
+	for _, bad := range []string{
+		"",
+		"+",
+		"-",
+		".",
+		"e5",
+		"+e5",
+		".e5",
+		"-.e5",
+		"1e",
+		"1e+",
+		"1e-",
+		"1e1.5",
+		"1e2e3",
+		"1_000",
+		"1e1001",
+		"-1e1001",
+		"1e-1001",
+		"0.1e1002",
+		"10e-1002",
+		"1e100000000",
+		"1." + strings.Repeat("0", MaxDecimalBytes-4) + "e10",
+	} {
+		if _, ok := ParseScientificDecimal(bad); ok {
+			t.Errorf("ParseScientificDecimal(%q) = ok, want false", bad)
+		}
+	}
+
+	// Plain ParseDecimal continues to reject scientific notation.
+	if _, ok := ParseDecimal("1e2"); ok {
+		t.Error("ParseDecimal(\"1e2\") = ok, want false")
+	}
+
+	// Zero heap allocations for ParseScientificDecimal.
+	if allocs := testing.AllocsPerRun(100, func() {
+		_, _ = ParseScientificDecimal("-5.7896044618658097711785492504343953926634992332820282019728792003956564819968e38")
+		_, _ = ParseScientificDecimal("+2E0")
+	}); allocs != 0 {
+		t.Errorf("ParseScientificDecimal allocated %v times, want 0", allocs)
 	}
 }

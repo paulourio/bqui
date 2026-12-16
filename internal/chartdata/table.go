@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/paulourio/bqui/internal/chart"
 	"github.com/paulourio/bqui/internal/results"
@@ -37,7 +38,13 @@ const (
 	// maps.
 	labelOverhead = 96
 	sliceHeader   = 24
+	stringHeader  = 16
+	// decimalTextCap is results.MaxDecimalBytes (100) rounded up to Go's
+	// 112-byte size class for strings.Clone in xd.
+	decimalTextCap = 112
 )
+
+var _ [decimalTextCap - results.MaxDecimalBytes]struct{}
 
 // dict numbers distinct values in first-seen order, at most max. It is
 // keyed on the full value, so two values never share a code, and keeps
@@ -81,18 +88,20 @@ func (d *dict) valueKey(full string) string {
 // budget is short the table reads fewer rows and the chart's note says
 // so. Only the goroutine that builds may use it, except Release.
 type Table struct {
-	g      *results.Grid
-	xi, bi int
-	yi     []int
-	xcol   results.Column
-	bcol   results.Column
-	ycols  []results.Column
-	xNum   bool // X goes on a number or time axis: xs, else xg
-	xInt   bool // X is INT64: xk too
+	g        *results.Grid
+	xi, bi   int
+	yi       []int
+	xcol     results.Column
+	bcol     results.Column
+	ycols    []results.Column
+	xNum     bool // X goes on a number or time axis: xs, else xg
+	xInt     bool // integer or microsecond keys
+	xDecimal bool
 
 	n  int64           // rows read
 	xs blocks[float64] // number/time X; nullX for NULL
-	xk blocks[int64]   // INT64 X exactly (band groups); 0 for NULL
+	xk blocks[int64]   // exact integer or time for band groups
+	xd blocks[string]  // decimal text before float conversion
 	xg blocks[int32]   // category X: label code, codeNull or codeOver
 	bk blocks[int32]   // breakdown label code or codeOver; empty without breakdown
 	yv []yvals         // per Y column
@@ -141,7 +150,12 @@ func newTableIn(b *memBudget, g *results.Grid, r Resolved) *Table {
 	t.xcol = cols[t.xi]
 	_, err := chart.ColumnAxis(t.xcol.Type)
 	t.xNum = err == nil
-	t.xInt = t.xcol.Type == results.TypeInt64
+	switch t.xcol.Type {
+	case results.TypeInt64, results.TypeDatetime, results.TypeTimestamp:
+		t.xInt = true
+	case results.TypeNumeric, results.TypeBigNumeric:
+		t.xDecimal = true
+	}
 
 	if !t.xNum {
 		t.xDict = newDict(MaxCategories)
@@ -196,6 +210,10 @@ func (t *Table) costs() int64 {
 
 	if t.xInt {
 		block += blockRows*8 + sliceHeader
+	}
+
+	if t.xDecimal {
+		block += blockRows*(stringHeader+decimalTextCap) + sliceHeader
 	}
 
 	if t.bi >= 0 {
@@ -270,6 +288,7 @@ func (t *Table) freeIfReleased() bool {
 		return false
 	}
 
+	t.xd = nil
 	t.xs, t.xk, t.xg, t.bk, t.yv = nil, nil, nil, nil, nil
 	t.xDict, t.bDict = dict{}, dict{}
 	t.n, t.limit, t.roomHeld = 0, 0, 0
@@ -346,19 +365,37 @@ func (t *Table) add(row []any) bool {
 		}
 	}
 
-	xk, _ := x.(int64)
-	t.appendRow(row, xv, xk, xc, bc)
+	t.appendRow(row, xv, x, xc, bc)
 
 	return true
 }
 
-func (t *Table) appendRow(row []any, xv float64, xk int64, xc, bc int32) {
+func exactX(x any) int64 {
+	switch v := x.(type) {
+	case int64:
+		return v
+	case time.Time:
+		return v.UnixMicro()
+	case string:
+		tm, _ := results.ParseCivil(results.TypeDatetime, v)
+		return tm.UnixMicro()
+	}
+	return 0
+}
+
+func (t *Table) appendRow(row []any, xv float64, x any, xc, bc int32) {
 	i := int(t.n)
 	if t.xNum {
 		t.xs.push(i, xv)
 
 		if t.xInt {
-			t.xk.push(i, xk)
+			t.xk.push(i, exactX(x))
+		} else if t.xDecimal {
+			text, _ := x.(string)
+			if len(text) > results.MaxDecimalBytes {
+				text = ""
+			}
+			t.xd.push(i, strings.Clone(text))
 		}
 	} else {
 		t.xg.push(i, xc)
@@ -430,8 +467,10 @@ func (t *Table) code(d *dict, typ string, v any) int32 {
 	base := label(typ, v)
 	shown := base
 
-	if n := d.shown[base]; n > 0 {
-		shown += " (" + strconv.Itoa(n+1) + ")"
+	n := d.shown[base]
+	for d.shown[shown] > 0 {
+		n++
+		shown = base + " (" + strconv.Itoa(n) + ")"
 	}
 
 	cost := int64(len(base)) + labelOverhead
@@ -463,7 +502,8 @@ func (t *Table) code(d *dict, typ string, v any) int32 {
 		d.idx[strings.Clone(key)] = c
 	}
 
-	d.shown[base]++
+	d.shown[base] = max(n, 1)
+	d.shown[shown] = max(d.shown[shown], 1)
 	d.labels = append(d.labels, shown)
 
 	return c

@@ -77,10 +77,11 @@ type XInfo struct {
 
 // Group is one X slot of a Band chart.
 type Group struct {
-	Label string  // ≤ MaxLabelBytes, clipped with "…"
-	Value float64 // X value for number/time groups; NaN for categories
-	Total float64 // across drawn series (Y order)
-	Abs   float64 // sum of the drawn series' absolute values: Percent's 100%
+	Label     string  // ≤ MaxLabelBytes, clipped with "…"
+	Value     float64 // X value for number/time groups; NaN for categories
+	Total     float64 // across drawn series (Y order)
+	scaledAbs float64 // sum divided by MaxFloat64 when Abs overflows
+	Abs       float64 // sum of the drawn series' absolute values: Percent's 100%
 }
 
 // Series is one drawn series.
@@ -394,18 +395,19 @@ func (b *builder) countGroupless(i int, c int32) {
 
 // numberGroups makes one group per distinct number or time X value,
 // at most MaxCategories of them in sort order (the largest for XDesc).
-// An INT64 X is grouped on its exact value, so ids past 2^53 that share
-// a float64 stay apart.
+// Integer/microsecond and decimal X columns group on their exact values,
+// so numbers or timestamps past 2^53 that share a float64 stay apart.
 func (b *builder) numberGroups() {
 	t := b.t
+	if t.xDecimal {
+		b.decimalGroups()
+
+		return
+	}
+
 	if t.xInt {
 		groupBy(b, func(i int) int64 { return t.xk.at(i) }, func(v int64) string {
-			s, err := b.c.xFormat.Format(numfmt.Int(v))
-			if err != nil {
-				return strconv.FormatInt(v, 10)
-			}
-
-			return s
+			return formatIntX(v, t.xcol.Type, b.o.Loc, b.c.xFormat)
 		})
 
 		return
@@ -428,14 +430,7 @@ func groupBy[K int64 | float64](b *builder, key func(i int) K, label func(K) str
 
 	slices.Sort(distinct)
 	distinct = slices.Compact(distinct)
-
-	if len(distinct) > MaxCategories {
-		if b.p.Order == XDesc {
-			distinct = distinct[len(distinct)-MaxCategories:]
-		} else {
-			distinct = distinct[:MaxCategories]
-		}
-	}
+	distinct = cutCategories(distinct, b.p.Order == XDesc)
 
 	b.gValue = make([]float64, len(distinct))
 	b.gLabel = make([]string, len(distinct))
@@ -460,6 +455,96 @@ func groupBy[K int64 | float64](b *builder, key func(i int) K, label func(K) str
 			}
 		}
 	}
+}
+
+func cutCategories[T any](distinct []T, desc bool) []T {
+	if len(distinct) <= MaxCategories {
+		return distinct
+	}
+
+	if desc {
+		return distinct[len(distinct)-MaxCategories:]
+	}
+
+	return distinct[:MaxCategories]
+}
+
+// decimalGroups assigns NUMERIC and BIGNUMERIC X rows to groups by exact
+// decimal value while retaining each distinct group's source digits.
+func (b *builder) decimalGroups() {
+	t := b.t
+	distinct := make([]int, 0, b.m)
+
+	for i := range int(b.m) {
+		if finite(t.xAt(i)) && t.bkAt(i) != codeOver {
+			distinct = append(distinct, i)
+		}
+	}
+
+	slices.SortFunc(distinct, t.compareDecimalX)
+	distinct = slices.CompactFunc(distinct, func(i, j int) bool { return t.compareDecimalX(i, j) == 0 })
+	distinct = cutCategories(distinct, b.p.Order == XDesc)
+
+	b.gValue = make([]float64, len(distinct))
+	b.gLabel = make([]string, len(distinct))
+
+	for g, row := range distinct {
+		b.gValue[g], b.gLabel[g] = t.xAt(row), b.decimalBandLabel(t.xd.at(row))
+	}
+
+	for i := range b.grp {
+		x := t.xAt(i)
+		b.grp[i] = -1
+
+		switch {
+		case t.bkAt(i) == codeOver: // counted by rowKept
+		case !finite(x):
+			b.countBadX(x)
+		default:
+			if g, ok := slices.BinarySearchFunc(distinct, i, t.compareDecimalX); ok {
+				b.grp[i] = int32(g) //nolint:gosec // g < MaxCategories
+			} else {
+				b.overCat++
+			}
+		}
+	}
+}
+
+func (t *Table) compareDecimalX(i, j int) int {
+	if c := cmp.Compare(t.xAt(i), t.xAt(j)); c != 0 {
+		return c
+	}
+
+	si, sj := t.xd.at(i), t.xd.at(j)
+	if si == sj {
+		return 0
+	}
+
+	a, okA := results.ParseScientificDecimal(si)
+	b, okB := results.ParseScientificDecimal(sj)
+	if okA && okB {
+		return a.Compare(b)
+	}
+
+	if okA != okB {
+		if okA {
+			return -1
+		}
+
+		return 1
+	}
+
+	return cmp.Compare(si, sj)
+}
+
+func (b *builder) decimalBandLabel(text string) string {
+	if n, err := numfmt.Decimal(text); err == nil {
+		if s, err := b.c.xFormat.Format(n); err == nil {
+			return s
+		}
+	}
+
+	return text
 }
 
 func finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
@@ -941,6 +1026,13 @@ func (b *builder) groupSizes() {
 		}
 
 		b.c.Groups[g].Abs = abs
+		if math.IsInf(abs, 1) {
+			for _, s := range b.c.Series {
+				if g < len(s.Values) && finite(s.Values[g]) {
+					b.c.Groups[g].scaledAbs += math.Abs(s.Values[g]) / math.MaxFloat64
+				}
+			}
+		}
 		if neg {
 			b.negGroups++
 		}
@@ -1126,32 +1218,46 @@ func total(charted, all int64) string {
 	return count(all)
 }
 
+func formatTimeX(us int64, typ string, loc *time.Location) (string, bool) {
+	switch typ {
+	case results.TypeTimestamp:
+		return time.UnixMicro(us).In(loc).Format("2006-01-02 15:04:05.999999 MST"), true
+	case results.TypeDatetime:
+		return time.UnixMicro(us).UTC().Format("2006-01-02 15:04:05.999999"), true
+	case results.TypeDate:
+		return time.UnixMicro(us).UTC().Format(time.DateOnly), true
+	case results.TypeTime:
+		return time.UnixMicro(us).UTC().Format("15:04:05.999999"), true
+	}
+
+	return "", false
+}
+
+func formatIntX(v int64, typ string, loc *time.Location, f numfmt.Spec) string {
+	if s, ok := formatTimeX(v, typ, loc); ok {
+		return s
+	}
+
+	s, err := f.Format(numfmt.Int(v))
+	if err != nil {
+		return strconv.FormatInt(v, 10)
+	}
+
+	return s
+}
+
 // formatX is an X value as the hover header and band labels show it.
 func formatX(v float64, typ string, loc *time.Location, f numfmt.Spec) string {
 	if !finite(v) {
 		return "—"
 	}
 
-	axis, err := chart.ColumnAxis(typ)
-	if err != nil {
+	if _, err := chart.ColumnAxis(typ); err != nil {
 		return "—"
 	}
 
-	us := int64(v)
-
-	switch axis {
-	case chart.TimeAxisZoned:
-		return time.UnixMicro(us).In(loc).Format("2006-01-02 15:04:05.999999 MST")
-	case chart.TimeAxisCivil:
-		t := time.UnixMicro(us).UTC()
-		if typ == results.TypeDate {
-			return t.Format(time.DateOnly)
-		}
-
-		return t.Format("2006-01-02 15:04:05.999999")
-	case chart.TimeOfDayAxis:
-		return time.UnixMicro(us).UTC().Format("15:04:05.999999")
-	case chart.NumberAxis:
+	if s, ok := formatTimeX(int64(v), typ, loc); ok {
+		return s
 	}
 
 	if typ == results.TypeInt64 && math.Abs(v) >= 1<<53 {
@@ -1305,7 +1411,7 @@ func (c *Chart) bytes() int64 {
 	}
 
 	for _, g := range c.Groups {
-		n += 40 + int64(len(g.Label))
+		n += 48 + int64(len(g.Label))
 	}
 
 	for i := range c.Series {

@@ -103,6 +103,8 @@ func (c *Chart) signedShare(series, g int) float64 {
 	switch v, abs := c.Series[series].Values[g], c.Groups[g].Abs; {
 	case !finite(v):
 		return math.NaN()
+	case c.Groups[g].scaledAbs > 0:
+		return (v / math.MaxFloat64) / c.Groups[g].scaledAbs
 	case abs == 0:
 		return 0
 	default:
