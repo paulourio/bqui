@@ -1477,10 +1477,11 @@ func workspaceChecks(rep *Report, r workspaceResult) {
 	rep.check("history-menu", r.HistoryTab == ui.TabHistory, "View ▸ Bottom Pane ▸ History selected tab %d", r.HistoryTab)
 	rep.check("history-scopes", len(r.HistoryScopes) == 3 && strings.HasPrefix(r.HistoryScopes[0], "Runs") &&
 		slices.Equal(r.HistoryScopes[1:], []string{"My jobs", "Project jobs"}), "scopes %q", r.HistoryScopes)
+	runsPrefix := app.CountInt(int64(r.HistoryRunsListed)) + " runs"
 	rep.check("history-runs-scope", r.HistoryRunsShown && r.HistoryRunsListed == r.OtherFileRuns &&
-		r.HistoryRunsCount == app.CountInt(int64(r.HistoryRunsListed))+" runs",
+		(r.HistoryRunsCount == runsPrefix || strings.HasPrefix(r.HistoryRunsCount, runsPrefix+" · ")),
 		"runs list shown %v, %d runs listed (smoke query %d), count %q", r.HistoryRunsShown, r.HistoryRunsListed, r.OtherFileRuns, r.HistoryRunsCount)
-	rep.check("history-columns", slices.Equal(r.HistoryColumns, []string{"state", "job", "created", "duration", "processed", "statement", "query", "user"}),
+	rep.check("history-columns", slices.Equal(r.HistoryColumns, []string{"state", "job", "created", "duration", "processed", "cost", "query", "user"}),
 		"columns %q", r.HistoryColumns)
 }
 

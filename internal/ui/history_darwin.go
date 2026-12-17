@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/paulourio/bqui/internal/app"
+	"github.com/paulourio/bqui/internal/app/picker"
 	"github.com/paulourio/bqui/internal/appkit"
 	"github.com/paulourio/bqui/internal/bq"
 	"github.com/paulourio/bqui/internal/objc"
@@ -73,6 +74,7 @@ type HistoryPane struct {
 	filter   string
 	query    app.JobQuery // filter parsed under the job grammar
 	filtered []app.JobRow // BigQuery rows matching filter
+	pricing  app.Pricing
 }
 
 // rows returns what the table shows for the selected scope and filter.
@@ -170,7 +172,7 @@ func (p *HistoryPane) close() {
 }
 
 func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
-	p := &HistoryPane{s: s}
+	p := &HistoryPane{s: s, pricing: app.DefaultPricing()}
 	p.Model = app.NewHistory(be, s.main, p.changed)
 	p.Runs = newRunsPane(s, p.runsChanged)
 
@@ -203,7 +205,7 @@ func newHistoryPane(s *Shell, be app.JobsBackend) *HistoryPane {
 		{ID: "created", Title: "Created", Width: 150},
 		{ID: "duration", Title: "Duration", Width: 80},
 		{ID: "processed", Title: "Processed", Width: 90},
-		{ID: "statement", Title: "Statement", Width: 90},
+		{ID: "cost", Title: "Cost", Width: 70},
 		{ID: "query", Title: "Query", Width: 420},
 		{ID: "user", Title: "User", Width: 160},
 	})
@@ -458,6 +460,21 @@ func runsLabel(n int, more bool) string {
 	return historyScopes[HistoryScopeRuns]
 }
 
+// SetPricing sets the slot-time price and currency shown in the Cost column
+// and header total across My jobs, Project jobs, and Runs.
+func (p *HistoryPane) SetPricing(pr app.Pricing) {
+	p.pricing = pr
+	p.Table.SetColumnHidden("cost", !pr.Shown())
+	p.Runs.SetPricing(pr)
+	p.updateCount()
+	p.Table.Reload()
+}
+
+// CostShown reports whether the jobs Cost column is visible (tests).
+func (p *HistoryPane) CostShown() bool {
+	return !p.Table.ColumnHidden("cost")
+}
+
 // updateCount writes the header count for the selected scope.
 func (p *HistoryPane) updateCount() {
 	if p.jobsScope() {
@@ -467,13 +484,9 @@ func (p *HistoryPane) updateCount() {
 	}
 
 	n, more := p.Runs.Count()
-
-	plus := ""
-	if more {
-		plus = "+"
-	}
-
-	appkit.SetString(p.count, app.CountInt(int64(n))+plus+" runs")
+	text, tip := app.FormatRunsHeaderCount(n, more, app.SumRunSlotMs(p.Runs.Runs()), p.pricing)
+	appkit.SetString(p.count, text)
+	objc.Msg(p.count, "setToolTip:", objc.String(tip))
 }
 
 func (p *HistoryPane) changed() {
@@ -535,19 +548,9 @@ func (p *HistoryPane) writeJobsCount(n int) {
 	case p.Model.Loading() && n == 0:
 		appkit.SetString(p.count, "Loading…")
 	default:
-		more := ""
-		if p.Model.HasMore() {
-			more = "+"
-		}
-
-		// A time window holding more jobs than the cap names where the
-		// list was cut.
-		text := app.CountInt(int64(n)) + more + " jobs"
-		cut, tip := p.Model.CutNote()
-
-		if cut != "" {
-			text += " · " + cut
-		}
+		cut, cutTip := p.Model.CutNote()
+		totals := app.SumJobSlotMs(p.rows())
+		text, tip := app.FormatHistoryHeaderCount(n, p.Model.HasMore(), cut, cutTip, totals, p.pricing)
 
 		appkit.SetString(p.count, text)
 		objc.Msg(p.count, "setToolTip:", objc.String(tip))
@@ -683,7 +686,18 @@ func (s historySource) CellText(i int, column string) appkit.CellText {
 
 	if ok && column == "query" {
 		// Bounded like FitText: a job's SQL may be megabytes.
-		return appkit.CellText{Text: app.SummaryPrefix(r.SQL, appkit.DefaultFitLimits.TextBytes), ToolTip: app.SQLTip(clipUTF8(r.SQL, maxSQLTipBytes))}
+		summary := app.SummaryPrefix(r.SQL, appkit.DefaultFitLimits.TextBytes)
+		badge := app.JobQueryBadge(r, summary)
+		cell := appkit.CellText{
+			Text:    summary,
+			ToolTip: app.JobQueryTip(badge, app.SQLTip(clipUTF8(r.SQL, maxSQLTipBytes))),
+		}
+		if badge.Label != "" {
+			text, pill := statementBadgeColors(badge.Kind, s.p.s != nil && s.p.s.Dark())
+			cell.Badge, cell.BadgeColor, cell.BadgeFill = badge.Label, text, pill
+		}
+
+		return cell
 	}
 
 	return s.FitText(i, column)
@@ -714,17 +728,52 @@ func (s historySource) FitText(i int, column string) appkit.CellText {
 		}
 
 		return appkit.CellText{Text: app.Bytes(r.Processed), Right: true}
-	case "statement":
-		return appkit.CellText{Text: r.Statement, Secondary: true}
+	case "cost":
+		return slotCostCell(r.SlotMs, s.p.pricing)
 	case "user":
 		return appkit.CellText{Text: r.User, Secondary: true}
 	case "query":
-		return appkit.CellText{Text: app.SummaryPrefix(r.SQL, appkit.DefaultFitLimits.TextBytes)}
+		summary := app.SummaryPrefix(r.SQL, appkit.DefaultFitLimits.TextBytes)
+		badge := app.JobQueryBadge(r, summary)
+
+		return appkit.CellText{Text: summary, Badge: badge.Label}
 	case "job":
 		return appkit.CellText{Text: r.Ref.JobID, Secondary: true}
 	}
 
 	return appkit.CellText{}
+}
+
+func slotCostCell(slotMs int64, pricing app.Pricing) appkit.CellText {
+	if !pricing.Shown() || slotMs <= 0 {
+		return appkit.CellText{}
+	}
+
+	return appkit.CellText{
+		Text:    pricing.Format(pricing.Cost(slotMs)),
+		Right:   true,
+		ToolTip: app.FormatSlotTime(slotMs) + " at " + pricing.Rate(),
+	}
+}
+
+func statementBadgeColors(kind app.StatementBadgeKind, dark bool) (text, pill objc.ID) {
+	var g picker.CueGroup
+	switch kind {
+	case app.BadgeScript:
+		g = picker.GroupTable
+	case app.BadgeDML:
+		g = picker.GroupJob
+	case app.BadgeDestructive:
+		g = picker.GroupSnapshot
+	case app.BadgeDDL:
+		g = picker.GroupView
+	case app.BadgeData:
+		g = picker.GroupSpecial
+	default:
+		g = picker.GroupContainer
+	}
+
+	return cueGroupColors(g, dark)
 }
 
 // jobSymbol names the SF Symbol for a job state, or "" for an unknown

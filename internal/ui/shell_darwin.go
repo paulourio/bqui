@@ -483,6 +483,7 @@ func (a *App) newWindow(ws *app.Workspace, id string) (*Shell, error) {
 	s.wireColumnStyles()
 	s.History = newHistoryPane(s, opts.Jobs)
 	s.Runs = s.History.Runs
+	s.History.SetPricing(a.usage.Pricing())
 	s.Diags = newDiagnosticsPane(s)
 	s.wireZoom()
 

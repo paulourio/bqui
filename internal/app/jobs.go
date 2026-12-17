@@ -30,17 +30,18 @@ type JobRow struct {
 	User  string
 	// Account is the account that ran a local run, beside User's "this
 	// Mac" ("" for listed jobs, whose User is the account): u: reads both.
-	Account   string
-	Created   time.Time
-	Ended     time.Time // zero while the job runs, or when unknown
-	Duration  time.Duration
-	Processed int64
-	SlotMs    int64
-	Statement string
-	CacheHit  bool
-	SQL       string
-	Error     string
-	Labels    map[string]string // the job's labels, shared with the listing
+	Account     string
+	Created     time.Time
+	Ended       time.Time // zero while the job runs, or when unknown
+	Duration    time.Duration
+	Processed   int64
+	SlotMs      int64
+	ParentJobID string
+	Statement   string
+	CacheHit    bool
+	SQL         string
+	Error       string
+	Labels      map[string]string // the job's labels, shared with the listing
 }
 
 // Summary returns the query collapsed to one line; a server sort's job
@@ -160,6 +161,7 @@ func fillJobRow(r *JobRow, cfg *bigquery.JobConfiguration, st *bigquery.JobStati
 	}
 
 	r.SlotMs = st.TotalSlotMs
+	r.ParentJobID = st.ParentJobId
 
 	if st.EndTime > 0 {
 		r.Ended = time.UnixMilli(st.EndTime)
@@ -937,6 +939,7 @@ type LocalRun struct {
 	Started                  time.Time
 	Elapsed                  time.Duration
 	Bytes                    int64
+	SlotMs                   int64
 }
 
 // LocalJobRow is the one way a local run becomes a job row, so History and
@@ -948,7 +951,7 @@ func LocalJobRow(r LocalRun) JobRow {
 	row := JobRow{
 		Ref:   bq.JobRef{Project: r.Project, JobID: r.JobID, Location: r.Location},
 		State: localJobState(r.State), Type: "QUERY", User: LocalUser, Account: r.User,
-		Created: r.Started, Duration: r.Elapsed, Processed: r.Bytes, SQL: r.SQL, Error: r.Error,
+		Created: r.Started, Duration: r.Elapsed, Processed: r.Bytes, SlotMs: r.SlotMs, SQL: r.SQL, Error: r.Error,
 	}
 	if r.Elapsed > 0 {
 		row.Ended = r.Started.Add(r.Elapsed)
@@ -975,7 +978,7 @@ func JobRowsFromRuns(runs []store.Run) []JobRow {
 	for _, r := range runs {
 		out = append(out, LocalJobRow(LocalRun{
 			Project: r.Project, Location: r.Location, JobID: r.JobID, State: r.State, User: r.User,
-			SQL: r.SQL, Error: r.Error, Started: r.Started, Elapsed: r.Elapsed, Bytes: r.Bytes,
+			SQL: r.SQL, Error: r.Error, Started: r.Started, Elapsed: r.Elapsed, Bytes: r.Bytes, SlotMs: r.SlotMs,
 		}))
 	}
 

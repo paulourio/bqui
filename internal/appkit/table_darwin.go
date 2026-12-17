@@ -1101,6 +1101,36 @@ func (t *Table) SetColumnAlign(id string, a CellAlign) {
 	}
 }
 
+// SetColumnHidden hides or shows an existing column by identifier.
+func (t *Table) SetColumnHidden(id string, hidden bool) {
+	if t == nil || t.View == objc.Nil {
+		return
+	}
+
+	col, ok := t.colByID[id]
+	if !ok {
+		return
+	}
+
+	if objc.Send[bool](col, "isHidden") != hidden {
+		objc.Msg(col, "setHidden:", hidden)
+	}
+}
+
+// ColumnHidden reports whether column id is hidden (or missing).
+func (t *Table) ColumnHidden(id string) bool {
+	if t == nil || t.View == objc.Nil {
+		return true
+	}
+
+	col, ok := t.colByID[id]
+	if !ok {
+		return true
+	}
+
+	return objc.Send[bool](col, "isHidden")
+}
+
 // SetColumnToolTip changes an existing column's title tooltip ("" for
 // none).
 func (t *Table) SetColumnToolTip(id, tip string) {
@@ -1541,6 +1571,9 @@ func (t *Table) cellView(tv, col objc.ID, row int) objc.ID {
 	c := t.src.CellText(row, t.columnID(col))
 	if c.Symbol != "" {
 		return symbolCell(tv, c)
+	}
+	if c.Badge != "" {
+		return t.badgeTextCell(tv, c)
 	}
 	if c.Pill != objc.Nil {
 		return t.pillCell(tv, c)

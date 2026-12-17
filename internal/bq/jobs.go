@@ -33,7 +33,7 @@ const UsageJobFields = "nextPageToken,jobs(id,jobReference(projectId,jobId,locat
 // jobs.list calls: every field app.JobRowFromList reads, omitting unused load,
 // copy, extract, query-parameter and schema payloads while keeping
 // projection=full's user_email, labels and SQL text.
-const HistoryJobFields = "nextPageToken,jobs(user_email,state,jobReference(projectId,jobId,location),errorResult(message),configuration(jobType,labels,query(query)),statistics(creationTime,startTime,endTime,totalSlotMs,query(totalBytesProcessed,statementType,cacheHit)))"
+const HistoryJobFields = "nextPageToken,jobs(user_email,state,jobReference(projectId,jobId,location),errorResult(message),configuration(jobType,labels,query(query)),statistics(creationTime,startTime,endTime,totalSlotMs,parentJobId,query(totalBytesProcessed,statementType,cacheHit)))"
 
 // JobFilter selects jobs for ListJobs.
 type JobFilter struct {

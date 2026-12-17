@@ -160,7 +160,13 @@ func FitWidths(cols []FitColumn, measure func(FitCell) float64, known func(FitCe
 				break
 			}
 
-			if t.Text == "" || (j > 0 && t == texts[j-1]) {
+			if (t.Text == "" && t.Extra <= 0) || (j > 0 && t == texts[j-1]) {
+				continue
+			}
+
+			if t.Text == "" {
+				w = max(w, t.Extra+lim.Pad)
+
 				continue
 			}
 

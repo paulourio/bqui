@@ -37,6 +37,7 @@ type RunsPane struct {
 	cancel    context.CancelFunc
 	filterGen int
 	queries   int // database queries started (tests)
+	pricing   app.Pricing
 }
 
 // runsFilterDelay is how long the search waits after a keystroke before
@@ -54,7 +55,7 @@ const (
 var listFit = appkit.FitLimits{Max: 420}
 
 func newRunsPane(s *Shell, onChange func()) *RunsPane {
-	p := &RunsPane{s: s, onChange: onChange}
+	p := &RunsPane{s: s, onChange: onChange, pricing: app.DefaultPricing()}
 
 	p.Table = appkit.NewTable(runsSource{p}, appkit.TableOptions{
 		Menu:          p.menu,
@@ -90,6 +91,7 @@ func newRunsPane(s *Shell, onChange func()) *RunsPane {
 		{ID: "started", Title: "Started", Width: 150},
 		{ID: "duration", Title: "Duration", Width: 80},
 		{ID: "processed", Title: "Processed", Width: 90},
+		{ID: "cost", Title: "Cost", Width: 70},
 		{ID: "rows", Title: "Rows", Width: 80},
 		{ID: "query", Title: "Query", Width: 420},
 		{ID: "job", Title: "Job ID", Width: 260},
@@ -183,6 +185,18 @@ func (p *RunsPane) SubmitFilter(q string) {
 	p.filter = q
 	p.filterGen++
 	p.Reload()
+}
+
+// SetPricing updates slot-time pricing for the Runs Cost column.
+func (p *RunsPane) SetPricing(pr app.Pricing) {
+	p.pricing = pr
+	p.Table.SetColumnHidden("cost", !pr.Shown())
+	p.Table.Reload()
+}
+
+// CostShown reports whether the Runs Cost column is visible (tests).
+func (p *RunsPane) CostShown() bool {
+	return !p.Table.ColumnHidden("cost")
 }
 
 // Count returns how many runs are listed and whether the list was cut.
@@ -342,6 +356,8 @@ func (s runsSource) CellText(i int, column string) appkit.CellText {
 		}
 
 		return appkit.CellText{Text: app.Bytes(r.Bytes), Right: true}
+	case "cost":
+		return slotCostCell(r.SlotMs, s.p.pricing)
 	case "rows":
 		return appkit.CellText{Text: app.CountInt(r.Rows), Right: true}
 	case "query":

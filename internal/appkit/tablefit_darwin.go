@@ -124,6 +124,7 @@ func (t *Table) measureFitWith(cols []TableColumn, lim FitLimits) (widths []floa
 
 	rows = FitSampleRows(t.src.NumberOfRows(), len(cols), fitSampleRows, lim.Cells)
 	fts, hasFit := t.src.(FitTextSource)
+	badges := badgeWidthMeasurer{table: t}
 
 	for row := range rows {
 		for i, c := range cols {
@@ -134,7 +135,12 @@ func (t *Table) measureFitWith(cols []TableColumn, lim FitLimits) (widths []floa
 				ct = t.src.CellText(row, c.ID)
 			}
 
-			if text := fitCellText(ct, lim.TextBytes); text.Text != "" {
+			text := fitCellText(ct, lim.TextBytes)
+			if ct.Badge != "" {
+				text.Extra += badges.extra(ct.Badge, text.Text != "")
+			}
+
+			if text.Text != "" || text.Extra > 0 {
 				fit[i].Texts = append(fit[i].Texts, text)
 			}
 		}
@@ -183,6 +189,31 @@ func fitCellText(c CellText, n int) FitCell {
 	}
 
 	return FitCell{Text: ClipFitText(text, n), Font: font, Extra: max(c.TrailingPad, 0)}
+}
+
+type badgeWidthMeasurer struct {
+	table *Table
+	font  objc.ID
+	cache map[string]float64
+}
+
+func (m *badgeWidthMeasurer) extra(label string, hasText bool) float64 {
+	if m.cache == nil {
+		m.font = m.table.pillFont()
+		m.cache = make(map[string]float64, 8)
+	}
+
+	bw, ok := m.cache[label]
+	if !ok {
+		bw = badgeBoxWidth(label, m.font)
+		m.cache[label] = bw
+	}
+
+	if hasText {
+		return bw + badgeTextGap
+	}
+
+	return bw
 }
 
 // preFitWidths computes initial auto-fit widths for cols before they are

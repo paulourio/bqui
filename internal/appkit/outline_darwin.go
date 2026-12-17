@@ -60,6 +60,13 @@ type CellText struct {
 	// emphasized selected row it switches to translucent white over the
 	// selection highlight.
 	Pill objc.ID
+	// Badge, if non-empty, draws a leading rounded tinted pill with Badge
+	// before Text in a table cell, using BadgeFill as the pill fill colour
+	// and BadgeColor as the pill text colour. On an emphasized selected row
+	// the pill switches to translucent white over the selection highlight.
+	Badge      string
+	BadgeFill  objc.ID
+	BadgeColor objc.ID
 	// Align, unless AlignAuto, overrides Right (grid cells).
 	Align CellAlign
 	// TrailingPad adds extra trailing inset in points to a right-aligned

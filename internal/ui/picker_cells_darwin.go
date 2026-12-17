@@ -45,13 +45,16 @@ var (
 )
 
 func cueColors(c picker.Cue, dark bool) (text, pill objc.ID) {
-	g := c.Group()
+	return cueGroupColors(c.Group(), dark)
+}
+
+func cueGroupColors(g picker.CueGroup, dark bool) (text, pill objc.ID) {
 	cache := &cueLightColors
 	if dark {
 		cache = &cueDarkColors
 	}
 	if cache[g].text == objc.Nil {
-		cs := c.Colors(dark)
+		cs := g.Colors(dark)
 		cache[g] = cueNSColors{
 			text: objc.Retain(appkit.RGB(cs.Text.R, cs.Text.G, cs.Text.B, cs.Text.A)),
 			pill: objc.Retain(appkit.RGB(cs.Pill.R, cs.Pill.G, cs.Pill.B, cs.Pill.A)),

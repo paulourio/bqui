@@ -1675,6 +1675,8 @@ func (w *Workspace) Finished(snap RunSnapshot, project, fileID string) {
 		r.Bytes = snap.Result.BytesProc
 	}
 
+	r.SlotMs = snapshotSlotMs(snap)
+
 	if snap.Err != nil {
 		r.Error = snap.Err.Error()
 	}

@@ -668,6 +668,10 @@ func (a *App) refreshAllUsage() {
 		if s.Inspector != nil {
 			s.Inspector.SetPricing(pricing)
 		}
+
+		if s.History != nil {
+			s.History.SetPricing(pricing)
+		}
 	}
 
 	for _, w := range a.results {
