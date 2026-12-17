@@ -47,7 +47,7 @@ func TestHistoryCostAndBadges(t *testing.T) {
 			Statistics: &bigquery.JobStatistics{
 				CreationTime: now, StartTime: now, EndTime: now + 1000,
 				TotalSlotMs: 36_000_000, // 10 slot-h = $0.60 at $0.06/slot-h
-				Query:       &bigquery.JobStatistics2{StatementType: "SELECT", TotalBytesProcessed: 1 << 20},
+				Query:       &bigquery.JobStatistics2{StatementType: "SELECT", TotalBytesProcessed: 6*(1<<20) + 130*(1<<10)},
 			},
 		},
 		{
@@ -173,7 +173,13 @@ func TestHistoryCostAndBadges(t *testing.T) {
 			t.Fatal("expected History Cost column visible")
 		}
 
-		// Check per-row cost cells (normal, <$0.01, blank for 0 slot-ms).
+		// Check per-row processed (precision 0) and cost cells.
+		if got := s.History.Table.VisibleText(0, "processed"); got.Text != "6 MiB" || got.ToolTip != "6.13 MiB" {
+			t.Errorf("row 0 processed = %+v, want Text=%q ToolTip=%q", got, "6 MiB", "6.13 MiB")
+		}
+		if got := s.History.Table.VisibleText(1, "processed"); got.Text != "512 B" || got.ToolTip != "" {
+			t.Errorf("row 1 processed = %+v, want Text=%q empty tooltip", got, "512 B")
+		}
 		if got := s.History.Table.VisibleText(0, "cost").Text; got != "$0.60" {
 			t.Errorf("row 0 cost = %q, want %q", got, "$0.60")
 		}
@@ -251,7 +257,7 @@ func TestHistoryCostAndBadges(t *testing.T) {
 		}
 		if err := db.RecordRun(context.Background(), store.Run{
 			Started: base, Project: "p", JobID: "r_new", State: "done",
-			SQL: "SELECT 2", FileID: fileID, SlotMs: 36_000_000, // 10 slot-h * R$0.30 = R$3.00
+			SQL: "SELECT 2", FileID: fileID, Bytes: 15*(1<<20) + 400*(1<<10), SlotMs: 36_000_000, // 10 slot-h * R$0.30 = R$3.00
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -264,6 +270,9 @@ func TestHistoryCostAndBadges(t *testing.T) {
 	})
 
 	onMain(t, func() {
+		if got := s.Runs.Table.VisibleText(0, "processed"); got.Text != "15 MiB" || got.ToolTip != "15.39 MiB" {
+			t.Errorf("new run processed = %+v, want Text=%q ToolTip=%q", got, "15 MiB", "15.39 MiB")
+		}
 		if got := s.Runs.Table.VisibleText(0, "cost").Text; got != "R$3.00" {
 			t.Errorf("new run cost = %q, want %q", got, "R$3.00")
 		}

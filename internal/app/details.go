@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -141,6 +142,33 @@ func Bytes(n int64) string {
 	}
 
 	return fmt.Sprintf("%.2f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
+}
+
+// BytesRound formats a byte count with binary units rounded to whole units
+// ("6 MiB", "512 B").
+func BytesRound(n int64) string {
+	const (
+		unit  = 1024
+		units = "KMGTPE"
+	)
+
+	if n < unit {
+		return strconv.FormatInt(n, 10) + " B"
+	}
+
+	div, exp := int64(unit), 0
+	for m := n / unit; m >= unit && exp < len(units)-1; m /= unit {
+		div *= unit
+		exp++
+	}
+
+	val := math.Round(float64(n) / float64(div))
+	if val >= unit && exp < len(units)-1 {
+		val /= unit
+		exp++
+	}
+
+	return fmt.Sprintf("%.0f %ciB", val, units[exp])
 }
 
 // Count formats an integer with thousands separators ("164,656").

@@ -213,3 +213,25 @@ func TestJobQueryBadge(t *testing.T) {
 		})
 	}
 }
+
+func TestBytesRound(t *testing.T) {
+	cases := []struct {
+		n    int64
+		want string
+	}{
+		{0, "0 B"},
+		{512, "512 B"},
+		{1023, "1023 B"},
+		{1024, "1 KiB"},
+		{1536, "2 KiB"},
+		{1024*1024 - 400, "1 MiB"},
+		{6*(1<<20) + 130*(1<<10), "6 MiB"},
+		{4*(1<<30) + 700*(1<<20), "5 GiB"},
+	}
+
+	for _, tc := range cases {
+		if got := BytesRound(tc.n); got != tc.want {
+			t.Errorf("BytesRound(%d) = %q, want %q", tc.n, got, tc.want)
+		}
+	}
+}

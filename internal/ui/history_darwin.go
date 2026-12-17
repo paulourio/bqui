@@ -727,7 +727,12 @@ func (s historySource) FitText(i int, column string) appkit.CellText {
 			return appkit.CellText{Text: "cached", Secondary: true, Right: true}
 		}
 
-		return appkit.CellText{Text: app.Bytes(r.Processed), Right: true}
+		var tip string
+		if r.Processed >= 1024 {
+			tip = app.Bytes(r.Processed)
+		}
+
+		return appkit.CellText{Text: app.BytesRound(r.Processed), Right: true, ToolTip: tip}
 	case "cost":
 		return slotCostCell(r.SlotMs, s.p.pricing)
 	case "user":

@@ -355,7 +355,12 @@ func (s runsSource) CellText(i int, column string) appkit.CellText {
 			return appkit.CellText{}
 		}
 
-		return appkit.CellText{Text: app.Bytes(r.Bytes), Right: true}
+		var tip string
+		if r.Bytes >= 1024 {
+			tip = app.Bytes(r.Bytes)
+		}
+
+		return appkit.CellText{Text: app.BytesRound(r.Bytes), Right: true, ToolTip: tip}
 	case "cost":
 		return slotCostCell(r.SlotMs, s.p.pricing)
 	case "rows":
